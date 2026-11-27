@@ -61,12 +61,9 @@ final class SqlDialectTranslator {
     }
 
     /**
-     * An {@code alias.field} in ORDER BY naming a field the STRUCT select alias does not have, as written, and
-     * whether it belongs to the outermost query, whose aliases are the result's columns.
-     */
-    /**
-     * A field missing from a STRUCT select alias in ORDER BY; {@code parents} names the fields from the alias down to
-     * the struct that lacks it, empty when the alias itself does.
+     * A field missing from a STRUCT select alias in ORDER BY, as written: {@code parents} names the fields from the
+     * alias down to the struct that lacks it, empty when the alias itself does, and {@code outermost} whether it
+     * belongs to the outermost query, whose aliases are the result's columns.
      */
     record MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields,
                               List<String> parents) {
@@ -241,6 +238,8 @@ final class SqlDialectTranslator {
      * BigQuery, and the missing-field message writes it by type alone.
      */
     private final Map<Map<String, List<Token>>, Set<List<String>>> anonymousStructFields = new IdentityHashMap<>();
+    /** The anonymous field paths of a typed constructor's declared type, keyed by the {@code {} of its literal. */
+    private final Map<Token, Set<List<String>>> typedConstructorAnonymousFields = new IdentityHashMap<>();
 
     /** Decimal literals BigQuery types FLOAT64 here, rendered as DOUBLE; see {@link #typeDecimalLiterals}. */
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -11269,10 +11268,11 @@ final class SqlDialectTranslator {
     private static final Set<String> ADDITIVE = Set.of("+", "-");
 
     /**
-     * BigQuery averages a NUMERIC or BIGNUMERIC value as NUMERIC (rounded to 9 decimal places), where DuckDB's
-     * {@code avg} of a DECIMAL returns DOUBLE. An {@code AVG} whose argument is visibly NUMERIC, after an optional
-     * DISTINCT, is wrapped with its {@code OVER} window in {@code CAST(... AS NUMERIC)}. DuckDB divides a DECIMAL
-     * through DOUBLE in every form, so an average past about 16 significant digits keeps only those.
+     * BigQuery averages a NUMERIC value as NUMERIC (rounded to 9 decimal places) and a BIGNUMERIC as BIGNUMERIC,
+     * which floci reports as NUMERIC, where DuckDB's {@code avg} of a DECIMAL returns DOUBLE. An {@code AVG} whose
+     * argument is visibly NUMERIC, after an optional DISTINCT, is wrapped with its {@code OVER} window in
+     * {@code CAST(... AS NUMERIC)}. DuckDB divides a DECIMAL through DOUBLE in every form, so an average past about
+     * 16 significant digits keeps only those.
      */
     private void castNumericAverages() {
         for (int i = tokens.size() - 1; i >= 0; i--) {
@@ -12390,12 +12390,6 @@ final class SqlDialectTranslator {
         return null;
     }
 
-    /**
-     * The schema of {@code path} read from one of {@code sources}, or null when no table has it. BigQuery rejects an
-     * unqualified name several sources have unless a join's {@code USING} combines them into one column, so several
-     * matches of the same type are that column, also when one is REQUIRED and another NULLABLE; matches that differ
-     * in type, or where only one is REPEATED, are left untyped.
-     */
     /** The sentinel reference of a temporary table named at {@code start} ({@code _SESSION.t} too), or null. */
     private TableRef temporarySourceTable(int start) {
         List<String> segments = new ArrayList<>();
@@ -12430,6 +12424,12 @@ final class SqlDialectTranslator {
         return null;
     }
 
+    /**
+     * The schema of {@code path} read from one of {@code sources}, or null when no table has it. BigQuery rejects an
+     * unqualified name several sources have unless a join's {@code USING} combines them into one column, so several
+     * matches of the same type are that column, also when one is REQUIRED and another NULLABLE; matches that differ
+     * in type, or where only one is REPEATED, are left untyped.
+     */
     private TableFieldSchema sourcesColumnField(List<ProjectionSource> sources, List<String> path) {
         boolean qualified = path.size() > 1 && sources.stream()
                 .anyMatch(source -> source.alias() != null && source.alias().equalsIgnoreCase(path.getFirst()));
@@ -12606,6 +12606,7 @@ final class SqlDialectTranslator {
             }
             Set<String> names = new HashSet<>();
             List<Token> literal = new ArrayList<>(new Lexer("{").tokenize());
+            Set<List<String>> anonymous = new HashSet<>();
             for (int k = 0; k < types.size(); k++) {
                 List<Token> type = types.get(k);
                 boolean named = type.size() >= 2 && (type.get(0).kind == Kind.IDENT || type.get(0).kind == Kind.QIDENT)
@@ -12613,6 +12614,11 @@ final class SqlDialectTranslator {
                 // A repeated declared name, STRUCT<n INT64, n STRING>, gives the later field BigQuery's _field_N.
                 String name = named && names.add(type.get(0).identifierText().toLowerCase(Locale.ROOT))
                         ? type.get(0).identifierText() : "_field_" + (k + 1);
+                if (!named) {
+                    anonymous.add(List.of(name.toLowerCase(Locale.ROOT)));
+                }
+                addTypeAnonymousFields(named ? type.subList(1, type.size()) : type,
+                        List.of(name.toLowerCase(Locale.ROOT)), anonymous);
                 if (k > 0) {
                     literal.addAll(new Lexer(", ").tokenize());
                 }
@@ -12633,8 +12639,52 @@ final class SqlDialectTranslator {
                 literal.addAll(new Lexer(")").tokenize());
             }
             literal.addAll(new Lexer("}").tokenize());
+            if (!anonymous.isEmpty()) {
+                literal.stream().filter(token -> token.isPunct("{")).findFirst()
+                        .ifPresent(brace -> typedConstructorAnonymousFields.put(brace, Set.copyOf(anonymous)));
+            }
             tokens.subList(i, close + 1).clear();
             tokens.addAll(i, literal);
+        }
+    }
+
+    /**
+     * Adds the paths, below {@code prefix}, of the unnamed fields of a declared {@code STRUCT<...>} type at any depth,
+     * as {@link #addNestedAnonymousFields} does for an untyped constructor: {@code STRUCT<m STRUCT<INT64>>} gives
+     * [m, _field_1]. An ARRAY's element is not followed, since a path cannot reach it.
+     */
+    private static void addTypeAnonymousFields(List<Token> type, List<String> prefix, Set<List<String>> anonymous) {
+        List<Token> tokens = splitClosingAngles(type);
+        if (tokens.size() < 3 || !tokens.get(0).isKeyword("STRUCT") || !tokens.get(1).isPunct("<")
+                || !tokens.getLast().isPunct(">")) {
+            return;
+        }
+        List<List<Token>> items = new ArrayList<>(List.of(new ArrayList<>()));
+        int nesting = 0;
+        for (Token token : tokens.subList(2, tokens.size() - 1)) {
+            if (token.isPunct("<") || token.isPunct("(")) {
+                nesting++;
+            } else if (token.isPunct(">") || token.isPunct(")")) {
+                nesting--;
+            } else if (nesting == 0 && token.isPunct(",")) {
+                items.add(new ArrayList<>());
+                continue;
+            }
+            if (token.kind != Kind.SPACE) {
+                items.getLast().add(token);
+            }
+        }
+        for (int k = 0; k < items.size(); k++) {
+            List<Token> item = items.get(k);
+            boolean named = item.size() >= 2 && (item.get(0).kind == Kind.IDENT || item.get(0).kind == Kind.QIDENT)
+                    && !item.get(1).isPunct("<") && !item.get(1).isPunct("(");
+            String name = named ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
+            List<String> path = new ArrayList<>(prefix);
+            path.add(name);
+            if (!named) {
+                anonymous.add(List.copyOf(path));
+            }
+            addTypeAnonymousFields(named ? item.subList(1, item.size()) : item, path, anonymous);
         }
     }
 
@@ -14066,6 +14116,11 @@ final class SqlDialectTranslator {
         if (tokens.get(open).isPunct("{")) {
             close = matchingBrace(open);
             fields = structFields(open, close);
+            Set<List<String>> typedAnonymous = typedConstructorAnonymousFields.get(tokens.get(open));
+            if (typedAnonymous != null && !fields.isEmpty()) {
+                // A typed constructor's unnamed fields became _field_N keys of its literal; they stay anonymous.
+                anonymousStructFields.put(fields, typedAnonymous);
+            }
         } else if (tokens.get(open).isKeyword("STRUCT")) {
             int parenthesis = nextSignificant(open + 1, as);
             if (parenthesis < 0 || !tokens.get(parenthesis).isPunct("(")) {
@@ -14182,6 +14237,20 @@ final class SqlDialectTranslator {
             int element = nextSignificant(keyword + 1, bracket);
             if (element >= 0) {
                 addNestedAnonymousFields(element, structArgumentEnd(element, bracket), field, anonymous);
+            }
+            return;
+        }
+        if (keyword >= 0 && tokens.get(keyword).isPunct("{")) {
+            // A typed constructor, already rewritten to a literal, keeps its declared type's anonymous fields.
+            int brace = matchingBrace(keyword);
+            Set<List<String>> typed = typedConstructorAnonymousFields.get(tokens.get(keyword));
+            if (typed == null || brace < 0 || brace >= end || nextSignificant(brace + 1, end) >= 0) {
+                return;
+            }
+            for (List<String> path : typed) {
+                List<String> nested = new ArrayList<>(List.of(field));
+                nested.addAll(path);
+                anonymous.add(List.copyOf(nested));
             }
             return;
         }

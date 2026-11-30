@@ -24,6 +24,7 @@ environment only (no `gcloud config` mutation):
 | Secret Manager | `secrets create/list/versions add/versions access` |
 | Cloud KMS | `kms keyrings create/list`, `kms keys create/list/describe`, `kms encrypt/decrypt` |
 | IAM | `iam service-accounts create/list` |
+| IAM Workload Identity Pools | `iam workload-identity-pools create/describe/list`, `providers create-oidc/create-aws/describe/list` |
 | Cloud Scheduler | `scheduler jobs create/list/describe/pause/resume/run` |
 
 ## Known limitations (gcloud-surfaced gaps)

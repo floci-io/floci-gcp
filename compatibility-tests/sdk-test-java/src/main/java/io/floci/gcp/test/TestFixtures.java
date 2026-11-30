@@ -37,6 +37,7 @@ import com.google.cloud.scheduler.v1.CloudSchedulerClient;
 import com.google.cloud.scheduler.v1.CloudSchedulerSettings;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.services.iam.v1.Iam;
 import com.google.api.services.sqladmin.SQLAdmin;
 import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
@@ -492,6 +493,19 @@ public final class TestFixtures {
                 // The generated v1beta4 request classes already include sql/v1beta4/
                 // in their URI templates. Setting it here would produce
                 // /sql/v1beta4/sql/v1beta4/... and miss the emulator routes.
+                .setServicePath("")
+                .build();
+    }
+
+    /**
+     * The IAM v1 REST discovery client, used for management surfaces such as workload identity
+     * pools that the emulator serves only over REST. The generated request templates already
+     * include {@code v1/}, so the root URL is the emulator and the service path is empty.
+     */
+    public static Iam iamClient() {
+        return new Iam.Builder(new NetHttpTransport(), GsonFactory.getDefaultInstance(), request -> { })
+                .setApplicationName("floci-gcp-compat")
+                .setRootUrl(endpoint() + "/")
                 .setServicePath("")
                 .build();
     }

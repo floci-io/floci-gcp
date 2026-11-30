@@ -7577,6 +7577,54 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void jsonQueryArrayAndJsonExtractArrayListTheArrayElementsLikeBigQuery() {
+        // The documentation's examples. A STRING input gives ARRAY<STRING> of JSON text, quotes kept.
+        for (String function : List.of("JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY")) {
+            query(Map.of("query", "SELECT " + function + "('[\"apples\", \"oranges\", \"grapes\"]', '$') AS string_array,"
+                            + " " + function + "('[1, 2, 3]') AS default_path,"
+                            + " " + function + "('{\"fruit\": [{\"apples\": 5, \"oranges\": 10}, {\"apples\": 2}]}', '$.fruit') AS objects,"
+                            + " " + function + "('{\"a\": \"foo\", \"b\": []}', '$.b') AS empty,"
+                            + " " + function + "('[1, null]') AS null_element",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields.type", equalTo(List.of("STRING", "STRING", "STRING", "STRING", "STRING")))
+                    .body("schema.fields.mode", equalTo(List.of("REPEATED", "REPEATED", "REPEATED", "REPEATED", "REPEATED")))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("\"apples\"", "\"oranges\"", "\"grapes\"")))
+                    .body("rows[0].f[1].v.v", equalTo(List.of("1", "2", "3")))
+                    .body("rows[0].f[2].v.v", equalTo(List.of("{\"apples\":5,\"oranges\":10}", "{\"apples\":2}")))
+                    .body("rows[0].f[3].v", equalTo(List.of()))
+                    .body("rows[0].f[4].v.v", equalTo(List.of("1", "null")));
+            // A JSON input gives ARRAY<JSON>.
+            query(Map.of("query", "SELECT " + function
+                            + "(JSON '{\"fruits\": [\"apples\", \"oranges\", \"grapes\"]}', '$.fruits') AS json_array",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("JSON"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("\"apples\"", "\"oranges\"", "\"grapes\"")));
+            // A path naming a scalar or a missing key is NULL, not an empty array; the response shows a NULL
+            // array as [], so the test asks IS NULL. A NULL input is NULL too.
+            query(Map.of("query", "SELECT " + function + "('{\"a\": \"foo\"}', '$.a') IS NULL AS scalar,"
+                            + " " + function + "('{\"a\": \"foo\"}', '$.b') IS NULL AS missing,"
+                            + " " + function + "(JSON '{\"a\": {\"k\": 1}}', '$.a') IS NULL AS object,"
+                            + " " + function + "(CAST(NULL AS STRING)) IS NULL AS null_input,"
+                            + " " + function + "('{\"a\": \"foo\", \"b\": []}', '$.b') IS NULL AS empty",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f.v", equalTo(List.of("true", "true", "true", "true", "false")));
+        }
+        // The issue's use: UNNEST the elements and read each one, also through a bare subscript.
+        query(Map.of("query", "SELECT ARRAY(SELECT JSON_VALUE(e, '$') FROM UNNEST(JSON_EXTRACT_ARRAY('[\"a\", \"b\"]', '$')) e) AS v,"
+                        + " JSON_QUERY_ARRAY('[10, 20]')[1] AS second, JSON_QUERY_ARRAY('{\"a.b\": {\"c\": [\"world\"]}}', '$.\"a.b\".c') AS escaped",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.v", equalTo(List.of("a", "b")))
+                .body("rows[0].f[1].v", equalTo("20"))
+                .body("rows[0].f[2].v.v", equalTo(List.of("\"world\"")));
+    }
+
+    @Test
+    @Order(5)
     void arrayAggNullModifiersMatchBigQuery() {
         query("""
                 {"query": "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY x) a, ARRAY_AGG(DISTINCT x IGNORE NULLS ORDER BY x DESC) b, ARRAY_AGG(IF(x = 1, 'keep ignore nulls', NULL) IGNORE NULLS) c FROM UNNEST([1, NULL, 3, 3]) x", "useLegacySql": false}

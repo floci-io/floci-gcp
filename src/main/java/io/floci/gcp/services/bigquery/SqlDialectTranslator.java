@@ -177,6 +177,7 @@ final class SqlDialectTranslator {
             "GENERATE_ARRAY", "GENERATE_DATE_ARRAY", "GENERATE_TIMESTAMP_ARRAY", "SPLIT", "FORMAT",
             "APPROX_QUANTILES",
             "TO_JSON_STRING", "JSON_VALUE", "JSON_EXTRACT_SCALAR", "JSON_QUERY", "JSON_EXTRACT", "JSON_TYPE",
+            "JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY",
             "REGEXP_CONTAINS", "REGEXP_EXTRACT", "REGEXP_EXTRACT_ALL", "REGEXP_REPLACE", "CURRENT_TIMESTAMP",
             "CURRENT_DATE",
             "CURRENT_DATETIME", "UNIX_SECONDS", "UNIX_MILLIS", "UNIX_MICROS", "UNIX_DATE",
@@ -2215,7 +2216,7 @@ final class SqlDialectTranslator {
     /** Functions that always return an ARRAY, so a bare subscript on a call to one is an array subscript. */
     private static final Set<String> ARRAY_FUNCTIONS = Set.of("ARRAY_AGG", "ARRAY_CONCAT", "ARRAY_CONCAT_AGG",
             "ARRAY_REVERSE", "ARRAY_SLICE", "SPLIT", "REGEXP_EXTRACT_ALL", "GENERATE_ARRAY", "GENERATE_DATE_ARRAY",
-            "GENERATE_TIMESTAMP_ARRAY");
+            "GENERATE_TIMESTAMP_ARRAY", "JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY");
 
     /**
      * True when the operand from {@code start} to {@code last} is an array by its own tokens: an array literal,
@@ -16730,6 +16731,7 @@ final class SqlDialectTranslator {
             case "JSON_QUERY", "JSON_EXTRACT" -> a.size() == 1
                     ? "json_extract(" + a.getFirst() + ", '$')"
                     : "json_extract(" + String.join(", ", a) + ")";
+            case "JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY" -> renderJsonQueryArray(a, name);
             // DuckDB names the physical type (UBIGINT, VARCHAR, ...); BigQuery returns the JSON type name.
             case "JSON_TYPE" -> args(a, 1, name, "(CASE json_type(" + at(a, 0) + ")"
                     + " WHEN 'OBJECT' THEN 'object' WHEN 'ARRAY' THEN 'array' WHEN 'VARCHAR' THEN 'string'"
@@ -16925,6 +16927,24 @@ final class SqlDialectTranslator {
         return "list_extract(list_transform([" + arrays + "], _floci_concat_arrays -> CASE WHEN"
                 + " coalesce(len(_floci_concat_arrays), 0) = 0 THEN NULL ELSE flatten(" + concatenated
                 + ") END), 1)";
+    }
+
+    /**
+     * BigQuery's {@code JSON_QUERY_ARRAY} and {@code JSON_EXTRACT_ARRAY}: the elements of the JSON array at the
+     * path, or NULL when the path is missing or names a scalar or an object. DuckDB has neither function. Its
+     * {@code '$[*]'} path lists an array's elements and keeps a JSON null element as {@code null} (a cast to
+     * {@code JSON[]} would turn it into SQL NULL), but it lists nothing for a scalar or an object, so the
+     * {@code json_type} check comes first. {@code cast_to_type} keeps BigQuery's return type, which follows the
+     * input: {@code ARRAY<STRING>} of JSON text for a STRING, {@code ARRAY<JSON>} for a JSON; its template
+     * argument is only typed, never evaluated. The lambda evaluates the extracted value once.
+     */
+    private static String renderJsonQueryArray(List<String> arguments, String name) {
+        rangedArgs(arguments, 1, 2, name);
+        String json = at(arguments, 0);
+        String path = arguments.size() == 2 ? at(arguments, 1) : "'$'";
+        return "list_extract(list_transform([json_extract(" + json + ", " + path + ")], lambda _floci_json_array:"
+                + " CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
+                + " THEN cast_to_type(json_extract(_floci_json_array, '$[*]'), [" + json + "]) END), 1)";
     }
 
     /**

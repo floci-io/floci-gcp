@@ -315,6 +315,39 @@ class GcsObjectMetadataPatchRestIntegrationTest {
         }
     }
 
+    @Test
+    void aNonStringMetadataValueIsRejectedByPatchAndUpdateAndLeavesTheObjectAsItWas() {
+        // The object resource types each metadata value as a string, and uploads already refuse
+        // anything else; patch and update must not store a number, boolean, object or array as text.
+        String bucket = BUCKET + "-non-string-value";
+        createObject(bucket);
+        String metageneration = given()
+                .contentType("application/json")
+                .body(Map.of("metadata", Map.of("k", "v")))
+                .when().patch("/storage/v1/b/" + bucket + "/o/obj.txt")
+                .then().statusCode(200)
+                .extract().path("metageneration");
+
+        for (Object value : List.of(5, true, Map.of("b", "c"), List.of(1, 2))) {
+            Map<String, Object> metadata = Map.of("k", "changed", "a", value);
+            for (String method : List.of("PATCH", "PUT")) {
+                given()
+                        .contentType("application/json")
+                        .body(Map.of("metadata", metadata))
+                        .when().request(method, "/storage/v1/b/" + bucket + "/o/obj.txt")
+                        .then().statusCode(400)
+                        .body("error.status", equalTo("INVALID_ARGUMENT"))
+                        .body("error.message", equalTo("metadata value for key a must be a string"));
+            }
+            given()
+                    .when().get("/storage/v1/b/" + bucket + "/o/obj.txt")
+                    .then().statusCode(200)
+                    .body("metageneration", equalTo(metageneration))
+                    .body("metadata.k", equalTo("v"))
+                    .body("metadata", not(hasKey("a")));
+        }
+    }
+
     private static void createObject(String bucket) {
         given()
                 .contentType("application/json")

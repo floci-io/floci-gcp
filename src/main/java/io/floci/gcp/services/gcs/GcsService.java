@@ -1544,7 +1544,7 @@ public class GcsService {
             if (value == null) {
                 removals.add(String.valueOf(key));
             } else {
-                updates.put(String.valueOf(key), value.toString());
+                updates.put(String.valueOf(key), GcsUserMetadata.requireString(key, value));
             }
         });
         return patchObject(bucket, objectName, new GcsObjectPatch(fields, updates, removals), preconditions);
@@ -1567,7 +1567,7 @@ public class GcsService {
             Map<String, String> metadata = new LinkedHashMap<>();
             requested.forEach((key, value) -> {
                 if (value != null) {
-                    metadata.put(String.valueOf(key), value.toString());
+                    metadata.put(String.valueOf(key), GcsUserMetadata.requireString(key, value));
                 }
             });
             fields.put("metadata", metadata.isEmpty() ? null : metadata);

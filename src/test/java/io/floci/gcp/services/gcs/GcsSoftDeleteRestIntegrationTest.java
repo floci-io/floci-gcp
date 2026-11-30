@@ -449,4 +449,147 @@ class GcsSoftDeleteRestIntegrationTest {
                 .then().statusCode(200)
                 .body("items.generation", hasItem(second));
     }
+
+    @Test
+    void restoreWritesTheObjectToStandardStorage() {
+        // Restored objects are written to Standard storage "regardless of the object's original
+        // storage tier or any active Autoclass settings" (https://cloud.google.com/storage/docs/soft-delete).
+        String bucket = "nearline-soft-delete-bucket";
+        given().contentType("application/json")
+                .body(Map.of("name", bucket, "storageClass", "NEARLINE"))
+                .when().post("/storage/v1/b?project=test-project")
+                .then().statusCode(200);
+        String generation = given().contentType("text/plain").body("bytes")
+                .queryParam("uploadType", "media").queryParam("name", "cold.txt")
+                .when().post("/upload/storage/v1/b/" + bucket + "/o")
+                .then().statusCode(200)
+                .body("storageClass", equalTo("NEARLINE"))
+                .extract().path("generation");
+        given().when().delete("/storage/v1/b/" + bucket + "/o/cold.txt").then().statusCode(204);
+
+        given().queryParam("generation", generation)
+                .when().post("/storage/v1/b/" + bucket + "/o/cold.txt/restore")
+                .then().statusCode(200)
+                .body("storageClass", equalTo("STANDARD"));
+        given().when().get("/storage/v1/b/" + bucket + "/o/cold.txt")
+                .then().statusCode(200)
+                .body("storageClass", equalTo("STANDARD"));
+    }
+
+    @Test
+    void restoreWithIfGenerationMatchZeroFailsWhileAnObjectIsLiveAndChangesNothing() {
+        // "Setting ifGenerationMatch to 0 makes the operation succeed only if there is no such
+        // live object" (https://cloud.google.com/storage/docs/json_api/v1/objects/restore).
+        ensureBucket();
+        String deleted = writeObject("guarded-zero.txt");
+        given().when().delete("/storage/v1/b/" + BUCKET + "/o/guarded-zero.txt").then().statusCode(204);
+        String live = writeObject("guarded-zero.txt");
+
+        given().queryParam("generation", deleted).queryParam("ifGenerationMatch", 0)
+                .when().post("/storage/v1/b/" + BUCKET + "/o/guarded-zero.txt/restore")
+                .then().statusCode(412)
+                .body("error.errors[0].reason", equalTo("conditionNotMet"));
+
+        given().when().get("/storage/v1/b/" + BUCKET + "/o/guarded-zero.txt")
+                .then().statusCode(200)
+                .body("generation", equalTo(live));
+        given().queryParam("softDeleted", true).queryParam("prefix", "guarded-zero.txt")
+                .when().get("/storage/v1/b/" + BUCKET + "/o")
+                .then().statusCode(200)
+                .body("items.generation", equalTo(List.of(deleted)));
+    }
+
+    @Test
+    void restoreWithAMismatchedIfMetagenerationMatchFailsAndChangesNothing() {
+        ensureBucket();
+        String deleted = writeObject("guarded-metageneration.txt");
+        given().when().delete("/storage/v1/b/" + BUCKET + "/o/guarded-metageneration.txt")
+                .then().statusCode(204);
+        String live = writeObject("guarded-metageneration.txt");
+
+        given().queryParam("generation", deleted).queryParam("ifMetagenerationMatch", 7)
+                .when().post("/storage/v1/b/" + BUCKET + "/o/guarded-metageneration.txt/restore")
+                .then().statusCode(412)
+                .body("error.errors[0].reason", equalTo("conditionNotMet"));
+
+        given().when().get("/storage/v1/b/" + BUCKET + "/o/guarded-metageneration.txt")
+                .then().statusCode(200)
+                .body("generation", equalTo(live));
+    }
+
+    @Test
+    void restoreWithAMatchingIfGenerationMatchReplacesTheLiveObject() {
+        ensureBucket();
+        String deleted = writeObject("guarded-match.txt");
+        given().when().delete("/storage/v1/b/" + BUCKET + "/o/guarded-match.txt").then().statusCode(204);
+        String live = writeObject("guarded-match.txt");
+
+        String restored = given().queryParam("generation", deleted).queryParam("ifGenerationMatch", live)
+                .when().post("/storage/v1/b/" + BUCKET + "/o/guarded-match.txt/restore")
+                .then().statusCode(200)
+                .extract().path("generation");
+
+        given().when().get("/storage/v1/b/" + BUCKET + "/o/guarded-match.txt")
+                .then().statusCode(200)
+                .body("generation", equalTo(restored));
+    }
+
+    @Test
+    void restoringTheLiveGenerationIsObjectNotSoftDeleted() {
+        ensureBucket();
+        String live = writeObject("still-live.txt");
+
+        given().queryParam("generation", live)
+                .when().post("/storage/v1/b/" + BUCKET + "/o/still-live.txt/restore")
+                .then().statusCode(412)
+                .body("error.errors[0].reason", equalTo("objectNotSoftDeleted"));
+
+        given().when().get("/storage/v1/b/" + BUCKET + "/o/still-live.txt")
+                .then().statusCode(200)
+                .body("generation", equalTo(live))
+                .body("metageneration", equalTo("1"));
+    }
+
+    @Test
+    void restoringANoncurrentGenerationIsObjectNotSoftDeleted() {
+        String versioned = "noncurrent-restore-bucket";
+        given().contentType("application/json")
+                .body(Map.of("name", versioned,
+                        "versioning", Map.of("enabled", true),
+                        "softDeletePolicy", Map.of("retentionDurationSeconds", "604800")))
+                .when().post("/storage/v1/b?project=test-project")
+                .then().statusCode(200);
+        String noncurrent = given().contentType("text/plain").body("first")
+                .queryParam("uploadType", "media").queryParam("name", "versioned.txt")
+                .when().post("/upload/storage/v1/b/" + versioned + "/o")
+                .then().statusCode(200).extract().path("generation");
+        given().contentType("text/plain").body("second")
+                .queryParam("uploadType", "media").queryParam("name", "versioned.txt")
+                .when().post("/upload/storage/v1/b/" + versioned + "/o")
+                .then().statusCode(200);
+
+        given().queryParam("generation", noncurrent)
+                .when().post("/storage/v1/b/" + versioned + "/o/versioned.txt/restore")
+                .then().statusCode(412)
+                .body("error.errors[0].reason", equalTo("objectNotSoftDeleted"));
+    }
+
+    @Test
+    void restoringInABucketWithoutASoftDeletePolicyIsSoftDeletePolicyRequired() {
+        String plain = "no-policy-restore-bucket";
+        given().contentType("application/json")
+                .body(Map.of("name", plain, "softDeletePolicy", Map.of("retentionDurationSeconds", "0")))
+                .when().post("/storage/v1/b?project=test-project")
+                .then().statusCode(200);
+        String generation = given().contentType("text/plain").body("bytes")
+                .queryParam("uploadType", "media").queryParam("name", "unrecoverable.txt")
+                .when().post("/upload/storage/v1/b/" + plain + "/o")
+                .then().statusCode(200).extract().path("generation");
+        given().when().delete("/storage/v1/b/" + plain + "/o/unrecoverable.txt").then().statusCode(204);
+
+        given().queryParam("generation", generation)
+                .when().post("/storage/v1/b/" + plain + "/o/unrecoverable.txt/restore")
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("SoftDeletePolicyRequired"));
+    }
 }

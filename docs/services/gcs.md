@@ -411,7 +411,9 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   cleared, and once the object has a `customTime` the body must carry one that is equal or
   later, or the request fails with `400` / `INVALID_ARGUMENT`. A body-less `PUT` is a `400`.
   `temporaryHold` and `eventBasedHold` left out of the body are kept; that choice is not
-  verified against GCS. `acl` in the body is not applied on `PUT` or `PATCH` (use the
+  verified against GCS. Each custom `metadata` value on `PUT`, `PATCH` and JSON uploads must be a
+  string (or `null`, which removes the key on `PATCH`); a number, boolean, object or array is a
+  `400` / `INVALID_ARGUMENT` and leaves the object unchanged. `acl` in the body is not applied on `PUT` or `PATCH` (use the
   `objectAccessControls` endpoints), and object `retention` and `contexts` are not modelled.
   gRPC `UpdateObject` with the mask `*` follows the same rules: unset content fields and
   metadata are cleared, an unset `custom_time` on an object that has one is

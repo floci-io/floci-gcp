@@ -26,7 +26,6 @@ import jakarta.ws.rs.core.UriInfo;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 @ApplicationScoped
@@ -250,7 +249,7 @@ public class GcsUploadController {
         if (objectContentType == null) {
             objectContentType = extractPartHeader(rawParts[1], "content-type");
         }
-        Map<String, String> userMetadata = extractUserMetadata(metadata);
+        Map<String, String> userMetadata = GcsUserMetadata.fromResource(metadata);
         // The metadata part wins over the query string when both carry a field.
         GcsObjectMeta system = mergeSystemMetadata(systemMetadata, metadata);
         byte[] dataBytes = extractPartBody(rawParts[1]).getBytes(ISO);
@@ -290,7 +289,7 @@ public class GcsUploadController {
                 if (contentType == null && meta.get("contentType") instanceof String bodyContentType) {
                     contentType = bodyContentType;
                 }
-                userMetadata = extractUserMetadata(meta);
+                userMetadata = GcsUserMetadata.fromResource(meta);
                 systemMetadata = mergeSystemMetadata(systemMetadata, meta);
             }
         }
@@ -342,29 +341,6 @@ public class GcsUploadController {
 
     private String requestBaseUrl(HttpHeaders headers, UriInfo uriInfo) {
         return RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
-    }
-
-    private static Map<String, String> extractUserMetadata(Map<?, ?> requestMetadata) {
-        Object value = requestMetadata.get("metadata");
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?> entries)) {
-            throw GcpException.invalidArgument("metadata must be an object with string values");
-        }
-        Map<String, String> userMetadata = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : entries.entrySet()) {
-            Object entryValue = entry.getValue();
-            if (entryValue == null) {
-                continue;
-            }
-            if (!(entryValue instanceof String stringValue)) {
-                throw GcpException.invalidArgument(
-                        "metadata value for key " + entry.getKey() + " must be a string");
-            }
-            userMetadata.put(String.valueOf(entry.getKey()), stringValue);
-        }
-        return userMetadata;
     }
 
     private static String[] parseMultipartRaw(String contentType, String bodyStr) {

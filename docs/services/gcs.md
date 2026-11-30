@@ -435,9 +435,15 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   deleted one is; with versioning it becomes noncurrent. `effectiveTime` is
   set by the server and moves forward when the retention grows. Buckets saved by older emulator
   versions keep the policy they had. `objects.restore` creates a new live generation with
-  `metageneration: "1"` and `timeCreated` set to the restore time, publishes `OBJECT_FINALIZE`,
+  `metageneration: "1"`, `storageClass: "STANDARD"` and `timeCreated` set to the restore time, publishes `OBJECT_FINALIZE`,
   and leaves the soft-deleted generation listed until it expires. A restore over a live object
-  is notified as a replace (`overwroteGeneration` / `overwrittenByGeneration`). Once its
+  is notified as a replace (`overwroteGeneration` / `overwrittenByGeneration`). The
+  `ifGenerationMatch`, `ifGenerationNotMatch`, `ifMetagenerationMatch` and
+  `ifMetagenerationNotMatch` preconditions apply to the live object, so `ifGenerationMatch=0`
+  restores only when nothing is live, and a failed one returns `412 conditionNotMet` without
+  changing anything. Restoring a live or noncurrent generation returns `412 objectNotSoftDeleted`,
+  and restoring in a bucket whose policy is `0` returns `400 SoftDeletePolicyRequired`.
+  `copySourceAcl` is not supported. Once its
   `hardDeleteTime` passes, a soft-deleted object leaves the listing and can no longer be restored, and a background sweep frees its bytes
 - Pre-signed GET/PUT URLs (V4 signature via IAM `SignBlob`)
 - Batch requests (`/batch/storage/v1`), including when the container's published port

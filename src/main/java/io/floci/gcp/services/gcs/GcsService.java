@@ -1391,24 +1391,43 @@ public class GcsService {
 
     /** Restores a soft-deleted generation back to live, as {@code objects.restore} does. */
     public GcsObjectMeta restoreObject(String bucket, String objectName, String generation) {
-        return restoreObject(bucket, objectName, generation, null);
+        return restoreObject(bucket, objectName, generation, GcsObjectPreconditions.NONE, null);
     }
 
     public GcsObjectMeta restoreObject(String bucket, String objectName, String generation,
-            Runnable requireOverwritePermission) {
+            GcsObjectPreconditions preconditions, Runnable requireOverwritePermission) {
         synchronized (bucketLock(bucket)) {
             synchronized (objectLock(bucket, objectName)) {
                 if (generation == null || generation.isBlank()) {
                     throw GcpException.invalidArgument("generation is required to restore an object");
                 }
+                if (bucketStore.get(bucket).isEmpty()) {
+                    throw GcpException.notFound("Bucket not found: " + bucket);
+                }
+                if (!isSoftDeleteEnabled(bucket)) {
+                    throw GcpException.invalidArgument("Bucket " + bucket + " has no soft delete policy")
+                            .withReason("SoftDeletePolicyRequired");
+                }
+                String key = objectKey(bucket, objectName);
                 String archiveKey = softDeleteKey(bucket, objectName, generation);
                 Instant now = Instant.now();
-                GcsObjectMeta archived = objectMetaStore.get(archiveKey)
-                        .filter(meta -> !isPastHardDeleteTime(meta, now))
-                        .orElseThrow(() -> GcpException.notFound(
-                                "Soft-deleted object not found: " + objectName + " generation " + generation));
+                Optional<GcsObjectMeta> archivedOpt = objectMetaStore.get(archiveKey)
+                        .filter(meta -> !isPastHardDeleteTime(meta, now));
+                if (archivedOpt.isEmpty()) {
+                    boolean live = getLiveObjectMeta(bucket, objectName)
+                            .map(meta -> generation.equals(meta.getGeneration()))
+                            .orElse(false);
+                    if (live || objectMetaStore.get(key + "\0" + generation).isPresent()) {
+                        throw GcpException.conditionNotMet(
+                                "Object " + objectName + " generation " + generation + " is not soft-deleted")
+                                .withReason("objectNotSoftDeleted");
+                    }
+                    throw GcpException.notFound(
+                            "Soft-deleted object not found: " + objectName + " generation " + generation);
+                }
+                GcsObjectMeta archived = archivedOpt.get();
+                checkPreconditions(getLiveObjectMeta(bucket, objectName), preconditions);
 
-                String key = objectKey(bucket, objectName);
                 // Restoring onto a name that is live again displaces that object, so route it
                 // through the ordinary delete path first: that enforces holds and retention, archives
                 // it when versioning is on, and retains it under the soft delete policy otherwise.
@@ -1432,6 +1451,10 @@ public class GcsService {
                 restored.setId(bucket + "/" + objectName + "/" + restoredGeneration);
                 restored.setGeneration(restoredGeneration);
                 restored.setMetageneration("1");
+                // Restored objects are written to Standard storage "regardless of the object's
+                // original storage tier or any active Autoclass settings"
+                // (https://cloud.google.com/storage/docs/soft-delete).
+                restored.setStorageClass("STANDARD");
                 restored.setTimeCreated(restoreTime);
                 restored.setUpdated(restoreTime);
                 if (archived.getSelfLink() != null) {

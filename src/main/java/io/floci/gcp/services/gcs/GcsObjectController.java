@@ -439,11 +439,17 @@ public class GcsObjectController {
     public Response restoreObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
             @QueryParam("generation") String generation,
-			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+            @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
+            @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
+            @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
+            @QueryParam("ifMetagenerationNotMatch") Long ifMetagenerationNotMatch,
+            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+        GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
+                ifMetagenerationMatch, ifMetagenerationNotMatch);
         return iamAuthorizationService.authorizeObjectRestore(
                 authorization, bucket, objectPath,
-                requireOverwritePermission -> Response.ok(
-                        service.restoreObject(bucket, objectPath, generation, requireOverwritePermission)).build());
+                requireOverwritePermission -> Response.ok(service.restoreObject(
+                        bucket, objectPath, generation, preconditions, requireOverwritePermission)).build());
     }
 
     @POST

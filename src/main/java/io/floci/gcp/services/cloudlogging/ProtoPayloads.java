@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.cloud.audit.AuditLog;
 import com.google.logging.v2.LogEntryOperation;
 import com.google.protobuf.Any;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
@@ -52,6 +54,43 @@ final class ProtoPayloads {
 
     static Any toAny(Object stored) {
         return ProtoJson.merge(write(stored), Any.newBuilder()).build();
+    }
+
+    /**
+     * The AuditLog field a filter path such as {@code requestMetadata.requestAttributes.time} names, so filters can
+     * compare the stored proto3 JSON value by its protobuf type; a map key in the path names the map's value field.
+     * Null when the path names no field or leaves the descriptor, as inside a {@code Struct} or an {@code Any},
+     * whose contents carry no declared types.
+     */
+    static FieldDescriptor auditLogField(String[] path) {
+        Descriptor message = AuditLog.getDescriptor();
+        FieldDescriptor field = null;
+        for (int index = 0; index < path.length; index++) {
+            if (message == null || message.getFile().getPackage().equals("google.protobuf")) {
+                return null;
+            }
+            field = jsonField(message, path[index]);
+            if (field == null) {
+                return null;
+            }
+            if (field.isMapField()) {
+                if (++index == path.length) {
+                    return null;
+                }
+                field = field.getMessageType().findFieldByName("value");
+            }
+            message = field.getJavaType() == FieldDescriptor.JavaType.MESSAGE ? field.getMessageType() : null;
+        }
+        return field;
+    }
+
+    private static FieldDescriptor jsonField(Descriptor message, String name) {
+        for (FieldDescriptor field : message.getFields()) {
+            if (field.getJsonName().equals(name)) {
+                return field;
+            }
+        }
+        return null;
     }
 
     static Map<String, Object> operationFromProto(LogEntryOperation operation) {

@@ -254,6 +254,12 @@ Routing uses a strict subset independent of the lenient `ListLogEntries` parser:
   scalar conversions do not match. Strings use Unicode NFKC case folding for equality, ordering,
   and containment. Containment against numeric, Boolean, and object values does not match.
   Timestamp operands accept RFC 3339 timestamps or ISO 8601 dates (`YYYY-MM-DD`); dates use midnight UTC.
+  `protoPayload` fields compare by their type in the `AuditLog` message, whatever their proto3 JSON form:
+  integers, including the 64-bit ones stored as strings (`numResponseItems`), compare as numbers and an
+  operand that is not a whole number in the field's range does not match; `Timestamp` fields compare as
+  instants; enums match their name case-insensitively and order by number. Containment against these
+  fields does not match. Fields inside a `Struct` or an `Any` (`request`, `response`, `serviceData`)
+  compare as JSON values.
   Quoted label keys and JSON path components are supported, as are JSON arrays. JSON presence
   distinguishes explicit nulls from missing keys. Missing scalar strings use `LogEntry` defaults;
   missing map/JSON fields fail comparisons. Severity presence (`severity:*`) is unsupported because

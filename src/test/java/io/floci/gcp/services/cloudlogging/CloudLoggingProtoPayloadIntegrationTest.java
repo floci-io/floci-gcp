@@ -15,6 +15,7 @@ import com.google.logging.v2.LogSink;
 import com.google.logging.v2.LoggingServiceV2Grpc;
 import com.google.logging.v2.WriteLogEntriesRequest;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Struct;
@@ -24,6 +25,8 @@ import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status.Code;
+import io.grpc.StatusRuntimeException;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -42,6 +45,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -160,6 +164,12 @@ class CloudLoggingProtoPayloadIntegrationTest {
                 .body(Map.of("logName", log, "entries", List.of(Map.of("textPayload", "x", "operation", "op"))))
                 .post("/v2/entries:write")
                 .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+        // A length-delimited first field that claims more bytes than follow does not parse as an AuditLog.
+        Any truncated = Any.newBuilder().setTypeUrl(AUDIT_LOG_TYPE)
+                .setValue(ByteString.copyFrom(new byte[] {0x0a, 0x05, 'a'})).build();
+        StatusRuntimeException grpc = assertThrows(StatusRuntimeException.class,
+                () -> writeGrpc(LogEntry.newBuilder().setProtoPayload(truncated).build()));
+        assertEquals(Code.INVALID_ARGUMENT, grpc.getStatus().getCode());
         assertTrue(listGrpc().isEmpty());
     }
 

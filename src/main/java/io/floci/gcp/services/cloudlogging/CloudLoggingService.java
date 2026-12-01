@@ -140,7 +140,7 @@ public class CloudLoggingService {
         if (resourceNames == null || resourceNames.isEmpty()) {
             throw GcpException.invalidArgument("ListLogEntries requires at least one resource name");
         }
-        Predicate<StoredLogEntry> filterPredicate = LogEntryFilter.parse(filter);
+        Predicate<StoredLogEntry> filterPredicate = SinkLogEntryFilter.parse(filter);
         List<String> prefixes = resourceNames.stream().map(r -> r + "/logs/").collect(Collectors.toList());
 
         Comparator<StoredLogEntry> comparator = Comparator

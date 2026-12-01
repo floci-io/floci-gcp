@@ -13,6 +13,8 @@ import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -24,7 +26,11 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
-/** Strict routing subset: unsupported syntax rejects the whole sink evaluation, including exclusions. */
+/**
+ * The subset of the Logging query language that sinks, exclusions, log-based metrics and ListLogEntries evaluate.
+ * Unsupported syntax is rejected rather than ignored: it stops a sink's delivery (exclusions included) and fails
+ * ListLogEntries with INVALID_ARGUMENT, so no filter silently matches more than it says.
+ */
 final class SinkLogEntryFilter {
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -80,6 +86,10 @@ final class SinkLogEntryFilter {
             }
             return result;
         }
+        if (position + 1 < tokens.size() && tokens.get(position).equalsIgnoreCase("log_id")
+                && tokens.get(position + 1).equals("(")) {
+            return logId();
+        }
         String field = next();
         String operator = next();
         if (!List.of("=", "!=", ":", ">", ">=", "<", "<=").contains(operator)) {
@@ -107,11 +117,19 @@ final class SinkLogEntryFilter {
             return entry -> accessor.apply(entry) != null;
         }
         if (field.equals("severity")) {
-            int target = severity(expected);
+            int target;
+            try {
+                target = severity(expected);
+            } catch (NumberFormatException invalid) {
+                throw unsupported();
+            }
             return entry -> compare(Integer.compare(severity(entry.getSeverity()), target), operator);
         }
         if (field.equals("timestamp") || field.equals("receiveTimestamp")) {
-            Instant target = timestamp(expected);
+            Instant target = instant(expected);
+            if (target == null) {
+                throw unsupported();
+            }
             return entry -> accessor.apply(entry) instanceof String actual
                     && compare(Instant.parse(actual).compareTo(target), operator);
         }
@@ -128,6 +146,26 @@ final class SinkLogEntryFilter {
                 actual = "";
             }
             return matches(actual, operator, expected);
+        };
+    }
+
+    /**
+     * {@code log_id("cloudaudit.googleapis.com/activity")}: the entries whose log ID, URL-decoded, is the argument.
+     * "Don't URL-encode the argument of the log_id function", so an encoded argument matches nothing
+     * (https://cloud.google.com/logging/docs/view/logging-query-language).
+     */
+    private Predicate<StoredLogEntry> logId() {
+        position += 2;
+        String raw = next();
+        if (!raw.startsWith("\"") || !take(")")) {
+            throw unsupported();
+        }
+        String expected = decode(raw);
+        return entry -> {
+            String name = entry.getLogName();
+            int marker = name == null ? -1 : name.indexOf("/logs/");
+            return marker >= 0
+                    && expected.equals(URLDecoder.decode(name.substring(marker + 6), StandardCharsets.UTF_8));
         };
     }
 
@@ -453,6 +491,6 @@ final class SinkLogEntryFilter {
     }
 
     private static GcpException unsupported() {
-        return GcpException.invalidArgument("Unsupported Cloud Logging sink filter expression");
+        return GcpException.invalidArgument("Unsupported Cloud Logging filter expression");
     }
 }

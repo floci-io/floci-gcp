@@ -112,21 +112,16 @@ the API endpoint / transport channel and disabling credentials:
     entries.forEach((e) => console.log(e.textPayload));
     ```
 
-## Filter subset
+## Filters
 
-`ListLogEntries` supports a practical subset of the Cloud Logging filter language, combined with
-`AND`:
-
-| Field | Operators | Example |
-|---|---|---|
-| `logName` | `=` | `logName="projects/p/logs/app"` |
-| `severity` | `=` `>` `>=` `<` `<=` | `severity>=WARNING` |
-| `resource.type` | `=` | `resource.type="gce_instance"` |
-| `timestamp` | `=` `>` `>=` `<` `<=` | `timestamp>="2026-01-01T00:00:00Z"` |
-| `labels.<key>` | `=` | `labels.env="prod"` |
-
-An empty filter matches all entries in the requested `resourceNames`. `OR`/`NOT`, functions,
-regex, and nested parentheses are not supported; unrecognized clauses are ignored.
+`ListLogEntries` evaluates the same subset of the
+[Logging query language](https://docs.cloud.google.com/logging/docs/view/logging-query-language) as sinks,
+exclusions and log-based metrics, described in [Routing filters](#routing-filters-and-hierarchy), including
+`protoPayload.<path>` and `operation.<path>`. An empty filter matches all entries in the requested
+`resourceNames`. A filter that uses anything outside that subset (regular expressions, `sample()`, other
+functions, global searches, `httpRequest`) fails with `INVALID_ARGUMENT` instead of being ignored, so a list
+never returns more than its filter asks for. Unlike Logging, which is case-insensitive apart from its logical
+operators and regular expressions, field names are case-sensitive.
 
 ## Entry semantics
 
@@ -134,9 +129,8 @@ regex, and nested parentheses are not supported; unrecognized clauses are ignore
   labels win over request defaults).
 - Missing `insertId` and `timestamp` are filled in; `receiveTimestamp` is always set to now.
 - `protoPayload` is kept when its type is `type.googleapis.com/google.cloud.audit.AuditLog`, the payload
-  Cloud Audit Logs entries carry, and read back unchanged over both transports and in exports. Sink,
-  exclusion and log-based metric filters read its fields (see [Routing filters](#routing-filters-and-hierarchy));
-  the `ListLogEntries` subset above does not.
+  Cloud Audit Logs entries carry, and read back unchanged over both transports and in exports. Filters,
+  `ListLogEntries` included, read its fields (see [Routing filters](#routing-filters-and-hierarchy)).
   The [LogEntry reference](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry) supports
   only AuditLog and `google.appengine.logging.v1.RequestLog` ("user-defined types are not supported"); a
   RequestLog or any other type is dropped from the entry, which is still written. An AuditLog that does not
@@ -241,7 +235,7 @@ permissions are granted; later writes can export normally.
 
 ### Routing filters and hierarchy
 
-Routing uses a strict subset independent of the lenient `ListLogEntries` parser:
+Routing and `ListLogEntries` use a strict subset:
 
 - `AND`, implicit conjunction (including newlines), `OR`, `NOT`, and parentheses. As in Logging,
   `OR` binds more tightly than `AND`.
@@ -249,6 +243,9 @@ Routing uses a strict subset independent of the lenient `ListLogEntries` parser:
   `jsonPayload.<path>`, `protoPayload.<path>` (such as `protoPayload.methodName` or
   `protoPayload.authenticationInfo.principalEmail`), `operation.<path>`, `timestamp`, `receiveTimestamp`,
   `insertId`, `trace`, and `spanId`.
+- `log_id("LOG_ID")`: entries whose log ID, URL-decoded, is the argument. As in Logging, the argument is
+  not URL-encoded: `log_id("cloudaudit.googleapis.com/activity")` matches and
+  `log_id("cloudaudit.googleapis.com%2Factivity")` matches nothing.
 - Equality/inequality and ordering comparisons, string containment (`:`), and field presence
   (`:*`). JSON numeric fields compare numerically; incompatible object/scalar comparisons and failed
   scalar conversions do not match. Strings use Unicode NFKC case folding for equality, ordering,
@@ -263,7 +260,9 @@ Routing uses a strict subset independent of the lenient `ListLogEntries` parser:
   Quoted label keys and JSON path components are supported, as are JSON arrays. JSON presence
   distinguishes explicit nulls from missing keys. Missing scalar strings use `LogEntry` defaults;
   missing map/JSON fields fail comparisons. Severity presence (`severity:*`) is unsupported because
-  the ingestion model does not preserve explicit default-enum presence.
+  the ingestion model does not preserve explicit default-enum presence. A `severity` operand that is not a
+  severity name or number, and a `timestamp` or `receiveTimestamp` operand that is not a timestamp or date,
+  are rejected.
 
 Unsupported expressions, functions, regular expressions, global searches, and unavailable payload
 fields stop delivery for the affected sink and produce a diagnostic. This also applies to enabled

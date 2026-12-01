@@ -141,7 +141,8 @@ regex, and nested parentheses are not supported; unrecognized clauses are ignore
   only AuditLog and `google.appengine.logging.v1.RequestLog` ("user-defined types are not supported"); a
   RequestLog or any other type is dropped from the entry, which is still written. An AuditLog that does not
   parse fails the write with `INVALID_ARGUMENT`. A nested `serviceData` can be IAM's
-  `type.googleapis.com/google.iam.v1.logging.AuditData`.
+  `type.googleapis.com/google.iam.v1.logging.AuditData`; a `serviceData` or `status.details` value whose type
+  the emulator does not know, such as BigQuery's `AuditData`, also fails the write with `INVALID_ARGUMENT`.
 - `operation` (`id`, `producer`, `first`, `last`) is kept and read back, as audit entries of long-running
   operations use it.
 - Entries are returned ordered by `timestamp` (ascending by default; `order_by: "timestamp desc"`

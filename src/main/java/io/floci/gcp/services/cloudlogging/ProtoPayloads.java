@@ -38,10 +38,10 @@ final class ProtoPayloads {
         }
         try {
             AuditLog.parseFrom(payload.getValue());
+            return ProtoJson.printReceivedAsMap(payload);
         } catch (InvalidProtocolBufferException e) {
             throw GcpException.invalidArgument("Invalid protoPayload: " + e.getMessage());
         }
-        return ProtoJson.printAsMap(payload);
     }
 
     /** The stored form of a REST payload, or null when its {@code @type} is not stored. */

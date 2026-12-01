@@ -13985,7 +13985,9 @@ final class SqlDialectTranslator {
     /**
      * The fields of the {@code STRUCT(...)} or {@code {...}} literal a STRUCT select alias's field is written as, read
      * where its tokens still stand, or null when the field is anything else (a column, a function), whose fields are
-     * not known here.
+     * not known here. A typed constructor writes a STRUCT field as {@code CAST(value AS STRUCT<...>)}, whose names come
+     * from the declared type, so that type's fields are read instead, and a declared {@code STRUCT<...>} on its own
+     * (one level further down) the same way.
      */
     private Map<String, List<Token>> nestedStructFields(List<Token> expression) {
         if (expression == null || expression.isEmpty()) {
@@ -14020,14 +14022,79 @@ final class SqlDialectTranslator {
             fields = structFields(start, last);
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);
+            if (open >= 0 && tokens.get(open).isPunct("<")) {
+                fields = declaredStructFields(start);
+            } else if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
+                return null;
+            } else {
+                fields = googleSqlStructFields(open, last);
+            }
+        } else if (tokens.get(start).isKeyword("CAST")) {
+            int open = nextSignificant(start + 1, last + 1);
             if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
                 return null;
             }
-            fields = googleSqlStructFields(open, last);
+            int as = -1;
+            int nesting = 0;
+            for (int i = open + 1; i < last && as < 0; i++) {
+                Token token = tokens.get(i);
+                if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                    nesting++;
+                } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                    nesting--;
+                } else if (nesting == 0 && token.isKeyword("AS")) {
+                    as = i;
+                }
+            }
+            int type = as < 0 ? -1 : nextSignificant(as + 1, last);
+            int angle = type < 0 ? -1 : nextSignificant(type + 1, last);
+            if (angle < 0 || !tokens.get(type).isKeyword("STRUCT") || !tokens.get(angle).isPunct("<")) {
+                return null;
+            }
+            fields = declaredStructFields(type);
         } else {
             return null;
         }
         return fields.isEmpty() ? null : fields;
+    }
+
+    /**
+     * The fields of the declared {@code STRUCT<...>} type whose keyword is at {@code keyword}, by name, each holding
+     * its declared type's tokens; an unnamed field, or one whose name repeats, is {@code _field_N} as the typed
+     * constructor rewrite names it. A {@code >>} that closes this type and an inner one at once ends both.
+     */
+    private Map<String, List<Token>> declaredStructFields(int keyword) {
+        int angle = nextSignificant(keyword + 1, tokens.size());
+        int depth = 0;
+        int close = -1;
+        for (int i = angle; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("<")) {
+                depth++;
+            } else if (token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                depth -= token.text.length();
+            }
+            if (depth <= 0) {
+                close = i;
+                break;
+            }
+        }
+        if (close < 0) {
+            return Map.of();
+        }
+        Map<String, List<Token>> fields = new HashMap<>();
+        List<List<Token>> items = topLevelItems(angle + 1, close, true);
+        for (int k = 0; k < items.size(); k++) {
+            List<Token> item = items.get(k);
+            boolean named = item.size() >= 2 && (item.get(0).kind == Kind.IDENT || item.get(0).kind == Kind.QIDENT)
+                    && !item.get(1).isPunct("<") && !item.get(1).isPunct("(");
+            String name = named ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
+            if (fields.containsKey(name)) {
+                name = "_field_" + (k + 1);
+            }
+            fields.put(name, named ? item.subList(1, item.size()) : item);
+        }
+        return fields;
     }
 
     /**

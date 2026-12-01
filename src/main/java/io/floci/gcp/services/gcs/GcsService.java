@@ -248,6 +248,7 @@ public class GcsService {
         // whether something with that name happens to exist.
         GcsBucketNames.validate(name);
         validateCustomPlacement(body);
+        Map<String, String> labels = body == null ? null : patchLabels(null, body.get("labels"));
         synchronized (bucketLock(name)) {
             if (bucketStore.get(name).isPresent()) {
                 LOG.warnf("createBucket failed: bucket already exists name=%s", name);
@@ -273,9 +274,7 @@ public class GcsService {
             bucket.setSelfLink(baseUrl + "/storage/v1/b/" + name);
             bucket.setEtag("CAE=");
             if (body != null) {
-                if (body.containsKey("labels")) {
-                    bucket.setLabels((Map<String, String>) body.get("labels"));
-                }
+                bucket.setLabels(labels);
                 if (body.get("customPlacementConfig") instanceof Map<?, ?> placement) {
                     bucket.setCustomPlacementConfig(customPlacementConfig(placement));
                 }
@@ -381,16 +380,26 @@ public class GcsService {
         return applyBucketUpdate(name, patch, false);
     }
 
-    static Map<String, String> patchLabels(Map<String, String> current, Map<String, Object> patch) {
+    /**
+     * The labels after merging {@code patch} into {@code current}: a null value removes the label, and a
+     * null patch removes all of them. The bucket resource types {@code labels} as an object whose values
+     * are strings, so anything else is refused.
+     */
+    static Map<String, String> patchLabels(Map<String, String> current, Object patch) {
         if (patch == null) {
             return null;
         }
+        if (!(patch instanceof Map<?, ?> changes)) {
+            throw GcpException.invalidArgument("labels must be an object with string values");
+        }
         Map<String, String> labels = current == null ? new LinkedHashMap<>() : new LinkedHashMap<>(current);
-        patch.forEach((key, value) -> {
+        changes.forEach((key, value) -> {
             if (value == null) {
-                labels.remove(key);
+                labels.remove(String.valueOf(key));
+            } else if (value instanceof String label) {
+                labels.put(String.valueOf(key), label);
             } else {
-                labels.put(key, value.toString());
+                throw GcpException.invalidArgument("label value for key " + key + " must be a string");
             }
         });
         return labels.isEmpty() ? null : labels;
@@ -434,9 +443,9 @@ public class GcsService {
                 bucket.setLabels((Map<String, String>) patch.get("labels"));
             } else if (patch.containsKey(GcsGrpcMapper.LABEL_CHANGES) && resolvedFields) {
                 bucket.setLabels(patchLabels(bucket.getLabels(),
-                        (Map<String, Object>) patch.get(GcsGrpcMapper.LABEL_CHANGES)));
+                        patch.get(GcsGrpcMapper.LABEL_CHANGES)));
             } else if (patch.containsKey("labels")) {
-                bucket.setLabels(patchLabels(bucket.getLabels(), (Map<String, Object>) patch.get("labels")));
+                bucket.setLabels(patchLabels(bucket.getLabels(), patch.get("labels")));
             }
             if (patch.containsKey("versioning")) {
                 bucket.setVersioning((Map<String, Object>) patch.get("versioning"));

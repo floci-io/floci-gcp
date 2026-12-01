@@ -1881,6 +1881,24 @@ class PubSubServiceTest {
     }
 
     @Test
+    void pushRetryWithZeroMinimumBackoffUsesPushBackoff() throws Exception {
+        service.createTopic("projects/p1/topics/t1");
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = failingPushServer(hits, 0);
+        try {
+            createPushSubscription(server, Map.of("minimumBackoff", "0s", "maximumBackoff", "600s"), null, 0);
+
+            publish("m");
+            awaitRetries(3);
+
+            assertEquals(List.of(Duration.ofMillis(100), Duration.ofMillis(200), Duration.ofMillis(400)),
+                    List.copyOf(retryExecutor.delays).subList(0, 3));
+        } finally {
+            stopPushServer(server);
+        }
+    }
+
+    @Test
     void pushFailureDeadLettersAfterMaxDeliveryAttempts() throws Exception {
         service.createTopic("projects/p1/topics/t1");
         service.createTopic("projects/p1/topics/dlq");
@@ -1951,15 +1969,24 @@ class PubSubServiceTest {
     }
 
     @Test
-    void pushBackoffBelowOneMillisecondStillGrowsAndCaps() {
+    void pushBackoffBelowOneMillisecondTakesThePushBackoffInstead() {
         Map<String, Object> policy = Map.of("minimumBackoff", "0.0005s", "maximumBackoff", "1s");
 
         long first = SubscriptionRetryPolicy.pushBackoffNanos(policy, 1);
         long second = SubscriptionRetryPolicy.pushBackoffNanos(policy, 2);
 
-        assertEquals(500_000L, first);
-        assertEquals(1_000_000L, second);
-        assertEquals(1_000_000_000L, SubscriptionRetryPolicy.pushBackoffNanos(policy, 100));
+        assertEquals(100_000_000L, first);
+        assertEquals(200_000_000L, second);
+        assertEquals(60_000_000_000L, SubscriptionRetryPolicy.pushBackoffNanos(policy, 100));
+    }
+
+    @Test
+    void pushBackoffIsTheLargerOfRetryPolicyAndPushBackoff() {
+        Map<String, Object> policy = Map.of("minimumBackoff", "0.15s", "maximumBackoff", "1s");
+
+        assertEquals(150_000_000L, SubscriptionRetryPolicy.pushBackoffNanos(policy, 1));
+        assertEquals(1_000_000_000L, SubscriptionRetryPolicy.pushBackoffNanos(policy, 4));
+        assertEquals(3_200_000_000L, SubscriptionRetryPolicy.pushBackoffNanos(policy, 6));
     }
 
     @Test

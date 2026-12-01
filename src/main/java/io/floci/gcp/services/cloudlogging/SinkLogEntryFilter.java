@@ -3,11 +3,17 @@ package io.floci.gcp.services.cloudlogging;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.google.protobuf.Descriptors.EnumDescriptor;
+import com.google.protobuf.Descriptors.EnumValueDescriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.Timestamp;
 import com.ibm.icu.text.Normalizer2;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -93,9 +99,10 @@ final class SinkLogEntryFilter {
             if (field.equals("severity")) {
                 throw unsupported();
             }
-            if (field.startsWith("jsonPayload.")) {
-                String[] path = jsonPath(field.substring(12));
-                return entry -> hasPath(entry.getJsonPayload(), path, 0);
+            Function<StoredLogEntry, Object> object = objectField(field);
+            if (object != null) {
+                String[] path = jsonPath(field.substring(field.indexOf('.') + 1));
+                return entry -> hasPath(object.apply(entry), path, 0);
             }
             return entry -> accessor.apply(entry) != null;
         }
@@ -107,6 +114,13 @@ final class SinkLogEntryFilter {
             Instant target = timestamp(expected);
             return entry -> accessor.apply(entry) instanceof String actual
                     && compare(Instant.parse(actual).compareTo(target), operator);
+        }
+        if (field.startsWith("protoPayload.")) {
+            Predicate<Object> typed = typed(ProtoPayloads.auditLogField(jsonPath(field.substring(13))),
+                    operator, expected);
+            if (typed != null) {
+                return entry -> anyMatches(accessor.apply(entry), typed);
+            }
         }
         return entry -> {
             Object actual = accessor.apply(entry);
@@ -137,13 +151,28 @@ final class SinkLogEntryFilter {
                     String key = mapKey(field.substring(16));
                     yield entry -> entry.getResourceLabels() == null ? null : entry.getResourceLabels().get(key);
                 }
-                if (field.startsWith("jsonPayload.")) {
-                    String[] path = jsonPath(field.substring(12));
-                    yield entry -> lookup(entry.getJsonPayload(), path, 0);
+                Function<StoredLogEntry, Object> object = objectField(field);
+                if (object != null) {
+                    String[] path = jsonPath(field.substring(field.indexOf('.') + 1));
+                    yield entry -> lookup(object.apply(entry), path, 0);
                 }
                 throw unsupported();
             }
         };
+    }
+
+    /** The JSON-object LogEntry field a path such as {@code protoPayload.methodName} reads, or null. */
+    private static Function<StoredLogEntry, Object> objectField(String field) {
+        if (field.startsWith("jsonPayload.")) {
+            return StoredLogEntry::getJsonPayload;
+        }
+        if (field.startsWith("protoPayload.")) {
+            return StoredLogEntry::getProtoPayload;
+        }
+        if (field.startsWith("operation.")) {
+            return StoredLogEntry::getOperation;
+        }
+        return null;
     }
 
     private static String mapKey(String key) {
@@ -228,6 +257,102 @@ final class SinkLogEntryFilter {
         String actual = STRING_NORMALIZER.normalize(value.toString());
         String target = STRING_NORMALIZER.normalize(expected);
         return operator.equals(":") ? actual.contains(target) : compare(actual.compareTo(target), operator);
+    }
+
+    /**
+     * The comparison of one stored proto3 JSON value against a protoPayload field whose JSON form does not carry its
+     * type: 64-bit integers are strings, enums are names and Timestamps are RFC 3339 strings. Null for the other
+     * fields, which compare as JSON values do. As the query language says, the value is "converted to the field's
+     * type prior to the comparison" and "If an attempted conversion fails, then the comparison fails"; enums order
+     * by "the underlying numeric values", and the substring operator applies only to strings and bytes
+     * (https://cloud.google.com/logging/docs/view/logging-query-language).
+     */
+    private static Predicate<Object> typed(FieldDescriptor field, String operator, String expected) {
+        if (field == null) {
+            return null;
+        }
+        if (operator.equals(":") && isTyped(field)) {
+            return value -> false;
+        }
+        switch (field.getJavaType()) {
+            case INT, LONG -> {
+                BigInteger target = integer(expected, field);
+                return value -> {
+                    BigInteger actual = value instanceof Number || value instanceof String
+                            ? integer(value.toString(), field) : null;
+                    return target != null && actual != null && compare(actual.compareTo(target), operator);
+                };
+            }
+            case ENUM -> {
+                EnumDescriptor type = field.getEnumType();
+                EnumValueDescriptor target = type.getValues().stream()
+                        .filter(candidate -> candidate.getName().equalsIgnoreCase(expected)).findFirst().orElse(null);
+                return value -> {
+                    EnumValueDescriptor actual = switch (value) {
+                        case String name -> type.findValueByName(name);
+                        case Number number -> type.findValueByNumber(number.intValue());
+                        case null, default -> null;
+                    };
+                    return target != null && actual != null
+                            && compare(Integer.compare(actual.getNumber(), target.getNumber()), operator);
+                };
+            }
+            case MESSAGE -> {
+                if (!isTyped(field)) {
+                    return null;
+                }
+                Instant target = instant(expected);
+                return value -> {
+                    Instant actual = value instanceof String text ? instant(text) : null;
+                    return target != null && actual != null && compare(actual.compareTo(target), operator);
+                };
+            }
+            default -> {
+                return null;
+            }
+        }
+    }
+
+    private static boolean isTyped(FieldDescriptor field) {
+        return switch (field.getJavaType()) {
+            case INT, LONG, ENUM -> true;
+            case MESSAGE -> field.getMessageType().getFullName().equals(Timestamp.getDescriptor().getFullName());
+            default -> false;
+        };
+    }
+
+    private static boolean anyMatches(Object value, Predicate<Object> comparison) {
+        if (value instanceof List<?> list) {
+            return list.stream().anyMatch(item -> anyMatches(item, comparison));
+        }
+        return comparison.test(value);
+    }
+
+    /** The value as the field's integer type, or null when it is not a whole number that fits the field. */
+    private static BigInteger integer(String value, FieldDescriptor field) {
+        BigInteger number;
+        try {
+            number = new BigInteger(value);
+        } catch (NumberFormatException expectedFailure) {
+            return null;
+        }
+        boolean unsigned = switch (field.getType()) {
+            case UINT32, FIXED32, UINT64, FIXED64 -> true;
+            default -> false;
+        };
+        int bits = field.getJavaType() == FieldDescriptor.JavaType.INT ? 32 : 64;
+        BigInteger min = unsigned ? BigInteger.ZERO : BigInteger.ONE.shiftLeft(bits - 1).negate();
+        BigInteger max = unsigned ? BigInteger.ONE.shiftLeft(bits).subtract(BigInteger.ONE)
+                : BigInteger.ONE.shiftLeft(bits - 1).subtract(BigInteger.ONE);
+        return number.compareTo(min) < 0 || number.compareTo(max) > 0 ? null : number;
+    }
+
+    private static Instant instant(String value) {
+        try {
+            return timestamp(value);
+        } catch (DateTimeException expectedFailure) {
+            return null;
+        }
     }
 
     private static Instant timestamp(String value) {

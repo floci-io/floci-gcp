@@ -1,10 +1,22 @@
 package io.floci.gcp.services.cloudlogging;
 
+import com.google.cloud.audit.AuditLog;
+import com.google.cloud.audit.AuthenticationInfo;
+import com.google.cloud.audit.AuthorizationInfo;
+import com.google.cloud.audit.RequestMetadata;
+import com.google.logging.v2.LogEntryOperation;
+import com.google.protobuf.Any;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Timestamp;
+import com.google.protobuf.Value;
+import com.google.rpc.Status;
+import com.google.rpc.context.AttributeContext;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,11 +49,84 @@ class SinkLogEntryFilterTest {
 
     @Test
     void unsupportedExpressionsNeverFallThroughToMatchAll() {
-        for (String filter : List.of("protoPayload.methodName:Group", "sample(insertId, 0.5)",
+        for (String filter : List.of("httpRequest.status=500", "sample(insertId, 0.5)",
                 "textPayload=~\"secret.*\"", "severity=ERROR OR", "labels.env=prod garbage",
                 "(severity=ERROR", "textPayload=\"unterminated", "jsonPayload..field=1", "sequence=1", "labels.env=:", "labels.env=\"prod\"garbage")) {
             assertThrows(RuntimeException.class, () -> SinkLogEntryFilter.parse(filter), filter);
         }
+    }
+
+    @Test
+    void auditLogPayloadAndOperationFieldsAreEvaluated() {
+        StoredLogEntry entry = auditEntry();
+        entry.setOperation(ProtoPayloads.operationFromProto(LogEntryOperation.newBuilder().setId("operation-1")
+                .setProducer("compute.googleapis.com").setFirst(true).build()));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.methodName=\"SetIamPolicy\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(
+                "protoPayload.\"@type\"=\"type.googleapis.com/google.cloud.audit.AuditLog\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.authenticationInfo.principalEmail:example.com").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(
+                "protoPayload.authorizationInfo.permission=\"resourcemanager.projects.setIamPolicy\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.authorizationInfo.granted=true").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.status:* AND NOT protoPayload.status.code:*").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.request.resource=project-1").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(
+                "protoPayload.requestMetadata.requestAttributes.headers.\"x-goog-api-client\":gl-java").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("operation.first=true AND operation.producer=compute.googleapis.com")
+                .test(entry));
+        assertFalse(SinkLogEntryFilter.parse("operation.last=true").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("protoPayload.methodName=CreateSink").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("jsonPayload.methodName:*").test(entry));
+    }
+
+    @Test
+    void auditLogInt64FieldsCompareAsNumbers() {
+        StoredLogEntry entry = auditEntry();
+        assertEquals("10", ((Map<?, ?>) entry.getProtoPayload()).get("numResponseItems"));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.numResponseItems>2").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.numResponseItems>=9").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("protoPayload.numResponseItems<2").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.numResponseItems=10").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.numResponseItems=\"10\"").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("protoPayload.numResponseItems!=10").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.requestMetadata.requestAttributes.size>100").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("protoPayload.requestMetadata.requestAttributes.size>999").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("protoPayload.requestMetadata.requestAttributes.size<200").test(entry));
+        // A value that does not convert to the field's integer type fails the comparison.
+        for (String value : List.of("10.5", "ten", "99999999999999999999")) {
+            String filter = "protoPayload.numResponseItems<" + value;
+            assertFalse(SinkLogEntryFilter.parse(filter).test(entry), filter);
+            assertTrue(SinkLogEntryFilter.parse("NOT " + filter).test(entry), filter);
+        }
+    }
+
+    @Test
+    void auditLogTimestampFieldsCompareAsInstants() {
+        StoredLogEntry entry = auditEntry();
+        String time = "protoPayload.requestMetadata.requestAttributes.time";
+        assertTrue(SinkLogEntryFilter.parse(time + ">\"2026-01-01T00:00:05Z\"").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(time + "<=\"2026-01-01T00:00:05Z\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(time + "<\"2026-01-01T00:00:06Z\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(time + "=\"2026-01-01T00:00:05.500000000Z\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(time + "=\"2025-12-31T16:00:05.5-08:00\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(time + ">=\"2026-01-01\"").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(time + ">\"not a time\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("NOT " + time + ">\"not a time\"").test(entry));
+    }
+
+    @Test
+    void auditLogEnumFieldsCompareByNameAndOrderByNumber() {
+        StoredLogEntry entry = auditEntry();
+        String type = "protoPayload.authorizationInfo.permissionType";
+        assertTrue(SinkLogEntryFilter.parse(type + "=ADMIN_WRITE").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(type + "=admin_write").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(type + "!=ADMIN_WRITE").test(entry));
+        // PERMISSION_TYPE_UNSPECIFIED is 0 and ADMIN_WRITE is 2, the reverse of their order as text.
+        assertTrue(SinkLogEntryFilter.parse(type + ">PERMISSION_TYPE_UNSPECIFIED").test(entry));
+        assertTrue(SinkLogEntryFilter.parse(type + "<DATA_READ").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(type + "=ADMIN").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(type + "=2").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("NOT " + type + "=ADMIN").test(entry));
     }
 
     @Test
@@ -156,6 +241,31 @@ class SinkLogEntryFilterTest {
     }
 
     private record ComparisonCase(Object value, String expected, boolean comparable, boolean contains) {}
+
+    private static StoredLogEntry auditEntry() {
+        AuditLog audit = AuditLog.newBuilder()
+                .setServiceName("cloudresourcemanager.googleapis.com")
+                .setMethodName("SetIamPolicy")
+                .setNumResponseItems(10)
+                .setStatus(Status.getDefaultInstance())
+                .setAuthenticationInfo(AuthenticationInfo.newBuilder().setPrincipalEmail("admin@example.com"))
+                .addAuthorizationInfo(AuthorizationInfo.newBuilder()
+                        .setPermission("resourcemanager.projects.setIamPolicy").setGranted(true)
+                        .setPermissionType(AuthorizationInfo.PermissionType.ADMIN_WRITE))
+                .setRequestMetadata(RequestMetadata.newBuilder().setCallerIp("203.0.113.7")
+                        .setRequestAttributes(AttributeContext.Request.newBuilder()
+                                .setTime(Timestamp.newBuilder().setSeconds(Instant.parse("2026-01-01T00:00:05Z")
+                                        .getEpochSecond()).setNanos(500_000_000))
+                                .setSize(1000)
+                                .putHeaders("x-goog-api-client", "gl-java/25")))
+                .setRequest(Struct.newBuilder().putFields("resource",
+                        Value.newBuilder().setStringValue("project-1").build()))
+                .build();
+        StoredLogEntry entry = entry();
+        entry.setJsonPayload(null);
+        entry.setProtoPayload(ProtoPayloads.fromAny(Any.pack(audit)));
+        return entry;
+    }
 
     private static StoredLogEntry entry() {
         StoredLogEntry entry = new StoredLogEntry();

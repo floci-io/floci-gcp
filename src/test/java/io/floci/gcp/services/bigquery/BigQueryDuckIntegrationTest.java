@@ -3835,6 +3835,12 @@ class BigQueryDuckIntegrationTest {
                         "_field_2", "STRUCT<INT64, k INT64>"},
                 {"SELECT STRUCT((STRUCT(x + 1 AS a)) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.zz", "zz",
                         "STRUCT<a INT64>"},
+                {"SELECT STRUCT((STRUCT<INT64>(x + 1)) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",
+                        "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT(STRUCT((STRUCT<INT64>(x + 1)) AS d) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d._field_1", "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT((STRUCT<n INT64, n STRING>(x, 'a')) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)

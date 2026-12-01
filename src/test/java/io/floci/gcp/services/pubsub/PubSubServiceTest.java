@@ -25,6 +25,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -35,6 +36,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -63,7 +66,7 @@ class PubSubServiceTest {
     private RecordingRetryExecutor retryExecutor;
 
     /** Records the delay each push retry was scheduled with, then fires it after {@link #PUSH_RETRY_DELAY}. */
-    private static final class RecordingRetryExecutor extends java.util.concurrent.ScheduledThreadPoolExecutor {
+    private static final class RecordingRetryExecutor extends ScheduledThreadPoolExecutor {
         final List<Duration> delays = Collections.synchronizedList(new ArrayList<>());
 
         RecordingRetryExecutor() {
@@ -71,7 +74,7 @@ class PubSubServiceTest {
         }
 
         @Override
-        public java.util.concurrent.ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
             delays.add(Duration.of(delay, unit.toChronoUnit()));
             return super.schedule(command, PUSH_RETRY_DELAY.toMillis(), TimeUnit.MILLISECONDS);
         }
@@ -1797,7 +1800,7 @@ class PubSubServiceTest {
                     releasePushHandlers.await(holdMs, TimeUnit.MILLISECONDS);
                 }
                 exchange.sendResponseHeaders(503, -1);
-            } catch (InterruptedException | java.io.IOException ignored) {
+            } catch (InterruptedException | IOException ignored) {
                 // The client gave up on this request.
             } finally {
                 exchange.close();

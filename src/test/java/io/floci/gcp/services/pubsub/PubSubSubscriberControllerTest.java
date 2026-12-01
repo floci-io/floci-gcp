@@ -1026,7 +1026,7 @@ class PubSubSubscriberControllerTest {
 
     private PubSubSubscriberController controllerWithOidcPush() {
         service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                IamServices.inMemory(), clock, Duration.ofSeconds(1),
+                IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), Duration.ofSeconds(10),
                 IamCredentialsServices.over(IamServices.inMemory(), clock));
         service.createTopic("projects/p1/topics/t1");
         return new PubSubSubscriberController(service);

@@ -23,8 +23,42 @@ final class SubscriptionRetryPolicy {
     private static final String MAXIMUM_BACKOFF = "maximumBackoff";
     private static final Duration DEFAULT_MINIMUM_BACKOFF = Durations.fromSeconds(10);
     private static final Duration DEFAULT_MAXIMUM_BACKOFF = Durations.fromSeconds(600);
+    // Pub/Sub's push backoff, which applies to every push alongside any retry policy.
+    private static final Duration PUSH_BACKOFF_MINIMUM = Durations.fromMillis(100);
+    private static final Duration PUSH_BACKOFF_MAXIMUM = Durations.fromSeconds(60);
 
     private SubscriptionRetryPolicy() {}
+
+    // As in Pub/Sub, the larger of the push backoff and the retry policy's backoff, so a 0s minimum never spins.
+    static long pushBackoffNanos(Map<String, Object> stored, int attempt) {
+        long pushBackoff = exponentialNanos(saturatedNanos(PUSH_BACKOFF_MINIMUM),
+                saturatedNanos(PUSH_BACKOFF_MAXIMUM), attempt);
+        RetryPolicy policy = toProto(stored);
+        if (policy == null) {
+            return pushBackoff;
+        }
+        long min = saturatedNanos(policy.hasMinimumBackoff() ? policy.getMinimumBackoff() : DEFAULT_MINIMUM_BACKOFF);
+        long max = saturatedNanos(policy.hasMaximumBackoff() ? policy.getMaximumBackoff() : DEFAULT_MAXIMUM_BACKOFF);
+        return Math.max(pushBackoff, exponentialNanos(min, max, attempt));
+    }
+
+    // Nanoseconds, so a sub-millisecond minimum still grows.
+    private static long exponentialNanos(long min, long max, int attempt) {
+        long delay = min;
+        for (int i = 1; i < attempt && delay < max; i++) {
+            delay = delay > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : delay * 2;
+        }
+        return Math.min(delay, max);
+    }
+
+    // The proto allows durations of centuries, which overflow a long of nanoseconds.
+    private static long saturatedNanos(Duration duration) {
+        try {
+            return Durations.toNanos(duration);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
 
     /** Returns the stored form of a gRPC retry policy, or null when the request has none. */
     static Map<String, Object> toStored(boolean present, RetryPolicy policy) {

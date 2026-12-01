@@ -3800,6 +3800,29 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void orderByAFieldThroughAnArrayInAStructAliasCannotAccessItLikeBigQuery() {
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT([STRUCT(x + 1)] AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1", "_field_1",
+                        "ARRAY<STRUCT<INT64>>"},
+                {"SELECT STRUCT([STRUCT(x + 1 AS a)] AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a", "a",
+                        "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT(([STRUCT(x + 1 AS a)]) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a", "a",
+                        "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT(STRUCT([STRUCT(x + 1 AS a)] AS d) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d.a", "a", "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT<m ARRAY<STRUCT<INT64>>>([STRUCT(x)]) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_1", "_field_1", "ARRAY<STRUCT<INT64>>"},
+                {"SELECT STRUCT(ARRAY<STRUCT<a INT64>>[STRUCT(x AS a)] AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.a", "a", "ARRAY<STRUCT<a INT64>>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Cannot access field " + c[1] + " on a value with type " + c[2]));
+        }
+    }
+
+    @Test
+    @Order(5)
     void orderByAMissingStructAliasFieldNamesTheFieldLikeBigQuery() {
         for (String[] c : new String[][] {
                 {"SELECT STRUCT(x AS n) AS s FROM UNNEST([3, 1, 2]) x ORDER BY s.zz", "zz", "STRUCT<n INT64>"},

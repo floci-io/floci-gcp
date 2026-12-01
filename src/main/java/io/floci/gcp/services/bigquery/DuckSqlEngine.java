@@ -139,10 +139,15 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         }
         // The translator rewrites from the end of the query, so the first reference is recorded last.
         SqlDialectTranslator.MissingStructField missing = translation.missingStructFields().getLast();
-        String type = "STRUCT";
+        String type = missing.throughArray() ? "ARRAY" : "STRUCT";
         List<Column> columns = missing.outermost() ? columns(describeRows(sql, setup, flociEndpoint)) : List.of();
         for (Column column : columns) {
             TableFieldSchema field = column.field();
+            if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
+                    && !"REPEATED".equals(field.getMode()) && missing.throughArray()) {
+                type = arrayType(field, missing);
+                break;
+            }
             if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
                     && !"REPEATED".equals(field.getMode())) {
                 field = nestedField(field, missing.parents());
@@ -152,7 +157,30 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                 break;
             }
         }
+        if (missing.throughArray()) {
+            throw SqlDialectTranslator.invalidQuery("Cannot access field " + missing.field() + " on a value with type "
+                    + type);
+        }
         throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+    }
+
+    /**
+     * The GoogleSQL type of the ARRAY at the end of {@code missing.parents()} inside a STRUCT column, written as
+     * {@link #structType} writes an element, or {@code ARRAY} when the column does not hold one there.
+     */
+    private static String arrayType(TableFieldSchema column, SqlDialectTranslator.MissingStructField missing) {
+        List<String> parents = missing.parents();
+        TableFieldSchema parent = nestedField(column, parents.subList(0, parents.size() - 1));
+        List<TableFieldSchema> children = parent == null || parent.getFields() == null ? List.of() : parent.getFields();
+        for (TableFieldSchema child : children) {
+            if (!child.getName().equalsIgnoreCase(parents.getLast()) || !"REPEATED".equals(child.getMode())) {
+                continue;
+            }
+            boolean struct = "RECORD".equals(child.getType()) || "STRUCT".equals(child.getType());
+            return struct ? "ARRAY<" + structType(child, missing.anonymousFields(), missing.declaredNames(), parents)
+                    + ">" : InformationSchema.dataType(child);
+        }
+        return "ARRAY";
     }
 
     /**

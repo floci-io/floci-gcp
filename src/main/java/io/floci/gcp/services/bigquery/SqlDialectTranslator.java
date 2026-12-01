@@ -63,14 +63,12 @@ final class SqlDialectTranslator {
     /**
      * A field missing from a STRUCT select alias in ORDER BY, as written: {@code parents} names the fields from the
      * alias down to the struct that lacks it, empty when the alias itself does, and {@code outermost} whether it
-     * belongs to the outermost query, whose aliases are the result's columns.
+     * belongs to the outermost query, whose aliases are the result's columns. {@code declaredNames} holds, by path, the
+     * declared name of a typed constructor's field renamed to {@code _field_N} because the name repeats, so the
+     * message writes it as declared.
      */
     record MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields,
-                              List<String> parents) {
-        MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields) {
-            this(alias, field, outermost, anonymousFields, List.of());
-        }
-    }
+                              List<String> parents, Map<List<String>, String> declaredNames) {}
 
     /**
      * The dotted paths, such as {@code s.zz}, left in the outermost query's ORDER BY once the translator has
@@ -240,6 +238,11 @@ final class SqlDialectTranslator {
     private final Map<Map<String, List<Token>>, Set<List<String>>> anonymousStructFields = new IdentityHashMap<>();
     /** The anonymous field paths of a typed constructor's declared type, keyed by the {@code {} of its literal. */
     private final Map<Token, Set<List<String>>> typedConstructorAnonymousFields = new IdentityHashMap<>();
+    /** The declared names of a typed constructor's fields renamed to {@code _field_N}, keyed like the above. */
+    private final Map<Token, Map<List<String>, String>> typedConstructorDeclaredNames = new IdentityHashMap<>();
+    /** For the fields of a STRUCT select alias, the declared names of those renamed to {@code _field_N}, by path. */
+    private final Map<Map<String, List<Token>>, Map<List<String>, String>> structDeclaredNames =
+            new IdentityHashMap<>();
 
     /** Decimal literals BigQuery types FLOAT64 here, rendered as DOUBLE; see {@link #typeDecimalLiterals}. */
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -12607,15 +12610,20 @@ final class SqlDialectTranslator {
             Set<String> names = new HashSet<>();
             List<Token> literal = new ArrayList<>(new Lexer("{").tokenize());
             Set<List<String>> anonymous = new HashSet<>();
+            Map<List<String>, String> declared = new HashMap<>();
             for (int k = 0; k < types.size(); k++) {
                 List<Token> type = types.get(k);
                 boolean named = type.size() >= 2 && (type.get(0).kind == Kind.IDENT || type.get(0).kind == Kind.QIDENT)
                         && !type.get(1).isPunct("<") && !type.get(1).isPunct("(");
-                // A repeated declared name, STRUCT<n INT64, n STRING>, gives the later field BigQuery's _field_N.
-                String name = named && names.add(type.get(0).identifierText().toLowerCase(Locale.ROOT))
-                        ? type.get(0).identifierText() : "_field_" + (k + 1);
-                if (!named) {
+                // A repeated declared name, STRUCT<n INT64, n STRING>, gives the later field BigQuery's _field_N,
+                // which no path can name; the message still writes it with its declared name.
+                boolean fresh = named && names.add(type.get(0).identifierText().toLowerCase(Locale.ROOT));
+                String name = fresh ? type.get(0).identifierText() : "_field_" + (k + 1);
+                if (!fresh) {
                     anonymous.add(List.of(name.toLowerCase(Locale.ROOT)));
+                }
+                if (named && !fresh) {
+                    declared.put(List.of(name.toLowerCase(Locale.ROOT)), type.get(0).identifierText());
                 }
                 addTypeAnonymousFields(named ? type.subList(1, type.size()) : type,
                         List.of(name.toLowerCase(Locale.ROOT)), anonymous);
@@ -12640,8 +12648,11 @@ final class SqlDialectTranslator {
             }
             literal.addAll(new Lexer("}").tokenize());
             if (!anonymous.isEmpty()) {
-                literal.stream().filter(token -> token.isPunct("{")).findFirst()
-                        .ifPresent(brace -> typedConstructorAnonymousFields.put(brace, Set.copyOf(anonymous)));
+                Token brace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
+                typedConstructorAnonymousFields.put(brace, Set.copyOf(anonymous));
+                if (!declared.isEmpty()) {
+                    typedConstructorDeclaredNames.put(brace, Map.copyOf(declared));
+                }
             }
             tokens.subList(i, close + 1).clear();
             tokens.addAll(i, literal);
@@ -13916,7 +13927,8 @@ final class SqlDialectTranslator {
                     : fields.get(fieldKey);
             if (fields != null && expression == null && orderBy) {
                 missingStructFields.add(new MissingStructField(alias.identifierText(),
-                        tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields)));
+                        tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields),
+                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of())));
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
             }
@@ -13933,7 +13945,8 @@ final class SqlDialectTranslator {
                         // An anonymous field one level down is no more reachable by its position than at the top.
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents));
+                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
+                                structDeclaredNames.getOrDefault(fields, Map.of())));
                         String message = "Field name " + name + " does not exist in STRUCT";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
@@ -14120,6 +14133,10 @@ final class SqlDialectTranslator {
             if (typedAnonymous != null && !fields.isEmpty()) {
                 // A typed constructor's unnamed fields became _field_N keys of its literal; they stay anonymous.
                 anonymousStructFields.put(fields, typedAnonymous);
+                Map<List<String>, String> typedDeclared = typedConstructorDeclaredNames.get(tokens.get(open));
+                if (typedDeclared != null) {
+                    structDeclaredNames.put(fields, typedDeclared);
+                }
             }
         } else if (tokens.get(open).isKeyword("STRUCT")) {
             int parenthesis = nextSignificant(open + 1, as);
@@ -14226,7 +14243,8 @@ final class SqlDialectTranslator {
      * such as [_field_1, _field_1], so the missing-field message can write them by type at any depth. Segments keep a
      * quoted name holding a dot apart from a nested path.
      */
-    private void addNestedAnonymousFields(int start, int end, String field, Set<List<String>> anonymous) {
+    private void addNestedAnonymousFields(int start, int end, String field, Set<List<String>> anonymous,
+                                          Map<List<String>, String> declared) {
         int keyword = nextSignificant(start, end);
         if (keyword >= 0 && tokens.get(keyword).isPunct("[")) {
             // An array literal of structs ([STRUCT(x + 1)]): its elements share one type, read from the first.
@@ -14236,7 +14254,7 @@ final class SqlDialectTranslator {
             }
             int element = nextSignificant(keyword + 1, bracket);
             if (element >= 0) {
-                addNestedAnonymousFields(element, structArgumentEnd(element, bracket), field, anonymous);
+                addNestedAnonymousFields(element, structArgumentEnd(element, bracket), field, anonymous, declared);
             }
             return;
         }
@@ -14252,6 +14270,11 @@ final class SqlDialectTranslator {
                 nested.addAll(path);
                 anonymous.add(List.copyOf(nested));
             }
+            typedConstructorDeclaredNames.getOrDefault(tokens.get(keyword), Map.of()).forEach((path, name) -> {
+                List<String> nested = new ArrayList<>(List.of(field));
+                nested.addAll(path);
+                declared.put(List.copyOf(nested), name);
+            });
             return;
         }
         int open = keyword < 0 ? -1 : nextSignificant(keyword + 1, end);
@@ -14262,17 +14285,24 @@ final class SqlDialectTranslator {
         if (close < 0 || close >= end || nextSignificant(close + 1, end) >= 0) {
             return;
         }
-        for (List<String> path : anonymousStructFields.getOrDefault(googleSqlStructFields(open, close), Set.of())) {
+        Map<String, List<Token>> inner = googleSqlStructFields(open, close);
+        for (List<String> path : anonymousStructFields.getOrDefault(inner, Set.of())) {
             List<String> nested = new ArrayList<>(List.of(field));
             nested.addAll(path);
             anonymous.add(List.copyOf(nested));
         }
+        structDeclaredNames.getOrDefault(inner, Map.of()).forEach((path, name) -> {
+            List<String> nested = new ArrayList<>(List.of(field));
+            nested.addAll(path);
+            declared.put(List.copyOf(nested), name);
+        });
     }
 
     private Map<String, List<Token>> googleSqlStructFields(int open, int close) {
         Map<String, List<Token>> fields = new HashMap<>();
         int position = 1;
         Set<List<String>> anonymous = new HashSet<>();
+        Map<List<String>, String> declared = new HashMap<>();
         int start = nextSignificant(open + 1, close);
         while (start >= 0 && start < close) {
             int end = structArgumentEnd(start, close);
@@ -14297,7 +14327,7 @@ final class SqlDialectTranslator {
                 }
                 fields.put("_field_" + position, anonymousExpression);
                 anonymous.add(List.of("_field_" + position));
-                addNestedAnonymousFields(start, end, "_field_" + position, anonymous);
+                addNestedAnonymousFields(start, end, "_field_" + position, anonymous, declared);
                 position++;
                 start = nextSignificant(end + 1, close);
                 continue;
@@ -14312,12 +14342,15 @@ final class SqlDialectTranslator {
             }
             String name = as < 0 ? pathSegments(tokens.get(field)).getLast() : tokens.get(field).identifierText();
             fields.put(name.toLowerCase(Locale.ROOT), expression);
-            addNestedAnonymousFields(start, expressionEnd, name.toLowerCase(Locale.ROOT), anonymous);
+            addNestedAnonymousFields(start, expressionEnd, name.toLowerCase(Locale.ROOT), anonymous, declared);
             position++;
             start = nextSignificant(end + 1, close);
         }
         if (!anonymous.isEmpty()) {
             anonymousStructFields.put(fields, anonymous);
+        }
+        if (!declared.isEmpty()) {
+            structDeclaredNames.put(fields, declared);
         }
         return fields;
     }

@@ -147,7 +147,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                     && !"REPEATED".equals(field.getMode())) {
                 field = nestedField(field, missing.parents());
                 if (field != null) {
-                    type = structType(field, missing.anonymousFields(), missing.parents());
+                    type = structType(field, missing.anonymousFields(), missing.declaredNames(), missing.parents());
                 }
                 break;
             }
@@ -267,19 +267,24 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     /** The name the translator gives a STRUCT field written without one. */
     private static final Pattern ANONYMOUS_STRUCT_FIELD = Pattern.compile("_field_[0-9]+");
 
-    private static String structType(TableFieldSchema field, Set<List<String>> anonymousFields, List<String> prefix) {
+    private static String structType(TableFieldSchema field, Set<List<String>> anonymousFields,
+                                     Map<List<String>, String> declaredNames, List<String> prefix) {
         List<String> parts = new ArrayList<>();
         for (TableFieldSchema child : field.getFields() != null ? field.getFields() : List.<TableFieldSchema>of()) {
             List<String> path = new ArrayList<>(prefix);
             path.add(child.getName().toLowerCase(Locale.ROOT));
             boolean struct = "RECORD".equals(child.getType()) || "STRUCT".equals(child.getType());
             String childType = !struct ? InformationSchema.dataType(child)
-                    : "REPEATED".equals(child.getMode()) ? "ARRAY<" + structType(child, anonymousFields, path) + ">"
-                    : structType(child, anonymousFields, path);
-            String name = PLAIN_IDENTIFIER.matcher(child.getName()).matches()
-                    && !SqlDialectTranslator.GOOGLESQL_RESERVED.contains(child.getName().toUpperCase(Locale.ROOT))
-                    ? child.getName() : "`" + child.getName().replace("`", "\\`") + "`";
-            parts.add(anonymousFields.contains(path) ? childType : name + " " + childType);
+                    : "REPEATED".equals(child.getMode())
+                    ? "ARRAY<" + structType(child, anonymousFields, declaredNames, path) + ">"
+                    : structType(child, anonymousFields, declaredNames, path);
+            // A field renamed to _field_N because its declared name repeats is written with that name.
+            String shown = declaredNames.getOrDefault(path, child.getName());
+            String name = PLAIN_IDENTIFIER.matcher(shown).matches()
+                    && !SqlDialectTranslator.GOOGLESQL_RESERVED.contains(shown.toUpperCase(Locale.ROOT))
+                    ? shown : "`" + shown.replace("`", "\\`") + "`";
+            parts.add(anonymousFields.contains(path) && !declaredNames.containsKey(path) ? childType
+                    : name + " " + childType);
         }
         return "STRUCT<" + String.join(", ", parts) + ">";
     }

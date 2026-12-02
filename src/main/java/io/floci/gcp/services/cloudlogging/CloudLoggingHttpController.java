@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * REST controller for the Cloud Logging v2 API (JSON transport), mirroring the URL shapes of the
@@ -33,6 +34,9 @@ import java.util.Map;
 public class CloudLoggingHttpController {
 
     private static final Logger LOG = Logger.getLogger(CloudLoggingHttpController.class);
+
+    /** The LogEntry {@code payload} oneof. */
+    private static final Set<String> PAYLOAD_FIELDS = Set.of("textPayload", "jsonPayload", "protoPayload");
 
     @Inject
     CloudLoggingService service;
@@ -58,7 +62,9 @@ public class CloudLoggingHttpController {
             List<StoredLogEntry> entries = new ArrayList<>();
             if (body.get("entries") instanceof List<?> rawEntries) {
                 for (Object o : rawEntries) {
-                    entries.add(toStored((Map<String, Object>) o));
+                    Map<String, Object> entry = (Map<String, Object>) o;
+                    requireSinglePayload(entry, entries.size());
+                    entries.add(toStored(entry));
                 }
             }
             service.writeLogEntries(defaultLogName, defaultResourceType, defaultResourceLabels,
@@ -121,6 +127,24 @@ public class CloudLoggingHttpController {
     }
 
     // ── JSON mapping ─────────────────────────────────────────────────────────
+
+    /**
+     * Rejects an entry that sets two members of the {@code payload} oneof, naming the second in body order. A JSON
+     * null leaves a member unset; an empty value, or a protoPayload type that is not stored, sets it.
+     */
+    private static void requireSinglePayload(Map<String, Object> entry, int index) {
+        boolean set = false;
+        for (Map.Entry<String, Object> field : entry.entrySet()) {
+            if (field.getValue() == null || !PAYLOAD_FIELDS.contains(field.getKey())) {
+                continue;
+            }
+            if (set) {
+                throw GcpException.invalidArgument("Invalid value at 'entries[" + index + "]' (oneof), oneof field"
+                        + " 'payload' is already set. Cannot set '" + field.getKey() + "'");
+            }
+            set = true;
+        }
+    }
 
     @SuppressWarnings("unchecked")
     private static StoredLogEntry toStored(Map<String, Object> m) {

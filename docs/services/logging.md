@@ -145,6 +145,9 @@ regex, and nested parentheses are not supported; unrecognized clauses are ignore
   the emulator does not know, such as BigQuery's `AuditData`, also fails the write with `INVALID_ARGUMENT`.
 - `operation` (`id`, `producer`, `first`, `last`) is kept and read back, as audit entries of long-running
   operations use it.
+- A REST entry that sets more than one of `textPayload`, `jsonPayload` and `protoPayload` fails the whole write
+  with `400 INVALID_ARGUMENT`, as Cloud Logging does, and no entry is written. A `null` member counts as unset,
+  an empty one as set. Over gRPC the protobuf parser keeps the last member on the wire.
 - Entries are returned ordered by `timestamp` (ascending by default; `order_by: "timestamp desc"`
   reverses).
 - `DeleteLog` removes all entries for a log name (`NOT_FOUND` if the log has no entries).

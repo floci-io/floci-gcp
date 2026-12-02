@@ -119,7 +119,7 @@ floci-gcp:
     kafka:
       enabled: true
       mock: false
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
       connect-image: "apache/kafka:4.3.1"
     cloudsql:
       enabled: true
@@ -165,7 +165,7 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800
       upload-session-sweep-interval-seconds: 3600
       duck:
-        default-image: "floci/floci-duck:latest"
+        default-image: "floci/floci-duck:0.4.3"
         # Point at an already running floci-duck; empty starts one per emulator.
         url:
         # Only needed when `url` points at a sidecar that cannot reach floci-gcp through the
@@ -174,7 +174,7 @@ floci-gcp:
     gke:
       enabled: true
       mock: false
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6550
       api-server-max-port: 6599
       keep-running-on-shutdown: false

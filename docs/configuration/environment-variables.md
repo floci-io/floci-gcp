@@ -148,7 +148,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_KAFKA_MOCK` | `false` | When `true`, emulate the Kafka control plane only: no Redpanda broker container is started |
-| `FLOCI_GCP_SERVICES_KAFKA_DEFAULT_IMAGE` | `redpandadata/redpanda:latest` | Broker image used for spawned Kafka clusters |
+| `FLOCI_GCP_SERVICES_KAFKA_DEFAULT_IMAGE` | `redpandadata/redpanda:v26.3.1` | Broker image used for spawned Kafka clusters |
 | `FLOCI_GCP_SERVICES_KAFKA_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_SERVICES_DOCKER_NETWORK` for Kafka sidecars only |
 
 ### Cloud SQL for PostgreSQL
@@ -169,7 +169,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a built-in SQL subset and no floci-duck container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:latest` | Image of the DuckDB sidecar that executes GoogleSQL queries |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` | Image of the DuckDB sidecar that executes GoogleSQL queries |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck at this URL instead of starting a container |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows back from. Only needed when `DUCK_URL` points at a sidecar that cannot reach floci-gcp through the resolved docker host |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable media upload for a load job is dropped (defaults to the seven-day resumable upload window) |
@@ -180,7 +180,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_GKE_MOCK` | `false` | When `true`, emulate the GKE control plane only: no real `k3s` clusters are started |
-| `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:latest` | Image used for spawned k3s control-plane containers |
+| `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:v1.37.2-k3s1` | Image used for spawned k3s control-plane containers |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_BASE_PORT` | `6550` | Lowest host port assigned to a cluster's Kubernetes API server |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_MAX_PORT` | `6599` | Highest host port assigned to a cluster's Kubernetes API server |
 | `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | When `true`, leave spawned k3s containers running after floci-gcp shuts down |

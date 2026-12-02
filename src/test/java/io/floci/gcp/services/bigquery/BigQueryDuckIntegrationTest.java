@@ -2,10 +2,12 @@ package io.floci.gcp.services.bigquery;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.config.EmulatorConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.smallrye.config.WithDefault;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -62,10 +64,27 @@ class BigQueryDuckIntegrationTest {
             return Map.of(
                     "floci-gcp.services.bigquery.mock", "false",
                     "floci-gcp.services.bigquery.duck.default-image",
-                    System.getProperty("floci.duck.image", "floci/floci-duck:latest"),
+                    duckImage(),
                     "quarkus.http.test-port", "18588",
                     "floci-gcp.port", "18588",
                     "floci-gcp.docker.resource-namespace", "bq-duck-it");
+        }
+    }
+
+    /**
+     * The sidecar image under test: {@code -Dfloci.duck.image} when set, otherwise the pinned
+     * default the emulator ships with, so these tests run the same floci-duck as a user does.
+     */
+    static String duckImage() {
+        String override = System.getProperty("floci.duck.image");
+        if (override != null && !override.isBlank()) {
+            return override;
+        }
+        try {
+            return EmulatorConfig.BigQueryDuckConfig.class.getMethod("defaultImage")
+                    .getAnnotation(WithDefault.class).value();
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
         }
     }
 

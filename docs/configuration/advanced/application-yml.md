@@ -84,7 +84,7 @@ floci-gcp:
     kafka:
       enabled: true
       mock: false
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
     cloudsql:
       enabled: true
       mock: false
@@ -126,13 +126,13 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800   # resumable load-job uploads, seven-day window
       upload-session-sweep-interval-seconds: 3600   # 0 disables the sweeper
       duck:
-        default-image: "floci/floci-duck:latest"
+        default-image: "floci/floci-duck:0.4.3"
         url:                          # point at an already running floci-duck
         callback-url:                 # only when that sidecar cannot reach the docker host
     gke:
       enabled: true
       mock: false                     # false starts real rancher/k3s clusters
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6550
       api-server-max-port: 6599
       keep-running-on-shutdown: false

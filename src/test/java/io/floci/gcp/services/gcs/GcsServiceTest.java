@@ -18,6 +18,7 @@ import io.floci.gcp.services.gcs.model.GcsContentRange;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;
 import io.floci.gcp.services.gcs.model.GcsStreamingUpload;
+import io.floci.gcp.services.gcs.model.ResumableChunkOutcome;
 import io.floci.gcp.services.gcs.model.StoredAcl;
 import io.floci.gcp.services.iam.IamBucketLifecycleService;
 import io.floci.gcp.services.iam.IamBucketPolicyBootstrapService;
@@ -492,6 +493,185 @@ class GcsServiceTest {
                 () -> service.cancelResumableUpload("does-not-exist"));
 
         assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
+    void cancelWaitsForAFinalChunkHoldingTheSessionAndThenIsNotFound() throws Exception {
+        CountDownLatch publishStarted = new CountDownLatch(1);
+        CountDownLatch allowPublish = new CountDownLatch(1);
+        ArmableBlockingPutStorage<String, GcsObjectMeta> metadataStore =
+                new ArmableBlockingPutStorage<>(publishStarted, allowPublish);
+        service = new GcsService(new InMemoryStorage<>(), metadataStore,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        metadataStore.blockNextPut();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<ResumableChunkOutcome> finalChunk = executor.submit(() -> service.applyResumableChunk(
+                    uploadId, null, "done".getBytes(StandardCharsets.UTF_8), BASE_URL));
+            assertTrue(publishStarted.await(5, TimeUnit.SECONDS));
+
+            AtomicReference<Thread> canceller = new AtomicReference<>();
+            Future<?> cancel = executor.submit(() -> {
+                canceller.set(Thread.currentThread());
+                service.cancelResumableUpload(uploadId);
+            });
+            ThreadStates.awaitBlockedOrDone(canceller, cancel);
+            assertFalse(cancel.isDone());
+
+            allowPublish.countDown();
+            assertNotNull(finalChunk.get(5, TimeUnit.SECONDS).completed());
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> cancel.get(5, TimeUnit.SECONDS));
+            assertEquals(404, assertInstanceOf(GcpException.class, failure.getCause()).getHttpStatus());
+            assertArrayEquals("done".getBytes(StandardCharsets.UTF_8),
+                    service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+        } finally {
+            allowPublish.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void finalChunkWaitsForACancelHoldingTheSessionAndThenIsNotFound() throws Exception {
+        ArmableBlockingBucketStorage bucketStore = new ArmableBlockingBucketStorage();
+        service = new GcsService(bucketStore, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        bucketStore.blockNextGet();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> cancel = executor.submit(() -> service.cancelResumableUpload(uploadId));
+            assertTrue(bucketStore.awaitBlocked());
+
+            AtomicReference<Thread> uploader = new AtomicReference<>();
+            Future<ResumableChunkOutcome> finalChunk = executor.submit(() -> {
+                uploader.set(Thread.currentThread());
+                return service.applyResumableChunk(
+                        uploadId, null, "late".getBytes(StandardCharsets.UTF_8), BASE_URL);
+            });
+            ThreadStates.awaitBlockedOrDone(uploader, finalChunk);
+            assertFalse(finalChunk.isDone());
+
+            bucketStore.release();
+            cancel.get(5, TimeUnit.SECONDS);
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> finalChunk.get(5, TimeUnit.SECONDS));
+            assertEquals(404, assertInstanceOf(GcpException.class, failure.getCause()).getHttpStatus());
+            assertThrows(GcpException.class,
+                    () -> service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+        } finally {
+            bucketStore.release();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void idleSweepWaitsForACancelHoldingTheSessionAndEvictsNothing() throws Exception {
+        ArmableBlockingBucketStorage bucketStore = new ArmableBlockingBucketStorage();
+        service = new GcsService(bucketStore, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        bucketStore.blockNextGet();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> cancel = executor.submit(() -> service.cancelResumableUpload(uploadId));
+            assertTrue(bucketStore.awaitBlocked());
+
+            AtomicReference<Thread> sweeper = new AtomicReference<>();
+            Future<Integer> sweep = executor.submit(() -> {
+                sweeper.set(Thread.currentThread());
+                return service.evictExpiredUploadSessions(Long.MAX_VALUE, 1);
+            });
+            ThreadStates.awaitBlockedOrDone(sweeper, sweep);
+            assertFalse(sweep.isDone());
+
+            bucketStore.release();
+            cancel.get(5, TimeUnit.SECONDS);
+            assertEquals(0, sweep.get(5, TimeUnit.SECONDS));
+            assertNull(service.findResumableUpload(uploadId));
+        } finally {
+            bucketStore.release();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancelWaitsForABucketDeletionInProgressAndThenIsNotFound() throws Exception {
+        ArmableBlockingBucketStorage bucketStore = new ArmableBlockingBucketStorage();
+        service = new GcsService(bucketStore, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        bucketStore.blockNextDelete();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> deletion = executor.submit(() -> service.deleteBucket("bucket"));
+            assertTrue(bucketStore.awaitBlocked());
+
+            AtomicReference<Thread> canceller = new AtomicReference<>();
+            Future<?> cancel = executor.submit(() -> {
+                canceller.set(Thread.currentThread());
+                service.cancelResumableUpload(uploadId);
+            });
+            ThreadStates.awaitBlockedOrDone(canceller, cancel);
+            assertFalse(cancel.isDone());
+
+            bucketStore.release();
+            deletion.get(5, TimeUnit.SECONDS);
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> cancel.get(5, TimeUnit.SECONDS));
+            assertEquals(404, assertInstanceOf(GcpException.class, failure.getCause()).getHttpStatus());
+            assertNull(service.findResumableUpload(uploadId));
+        } finally {
+            bucketStore.release();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void bucketDeletionWaitsForACancelHoldingTheBucket() throws Exception {
+        ArmableBlockingBucketStorage bucketStore = new ArmableBlockingBucketStorage();
+        service = new GcsService(bucketStore, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        bucketStore.blockNextGet();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> cancel = executor.submit(() -> service.cancelResumableUpload(uploadId));
+            assertTrue(bucketStore.awaitBlocked());
+
+            AtomicReference<Thread> deleter = new AtomicReference<>();
+            Future<?> deletion = executor.submit(() -> {
+                deleter.set(Thread.currentThread());
+                service.deleteBucket("bucket");
+            });
+            ThreadStates.awaitBlockedOrDone(deleter, deletion);
+            assertFalse(deletion.isDone());
+
+            bucketStore.release();
+            cancel.get(5, TimeUnit.SECONDS);
+            deletion.get(5, TimeUnit.SECONDS);
+            assertNull(service.findResumableUpload(uploadId));
+            assertTrue(bucketStore.get("bucket").isEmpty());
+        } finally {
+            bucketStore.release();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -2292,6 +2472,52 @@ class GcsServiceTest {
                 }
             }
             super.put(key, value);
+        }
+    }
+
+    // Parks the next armed read or delete of a bucket, so the caller is held inside the
+    // locks it took around that store call while a competing operation is started.
+    private static final class ArmableBlockingBucketStorage extends InMemoryStorage<String, GcsBucket> {
+        private final CountDownLatch blocked = new CountDownLatch(1);
+        private final CountDownLatch allow = new CountDownLatch(1);
+        private final AtomicBoolean blockNextGet = new AtomicBoolean();
+        private final AtomicBoolean blockNextDelete = new AtomicBoolean();
+
+        private void blockNextGet() {
+            blockNextGet.set(true);
+        }
+
+        private void blockNextDelete() {
+            blockNextDelete.set(true);
+        }
+
+        private boolean awaitBlocked() throws InterruptedException {
+            return blocked.await(5, TimeUnit.SECONDS);
+        }
+
+        private void release() {
+            allow.countDown();
+        }
+
+        @Override
+        public Optional<GcsBucket> get(String key) {
+            if (blockNextGet.compareAndSet(true, false)) {
+                park();
+            }
+            return super.get(key);
+        }
+
+        @Override
+        public void delete(String key) {
+            if (blockNextDelete.compareAndSet(true, false)) {
+                park();
+            }
+            super.delete(key);
+        }
+
+        private void park() {
+            blocked.countDown();
+            await(allow);
         }
     }
 

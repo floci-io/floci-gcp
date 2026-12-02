@@ -1,0 +1,256 @@
+{
+  "other-project/datasets/sales/tables/orders" : {
+    "name" : "orders",
+    "createdAt" : "1970-01-01T00:00:00Z",
+    "note" : null,
+    "sizeBytes" : 0,
+    "payload" : "",
+    "token" : null,
+    "objectMeta" : null,
+    "document" : null,
+    "tableData" : {
+      "rows" : [ {
+        "order_id" : 1001,
+        "big" : 9007199254740993,
+        "huge" : 123456789012345678901234567890,
+        "price" : 19.99,
+        "tiny" : 1.0E-7,
+        "whole" : 3.0,
+        "active" : true,
+        "missing" : null,
+        "amount" : "123.45",
+        "tags" : [ "a", "b" ],
+        "nested" : {
+          "k" : "v",
+          "n" : 1.5E10
+        }
+      } ],
+      "partitionRows" : {
+        "20261130" : [ {
+          "order_id" : 2002
+        } ]
+      },
+      "streamRows" : {
+        "projects/other-project/datasets/sales/tables/orders/streams/_default" : 3
+      }
+    },
+    "table" : {
+      "kind" : "bigquery#table",
+      "id" : "other-project:sales.orders",
+      "etag" : "etag-1",
+      "tableReference" : {
+        "projectId" : "other-project",
+        "datasetId" : "sales",
+        "tableId" : "orders"
+      },
+      "type" : "TABLE",
+      "schema" : {
+        "fields" : [ {
+          "name" : "order_id",
+          "type" : "INTEGER",
+          "mode" : "REQUIRED"
+        }, {
+          "name" : "items",
+          "type" : "RECORD",
+          "mode" : "REPEATED",
+          "fields" : [ {
+            "name" : "sku",
+            "type" : "STRING"
+          } ]
+        } ]
+      },
+      "labels" : {
+        "env" : "dev"
+      },
+      "numRows" : "2",
+      "creationTime" : "1764490530123",
+      "lastModifiedTime" : "1764490530123",
+      "location" : "US",
+      "timePartitioning" : {
+        "type" : "DAY",
+        "field" : null
+      },
+      "expirationTime" : "1767225600000",
+      "requirePartitionFilter" : false
+    }
+  },
+  "demo-project/tokens/beta" : {
+    "name" : "beta",
+    "createdAt" : "2026-01-02T03:04:05Z",
+    "note" : "second version",
+    "sizeBytes" : 2,
+    "payload" : null,
+    "token" : {
+      "tokenValue" : "ya29.beta-token",
+      "tokenKind" : "IMPERSONATED",
+      "expireTime" : null,
+      "sourceToken" : "ya29.source",
+      "principal" : "beta@demo-project.iam.gserviceaccount.com",
+      "principalSets" : [ ],
+      "gcsRules" : [ ],
+      "revoked" : true
+    },
+    "objectMeta" : null,
+    "document" : null,
+    "tableData" : null,
+    "table" : null
+  },
+  "demo-project/tokens/alpha" : {
+    "name" : "alpha",
+    "createdAt" : "2026-11-30T08:15:30.123456789Z",
+    "note" : null,
+    "sizeBytes" : 5000000000,
+    "payload" : "AAECf4D/Z2Nw",
+    "token" : {
+      "tokenValue" : "ya29.alpha-token",
+      "tokenKind" : "DOWNSCOPED",
+      "expireTime" : "2026-12-01T00:00:00Z",
+      "sourceToken" : null,
+      "principal" : "sa@demo-project.iam.gserviceaccount.com",
+      "principalSets" : [ "principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/*" ],
+      "gcsRules" : [ {
+        "bucket" : "assets",
+        "objectPrefix" : "images/",
+        "availablePermissions" : [ "inRole:roles/storage.objectViewer" ]
+      } ],
+      "revoked" : false
+    },
+    "objectMeta" : {
+      "kind" : "storage#object",
+      "id" : "assets/images/logo.png/1764490530123456",
+      "name" : "images/logo.png",
+      "bucket" : "assets",
+      "generation" : "1764490530123456",
+      "metageneration" : "1",
+      "contentType" : "image/png",
+      "storageClass" : "STANDARD",
+      "size" : "9",
+      "timeCreated" : "2026-11-30T08:15:30.123Z",
+      "updated" : "2026-11-30T08:15:30.123Z",
+      "crc32c" : "AAAAAA==",
+      "md5Hash" : "1B2M2Y8AsgTpgAmY7PhCfg==",
+      "etag" : "CICAgICAgICAAQ==",
+      "metadata" : {
+        "owner" : "team-a",
+        "empty" : ""
+      }
+    },
+    "document" : {
+      "name" : "projects/demo-project/databases/(default)/documents/users/alice",
+      "createTime" : "2026-11-30T08:15:30.123456Z",
+      "updateTime" : "2026-11-30T08:15:31Z",
+      "fields" : {
+        "title" : {
+          "type" : "string",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : "Hello, été ☃",
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "count" : {
+          "type" : "integer",
+          "booleanValue" : null,
+          "integerValue" : 9007199254740993,
+          "doubleValue" : null,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "ratio" : {
+          "type" : "double",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : 0.1,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "large" : {
+          "type" : "double",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : 1.5E300,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "done" : {
+          "type" : "boolean",
+          "booleanValue" : false,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "nothing" : {
+          "type" : "null",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "at" : {
+          "type" : "timestamp",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : "2026-11-30T08:15:30.123456Z",
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "blob" : {
+          "type" : "bytes",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : "AAEC/w==",
+          "arrayValue" : null,
+          "mapValue" : null
+        },
+        "list" : {
+          "type" : "array",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : null,
+          "arrayValue" : [ {
+            "type" : "integer",
+            "booleanValue" : null,
+            "integerValue" : 7,
+            "doubleValue" : null,
+            "stringValue" : null,
+            "arrayValue" : null,
+            "mapValue" : null
+          } ],
+          "mapValue" : null
+        },
+        "map" : {
+          "type" : "map",
+          "booleanValue" : null,
+          "integerValue" : null,
+          "doubleValue" : null,
+          "stringValue" : null,
+          "arrayValue" : null,
+          "mapValue" : {
+            "inner" : {
+              "type" : "string",
+              "booleanValue" : null,
+              "integerValue" : null,
+              "doubleValue" : null,
+              "stringValue" : "x",
+              "arrayValue" : null,
+              "mapValue" : null
+            }
+          }
+        }
+      }
+    },
+    "tableData" : null,
+    "table" : null
+  }
+}

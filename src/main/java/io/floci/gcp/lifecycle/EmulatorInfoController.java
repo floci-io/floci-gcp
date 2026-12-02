@@ -28,8 +28,10 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * The Floci control plane (floci-loft decision 0022) under the legacy {@code /_floci-gcp} prefix.
- * {@link FlociControlPlaneController} serves the same endpoints under the canonical {@code /_floci}.
+ * The Floci control plane under the deprecated {@code /_floci-gcp} prefix, which
+ * {@link LegacyPrefixDeprecationFilter} warns about and which will be removed once the Floci clients
+ * have moved to {@code /_floci}. {@link FlociControlPlaneController} serves the same endpoints under the
+ * canonical {@code /_floci}.
  * An unknown path under either prefix answers a JSON 404 instead of falling into the GCS routes,
  * which would read the prefix as a bucket name.
  */
@@ -47,8 +49,8 @@ public class EmulatorInfoController {
             "info", "GET, HEAD",
             "init", "GET, HEAD",
             "tls-cert", "GET, HEAD",
-            "state/reset", "POST",
-            "state/nuke", "POST");
+            "ca.pem", "GET, HEAD",
+            "state/reset", "POST");
 
     private static final Logger LOG = Logger.getLogger(EmulatorInfoController.class);
 
@@ -115,6 +117,21 @@ public class EmulatorInfoController {
     @GET
     @Path("/tls-cert")
     public Response tlsCert() {
+        return certificate("application/x-pem-file");
+    }
+
+    /**
+     * The trust anchor a client adds to its trust store, as {@code text/plain}. floci-gcp has no
+     * separate CA: the served certificate is self-signed or user-supplied, so this is the same PEM as
+     * {@code tls-cert}, with the same JSON 404 when there is none.
+     */
+    @GET
+    @Path("/ca.pem")
+    public Response caPem() {
+        return certificate(MediaType.TEXT_PLAIN);
+    }
+
+    private Response certificate(String mediaType) {
         String pem = TlsConfigSource.currentCertPem;
         if (pem == null || pem.isBlank()) {
             boolean tlsEnabled = config.tls().enabled();
@@ -135,7 +152,7 @@ public class EmulatorInfoController {
             }
             return Response.status(Response.Status.NOT_FOUND).entity(body).build();
         }
-        return Response.ok(pem).type("application/x-pem-file").build();
+        return Response.ok(pem).type(mediaType).build();
     }
 
     @GET
@@ -165,12 +182,6 @@ public class EmulatorInfoController {
     public Response reset() {
         performReset();
         return Response.ok(Map.of("status", "OK")).build();
-    }
-
-    @POST
-    @Path("/state/nuke")
-    public Response nuke() {
-        return reset();
     }
 
     @GET

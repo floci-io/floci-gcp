@@ -615,13 +615,16 @@ class BigQueryRestIntegrationTest {
     @Test
     @Order(9)
     void internalNdjsonRouteAnswersGetAndHead() {
-        String path = "/_floci-gcp/bigquery/projects/" + PROJECT + "/datasets/ds1/tables/t1/rows.ndjson";
-        String body = given().when().get(path).then().statusCode(200).extract().asString();
-        assertTrue(body.contains("\"name\":\"ana\""), body);
+        // /_floci/bigquery is where the DuckDB engine reads from; /_floci-gcp/bigquery is the deprecated alias.
+        for (String prefix : List.of("/_floci/bigquery", "/_floci-gcp/bigquery")) {
+            String path = prefix + "/projects/" + PROJECT + "/datasets/ds1/tables/t1/rows.ndjson";
+            String body = given().when().get(path).then().statusCode(200).extract().asString();
+            assertTrue(body.contains("\"name\":\"ana\""), body);
 
-        // DuckDB's httpfs probes with HEAD before reading. Deriving HEAD from the streaming GET
-        // left that probe hanging until httpfs timed out, so the route answers HEAD itself.
-        given().when().head(path).then().statusCode(200).body(emptyOrNullString());
+            // DuckDB's httpfs probes with HEAD before reading. Deriving HEAD from the streaming GET
+            // left that probe hanging until httpfs timed out, so the route answers HEAD itself.
+            given().when().head(path).then().statusCode(200).body(emptyOrNullString());
+        }
     }
 
     @Test
@@ -963,8 +966,11 @@ class BigQueryRestIntegrationTest {
     @Order(20)
     void loadFileRouteIgnoresRangesItCannotServe() {
         String id = loadFiles.register("0123456789".getBytes());
-        String url = "/_floci-gcp/bigquery/projects/" + PROJECT + "/load-files/" + id;
+        String url = "/_floci/bigquery/projects/" + PROJECT + "/load-files/" + id;
         try {
+            given().header("Range", "bytes=2-4")
+                    .when().get("/_floci-gcp/bigquery/projects/" + PROJECT + "/load-files/" + id)
+                    .then().statusCode(206).body(equalTo("234"));
             given().header("Range", "bytes=2-4").when().get(url).then().statusCode(206)
                     .header("Content-Range", "bytes 2-4/10").body(equalTo("234"));
             given().header("Range", "bytes=-3").when().get(url).then().statusCode(206).body(equalTo("789"));

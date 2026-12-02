@@ -11,10 +11,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 
 /**
- * The Floci control plane under the canonical {@code /_floci} prefix shared by every Floci emulator
- * (floci-loft decision 0022). The endpoints are {@link EmulatorInfoController}'s; only the prefix
- * differs. The cloud-specific {@code /_floci-gcp/bigquery} and {@code /_floci-gcp/gke} routes are not
- * part of the contract and are not served here.
+ * The Floci control plane under the canonical {@code /_floci} prefix shared by every Floci emulator.
+ * The endpoints are {@link EmulatorInfoController}'s; only the prefix differs. The plumbing routes {@code /_floci/bigquery} and {@code /_floci/gke} are served by
+ * their own services' controllers, which take precedence over this class's catch-all.
  */
 @Path("/_floci")
 @Produces(MediaType.APPLICATION_JSON)

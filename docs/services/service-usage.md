@@ -188,7 +188,7 @@ Never gated: Service Usage itself, Cloud Resource Manager, IAM Credentials, STS,
 OAuth token endpoint, the shared `google.iam.v1.IAMPolicy` gRPC mixin (its caller's API
 depends on the resource, so it is left open), the shared long-running operations
 endpoints, CORS preflight (`OPTIONS`) requests, and emulator-only endpoints
-(`/_floci-gcp/...`, `/emulator/...`).
+(`/_floci/...`, the deprecated `/_floci-gcp/...`, `/emulator/...`).
 
 ## Cloud Resource Manager companion
 

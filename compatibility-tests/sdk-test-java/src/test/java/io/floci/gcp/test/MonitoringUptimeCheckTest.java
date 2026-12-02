@@ -32,7 +32,7 @@ class MonitoringUptimeCheckTest {
             UptimeCheckConfig requested = UptimeCheckConfig.newBuilder()
                     .setDisplayName(TestFixtures.uniqueName("java-uptime"))
                     .setMonitoredResource(MonitoredResource.newBuilder().setType("uptime_url").putLabels("host", uri.getHost()))
-                    .setHttpCheck(UptimeCheckConfig.HttpCheck.newBuilder().setPath("/_floci-gcp/health").setPort(port))
+                    .setHttpCheck(UptimeCheckConfig.HttpCheck.newBuilder().setPath("/_floci/health").setPort(port))
                     .setTimeout(Duration.newBuilder().setSeconds(10)).build();
             UptimeCheckConfig created = client.createUptimeCheckConfig(PROJECT.toString(), requested);
             try {

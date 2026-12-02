@@ -88,6 +88,9 @@ curl http://localhost:4588/_floci/tls-cert -o floci-gcp.crt
 curl --cacert floci-gcp.crt https://localhost:4588/health
 ```
 
+`GET /_floci/ca.pem` serves the same PEM as `text/plain`. It is the trust-store path every Floci
+emulator serves, so a client that builds its trust store the same way for every cloud can use it.
+
 For a Java SDK client:
 
 ```bash
@@ -120,7 +123,7 @@ The compatibility suite runs with TLS enabled by default (`docker-compose.yml`,
 existing suite keeps using `http://` unchanged and doubles as a regression guard for the
 proxy; `sdk-test-java`'s `TlsTest` additionally drives GCS over HTTPS and Pub/Sub and
 Secret Manager over gRPC-with-TLS, trusting the certificate fetched from
-`/_floci-gcp/tls-cert`.
+`/_floci/tls-cert`.
 
 Note that the `*_EMULATOR_HOST` variables cannot be used to reach floci-gcp over TLS: the
 GCP SDKs call `usePlaintext()` whenever one is set, whatever scheme you give it. To use
@@ -138,4 +141,5 @@ TLS, configure the client's endpoint and transport credentials explicitly.
 
 | Endpoint | Description |
 |---|---|
-| `GET /_floci/tls-cert` | The active certificate in PEM form; `404` with a JSON explanation when TLS is off. `/_floci-gcp/tls-cert` is the legacy path and answers the same |
+| `GET /_floci/tls-cert` | The active certificate in PEM form; `404` with a JSON explanation when TLS is off. `/_floci-gcp/tls-cert` is the deprecated path; it answers the same and logs a deprecation warning |
+| `GET /_floci/ca.pem` | The same PEM as `text/plain`, the trust-store path every Floci emulator serves; the same `404` when TLS is off |

@@ -120,7 +120,7 @@ public class TlsConfigSource implements ConfigSource {
         try {
             currentCertPem = Files.readString(Path.of(certPath));
         } catch (IOException e) {
-            LOG.warnv("TLS: could not read cert PEM for /_floci-gcp/tls-cert endpoint: {0}", e.getMessage());
+            LOG.warnv("TLS: could not read cert PEM for /_floci/tls-cert endpoint: {0}", e.getMessage());
         }
 
         LOG.infov("TLS: HTTPS enabled — proxy will listen on port {0} (HTTP+HTTPS), cert={1}",

@@ -24,12 +24,15 @@ import java.util.regex.Pattern;
 
 /**
  * Floci-internal route the DuckDB SQL engine reads table rows from while staging a query.
- * Not a GCP API: it lives under the {@code /_floci-gcp} prefix and serves the stored rows as
- * newline-delimited JSON.
+ * Not a GCP API: it lives under the {@code /_floci/bigquery} plumbing prefix and serves the stored rows as newline-delimited JSON. {@link LegacyBigQueryInternalController}
+ * keeps the deprecated {@code /_floci-gcp/bigquery} path answering.
  */
 @ApplicationScoped
-@Path("/_floci-gcp/bigquery")
+@Path(BigQueryInternalController.PATH)
 public class BigQueryInternalController {
+
+    /** The route's prefix; {@link DuckSqlEngine} builds the callback URLs it hands floci-duck on it. */
+    static final String PATH = "/_floci/bigquery";
 
     private static final Pattern SINGLE_RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
 

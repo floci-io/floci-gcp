@@ -491,7 +491,7 @@ resource "google_monitoring_uptime_check_config" "health" {
   period       = "300s"
 
   http_check {
-    path         = "/_floci-gcp/health"
+    path         = "/_floci/health"
     port         = 4588
     use_ssl      = false
     validate_ssl = false

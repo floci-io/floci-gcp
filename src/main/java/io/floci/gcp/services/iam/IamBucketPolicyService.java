@@ -7,7 +7,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
-import java.util.Map;
 
 /** Coordinates bucket IAM policy validation and the limited authorization query surface. */
 @ApplicationScoped
@@ -67,18 +66,7 @@ public class IamBucketPolicyService {
     }
 
     private boolean uniformBucketLevelAccessEnabled(String bucket) {
-        return uniformBucketLevelAccessEnabled(gcsService.getBucket(bucket).getIamConfiguration());
-    }
-
-    static boolean uniformBucketLevelAccessEnabled(Object iamConfiguration) {
-        if (!(iamConfiguration instanceof Map<?, ?> iamConfigurationMap)) {
-            return false;
-        }
-        Object uniformBucketLevelAccess = iamConfigurationMap.get("uniformBucketLevelAccess");
-        if (!(uniformBucketLevelAccess instanceof Map<?, ?> uniformBucketLevelAccessMap)) {
-            return false;
-        }
-        return Boolean.TRUE.equals(uniformBucketLevelAccessMap.get("enabled"));
+        return gcsService.getBucket(bucket).isUniformBucketLevelAccessEnabled();
     }
 
     private static boolean isBasicRole(String role) {

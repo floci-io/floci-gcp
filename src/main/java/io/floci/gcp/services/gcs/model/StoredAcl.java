@@ -3,6 +3,7 @@ package io.floci.gcp.services.gcs.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -21,6 +22,7 @@ public class StoredAcl {
     private String email;
     private Map<String, String> projectTeam;
     private String etag;
+    private List<StoredAcl> entries;
 
     public StoredAcl() {}
 
@@ -59,4 +61,8 @@ public class StoredAcl {
 
     public String getEtag() { return etag; }
     public void setEtag(String etag) { this.etag = etag; }
+
+    /** A generation's whole object ACL, stored as one record; null on a single access control. */
+    public List<StoredAcl> getEntries() { return entries; }
+    public void setEntries(List<StoredAcl> entries) { this.entries = entries; }
 }

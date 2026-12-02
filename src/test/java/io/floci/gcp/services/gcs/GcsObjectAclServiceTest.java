@@ -3,6 +3,7 @@ package io.floci.gcp.services.gcs;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;
@@ -11,12 +12,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,9 +40,9 @@ class GcsObjectAclServiceTest {
             Map.of("softDeletePolicy", Map.of("retentionDurationSeconds", "0"));
 
     private final InMemoryStorage<String, GcsBucket> bucketStore = new InMemoryStorage<>();
-    private final InMemoryStorage<String, GcsObjectMeta> objectMetaStore = new InMemoryStorage<>();
+    private final HookedStorage<GcsObjectMeta> objectMetaStore = new HookedStorage<>();
     private final InMemoryStorage<String, byte[]> objectDataStore = new InMemoryStorage<>();
-    private final InMemoryStorage<String, StoredAcl> aclStore = new InMemoryStorage<>();
+    private final HookedStorage<StoredAcl> aclStore = new HookedStorage<>();
     private GcsService service;
 
     @BeforeEach
@@ -186,16 +198,125 @@ class GcsObjectAclServiceTest {
     }
 
     @Test
-    void aMigrationStoppedAfterWritingTheReplacementFinishesOnTheNextStart() {
+    void aMigrationStoppedBetweenItsTwoWritesKeepsTheLegacyEntryAndFinishesOnTheNextStart() {
         service.createBucket("bucket", "p1", BASE_URL, Map.of());
         put("bucket", "obj.txt");
-        service.upsertObjectAcl("bucket", "obj.txt", null, "allUsers", "WRITER");
-        aclStore.put("oacl:bucket\0obj.txt:allUsers", legacyAcl("bucket", "obj.txt", "allUsers"));
+        String legacyKey = "oacl:bucket\0obj.txt:allUsers";
+        aclStore.put(legacyKey, legacyAcl("bucket", "obj.txt", "allUsers"));
+        aclStore.beforePut = (key, value) -> {
+            aclStore.beforePut = null;
+            throw new IllegalStateException("stopped before the replacement was written");
+        };
+
+        assertThrows(IllegalStateException.class, this::newService);
+        assertTrue(aclStore.keys().contains(legacyKey));
 
         GcsService restarted = newService();
 
         assertEquals("READER", restarted.getObjectAcl("bucket", "obj.txt", null, "allUsers").getRole());
-        assertFalse(aclStore.keys().contains("oacl:bucket\0obj.txt:allUsers"));
+        assertFalse(aclStore.keys().contains(legacyKey));
+    }
+
+    @Test
+    void anAclWriteToAGenerationBeingReplacedLandsBeforeItsReleaseAndLeavesNoOrphan() throws Exception {
+        service.createBucket("bucket", "p1", BASE_URL, NO_SOFT_DELETE);
+        GcsObjectMeta old = put("bucket", "obj.txt");
+        String oldKey = objectAclKey("bucket", "obj.txt", old.getGeneration());
+        CountDownLatch writerInside = new CountDownLatch(1);
+        CountDownLatch letWriterGo = new CountDownLatch(1);
+        aclStore.beforeGet = key -> {
+            if (key.equals(oldKey) && Thread.currentThread().getName().equals("acl-writer")) {
+                writerInside.countDown();
+                await(letWriterGo);
+            }
+        };
+        Thread writer = new Thread(() -> service.upsertObjectAcl(
+                "bucket", "obj.txt", old.getGeneration(), "allUsers", "READER"), "acl-writer");
+        writer.start();
+        assertTrue(writerInside.await(5, TimeUnit.SECONDS));
+
+        Thread replace = new Thread(() -> put("bucket", "obj.txt"), "replacer");
+        replace.start();
+        awaitBlockedOrDone(replace);
+        letWriterGo.countDown();
+        writer.join(5_000);
+        replace.join(5_000);
+
+        assertTrue(aclStore.get(oldKey).isEmpty());
+        assertEquals(404, assertThrows(GcpException.class,
+                () -> service.upsertObjectAcl("bucket", "obj.txt", old.getGeneration(), "allUsers", "READER"))
+                .getHttpStatus());
+    }
+
+    @Test
+    void anAclWriteThatWaitsForTheReleaseOfItsGenerationIsNotFoundAndLeavesNoOrphan() throws Exception {
+        service.createBucket("bucket", "p1", BASE_URL, NO_SOFT_DELETE);
+        GcsObjectMeta old = put("bucket", "obj.txt");
+        String oldKey = objectAclKey("bucket", "obj.txt", old.getGeneration());
+        CountDownLatch releaseInside = new CountDownLatch(1);
+        CountDownLatch letReleaseGo = new CountDownLatch(1);
+        aclStore.beforeDelete = key -> {
+            if (key.equals(oldKey) && Thread.currentThread().getName().equals("replacer")) {
+                releaseInside.countDown();
+                await(letReleaseGo);
+            }
+        };
+        Thread replace = new Thread(() -> put("bucket", "obj.txt"), "replacer");
+        replace.start();
+        assertTrue(releaseInside.await(5, TimeUnit.SECONDS));
+
+        CompletableFuture<Throwable> writeFailure = new CompletableFuture<>();
+        Thread writer = new Thread(() -> {
+            try {
+                service.upsertObjectAcl("bucket", "obj.txt", old.getGeneration(), "allUsers", "READER");
+                writeFailure.complete(null);
+            } catch (RuntimeException e) {
+                writeFailure.complete(e);
+            }
+        }, "acl-writer");
+        writer.start();
+        awaitBlockedOrDone(writer);
+        letReleaseGo.countDown();
+        replace.join(5_000);
+
+        Throwable failure = writeFailure.get(5, TimeUnit.SECONDS);
+        assertEquals(404, assertInstanceOf(GcpException.class, failure).getHttpStatus());
+        assertTrue(aclStore.get(oldKey).isEmpty());
+    }
+
+    @Test
+    void aGenerationIsNeverStoredBeforeItsAcl() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        List<String> storedWithoutAcl = new ArrayList<>();
+        objectMetaStore.beforePut = (key, meta) -> {
+            if (aclStore.get(objectAclKey(meta.getBucket(), meta.getName(), meta.getGeneration())).isEmpty()) {
+                storedWithoutAcl.add(meta.getGeneration());
+            }
+        };
+
+        GcsObjectMeta first = put("bucket", "obj.txt");
+        put("bucket", "obj.txt");
+        service.deleteObject("bucket", "obj.txt");
+        service.restoreObject("bucket", "obj.txt", first.getGeneration(), false, GcsObjectPreconditions.NONE, null);
+
+        assertEquals(List.of(), storedWithoutAcl);
+    }
+
+    @Test
+    void aclsOfABucketDeletedBeforeTheirCleanupAreDroppedAtStartup() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        StoredAcl record = new StoredAcl();
+        record.setEntries(List.of(legacyAcl("gone", "obj", "allUsers")));
+        aclStore.put(objectAclKey("gone", "obj", "1"), record);
+        aclStore.put("bacl:gone:allUsers", legacyAcl("gone", null, "allUsers"));
+        aclStore.put("dacl:gone:allUsers", legacyAcl("gone", null, "allUsers"));
+
+        GcsService restarted = newService();
+
+        assertTrue(aclStore.keys().stream().noneMatch(key -> key.contains("gone")));
+        restarted.createBucket("gone", "p1", BASE_URL, Map.of());
+        assertEquals(3, restarted.listDefaultAcls("gone").size());
+        assertEquals(3, restarted.listDefaultAcls("bucket").size());
     }
 
     private GcsService newService() {
@@ -209,8 +330,32 @@ class GcsObjectAclServiceTest {
 
     private List<StoredAcl> aclsOf(String generation) {
         return aclStore.scan(key -> key.startsWith("oacl:")).stream()
-                .filter(acl -> generation.equals(acl.getGeneration()))
+                .filter(record -> generation.equals(record.getGeneration()))
+                .flatMap(record -> record.getEntries().stream())
                 .toList();
+    }
+
+    private static String objectAclKey(String bucket, String name, String generation) {
+        return "oacl:" + bucket + "\0"
+                + Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(StandardCharsets.UTF_8))
+                + "\0" + generation;
+    }
+
+    /** Waits until {@code thread} is blocked on a monitor (or has finished, when nothing blocks it). */
+    private static void awaitBlockedOrDone(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.BLOCKED && thread.getState() != Thread.State.TERMINATED) {
+            assertTrue(System.nanoTime() < deadline, thread.getName() + " neither blocked nor finished");
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static Map<String, StoredAcl> byEntity(List<StoredAcl> acls) {
@@ -227,5 +372,55 @@ class GcsObjectAclServiceTest {
         acl.setEntity(entity);
         acl.setRole("READER");
         return acl;
+    }
+
+    /** An in-memory store that can run a hook before a read or a write, to stop a caller part way. */
+    private static final class HookedStorage<V> implements StorageBackend<String, V> {
+        private final InMemoryStorage<String, V> delegate = new InMemoryStorage<>();
+        volatile BiConsumer<String, V> beforePut;
+        volatile Consumer<String> beforeGet;
+        volatile Consumer<String> beforeDelete;
+
+        @Override
+        public void put(String key, V value) {
+            BiConsumer<String, V> hook = beforePut;
+            if (hook != null) {
+                hook.accept(key, value);
+            }
+            delegate.put(key, value);
+        }
+
+        @Override
+        public Optional<V> get(String key) {
+            Consumer<String> hook = beforeGet;
+            if (hook != null) {
+                hook.accept(key);
+            }
+            return delegate.get(key);
+        }
+
+        @Override
+        public void delete(String key) {
+            Consumer<String> hook = beforeDelete;
+            if (hook != null) {
+                hook.accept(key);
+            }
+            delegate.delete(key);
+        }
+
+        @Override
+        public List<V> scan(Predicate<String> keyFilter) { return delegate.scan(keyFilter); }
+
+        @Override
+        public Set<String> keys() { return delegate.keys(); }
+
+        @Override
+        public void flush() { delegate.flush(); }
+
+        @Override
+        public void load() { delegate.load(); }
+
+        @Override
+        public void clear() { delegate.clear(); }
     }
 }

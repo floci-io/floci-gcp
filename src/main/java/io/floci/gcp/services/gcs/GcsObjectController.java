@@ -466,7 +466,7 @@ public class GcsObjectController {
         return iamAuthorizationService.authorizeObjectRestore(
                 authorization, bucket, objectPath, copiesSourceAcl,
                 requireOverwritePermission -> Response.ok(service.restoreObject(
-                        bucket, objectPath, generation, copySourceAcl, preconditions,
+                        bucket, objectPath, generation, copiesSourceAcl, preconditions,
                         requireOverwritePermission)).build());
     }
 

@@ -146,11 +146,15 @@ class StorageFormatGoldenTest {
     @Test
     void freshGkeOperationRecordMatchesTheFixtureBytes() throws IOException {
         byte[] fixture = resource(WAL_GKE);
-        byte[] fresh = writeOperationRecord(tempDir);
-        assertArrayEquals(fresh, Arrays.copyOf(fixture, fresh.length),
-                "GKE operation WAL record differs from the 0.14.0 bytes");
+        List<WalRecord> fixtureRecords = parseWal(fixture);
         assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_PUT),
-                parseWal(fixture).stream().map(WalRecord::op).toList());
+                fixtureRecords.stream().map(WalRecord::op).toList());
+        // A PUT is the op byte, then the key and the value, each after a 4-byte length.
+        byte[] firstRecord = Arrays.copyOf(fixture, 1 + 8 + fixtureRecords.get(0).payload().length);
+
+        byte[] fresh = writeOperationRecord(tempDir);
+        assertEquals(List.of(WalStorage.OP_PUT), parseWal(fresh).stream().map(WalRecord::op).toList());
+        assertArrayEquals(firstRecord, fresh, "GKE operation WAL record differs from the 0.14.0 bytes");
     }
 
     @Test

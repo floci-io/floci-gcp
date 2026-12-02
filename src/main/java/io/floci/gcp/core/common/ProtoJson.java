@@ -80,8 +80,21 @@ public final class ProtoJson {
 
     /** The proto3 JSON form as a map, for embedding a message in a response built without protobuf. */
     public static Map<String, Object> printAsMap(MessageOrBuilder message) {
+        return readMap(print(message));
+    }
+
+    /**
+     * {@link #printAsMap} for a message the caller sent, whose nested {@code Any} values may not resolve or parse;
+     * the caller of this method reports that as a client error.
+     */
+    public static Map<String, Object> printReceivedAsMap(MessageOrBuilder message)
+            throws InvalidProtocolBufferException {
+        return readMap(PRINTER.print(message));
+    }
+
+    private static Map<String, Object> readMap(String json) {
         try {
-            return MAPPER.readValue(print(message), new TypeReference<>() {});
+            return MAPPER.readValue(json, new TypeReference<>() {});
         } catch (JsonProcessingException e) {
             throw GcpException.internal("Failed to read protobuf JSON: " + e.getMessage());
         }

@@ -7,6 +7,9 @@ import com.google.cloud.audit.AuditLog;
 import com.google.cloud.audit.AuthenticationInfo;
 import com.google.cloud.audit.AuthorizationInfo;
 import com.google.cloud.audit.RequestMetadata;
+import com.google.iam.v1.BindingDelta;
+import com.google.iam.v1.PolicyDelta;
+import com.google.iam.v1.logging.AuditData;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.ListLogEntriesRequest;
 import com.google.logging.v2.LogEntry;
@@ -174,6 +177,34 @@ class CloudLoggingProtoPayloadIntegrationTest {
     }
 
     @Test
+    void anAuditLogWithANestedAnyThatCannotBeResolvedIsRejectedOverBothTransports() {
+        // Neither type is in the emulator's registry; REST rejects them while parsing the proto3 JSON.
+        String bigQueryAuditData = "type.googleapis.com/google.cloud.bigquery.logging.v1.AuditData";
+        String errorInfo = "type.googleapis.com/google.rpc.ErrorInfo";
+        assertGrpcRejects(withServiceData(any(bigQueryAuditData, new byte[] {0x0a, 0x03, 'a', 'b', 'c'})));
+        assertGrpcRejects(AuditLog.newBuilder().setStatus(Status.newBuilder().setCode(7)
+                .addDetails(any(errorInfo, new byte[] {0x0a, 0x03, 'a', 'b', 'c'}))).build());
+        assertRestRejects(Map.of("@type", AUDIT_LOG_TYPE, "serviceData", Map.of("@type", bigQueryAuditData)));
+        assertRestRejects(Map.of("@type", AUDIT_LOG_TYPE, "status", Map.of("code", 7,
+                "details", List.of(Map.of("@type", errorInfo, "reason", "abc")))));
+
+        // A registered type whose bytes do not parse, and a type URL that names no type.
+        assertGrpcRejects(withServiceData(any("type.googleapis.com/google.iam.v1.logging.AuditData",
+                new byte[] {0x12, 0x05, 'a'})));
+        assertGrpcRejects(withServiceData(any("nonsense", new byte[] {'a'})));
+        assertTrue(listGrpc().isEmpty());
+    }
+
+    @Test
+    void anAuditLogWithARegisteredServiceDataTypeReadsBack() {
+        AuditLog audit = withServiceData(Any.pack(AuditData.newBuilder().setPolicyDelta(PolicyDelta.newBuilder()
+                .addBindingDeltas(BindingDelta.newBuilder().setRole("roles/viewer"))).build()));
+        writeGrpc(LogEntry.newBuilder().setProtoPayload(Any.pack(audit)).build());
+
+        assertEquals(audit, unpack(listGrpc().getFirst()));
+    }
+
+    @Test
     void sinksRouteOnAuditLogFieldsAndExportThePayload() throws Exception {
         String bucket = "audit-export-" + UUID.randomUUID();
         storage.createBucket(bucket, "test-project", endpoint.toString(), Map.of());
@@ -216,6 +247,27 @@ class CloudLoggingProtoPayloadIntegrationTest {
                                 .setStringValue("type.googleapis.com/google.iam.v1.SetIamPolicyRequest").build())
                         .putFields("resource", Value.newBuilder().setStringValue("project-1").build()))
                 .build();
+    }
+
+    private static AuditLog withServiceData(Any serviceData) {
+        return AuditLog.newBuilder().setMethodName("SetIamPolicy").setServiceData(serviceData).build();
+    }
+
+    private static Any any(String typeUrl, byte[] value) {
+        return Any.newBuilder().setTypeUrl(typeUrl).setValue(ByteString.copyFrom(value)).build();
+    }
+
+    private void assertGrpcRejects(AuditLog audit) {
+        StatusRuntimeException rejected = assertThrows(StatusRuntimeException.class,
+                () -> writeGrpc(LogEntry.newBuilder().setProtoPayload(Any.pack(audit)).build()));
+        assertEquals(Code.INVALID_ARGUMENT, rejected.getStatus().getCode(), rejected.getMessage());
+    }
+
+    private void assertRestRejects(Map<String, Object> payload) {
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("logName", log, "entries", List.of(Map.of("protoPayload", payload))))
+                .post("/v2/entries:write")
+                .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
     }
 
     private static AuditLog unpack(LogEntry entry) {

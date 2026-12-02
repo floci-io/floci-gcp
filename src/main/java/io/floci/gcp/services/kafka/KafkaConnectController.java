@@ -1,7 +1,8 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.kafka.model.ConnectorState;
@@ -37,7 +38,7 @@ import java.util.UUID;
  */
 @Path("/v1/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KafkaConnectController {
 

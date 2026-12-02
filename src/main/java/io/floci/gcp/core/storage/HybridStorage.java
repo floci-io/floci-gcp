@@ -1,10 +1,11 @@
 package io.floci.gcp.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import io.floci.gcp.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,10 +43,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     public HybridStorage(Path filePath, TypeReference<Map<K, V>> typeReference, long flushIntervalMs) {
         this.filePath = filePath;
         this.typeReference = typeReference;
-        this.objectMapper = new ObjectMapper();
-        this.objectMapper.registerModule(new JavaTimeModule());
-        this.objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        this.objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
+        this.objectMapper = JacksonConfig.isoDateMapperBuilder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "hybrid-storage-flush");
@@ -106,7 +104,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             store.clear();
             store.putAll(data);
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.errorv(e, "Failed to load data from {0}", filePath);
         }
     }
@@ -167,7 +165,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             objectMapper.writeValue(tempFile.toFile(), store);
             Files.move(tempFile, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             LOG.debugv("Flushed {0} entries to {1}", store.size(), filePath);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new StorageException("Failed to persist data to " + filePath, e);
         }
     }

@@ -1,7 +1,8 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.iam.v1.GetIamPolicyRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.cloudbilling.CloudBillingIamAuthorizationAdapter;
@@ -24,7 +25,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IamAuthorizationRegistryServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<IamAuthorizationAdapter> adapters = List.of(new ResourceManagerIamAuthorizationAdapter(),
             new CloudBillingIamAuthorizationAdapter());
 
@@ -143,7 +144,7 @@ class IamAuthorizationRegistryServiceTest {
         }
         @Override
         public IamOperation grpcOperation(String method, JsonNode request) {
-            return new IamOperation("Get", request.path("name").asText());
+            return new IamOperation("Get", request.path("name").asString());
         }
         @Override
         public List<IamPermissionCheck> checks(IamOperation operation) {

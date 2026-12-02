@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudbilling;
 
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DefaultValue;
@@ -9,7 +10,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.List;
@@ -17,7 +17,7 @@ import java.util.Map;
 
 @Path("/v1/billingAccounts")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CloudBillingAccountsController {
 
     private final CloudBillingService service;

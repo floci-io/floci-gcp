@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudfunctions;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.cloud.functions.v2.GenerateDownloadUrlRequest;
 import com.google.cloud.functions.v2.GenerateUploadUrlRequest;
 import com.google.iam.v1.SetIamPolicyRequest;
@@ -25,7 +26,7 @@ import jakarta.ws.rs.core.Response;
 
 @Path("/v2/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudFunctionsController {
 

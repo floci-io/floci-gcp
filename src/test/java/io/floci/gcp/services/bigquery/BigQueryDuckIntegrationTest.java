@@ -1,7 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -4738,13 +4739,13 @@ class BigQueryDuckIntegrationTest {
                 """, "useLegacySql", false));
         response.then().statusCode(200).body("schema.fields[0].type", equalTo("STRING"));
 
-        JsonNode json = new ObjectMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
-        assertEquals(Instant.parse("2021-07-09T00:00:00Z"), Instant.parse(json.path("occurred_at").asText()));
-        assertEquals("2021-07-10", json.path("event_date").asText());
-        assertEquals("03:04:05.123400", json.path("event_time").asText());
-        assertEquals("2021-07-11T06:07:08.123400", json.path("event_datetime").asText());
-        assertEquals(UUID.fromString(json.path("unique_key").asText()).toString(), json.path("unique_key").asText());
-        assertEquals("2021-07-09 00:00:00+00", json.path("timestamp_shaped_text").asText());
+        JsonNode json = JacksonConfig.jsonMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
+        assertEquals(Instant.parse("2021-07-09T00:00:00Z"), Instant.parse(json.path("occurred_at").asString()));
+        assertEquals("2021-07-10", json.path("event_date").asString());
+        assertEquals("03:04:05.123400", json.path("event_time").asString());
+        assertEquals("2021-07-11T06:07:08.123400", json.path("event_datetime").asString());
+        assertEquals(UUID.fromString(json.path("unique_key").asString()).toString(), json.path("unique_key").asString());
+        assertEquals("2021-07-09 00:00:00+00", json.path("timestamp_shaped_text").asString());
 
         query(Map.of("query", """
                 SELECT TO_JSON_STRING(CAST(NULL AS STRING)) AS null_value,

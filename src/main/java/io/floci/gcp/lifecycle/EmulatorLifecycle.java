@@ -93,7 +93,7 @@ public class EmulatorLifecycle {
     }
 
     void onHttpStart(@ObservesAsync HttpServerStart event) {
-        if (event.options().getPort() != primaryHttpPort()) {
+        if (event.config().getTcpPort() != primaryHttpPort()) {
             return;
         }
         if (!awaitPublicPortIfProxied()) {

@@ -1,7 +1,7 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import io.floci.gcp.core.common.ServiceUsageAdapter;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;

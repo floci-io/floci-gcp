@@ -1,6 +1,6 @@
 package io.floci.gcp.services.secretmanager;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.Policy;
 import io.floci.gcp.core.common.GcpException;

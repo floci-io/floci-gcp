@@ -1,5 +1,6 @@
 package io.floci.gcp.services.operations;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.longrunning.WaitOperationRequest;
 import com.google.protobuf.Empty;
 import io.floci.gcp.core.common.ProtoJson;
@@ -18,7 +19,7 @@ import jakarta.ws.rs.core.Response;
 
 @Path("/v2/projects/{project}/locations/{location}/operations")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class LongRunningOperationsController {
 
     private final LongRunningOperationsService operations;

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.logging.v2.LogSink;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.FieldMaskUtil;
@@ -23,7 +24,7 @@ import jakarta.ws.rs.core.Response;
 
 @Path("/v2/{parentType:projects|organizations|folders|billingAccounts}/{parentId}/sinks")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudLoggingConfigHttpController {
 

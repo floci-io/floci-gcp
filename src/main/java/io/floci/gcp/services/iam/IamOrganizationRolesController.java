@@ -1,6 +1,7 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -21,7 +22,7 @@ import java.util.Map;
 /** IAM v1 {@code organizations.roles}. */
 @Path("/v1/organizations/{organization}/roles")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IamOrganizationRolesController {
 

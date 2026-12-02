@@ -1,7 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.services.compute.model.ComputeProject;
 import org.junit.jupiter.api.Test;
 
@@ -10,7 +11,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ComputeFirewallPortsTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Test
     void sshAlwaysAndTheTcpPortsOfMatchingIngressRules() throws Exception {

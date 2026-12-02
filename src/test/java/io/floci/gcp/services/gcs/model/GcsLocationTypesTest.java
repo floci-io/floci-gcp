@@ -1,6 +1,7 @@
 package io.floci.gcp.services.gcs.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -30,12 +31,12 @@ class GcsLocationTypesTest {
         bucket.setName("round-trip");
         bucket.setLocation("US");
         bucket.setCustomPlacementConfig(Map.of("dataLocations", List.of("US-EAST1", "US-WEST1")));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         String json = mapper.writeValueAsString(bucket);
         GcsBucket restored = mapper.readValue(json, GcsBucket.class);
 
-        assertEquals("dual-region", mapper.readTree(json).get("locationType").asText());
+        assertEquals("dual-region", mapper.readTree(json).get("locationType").asString());
         assertEquals("dual-region", restored.getLocationType());
         assertEquals(List.of("US-EAST1", "US-WEST1"), restored.getDataLocations());
     }

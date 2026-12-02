@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.logging.v2.LogMetric;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,7 +21,7 @@ import jakarta.ws.rs.core.Response;
 /** Logging v2 REST {@code projects.metrics}; a metric identifier may contain {@code /}, sent as {@code %2F}. */
 @Path("/v2/projects/{project}/metrics")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudLoggingMetricsHttpController {
 

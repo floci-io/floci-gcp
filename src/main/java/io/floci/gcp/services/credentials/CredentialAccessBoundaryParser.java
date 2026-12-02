@@ -1,12 +1,13 @@
 package io.floci.gcp.services.credentials;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,7 +48,7 @@ public class CredentialAccessBoundaryParser {
 		JsonNode root;
 		try {
 			root = objectMapper.readTree(options);
-		} catch (IOException e) {
+		} catch (JacksonException e) {
 			throw invalidGrant("options must be valid Credential Access Boundary JSON");
 		}
 
@@ -63,7 +64,7 @@ public class CredentialAccessBoundaryParser {
 			JsonNode conditionNode = ruleNode.get("availabilityCondition");
 			String prefix = "";
 			if (conditionNode != null && !conditionNode.isNull()) {
-				String expression = conditionNode.path("expression").asText(null);
+				String expression = JsonNodes.text(conditionNode.path("expression"), null);
 				if (expression == null || expression.isBlank()) {
 					throw invalidGrant("availabilityCondition.expression is required");
 				}
@@ -76,10 +77,10 @@ public class CredentialAccessBoundaryParser {
 
 	private static String requiredText(JsonNode node, String field) {
 		JsonNode value = node.get(field);
-		if (value == null || !value.isTextual() || value.asText().isBlank()) {
+		if (value == null || !value.isString() || JsonNodes.text(value).isBlank()) {
 			throw invalidGrant(field + " is required");
 		}
-		return value.asText();
+		return JsonNodes.text(value);
 	}
 
 	private static String parseBucket(String availableResource) {
@@ -96,10 +97,10 @@ public class CredentialAccessBoundaryParser {
 		}
 		List<String> permissions = new ArrayList<>();
 		for (JsonNode permissionNode : permissionsNode) {
-			if (!permissionNode.isTextual()) {
+			if (!permissionNode.isString()) {
 				throw invalidGrant("availablePermissions entries must be strings");
 			}
-			String permission = permissionNode.asText();
+			String permission = JsonNodes.text(permissionNode);
 			if (!SUPPORTED_PERMISSIONS.contains(permission)) {
 				throw invalidGrant("unsupported availablePermission");
 			}

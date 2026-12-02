@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudfunctions;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.api.FieldBehavior;
 import com.google.api.FieldBehaviorProto;
 import com.google.cloud.functions.v2.Environment;

@@ -1,7 +1,9 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -11,14 +13,14 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 
-import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Path("/v1")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class StsController {
 
     private final StsService service;
@@ -83,7 +85,7 @@ public class StsController {
                 throw new StsException("invalid_request", "Request body must be a JSON object");
             }
             return node;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new StsException("invalid_request", "Malformed JSON request body");
         }
     }
@@ -93,7 +95,7 @@ public class StsController {
         if (node == null || node.isNull()) {
             node = root.get(camelCase);
         }
-        return node != null && node.isTextual() ? node.asText() : null;
+        return node != null && node.isString() ? JsonNodes.text(node) : null;
     }
 
     private static String optionsText(JsonNode root) {
@@ -101,7 +103,7 @@ public class StsController {
         if (node == null || node.isNull()) {
             return null;
         }
-        return node.isTextual() ? node.asText() : node.toString();
+        return node.isString() ? JsonNodes.text(node) : node.toString();
     }
 
     @FunctionalInterface

@@ -1,6 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -21,7 +23,7 @@ import java.util.Set;
  * legacy {@code sshKeys} key, and none at all while OS Login is enabled.
  */
 final class ComputeSshKeys {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> KEY_TYPES = Set.of("ssh-rsa", "ssh-dss", "ssh-ed25519", "ecdsa-sha2-nistp256",
             "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com",
             "sk-ecdsa-sha2-nistp256@openssh.com");
@@ -96,7 +98,7 @@ final class ComputeSshKeys {
         int space = comment.indexOf(' ');
         if (space < 0) { return null; }
         try {
-            return expireOn(JSON.readTree(comment.substring(space + 1)).path("expireOn").asText(""));
+            return expireOn(JsonNodes.text(JSON.readTree(comment.substring(space + 1)).path("expireOn"), ""));
         } catch (Exception e) {
             return null;
         }

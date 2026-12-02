@@ -1,7 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.LocationCatalog;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -93,8 +94,8 @@ final class ComputeCatalog {
         for (ObjectNode r : result) {
             String path = c.scope().isEmpty() ? c.collection() : c.scope() + "/" + c.collection();
             r.put("kind", "compute#" + ComputeService.singular(c.collection()));
-            r.put("selfLink", c.link(path + "/" + r.path("name").asText()));
-            r.put("id", Integer.toUnsignedString(r.path("selfLink").asText().hashCode()));
+            r.put("selfLink", c.link(path + "/" + JsonNodes.text(r.path("name"))));
+            r.put("id", Integer.toUnsignedString(JsonNodes.text(r.path("selfLink")).hashCode()));
         }
         return result;
     }

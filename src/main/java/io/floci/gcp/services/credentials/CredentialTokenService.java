@@ -1,6 +1,6 @@
 package io.floci.gcp.services.credentials;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;

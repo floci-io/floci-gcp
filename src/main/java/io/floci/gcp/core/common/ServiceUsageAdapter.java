@@ -1,6 +1,6 @@
 package io.floci.gcp.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.google.protobuf.Message;
 import com.google.rpc.Status;
 import jakarta.ws.rs.core.Response;

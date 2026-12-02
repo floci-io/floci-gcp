@@ -1,6 +1,6 @@
 package io.floci.gcp.services.datastore;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.CompositeFilter;
 import com.google.datastore.v1.Entity;

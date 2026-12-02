@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudmonitoring;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.api.MetricDescriptor;
 import com.google.api.MonitoredResourceDescriptor;
 import com.google.monitoring.v3.Aggregation;
@@ -32,7 +33,7 @@ import java.util.List;
 
 @Path("/v3/projects/{project}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudMonitoringHttpController {
 

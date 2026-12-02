@@ -1,7 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.api.MonitoredResource;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.ConfigServiceV2Grpc;
@@ -78,10 +78,10 @@ class CloudLoggingExportIntegrationTest {
             assertTrue(entries.isArray());
             assertEquals(1, entries.size());
             assertEquals(3, entries.get(0).path("jsonPayload").path("count").asInt());
-            assertEquals("prod", entries.get(0).path("labels").path("env").asText());
+            assertEquals("prod", entries.get(0).path("labels").path("env").asString());
             assertFalse(entries.get(0).has("sequence"));
             assertTrue(entries.get(0).has("receiveTimestamp"));
-            assertFalse(entries.get(0).path("insertId").asText().isEmpty());
+            assertFalse(entries.get(0).path("insertId").asString().isEmpty());
 
             LoggingServiceV2Grpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS)
                     .writeLogEntries(WriteLogEntriesRequest.newBuilder().setLogName(log)
@@ -227,7 +227,7 @@ class CloudLoggingExportIntegrationTest {
             JsonNode exported = json.readTree(storage.getObjectData(bucket, objects.getFirst().getName()));
             assertEquals(2, exported.size());
             for (JsonNode entry : exported) {
-                assertEquals("ERROR", entry.path("severity").asText());
+                assertEquals("ERROR", entry.path("severity").asString());
             }
             ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort()).usePlaintext().build();
             try {
@@ -289,7 +289,7 @@ class CloudLoggingExportIntegrationTest {
             assertEquals(1, included.size());
             JsonNode exported = json.readTree(storage.getObjectData(bucket, included.getFirst().getName()));
             assertEquals(1, exported.size());
-            assertEquals("a" + expected, exported.get(0).path("jsonPayload").path("kind").asText());
+            assertEquals("a" + expected, exported.get(0).path("jsonPayload").path("kind").asString());
             List<GcsObjectMeta> excluded = storage.listObjects(exclusionBucket);
             assertEquals(1, excluded.size());
             JsonNode remainder = json.readTree(storage.getObjectData(exclusionBucket, excluded.getFirst().getName()));

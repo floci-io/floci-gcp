@@ -1,7 +1,9 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -45,7 +47,7 @@ public class RedpandaManager {
      */
     static final int SIDECAR_KAFKA_PORT = 29092;
     static final String BROKER_ALIAS = "floci-kafka-broker";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Volume-name prefix used before names were persisted. Pinned for backfill only —
@@ -153,7 +155,7 @@ public class RedpandaManager {
             JsonNode groups = MAPPER.readTree(conn.getInputStream());
             List<StoredConsumerGroup> result = new ArrayList<>();
             for (JsonNode g : groups) {
-                String groupId = g.path("group_id").asText();
+                String groupId = JsonNodes.text(g.path("group_id"));
                 if (!groupId.isEmpty()) {
                     result.add(new StoredConsumerGroup(clusterResourceName + "/consumerGroups/" + groupId));
                 }

@@ -1,8 +1,8 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -10,6 +10,7 @@ import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -42,7 +43,7 @@ public class AlertService {
 
     private final StorageBackend<String, String> alerts;
     private final ProjectRegistry projects;
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = JacksonConfig.jsonMapper();
     private final SecureRandom random = new SecureRandom();
     private final Object lock = new Object();
 
@@ -236,7 +237,7 @@ public class AlertService {
     private Map<String, Object> parse(String value) {
         try {
             return json.readValue(value, MAP);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable stored alert", e);
         }
     }
@@ -244,7 +245,7 @@ public class AlertService {
     private void write(Map<String, Object> alert) {
         try {
             alerts.put((String) alert.get("name"), json.writeValueAsString(alert));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unwritable alert", e);
         }
     }

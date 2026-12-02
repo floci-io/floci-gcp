@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.monitoring.v3.AlertPolicy;
 import com.google.monitoring.v3.ListAlertPoliciesResponse;
 import com.google.monitoring.v3.MutationRecord;

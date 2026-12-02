@@ -1,8 +1,9 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.OffsetDateTime;
@@ -60,7 +61,7 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
     public void update(ComputeService.Context c, ObjectNode r, ObjectNode body, String verb) {
         if (!verb.equals("PATCH")) { ComputeResourceHandler.super.update(c, r, body, verb); return; }
         dropUnsetTypes(body);
-        if (body.has("name") && !body.path("name").asText().equals(r.path("name").asText())) {
+        if (body.has("name") && !JsonNodes.text(body.path("name")).equals(JsonNodes.text(r.path("name")))) {
             throw GcpException.invalidArgument("Resource policy name cannot be changed");
         }
         String type = r.has(INSTANCE_SCHEDULE) ? INSTANCE_SCHEDULE : SNAPSHOT_SCHEDULE;
@@ -136,7 +137,7 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
     }
 
     private static void validate(ObjectNode r) {
-        if (r.has("description") && !r.get("description").isTextual()) { throw GcpException.invalidArgument("description must be a string"); }
+        if (r.has("description") && !r.get("description").isString()) { throw GcpException.invalidArgument("description must be a string"); }
         for (String unsupported : UNSUPPORTED_TYPES) {
             if (r.has(unsupported)) { throw GcpException.unimplemented("Resource policy type " + unsupported + " is not implemented"); }
         }
@@ -149,12 +150,12 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
     }
 
     public void delete(ComputeService.Context c, ObjectNode r) {
-        String self = r.path("selfLink").asText();
+        String self = JsonNodes.text(r.path("selfLink"));
         for (Map.Entry<String, ObjectNode> entry : c.state.resources.entrySet()) {
             for (JsonNode policy : entry.getValue().path(COLLECTION)) {
-                if (policy.asText().equals(self)) {
+                if (JsonNodes.text(policy).equals(self)) {
                     throw GcpException.invalidArgument("The resource_policy resource '" + c.path(self)
-                            + "' is already being used by '" + c.path(entry.getValue().path("selfLink").asText()) + "'")
+                            + "' is already being used by '" + c.path(JsonNodes.text(entry.getValue().path("selfLink"))) + "'")
                             .withReason("resourceInUseByAnotherResource");
                 }
             }
@@ -226,12 +227,12 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
         switch (cadences.getFirst()) {
             case "hourlySchedule" -> {
                 ObjectNode hourly = requireObject(schedule.get("hourlySchedule"), "hourlySchedule");
-                integer(hourly.path("hoursInCycle").asText(), 1, 23, "hoursInCycle");
+                integer(JsonNodes.text(hourly.path("hoursInCycle")), 1, 23, "hoursInCycle");
                 onTheHour(hourly);
             }
             case "dailySchedule" -> {
                 ObjectNode daily = requireObject(schedule.get("dailySchedule"), "dailySchedule");
-                if (!daily.path("daysInCycle").asText().equals("1")) {
+                if (!JsonNodes.text(daily.path("daysInCycle")).equals("1")) {
                     throw GcpException.invalidArgument("Invalid daysInCycle; daily snapshot schedules must use 1");
                 }
                 dailyStart(daily);
@@ -247,9 +248,9 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
         }
         if (policy.has("retentionPolicy")) {
             ObjectNode retention = requireObject(policy.get("retentionPolicy"), "retentionPolicy");
-            if (retention.has("maxRetentionDays")) { integer(retention.path("maxRetentionDays").asText(), 1, 65536, "maxRetentionDays"); }
+            if (retention.has("maxRetentionDays")) { integer(JsonNodes.text(retention.path("maxRetentionDays")), 1, 65536, "maxRetentionDays"); }
             if (!retention.has("onSourceDiskDelete")) { retention.put("onSourceDiskDelete", "KEEP_AUTO_SNAPSHOTS"); }
-            if (!ON_SOURCE_DISK_DELETE.contains(retention.path("onSourceDiskDelete").asText())) {
+            if (!ON_SOURCE_DISK_DELETE.contains(JsonNodes.text(retention.path("onSourceDiskDelete")))) {
                 throw GcpException.invalidArgument("Invalid onSourceDiskDelete");
             }
         }
@@ -289,9 +290,9 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
         if (!node.isArray()) { throw GcpException.invalidArgument(COLLECTION + " must be a JSON array"); }
         ArrayNode links = object().putArray(COLLECTION);
         for (JsonNode ref : node) {
-            if (!ref.isTextual()) { throw GcpException.invalidArgument(COLLECTION + " entries must be strings"); }
-            String link = resolve(c, ref.asText(), collection);
-            if (indexOf(links, link) >= 0) { throw GcpException.invalidArgument("Duplicate resource policy: " + ref.asText()); }
+            if (!ref.isString()) { throw GcpException.invalidArgument(COLLECTION + " entries must be strings"); }
+            String link = resolve(c, JsonNodes.text(ref), collection);
+            if (indexOf(links, link) >= 0) { throw GcpException.invalidArgument("Duplicate resource policy: " + JsonNodes.text(ref)); }
             links.add(link);
         }
         store(target, links);
@@ -304,14 +305,14 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
         ArrayNode links = object().putArray(COLLECTION);
         target.path(COLLECTION).forEach(links::add);
         for (JsonNode ref : requested) {
-            if (!ref.isTextual()) { throw GcpException.invalidArgument(COLLECTION + " entries must be strings"); }
-            String link = resolve(c, ref.asText(), c.collection());
+            if (!ref.isString()) { throw GcpException.invalidArgument(COLLECTION + " entries must be strings"); }
+            String link = resolve(c, JsonNodes.text(ref), c.collection());
             int index = indexOf(links, link);
             if (add) {
-                if (index >= 0) { throw GcpException.invalidArgument("Resource policy is already attached: " + ref.asText()); }
+                if (index >= 0) { throw GcpException.invalidArgument("Resource policy is already attached: " + JsonNodes.text(ref)); }
                 links.add(link);
             } else {
-                if (index < 0) { throw GcpException.invalidArgument("Resource policy is not attached: " + ref.asText()); }
+                if (index < 0) { throw GcpException.invalidArgument("Resource policy is not attached: " + JsonNodes.text(ref)); }
                 links.remove(index);
             }
         }
@@ -325,7 +326,7 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
 
     private static int indexOf(ArrayNode links, String link) {
         for (int i = 0; i < links.size(); i++) {
-            if (links.get(i).asText().equals(link)) { return i; }
+            if (JsonNodes.text(links.get(i)).equals(link)) { return i; }
         }
         return -1;
     }
@@ -336,13 +337,13 @@ public class ComputeResourcePolicyResources implements ComputeResourceHandler {
         ObjectNode policy = c.require(path);
         String zone = c.scope().substring(c.scope().indexOf('/') + 1);
         String region = zone.substring(0, zone.lastIndexOf('-'));
-        if (!policy.path("region").asText().equals(c.link("regions/" + region))) {
+        if (!JsonNodes.text(policy.path("region")).equals(c.link("regions/" + region))) {
             throw GcpException.invalidArgument("Resource policy and " + collection + " must be in the same region");
         }
         String expected = collection.equals("instances") ? INSTANCE_SCHEDULE : SNAPSHOT_SCHEDULE;
         if (!policy.has(expected)) {
-            throw GcpException.invalidArgument("Resource policy " + policy.path("name").asText() + " cannot be attached to " + collection);
+            throw GcpException.invalidArgument("Resource policy " + JsonNodes.text(policy.path("name")) + " cannot be attached to " + collection);
         }
-        return policy.path("selfLink").asText();
+        return JsonNodes.text(policy.path("selfLink"));
     }
 }

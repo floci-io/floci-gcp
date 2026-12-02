@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.RequestContext;
 import io.floci.gcp.services.gcs.model.GcsHmacKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -28,7 +29,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path("/storage/v1/projects/{project}/hmacKeys")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsHmacKeyController {
 
     private final GcsHmacKeyService service;

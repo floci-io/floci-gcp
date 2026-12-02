@@ -1,6 +1,7 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
@@ -40,7 +41,7 @@ import java.util.Map;
 
 @ApplicationScoped
 @Path("/storage/v1/b")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsBucketController {
 
     // Injected per request rather than threaded through every method signature: the

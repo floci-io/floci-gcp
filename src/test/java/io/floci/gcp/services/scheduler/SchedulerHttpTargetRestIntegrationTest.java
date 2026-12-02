@@ -1,7 +1,8 @@
 package io.floci.gcp.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import io.quarkus.test.junit.QuarkusTest;
@@ -106,7 +107,7 @@ class SchedulerHttpTargetRestIntegrationTest {
         assertTrue(authorization.startsWith("Bearer "), authorization);
         String jwt = authorization.substring("Bearer ".length());
         return new Received(captured.uri(), authorization,
-                new ObjectMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1])));
+                JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1])));
     }
 
     private Captured runAgainstServer(Map<String, Object> target) throws Exception {
@@ -147,8 +148,8 @@ class SchedulerHttpTargetRestIntegrationTest {
     @Test void httpTargetWithOidcTokenSendsBearer() throws Exception {
         Received received = runAgainstServerAndDecodeBearer(Map.of("oidcToken", Map.of("serviceAccountEmail", EMAIL)));
 
-        assertEquals(EMAIL, received.claims().get("email").asText());
-        assertEquals(received.uri(), received.claims().get("aud").asText());
+        assertEquals(EMAIL, received.claims().get("email").asString());
+        assertEquals(received.uri(), received.claims().get("aud").asString());
     }
 
     @Test void httpTargetOidcAudienceAndAuthorizationHeaderAreReplaced() throws Exception {
@@ -157,6 +158,6 @@ class SchedulerHttpTargetRestIntegrationTest {
                 "oidcToken", Map.of("serviceAccountEmail", EMAIL, "audience", "https://aud.test")));
 
         assertNotEquals("Bearer static", received.authorization());
-        assertEquals("https://aud.test", received.claims().get("aud").asText());
+        assertEquals("https://aud.test", received.claims().get("aud").asString());
     }
 }

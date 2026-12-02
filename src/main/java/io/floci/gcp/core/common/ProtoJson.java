@@ -1,8 +1,7 @@
 package io.floci.gcp.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.google.api.serviceusage.v1beta1.ServiceIdentity;
 import com.google.cloud.audit.AuditLog;
 import com.google.cloud.kms.v1.LocationMetadata;
@@ -19,6 +18,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.util.JsonFormat;
+import tools.jackson.core.JacksonException;
 
 import java.util.Map;
 
@@ -66,7 +66,7 @@ public final class ProtoJson {
             .usingTypeRegistry(TYPE_REGISTRY)
             .ignoringUnknownFields();
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ProtoJson() {}
 
@@ -95,7 +95,7 @@ public final class ProtoJson {
     private static Map<String, Object> readMap(String json) {
         try {
             return MAPPER.readValue(json, new TypeReference<>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.internal("Failed to read protobuf JSON: " + e.getMessage());
         }
     }

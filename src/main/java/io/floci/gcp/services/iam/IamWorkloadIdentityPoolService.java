@@ -1,12 +1,12 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
@@ -21,6 +21,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -198,8 +199,8 @@ public class IamWorkloadIdentityPoolService {
         String prefix = IamWorkloadIdentityPoolNames.pool(projectId, "");
         List<ObjectNode> all = pools.scan(key -> key.startsWith(prefix)).stream()
                 .map(this::parse)
-                .filter(pool -> showDeleted || !"DELETED".equals(pool.path("state").asText()))
-                .sorted(Comparator.comparing(pool -> pool.path("name").asText()))
+                .filter(pool -> showDeleted || !"DELETED".equals(JsonNodes.text(pool.path("state"))))
+                .sorted(Comparator.comparing(pool -> JsonNodes.text(pool.path("name"))))
                 .toList();
         PageToken.Page<ObjectNode> page = PageToken.paginate(all, pageSize, pageToken);
         ObjectNode response = mapper.createObjectNode();
@@ -253,7 +254,7 @@ public class IamWorkloadIdentityPoolService {
         String name = IamWorkloadIdentityPoolNames.pool(projectId, poolId);
         synchronized (lock(name)) {
             ObjectNode pool = read(pools, name);
-            if (!"DELETED".equals(pool.path("state").asText())) {
+            if (!"DELETED".equals(JsonNodes.text(pool.path("state")))) {
                 throw GcpException.invalidArgument(POOL_NOT_DELETED);
             }
             pool.put("state", "ACTIVE");
@@ -320,8 +321,8 @@ public class IamWorkloadIdentityPoolService {
         String prefix = IamWorkloadIdentityPoolNames.provider(projectId, poolId, "");
         List<ObjectNode> all = providers.scan(key -> key.startsWith(prefix)).stream()
                 .map(this::parse)
-                .filter(provider -> showDeleted || !"DELETED".equals(provider.path("state").asText()))
-                .sorted(Comparator.comparing(provider -> provider.path("name").asText()))
+                .filter(provider -> showDeleted || !"DELETED".equals(JsonNodes.text(provider.path("state"))))
+                .sorted(Comparator.comparing(provider -> JsonNodes.text(provider.path("name"))))
                 .toList();
         PageToken.Page<ObjectNode> page = PageToken.paginate(all, pageSize, pageToken);
         ObjectNode response = mapper.createObjectNode();
@@ -380,7 +381,7 @@ public class IamWorkloadIdentityPoolService {
         String name = IamWorkloadIdentityPoolNames.provider(projectId, poolId, providerId);
         synchronized (lock(name)) {
             ObjectNode provider = read(providers, name);
-            if (!"DELETED".equals(provider.path("state").asText())) {
+            if (!"DELETED".equals(JsonNodes.text(provider.path("state")))) {
                 throw GcpException.invalidArgument(PROVIDER_NOT_DELETED);
             }
             provider.put("state", "ACTIVE");
@@ -425,15 +426,15 @@ public class IamWorkloadIdentityPoolService {
         String poolName = IamWorkloadIdentityPoolNames.pool(projectNumber, poolId);
         Optional<ObjectNode> pool = pools.get(poolName).map(this::parse);
         if (pool.isEmpty()
-                || !"ACTIVE".equals(pool.get().path("state").asText())
-                || pool.get().path("disabled").asBoolean(false)) {
+                || !"ACTIVE".equals(JsonNodes.text(pool.get().path("state")))
+                || JsonNodes.asBoolean(pool.get().path("disabled"), false)) {
             return Optional.empty();
         }
         String providerName = IamWorkloadIdentityPoolNames.provider(projectNumber, poolId, providerId);
         Optional<ObjectNode> provider = providers.get(providerName).map(this::parse);
         if (provider.isEmpty()
-                || !"ACTIVE".equals(provider.get().path("state").asText())
-                || provider.get().path("disabled").asBoolean(false)) {
+                || !"ACTIVE".equals(JsonNodes.text(provider.get().path("state")))
+                || JsonNodes.asBoolean(provider.get().path("disabled"), false)) {
             return Optional.empty();
         }
         return Optional.of(new ActiveProvider(projectNumber, poolId, providerId,
@@ -512,7 +513,7 @@ public class IamWorkloadIdentityPoolService {
 
     private ObjectNode active(StorageBackend<String, String> store, String name) {
         ObjectNode resource = read(store, name);
-        if ("DELETED".equals(resource.path("state").asText())) {
+        if ("DELETED".equals(JsonNodes.text(resource.path("state")))) {
             throw notFound();
         }
         return resource;
@@ -537,7 +538,7 @@ public class IamWorkloadIdentityPoolService {
     private ObjectNode parse(String json) {
         try {
             return (ObjectNode) mapper.readTree(json);
-        } catch (JsonProcessingException | ClassCastException e) {
+        } catch (JacksonException | ClassCastException e) {
             throw GcpException.internal("Stored workload identity resource is invalid");
         }
     }
@@ -569,8 +570,8 @@ public class IamWorkloadIdentityPoolService {
 
     private static Set<String> maskPaths(String queryMask, ObjectNode body) {
         String mask = queryMask;
-        if ((mask == null || mask.isBlank()) && body != null && body.path("updateMask").isTextual()) {
-            mask = body.get("updateMask").asText();
+        if ((mask == null || mask.isBlank()) && body != null && body.path("updateMask").isString()) {
+            mask = JsonNodes.text(body.get("updateMask"));
         }
         if (mask == null || mask.isBlank()) {
             throw GcpException.invalidArgument(UPDATE_MASK_REQUIRED);
@@ -649,7 +650,7 @@ public class IamWorkloadIdentityPoolService {
         JsonNode mapping = provider.get("attributeMapping");
         if (configured.getFirst().equals("oidc")) {
             JsonNode oidc = provider.get("oidc");
-            if (oidc == null || oidc.path("issuerUri").asText().isBlank()) {
+            if (oidc == null || JsonNodes.text(oidc.path("issuerUri")).isBlank()) {
                 throw GcpException.invalidArgument("Missing OIDC issuer URI.");
             }
             if (mapping == null || !mapping.isObject() || mapping.isEmpty()) {
@@ -657,7 +658,7 @@ public class IamWorkloadIdentityPoolService {
             }
         } else if (configured.getFirst().equals("aws")) {
             JsonNode aws = provider.get("aws");
-            if (aws == null || !aws.path("accountId").asText().matches("\\d{12}")) {
+            if (aws == null || !JsonNodes.text(aws.path("accountId")).matches("\\d{12}")) {
                 throw GcpException.invalidArgument(AWS_ACCOUNT_INVALID);
             }
         }

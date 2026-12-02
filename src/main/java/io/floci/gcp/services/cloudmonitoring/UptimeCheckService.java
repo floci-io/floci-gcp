@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.monitoring.v3.ListUptimeCheckConfigsResponse;
 import com.google.monitoring.v3.ListUptimeCheckIpsResponse;
 import com.google.monitoring.v3.UptimeCheckConfig;

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.serviceusage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.api.serviceusage.v1.BatchEnableServicesRequest;
 import com.google.api.serviceusage.v1.BatchEnableServicesResponse;
 import com.google.api.serviceusage.v1.BatchGetServicesResponse;

@@ -1,7 +1,8 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -20,7 +21,7 @@ class AwsSubjectTokenVerifierTest {
             "projects/123456789/locations/global/workloadIdentityPools/aws-pool/providers/aws-provider";
     private static final String AUDIENCE = "//iam.googleapis.com/" + PROVIDER_NAME;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AwsSubjectTokenVerifier verifier =
             new AwsSubjectTokenVerifier(mapper, Clock.fixed(NOW, ZoneOffset.UTC));
 

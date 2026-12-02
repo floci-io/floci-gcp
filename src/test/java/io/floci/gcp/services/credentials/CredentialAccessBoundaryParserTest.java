@@ -1,6 +1,7 @@
 package io.floci.gcp.services.credentials;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CredentialAccessBoundaryParserTest {
 
-	private final CredentialAccessBoundaryParser parser = new CredentialAccessBoundaryParser(new ObjectMapper());
+	private final CredentialAccessBoundaryParser parser = new CredentialAccessBoundaryParser(JacksonConfig.jsonMapper());
 
 	@Test
 	void parsesReadRuleWithLegacyObjectReader() {
@@ -140,7 +141,7 @@ class CredentialAccessBoundaryParserTest {
 
 	private static void assertInvalidGrant(String options) {
 		GcpException ex = assertThrows(GcpException.class,
-				() -> new CredentialAccessBoundaryParser(new ObjectMapper()).parse(options));
+				() -> new CredentialAccessBoundaryParser(JacksonConfig.jsonMapper()).parse(options));
 
 		assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
 		assertEquals("invalid_grant", ex.getReason());

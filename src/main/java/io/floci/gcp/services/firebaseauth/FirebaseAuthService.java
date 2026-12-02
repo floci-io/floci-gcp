@@ -1,7 +1,8 @@
 package io.floci.gcp.services.firebaseauth;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ServiceDescriptor;
@@ -41,7 +42,7 @@ import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.check;
 public class FirebaseAuthService {
 
     private static final Logger LOG = Logger.getLogger(FirebaseAuthService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

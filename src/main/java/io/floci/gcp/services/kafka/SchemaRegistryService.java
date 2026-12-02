@@ -1,10 +1,12 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -51,7 +53,7 @@ public class SchemaRegistryService {
     private static final List<String> SCHEMA_TYPE_BY_NUMBER = List.of("SCHEMA_TYPE_UNSPECIFIED", "AVRO", "JSON",
             "PROTOBUF");
     private static final String DEFAULT_CONTEXT = ".";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * What a data call addresses: a registry, and optionally a context ({@code null} when the
@@ -179,7 +181,7 @@ public class SchemaRegistryService {
             String context = confluentContext(target.context());
             boolean exists = false;
             for (JsonNode name : dataPlane.listContexts(scope.registry())) {
-                exists |= name.asText().equals(context);
+                exists |= JsonNodes.text(name).equals(context);
             }
             if (!exists) {
                 throw GcpException.notFound("Context not found: " + target.registryName() + "/contexts/"
@@ -189,7 +191,7 @@ public class SchemaRegistryService {
             String contextPrefix = ":" + context + ":";
             boolean defaultContext = DEFAULT_CONTEXT.equals(context);
             for (JsonNode subject : dataPlane.listSubjects(scope, null, false)) {
-                String qualified = subject.asText();
+                String qualified = JsonNodes.text(subject);
                 // Default context subjects are listed unqualified; every other context's are qualified.
                 String name = null;
                 if (defaultContext && !qualified.startsWith(":")) {
@@ -244,14 +246,14 @@ public class SchemaRegistryService {
     public JsonNode createVersion(Target target, String subject, JsonNode body, Boolean normalizeParam) {
         ObjectNode schema = schemaPayload(body);
         if (body.hasNonNull("version")) {
-            schema.put("version", body.get("version").asInt());
+            schema.put("version", JsonNodes.asInt(body.get("version")));
         }
         if (body.hasNonNull("id")) {
-            schema.put("id", body.get("id").asInt());
+            schema.put("id", JsonNodes.asInt(body.get("id")));
         }
         boolean normalize = flag(normalizeParam, body, "normalize");
         JsonNode created = call(target, scope -> dataPlane.createVersion(scope, subject, schema, normalize));
-        return MAPPER.createObjectNode().put("id", created.path("id").asInt());
+        return MAPPER.createObjectNode().put("id", JsonNodes.asInt(created.path("id")));
     }
 
     public JsonNode deleteVersion(Target target, String subject, String version, boolean permanent) {
@@ -305,7 +307,7 @@ public class SchemaRegistryService {
                 return compatibilityResult(dataPlane.checkCompatibility(scope, subject, version, schema, verbose));
             }
             try {
-                String level = dataPlane.getConfig(scope, subject, true).path("compatibilityLevel").asText();
+                String level = JsonNodes.text(dataPlane.getConfig(scope, subject, true).path("compatibilityLevel"));
                 List<String> versions = level.endsWith("_TRANSITIVE")
                         ? toStrings(dataPlane.listVersions(scope, subject, false))
                         : List.of("latest");
@@ -313,7 +315,7 @@ public class SchemaRegistryService {
                 ArrayNode messages = MAPPER.createArrayNode();
                 for (String v : versions) {
                     JsonNode one = dataPlane.checkCompatibility(scope, subject, v, schema, verbose);
-                    if (!one.path("is_compatible").asBoolean()) {
+                    if (!JsonNodes.asBoolean(one.path("is_compatible"))) {
                         result.put("is_compatible", false);
                     }
                     one.path("messages").forEach(messages::add);
@@ -343,7 +345,7 @@ public class SchemaRegistryService {
      * required.
      */
     public JsonNode updateConfig(Target target, String subject, JsonNode body) {
-        if (body.path("normalize").asBoolean(false)) {
+        if (JsonNodes.asBoolean(body.path("normalize"), false)) {
             throw GcpException.invalidArgument("floci-gcp does not support normalize in a schema config; "
                     + "pass normalize on CreateVersion or LookupVersion instead");
         }
@@ -462,10 +464,10 @@ public class SchemaRegistryService {
     /** The Confluent request body for a schema: {@code schema}, {@code schemaType}, {@code references}. */
     private static ObjectNode schemaPayload(JsonNode body) {
         JsonNode schema = body.get("schema");
-        if (schema == null || !schema.isTextual() || schema.asText().isEmpty()) {
+        if (schema == null || !schema.isString() || JsonNodes.text(schema).isEmpty()) {
             throw GcpException.invalidArgument("schema is required");
         }
-        ObjectNode payload = MAPPER.createObjectNode().put("schema", schema.asText());
+        ObjectNode payload = MAPPER.createObjectNode().put("schema", JsonNodes.text(schema));
         String schemaType = enumName(body.get("schemaType"), SCHEMA_TYPE_BY_NUMBER);
         if (schemaType != null && !"SCHEMA_TYPE_UNSPECIFIED".equals(schemaType)) {
             payload.put("schemaType", schemaType);
@@ -520,7 +522,7 @@ public class SchemaRegistryService {
      * Google request body.
      */
     private static boolean flag(Boolean queryParam, JsonNode body, String field) {
-        return queryParam != null ? queryParam : body.path(field).asBoolean(false);
+        return queryParam != null ? queryParam : JsonNodes.asBoolean(body.path(field), false);
     }
 
     /** A proto3 JSON enum value, which may be written as its name or its number. */
@@ -529,16 +531,16 @@ public class SchemaRegistryService {
             return null;
         }
         if (value.isInt()) {
-            int n = value.asInt();
+            int n = JsonNodes.asInt(value);
             if (n < 0 || n >= byNumber.size()) {
                 throw GcpException.invalidArgument("Unknown enum value " + n);
             }
             return byNumber.get(n);
         }
-        return value.asText();
+        return JsonNodes.text(value);
     }
 
     private static List<String> toStrings(JsonNode array) {
-        return StreamSupport.stream(array.spliterator(), false).map(JsonNode::asText).toList();
+        return StreamSupport.stream(array.spliterator(), false).map(JsonNode::asString).toList();
     }
 }

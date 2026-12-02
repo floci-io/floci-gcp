@@ -1,6 +1,6 @@
 package io.floci.gcp.services.iam.authorization;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamPolicy;

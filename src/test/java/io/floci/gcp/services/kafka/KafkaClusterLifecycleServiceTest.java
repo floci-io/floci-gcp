@@ -1,8 +1,8 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -44,8 +44,7 @@ class KafkaClusterLifecycleServiceTest {
     private static final String P = "p";
     private static final String L = "us-central1";
     private static final String NAME = "projects/p/locations/us-central1/clusters/c1";
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules()
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
 
     private final List<Runnable> background = new ArrayList<>();
     private InMemoryStorage<String, StoredCluster> clusters;
@@ -83,7 +82,7 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     private ObjectNode operation(ObjectNode returned) {
-        return (ObjectNode) readTree(operations.find(returned.get("name").asText()).orElseThrow());
+        return (ObjectNode) readTree(operations.find(returned.get("name").asString()).orElseThrow());
     }
 
     private static ObjectNode readTree(String json) {
@@ -117,10 +116,10 @@ class KafkaClusterLifecycleServiceTest {
         ObjectNode returned = service.createCluster(P, L, "c1", Map.of());
 
         assertFalse(returned.path("done").asBoolean());
-        assertTrue(returned.get("name").asText().startsWith("projects/p/locations/us-central1/operations/"));
-        assertEquals(KafkaOperations.METADATA_TYPE, returned.at("/metadata/@type").asText());
-        assertEquals(NAME, returned.at("/metadata/target").asText());
-        assertEquals("create", returned.at("/metadata/verb").asText());
+        assertTrue(returned.get("name").asString().startsWith("projects/p/locations/us-central1/operations/"));
+        assertEquals(KafkaOperations.METADATA_TYPE, returned.at("/metadata/@type").asString());
+        assertEquals(NAME, returned.at("/metadata/target").asString());
+        assertEquals("create", returned.at("/metadata/verb").asString());
         assertEquals(ClusterState.CREATING, service.getCluster(P, L, "c1").getState());
         assertFailedPrecondition(() -> service.createTopic(P, L, "c1", "t", Map.of()));
 
@@ -128,10 +127,10 @@ class KafkaClusterLifecycleServiceTest {
 
         ObjectNode finished = operation(returned);
         assertTrue(finished.get("done").asBoolean());
-        assertTrue(finished.at("/metadata/endTime").isTextual());
-        assertEquals(KafkaOperations.CLUSTER_TYPE, finished.at("/response/@type").asText());
-        assertEquals(NAME, finished.at("/response/name").asText());
-        assertEquals("ACTIVE", finished.at("/response/state").asText());
+        assertTrue(finished.at("/metadata/endTime").isString());
+        assertEquals(KafkaOperations.CLUSTER_TYPE, finished.at("/response/@type").asString());
+        assertEquals(NAME, finished.at("/response/name").asString());
+        assertEquals("ACTIVE", finished.at("/response/state").asString());
         assertEquals(ClusterState.ACTIVE, service.getCluster(P, L, "c1").getState());
         verify(redpanda).startContainer(any());
         service.createTopic(P, L, "c1", "t", Map.of());
@@ -164,7 +163,7 @@ class KafkaClusterLifecycleServiceTest {
 
         ObjectNode finished = operation(returned);
         assertEquals(KafkaOperations.INTERNAL, finished.at("/error/code").asInt());
-        assertTrue(finished.at("/error/message").asText().contains("no such image"));
+        assertTrue(finished.at("/error/message").asString().contains("no such image"));
         assertTrue(clusters.get(NAME).isEmpty());
     }
 
@@ -179,7 +178,7 @@ class KafkaClusterLifecycleServiceTest {
 
         ObjectNode finished = operation(returned);
         assertEquals(KafkaOperations.DEADLINE_EXCEEDED, finished.at("/error/code").asInt());
-        assertTrue(finished.at("/error/message").asText().contains("delete it to retry"));
+        assertTrue(finished.at("/error/message").asString().contains("delete it to retry"));
         assertEquals(ClusterState.ACTIVE, service.getCluster(P, L, "c1").getState());
 
         service.shutdown();
@@ -210,9 +209,9 @@ class KafkaClusterLifecycleServiceTest {
         ObjectNode returned = service.updateCluster(P, L, "c1", Map.of("capacityConfig", Map.of("vcpuCount", 6)));
 
         assertTrue(returned.get("done").asBoolean());
-        assertEquals("update", returned.at("/metadata/verb").asText());
+        assertEquals("update", returned.at("/metadata/verb").asString());
         assertEquals(6, returned.at("/response/vcpuCount").asLong());
-        assertTrue(operations.find(returned.get("name").asText()).isPresent());
+        assertTrue(operations.find(returned.get("name").asString()).isPresent());
         assertTrue(background.isEmpty());
     }
 
@@ -227,7 +226,7 @@ class KafkaClusterLifecycleServiceTest {
         ObjectNode returned = service.deleteCluster(P, L, "c1");
 
         assertFalse(returned.path("done").asBoolean());
-        assertEquals("delete", returned.at("/metadata/verb").asText());
+        assertEquals("delete", returned.at("/metadata/verb").asString());
         assertEquals(ClusterState.DELETING, service.getCluster(P, L, "c1").getState());
         assertFailedPrecondition(() -> service.createTopic(P, L, "c1", "t2", Map.of()));
         assertFailedPrecondition(() -> service.deleteTopic(P, L, "c1", "t"));
@@ -240,7 +239,7 @@ class KafkaClusterLifecycleServiceTest {
 
         ObjectNode finished = operation(returned);
         assertTrue(finished.get("done").asBoolean());
-        assertEquals(KafkaOperations.EMPTY_TYPE, finished.at("/response/@type").asText());
+        assertEquals(KafkaOperations.EMPTY_TYPE, finished.at("/response/@type").asString());
         assertTrue(clusters.get(NAME).isEmpty());
         assertTrue(topics.scan(k -> true).isEmpty());
         assertTrue(acls.scan(k -> true).isEmpty());
@@ -266,11 +265,11 @@ class KafkaClusterLifecycleServiceTest {
         when(redpanda.isReady(any())).thenReturn(true);
         KafkaService service = service(Duration.ofSeconds(5));
         ObjectNode returned = service.createCluster(P, L, "c1", Map.of());
-        operations.delete(returned.get("name").asText());
+        operations.delete(returned.get("name").asString());
 
         runBackground();
 
-        assertTrue(operations.find(returned.get("name").asText()).isEmpty());
+        assertTrue(operations.find(returned.get("name").asString()).isEmpty());
         assertEquals(ClusterState.ACTIVE, service.getCluster(P, L, "c1").getState());
     }
 
@@ -285,7 +284,7 @@ class KafkaClusterLifecycleServiceTest {
 
         ObjectNode deleted = operation(delete);
         assertTrue(deleted.get("done").asBoolean());
-        assertEquals(KafkaOperations.EMPTY_TYPE, deleted.at("/response/@type").asText());
+        assertEquals(KafkaOperations.EMPTY_TYPE, deleted.at("/response/@type").asString());
         assertTrue(clusters.get(NAME).isEmpty());
 
         ObjectNode created = operation(create);
@@ -299,8 +298,8 @@ class KafkaClusterLifecycleServiceTest {
     @Test
     void aRestartRecoversAClusterWhoseOperationWasDeleted() {
         KafkaService first = activeCluster();
-        operations.delete(first.deleteCluster(P, L, "c1").get("name").asText());
-        operations.delete(first.createCluster(P, L, "c2", Map.of()).get("name").asText());
+        operations.delete(first.deleteCluster(P, L, "c1").get("name").asString());
+        operations.delete(first.createCluster(P, L, "c2", Map.of()).get("name").asString());
         background.clear();
 
         service(Duration.ofSeconds(5)).recoverInterruptedOperations();

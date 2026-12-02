@@ -1,7 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -151,8 +152,8 @@ public class DuckClient {
         } catch (Exception e) {
             throw GcpException.internal("Unreadable response from the BigQuery SQL engine: " + e.getMessage());
         }
-        if (!"success".equals(root.path("status").asText())) {
-            throw new DuckSqlException(root.path("message").asText("Query failed"));
+        if (!"success".equals(JsonNodes.text(root.path("status")))) {
+            throw new DuckSqlException(JsonNodes.text(root.path("message"), "Query failed"));
         }
         return result(root);
     }
@@ -167,7 +168,7 @@ public class DuckClient {
         if (root.path("columns").isArray()) {
             columns = new ArrayList<>();
             for (JsonNode column : root.path("columns")) {
-                columns.add(new DuckColumn(column.path("name").asText(), column.path("type").asText()));
+                columns.add(new DuckColumn(JsonNodes.text(column.path("name")), JsonNodes.text(column.path("type"))));
             }
         }
         DuckResult followup = root.path("followup").isObject() ? result(root.path("followup")) : null;
@@ -176,10 +177,10 @@ public class DuckClient {
             Base64.Decoder base64 = Base64.getDecoder();
             List<ArrowBatch> batches = new ArrayList<>();
             for (JsonNode batch : root.path("arrow").path("batches")) {
-                batches.add(new ArrowBatch(base64.decode(batch.path("data").asText()),
-                        batch.path("row_count").asLong()));
+                batches.add(new ArrowBatch(base64.decode(JsonNodes.text(batch.path("data"))),
+                        JsonNodes.asLong(batch.path("row_count"))));
             }
-            arrow = new ArrowIpc(base64.decode(root.path("arrow").path("schema").asText()), batches);
+            arrow = new ArrowIpc(base64.decode(JsonNodes.text(root.path("arrow").path("schema"))), batches);
         }
         return new DuckResult(columns, rows, followup, arrow);
     }

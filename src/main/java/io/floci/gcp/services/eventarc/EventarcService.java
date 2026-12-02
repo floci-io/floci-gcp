@@ -1,7 +1,8 @@
 package io.floci.gcp.services.eventarc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.google.cloud.eventarc.v1.Channel;
 import com.google.cloud.eventarc.v1.CloudRun;
 import com.google.cloud.eventarc.v1.Destination;
@@ -56,7 +57,7 @@ import java.util.UUID;
 public class EventarcService {
 
     private static final Logger LOG = Logger.getLogger(EventarcService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, String> triggerStore;
     private final LongRunningOperationsService operations;

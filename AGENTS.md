@@ -15,10 +15,10 @@ floci-gcp acts as an open-source alternative to the GCP-provided emulators, unif
 - Port: 4588
 - Stack:
   - Java 25
-  - Quarkus 3.39.5
+  - Quarkus 4.0.1
   - JUnit 5
   - RestAssured
-  - Jackson
+  - Jackson 3 (every mapper from `JacksonConfig`, on Jackson 2 defaults)
   - quarkus-grpc (gRPC + HTTP/2 via ALPN on the same port)
 
 Sources of truth: `src/main/resources/application.yml` for the port, `pom.xml` for versions. Update this list when you change either.

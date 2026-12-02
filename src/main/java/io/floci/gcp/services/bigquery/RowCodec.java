@@ -1,13 +1,14 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.ErrorProto;
 import io.floci.gcp.services.bigquery.model.TableCell;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import io.floci.gcp.services.bigquery.model.TableRow;
 import io.floci.gcp.services.bigquery.model.TableSchema;
+import tools.jackson.core.JacksonException;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -29,7 +30,7 @@ import java.util.Map;
  */
 final class RowCodec {
 
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     private RowCodec() {}
 
@@ -265,7 +266,7 @@ final class RowCodec {
                 }
                 try {
                     return JSON_MAPPER.writeValueAsString(raw);
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     throw new IllegalArgumentException("Cannot convert value to JSON (bad value): " + raw, e);
                 }
             }
@@ -328,7 +329,7 @@ final class RowCodec {
         if (!topLevel && "JSON".equals(field.getType()) && value instanceof String text) {
             try {
                 return JSON_MAPPER.readTree(text);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 // insertAll does not validate JSON text yet; keep such a value as it was staged before.
                 return text;
             }

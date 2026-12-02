@@ -1,10 +1,12 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -32,7 +34,7 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class ComputeService {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(ComputeService.class);
     private static final Pattern NAME = Pattern.compile("[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?");
     private static final Pattern METADATA_KEY = Pattern.compile("[a-zA-Z0-9-_]{1,128}");
@@ -96,13 +98,13 @@ public class ComputeService {
         ComputeProject state = state(project);
         ObjectNode instance = state.resources.get("zones/" + zone + "/instances/" + name);
         if (instance == null) { return Optional.empty(); }
-        String subnetwork = instance.path("networkInterfaces").path(0).path("subnetwork").asText("");
+        String subnetwork = JsonNodes.text(instance.path("networkInterfaces").path(0).path("subnetwork"), "");
         ObjectNode subnet = subnetwork.isEmpty() ? null : state.resources.get(localPath(project, subnetwork));
         String bootImage = null;
         for (JsonNode attachment : instance.path("disks")) {
-            if (!attachment.path("boot").asBoolean()) { continue; }
-            ObjectNode disk = state.resources.get(localPath(project, attachment.path("source").asText()));
-            if (disk != null && disk.has("sourceImage")) { bootImage = disk.path("sourceImage").asText(); }
+            if (!JsonNodes.asBoolean(attachment.path("boot"))) { continue; }
+            ObjectNode disk = state.resources.get(localPath(project, JsonNodes.text(attachment.path("source"))));
+            if (disk != null && disk.has("sourceImage")) { bootImage = JsonNodes.text(disk.path("sourceImage")); }
         }
         ObjectNode projectMetadata = state.commonInstanceMetadata == null ? object() : state.commonInstanceMetadata.deepCopy();
         return Optional.of(new MetadataView(instance.deepCopy(), projectMetadata,
@@ -111,7 +113,7 @@ public class ComputeService {
     /** The stored status of an instance, or null when it does not exist. */
     synchronized String instanceStatus(String project, String zone, String name) {
         ObjectNode instance = state(project).resources.get("zones/" + zone + "/instances/" + name);
-        return instance == null ? null : instance.path("status").asText();
+        return instance == null ? null : JsonNodes.text(instance.path("status"));
     }
     /** The guest agent's ssh-keys lines for an instance now, or null with OS Login on or no such instance. */
     synchronized List<String> instanceSshKeys(String project, String zone, String name) {
@@ -132,9 +134,9 @@ public class ComputeService {
         if (!attributes.containsKey("user-data")) { return null; }
         ObjectNode image = bootImage(state, project, instance);
         ComputeImageCatalog.CloudInit mode = image == null ? ComputeImageCatalog.CloudInit.NONE
-                : images.cloudInit(image.path("name").asText(null), image.path("family").asText(null));
+                : images.cloudInit(JsonNodes.text(image.path("name"), null), JsonNodes.text(image.path("family"), null));
         if (mode == ComputeImageCatalog.CloudInit.NONE) { return null; }
-        return new ComputeGuestScripts.CloudInit(instance.path("id").asText(), name, attributes.get("user-data"),
+        return new ComputeGuestScripts.CloudInit(JsonNodes.text(instance.path("id")), name, attributes.get("user-data"),
                 attributes.get("user-data-encoding"), mode == ComputeImageCatalog.CloudInit.EVERY_BOOT);
     }
     /** The disk keys whose project image is recorded; for tests. */
@@ -147,10 +149,10 @@ public class ComputeService {
      */
     private static ObjectNode bootImage(ComputeProject state, String project, ObjectNode instance) {
         for (JsonNode attachment : instance.path("disks")) {
-            if (!attachment.path("boot").asBoolean()) { continue; }
-            String diskKey = localPath(project, attachment.path("source").asText());
+            if (!JsonNodes.asBoolean(attachment.path("boot"))) { continue; }
+            String diskKey = localPath(project, JsonNodes.text(attachment.path("source")));
             ObjectNode disk = state.resources.get(diskKey);
-            String sourceImage = disk == null ? "" : disk.path("sourceImage").asText();
+            String sourceImage = disk == null ? "" : JsonNodes.text(disk.path("sourceImage"));
             if (sourceImage.isEmpty()) { return null; }
             if (ComputePublicImages.isPublicReference(sourceImage)) { return ComputePublicImages.resolve(sourceImage).orElse(null); }
             ObjectNode image = state.resources.get(localPath(project, sourceImage));
@@ -160,7 +162,7 @@ public class ComputeService {
     }
     private static Map<String, String> metadataValues(JsonNode metadata) {
         Map<String, String> values = new LinkedHashMap<>();
-        for (JsonNode item : metadata.path("items")) { values.put(item.path("key").asText(), item.path("value").asText()); }
+        for (JsonNode item : metadata.path("items")) { values.put(JsonNodes.text(item.path("key")), JsonNodes.text(item.path("value"))); }
         return values;
     }
     synchronized Map<String, String> instanceGuestMetadata(String project, String zone, String name) {
@@ -173,11 +175,11 @@ public class ComputeService {
         Map<String, String> metadata = new LinkedHashMap<>();
         if (state.commonInstanceMetadata != null) {
             for (JsonNode item : state.commonInstanceMetadata.path("items")) {
-                metadata.put(item.path("key").asText(), item.path("value").asText());
+                metadata.put(JsonNodes.text(item.path("key")), JsonNodes.text(item.path("value")));
             }
         }
         for (JsonNode item : instance.path("metadata").path("items")) {
-            metadata.put(item.path("key").asText(), item.path("value").asText());
+            metadata.put(JsonNodes.text(item.path("key")), JsonNodes.text(item.path("value")));
         }
         return Map.copyOf(metadata);
     }
@@ -190,7 +192,7 @@ public class ComputeService {
         long now = System.currentTimeMillis();
         for (Map.Entry<String, ComputeOperation> entry : state.operations.entrySet()) {
             ComputeOperation op = entry.getValue();
-            if (!op.response.path("status").asText().equals("DONE")) {
+            if (!JsonNodes.text(op.response.path("status")).equals("DONE")) {
                 String status = now >= op.readyAt ? "DONE" : now >= op.startedAt ? "RUNNING" : "PENDING";
                 if (op.awaitRuntime) {
                     ComputeInstanceRuntime.Phase phase = runtime.phase(entry.getKey());
@@ -216,7 +218,7 @@ public class ComputeService {
             }
         }
         if (changed) {
-            state.operations.values().removeIf(op -> op.deleted && op.response.path("status").asText().equals("DONE"));
+            state.operations.values().removeIf(op -> op.deleted && JsonNodes.text(op.response.path("status")).equals("DONE"));
             save(project, state);
         }
         return state;
@@ -232,16 +234,16 @@ public class ComputeService {
             throw GcpException.invalidArgument("Invalid start");
         }
         ComputeSerialPort.Output output = runtime.serialOutput(c.project, c.scope().substring(6),
-                instance.path("name").asText(), port, start);
+                JsonNodes.text(instance.path("name")), port, start);
         return object().put("kind", "compute#serialPortOutput").put("contents", output.contents())
                 .put("start", Long.toString(output.start())).put("next", Long.toString(output.next()))
-                .put("selfLink", instance.path("selfLink").asText() + "/serialPort");
+                .put("selfLink", JsonNodes.text(instance.path("selfLink")) + "/serialPort");
     }
     /** Shows STAGING on the instances an unfinished operation brings to RUNNING once their container is being created. */
     private static void staging(ComputeProject state, ComputeOperation op) {
         op.finalStates.forEach((key, terminal) -> {
             ObjectNode resource = state.resources.get(key);
-            if (terminal.equals("RUNNING") && resource != null && resource.path("status").asText().equals("PROVISIONING")) {
+            if (terminal.equals("RUNNING") && resource != null && JsonNodes.text(resource.path("status")).equals("PROVISIONING")) {
                 resource.put("status", "STAGING");
             }
         });
@@ -306,15 +308,15 @@ public class ComputeService {
         if (ComputeCatalog.COLLECTIONS.contains(c.collection())) {
             List<ObjectNode> values = ComputeCatalog.list(c, regions(), locations);
             if (c.name() == null) { return page(c, values, query); }
-            return values.stream().filter(r -> r.path("name").asText().equals(c.name())).findFirst()
+            return values.stream().filter(r -> JsonNodes.text(r.path("name")).equals(c.name())).findFirst()
                     .orElseThrow(() -> GcpException.notFound("Catalog resource not found"));
         }
         handler(c);
         if (c.collection().equals("images") && "family".equals(c.name()) && c.action != null) {
             return c.state.resources.entrySet().stream().filter(e -> e.getKey().startsWith("global/images/"))
-                    .map(Map.Entry::getValue).filter(r -> r.path("family").asText().equals(c.action)
-                            && r.path("status").asText().equals("READY") && !r.has("deprecated"))
-                    .max(Comparator.comparing(r -> r.path("id").asLong()))
+                    .map(Map.Entry::getValue).filter(r -> JsonNodes.text(r.path("family")).equals(c.action)
+                            && JsonNodes.text(r.path("status")).equals("READY") && !r.has("deprecated"))
+                    .max(Comparator.comparing(r -> JsonNodes.asLong(r.path("id"))))
                     .orElseThrow(() -> GcpException.notFound("Image family not found")).deepCopy();
         }
         if (c.collection().equals("instances") && "serialPort".equals(c.action)) { return serialPort(c, query); }
@@ -331,7 +333,7 @@ public class ComputeService {
         if (c.scope().equals("aggregated")) {
             var grouped = object();
             for (JsonNode resource : result.path("items")) {
-                String key = localPath(project, resource.path("selfLink").asText());
+                String key = localPath(project, JsonNodes.text(resource.path("selfLink")));
                 String group = key.substring(0, key.indexOf('/', key.indexOf('/') + 1));
                 ObjectNode entry = (ObjectNode) grouped.get(group);
                 if (entry == null) { entry = grouped.putObject(group); entry.putArray(c.collection()); }
@@ -354,7 +356,7 @@ public class ComputeService {
             if (verb.equals("POST") && "wait".equals(c.action)) { return op.response.deepCopy(); }
             if (verb.equals("DELETE") && c.action == null) {
                 // Deleting the operation handle does not cancel the resource transition.
-                if (op.response.path("status").asText().equals("DONE")) { c.state.operations.remove(c.key()); }
+                if (JsonNodes.text(op.response.path("status")).equals("DONE")) { c.state.operations.remove(c.key()); }
                 else { op.deleted = true; }
                 save(project, c.state);
                 return object();
@@ -383,7 +385,7 @@ public class ComputeService {
         String operationType;
         if (verb.equals("POST") && c.name() == null) {
             name(required(body, "name"));
-            c = context(project, path + "/" + body.path("name").asText(), c.state);
+            c = context(project, path + "/" + JsonNodes.text(body.path("name")), c.state);
             c.query = query;
             if (c.scope().startsWith("zones/") && !catalogZone(c.scope().substring(6))) {
                 throw GcpException.notFound("Unknown zone: " + c.scope().substring(6));
@@ -403,13 +405,13 @@ public class ComputeService {
         } else {
             resource = c.require(c.key());
             // Numeric IDs resolve to the same canonical key as resource names.
-            c = context(project, localPath(project, resource.path("selfLink").asText())
+            c = context(project, localPath(project, JsonNodes.text(resource.path("selfLink")))
                     + (c.action == null ? "" : "/" + c.action), c.state);
             c.query = query;
             c.ready(resource);
             if (verb.equals("DELETE") && c.action == null) {
                 handler.delete(c, resource);
-                c.noReferences(resource.path("selfLink").asText(), c.key());
+                c.noReferences(JsonNodes.text(resource.path("selfLink")), c.key());
                 c.state.resources.remove(c.key());
                 c.state.diskImages.remove(c.key());
                 if (IAM_POLICY_COLLECTIONS.contains(c.collection())) { c.dropIamPolicy(c.key()); }
@@ -430,7 +432,7 @@ public class ComputeService {
     }
     /** The policy name is canonical, so a numeric ID and a resource name reach the same policy. */
     private static String policyName(String project, ObjectNode resource) {
-        return "projects/" + project + "/" + localPath(project, resource.path("selfLink").asText());
+        return "projects/" + project + "/" + localPath(project, JsonNodes.text(resource.path("selfLink")));
     }
     /** Compute IAM policies live in the shared IAM policy store; the flat body is the API's deprecated form. */
     private ObjectNode setIamPolicy(String policyName, ObjectNode body) {
@@ -438,7 +440,7 @@ public class ComputeService {
         if (policy.has("version") && !policy.get("version").isIntegralNumber()) {
             throw GcpException.invalidArgument("Policy version must be an integer");
         }
-        if (policy.has("etag") && !policy.get("etag").isTextual()) {
+        if (policy.has("etag") && !policy.get("etag").isString()) {
             throw GcpException.invalidArgument("Policy etag must be a string");
         }
         objectArray(policy, "bindings");
@@ -448,7 +450,7 @@ public class ComputeService {
     }
     private ObjectNode testIamPermissions(String policyName, ObjectNode body) {
         List<String> requested = new ArrayList<>();
-        body.path("permissions").forEach(permission -> requested.add(permission.asText()));
+        body.path("permissions").forEach(permission -> requested.add(JsonNodes.text(permission)));
         ObjectNode result = object();
         ArrayNode granted = result.putArray("permissions");
         iamService.testPermissions(policyName, requested).forEach(granted::add);
@@ -506,7 +508,7 @@ public class ComputeService {
         // starting, whose boot may already have read the old keys.
         for (Map.Entry<String, ObjectNode> entry : c.state.resources.entrySet()) {
             if (entry.getKey().matches("zones/[^/]+/instances/[^/]+")
-                    && STARTED.contains(entry.getValue().path("status").asText())) {
+                    && STARTED.contains(JsonNodes.text(entry.getValue().path("status")))) {
                 c.runtime(ComputeInstanceRuntime.Kind.METADATA, entry.getValue());
             }
         }
@@ -526,8 +528,8 @@ public class ComputeService {
         for (ObjectNode item : objectArray(metadata, "items")) {
             String key = required(item, "key");
             if (!METADATA_KEY.matcher(key).matches()) { throw GcpException.invalidArgument("Invalid metadata key: " + key); }
-            if (!item.path("value").isTextual()) { throw GcpException.invalidArgument("Missing or invalid value for metadata key " + key); }
-            if (item.path("value").asText().getBytes(StandardCharsets.UTF_8).length > METADATA_VALUE_MAX_BYTES) {
+            if (!item.path("value").isString()) { throw GcpException.invalidArgument("Missing or invalid value for metadata key " + key); }
+            if (JsonNodes.text(item.path("value")).getBytes(StandardCharsets.UTF_8).length > METADATA_VALUE_MAX_BYTES) {
                 throw GcpException.invalidArgument("Value for metadata key " + key + " exceeds 256 KiB");
             }
             if (!keys.add(key)) { throw GcpException.invalidArgument("Duplicate metadata key: " + key); }
@@ -559,8 +561,8 @@ public class ComputeService {
         String operationName = "operation-" + UUID.randomUUID();
         String operationKey = c.scope() + "/operations/" + operationName;
         op.response = object().put("kind", "compute#operation").put("id", Long.toString(++c.state.sequence))
-                .put("name", operationName).put("operationType", operationType).put("targetLink", resource.path("selfLink").asText())
-                .put("targetId", resource.path("id").asText()).put("status", "PENDING").put("progress", 0)
+                .put("name", operationName).put("operationType", operationType).put("targetLink", JsonNodes.text(resource.path("selfLink")))
+                .put("targetId", JsonNodes.text(resource.path("id"))).put("status", "PENDING").put("progress", 0)
                 .put("insertTime", Instant.ofEpochMilli(now).toString()).put("selfLink", c.link(operationKey));
         if (c.scope().startsWith("zones/")) { op.response.put("zone", c.link(c.scope())); }
         if (c.scope().startsWith("regions/")) { op.response.put("region", c.link(c.scope())); }
@@ -600,9 +602,9 @@ public class ComputeService {
         Predicate<ObjectNode> predicate = filter(filter);
         String order = query.getOrDefault("orderBy", "name");
         if (!Set.of("name", "creationTimestamp desc").contains(order)) { throw GcpException.invalidArgument("Unsupported orderBy"); }
-        Comparator<ObjectNode> comparator = Comparator.comparing(r -> r.path(order.startsWith("creation") ? "creationTimestamp" : "name").asText());
+        Comparator<ObjectNode> comparator = Comparator.comparing(r -> JsonNodes.text(r.path(order.startsWith("creation") ? "creationTimestamp" : "name")));
         if (order.endsWith("desc")) { comparator = comparator.reversed(); }
-        comparator = comparator.thenComparing(r -> r.path("selfLink").asText());
+        comparator = comparator.thenComparing(r -> JsonNodes.text(r.path("selfLink")));
         List<ObjectNode> rows = input.stream().filter(predicate).sorted(comparator).toList();
         String context = c.project + "/" + c.scope + "/" + c.collection + "|" + filter + "|" + order;
         int offset = 0;
@@ -632,7 +634,7 @@ public class ComputeService {
             String field = match.group(1), operator = match.group(2), value = match.group(3).strip();
             conditions.add(r -> {
                 JsonNode actual = field.startsWith("labels.") ? r.path("labels").path(field.substring(7)) : r.path(field);
-                boolean equal = value.equals("*") ? !actual.isMissingNode() : actual.asText().equals(value);
+                boolean equal = value.equals("*") ? !actual.isMissingNode() : JsonNodes.text(actual).equals(value);
                 return operator.equals("!=") ? !equal : equal;
             });
         }
@@ -640,7 +642,7 @@ public class ComputeService {
     }
     static Map<String, String> bodyToQuery(ObjectNode body) {
         Map<String, String> query = new HashMap<>();
-        body.properties().forEach(e -> query.put(e.getKey(), e.getValue().asText()));
+        body.properties().forEach(e -> query.put(e.getKey(), JsonNodes.text(e.getValue())));
         return query;
     }
     static ObjectNode requireObject(JsonNode node, String field) {
@@ -669,8 +671,8 @@ public class ComputeService {
     }
     public static String required(ObjectNode body, String field) {
         JsonNode value = body.get(field);
-        if (value == null || !value.isTextual() || value.asText().isBlank()) { throw GcpException.invalidArgument("Missing or invalid " + field); }
-        return value.asText();
+        if (value == null || !value.isString() || JsonNodes.text(value).isBlank()) { throw GcpException.invalidArgument("Missing or invalid " + field); }
+        return JsonNodes.text(value);
     }
     public static void name(String value) {
         if (!NAME.matcher(value).matches()) { throw GcpException.invalidArgument("Invalid resource name: " + value); }
@@ -682,7 +684,7 @@ public class ComputeService {
     }
     public static String fingerprint() { return Base64.getEncoder().encodeToString(UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)); }
     public static void checkFingerprint(ObjectNode existing, ObjectNode input, String field) {
-        if (!existing.path(field).asText().equals(input.path(field).asText()) || !input.hasNonNull(field)) {
+        if (!JsonNodes.text(existing.path(field)).equals(JsonNodes.text(input.path(field))) || !input.hasNonNull(field)) {
             throw GcpException.conditionNotMet("Supplied " + field + " does not match the current resource");
         }
     }
@@ -690,8 +692,8 @@ public class ComputeService {
         if (labels.isMissingNode()) { return; }
         if (!labels.isObject() || labels.size() > 64) { throw GcpException.invalidArgument("Invalid labels"); }
         labels.properties().forEach(e -> {
-            if (!e.getKey().matches("[a-z][a-z0-9_-]{0,62}") || !e.getValue().isTextual()
-                    || !e.getValue().asText().matches("[a-z0-9_-]{0,63}")) { throw GcpException.invalidArgument("Invalid label"); }
+            if (!e.getKey().matches("[a-z][a-z0-9_-]{0,62}") || !e.getValue().isString()
+                    || !JsonNodes.text(e.getValue()).matches("[a-z0-9_-]{0,63}")) { throw GcpException.invalidArgument("Invalid label"); }
         });
     }
     static String localPath(String project, String ref) {
@@ -738,13 +740,13 @@ public class ComputeService {
             Context target = context(project, key, state);
             if (ComputeCatalog.COLLECTIONS.contains(target.collection)) {
                 return ComputeCatalog.list(target, regions(), locations).stream()
-                        .filter(r -> r.path("name").asText().equals(target.name)).findFirst()
+                        .filter(r -> JsonNodes.text(r.path("name")).equals(target.name)).findFirst()
                         .orElseThrow(() -> GcpException.notFound("Catalog resource not found: " + ref));
             }
             ObjectNode found = state.resources.get(key);
             if (found == null && target.name != null && target.name.matches("[0-9]+")) {
                 found = state.resources.entrySet().stream().filter(e -> e.getKey().startsWith(target.scope + "/" + target.collection + "/")
-                        && e.getValue().path("id").asText().equals(target.name)).map(Map.Entry::getValue).findFirst().orElse(null);
+                        && JsonNodes.text(e.getValue().path("id")).equals(target.name)).map(Map.Entry::getValue).findFirst().orElse(null);
             }
             if (found == null) { throw GcpException.notFound("Resource not found: " + ref); }
             return found;
@@ -754,13 +756,13 @@ public class ComputeService {
             if (expectedCollection.equals("images") && ComputePublicImages.isPublicReference(ref)) {
                 ObjectNode image = ComputePublicImages.resolve(ref)
                         .orElseThrow(() -> GcpException.notFound("The resource '" + ref + "' was not found"));
-                body.put(field, image.path("selfLink").asText());
+                body.put(field, JsonNodes.text(image.path("selfLink")));
                 return image;
             }
             String path = path(ref);
             if (!path.contains("/" + expectedCollection + "/")) { throw GcpException.invalidArgument("Invalid " + field + " reference"); }
             ObjectNode result = require(path); ready(result);
-            body.put(field, result.path("selfLink").asText());
+            body.put(field, JsonNodes.text(result.path("selfLink")));
             return result;
         }
         public void put(String key, ObjectNode value) { state.resources.put(key, value); }
@@ -776,29 +778,29 @@ public class ComputeService {
             if (kind == ComputeInstanceRuntime.Kind.LAUNCH || kind == ComputeInstanceRuntime.Kind.START) {
                 ports = ComputeFirewallPorts.forInstance(state, instance);
                 image = bootDockerImage(instance);
-                String machine = instance.path("machineType").asText();
+                String machine = JsonNodes.text(instance.path("machineType"));
                 Optional<ComputeCatalog.MachineShape> shape = ComputeCatalog.machineShape(machine.substring(machine.lastIndexOf('/') + 1));
                 if (shape.isPresent()) {
                     cpus = shape.get().cpus();
                     memoryMb = shape.get().memoryMb();
                 }
             }
-            String zone = instance.path("zone").asText(scope);
+            String zone = JsonNodes.text(instance.path("zone"), scope);
             zone = zone.substring(zone.lastIndexOf('/') + 1);
-            intents.add(new ComputeInstanceRuntime.Intent(kind, project, zone, instance.path("name").asText(), image,
+            intents.add(new ComputeInstanceRuntime.Intent(kind, project, zone, JsonNodes.text(instance.path("name")), image,
                     cpus, memoryMb, guestMetadata(state, instance), ports));
         }
         private String bootDockerImage(ObjectNode instance) {
             ObjectNode image = bootImage(state, project, instance);
             return image == null ? images.dockerImage(null, null)
-                    : images.dockerImage(image.path("name").asText(null), image.path("family").asText(null));
+                    : images.dockerImage(JsonNodes.text(image.path("name"), null), JsonNodes.text(image.path("family"), null));
         }
         public void transition(ObjectNode resource, String initial, String terminal) {
             resource.put("status", initial);
-            finalStates.put(path(resource.path("selfLink").asText()), terminal);
+            finalStates.put(path(JsonNodes.text(resource.path("selfLink"))), terminal);
         }
         public void ready(ObjectNode resource) {
-            if (Set.of("PROVISIONING", "STAGING", "STOPPING", "CREATING", "PENDING", "DELETING").contains(resource.path("status").asText())) {
+            if (Set.of("PROVISIONING", "STAGING", "STOPPING", "CREATING", "PENDING", "DELETING").contains(JsonNodes.text(resource.path("status")))) {
                 throw GcpException.failedPrecondition("Resource operation is still in progress");
             }
         }
@@ -820,8 +822,8 @@ public class ComputeService {
             }
         }
         private boolean references(JsonNode node, String target) {
-            if (node.isTextual()) { return node.asText().equals(target); }
-            if (node.isContainerNode()) {
+            if (node.isString()) { return JsonNodes.text(node).equals(target); }
+            if (node.isContainer()) {
                 for (var entry : node.properties()) {
                     if (Set.of("sourceDisk", "sourceImage", "sourceSnapshot").contains(entry.getKey())) { continue; }
                     if (references(entry.getValue(), target)) { return true; }

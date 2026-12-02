@@ -1,6 +1,7 @@
 package io.floci.gcp.services.gke;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.InMemoryStorage;
@@ -112,7 +113,7 @@ class GkeServiceTest {
 
         assertEquals("RUNNING", op.getStatus());
         assertNull(op.getEndTime());
-        assertFalse(new ObjectMapper().writeValueAsString(op).contains("endTime"));
+        assertFalse(JacksonConfig.jsonMapper().writeValueAsString(op).contains("endTime"));
         assertEquals("PROVISIONING", service.getCluster(PROJECT, LOCATION, "real-cluster").getStatus());
 
         service.pollReadiness();

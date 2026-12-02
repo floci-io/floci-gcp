@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudmonitoring;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.monitoring.v3.GetNotificationChannelVerificationCodeRequest;
 import com.google.monitoring.v3.NotificationChannel;
 import com.google.monitoring.v3.VerifyNotificationChannelRequest;
@@ -24,7 +25,7 @@ import jakarta.ws.rs.core.Response;
 /** Monitoring v3 REST {@code projects.notificationChannels}. */
 @Path("/v3/projects/{project}/notificationChannels")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class NotificationChannelsHttpController {
 

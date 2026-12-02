@@ -1,16 +1,20 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.MediaTypes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
+import tools.jackson.core.JacksonException;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 @ApplicationScoped
 @Path("/compute/v1/projects/{project}")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class ComputeController {
     private final ComputeService service;
@@ -53,9 +57,9 @@ public class ComputeController {
     private static ObjectNode body(byte[] bytes) {
         if (bytes == null || bytes.length == 0) { return ComputeService.object(); }
         try {
-            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(bytes);
+            var node = JacksonConfig.jsonMapper().readTree(bytes);
             if (node instanceof ObjectNode object) { return object; }
-        } catch (java.io.IOException ignored) {}
+        } catch (JacksonException ignored) {}
         throw io.floci.gcp.core.common.GcpException.invalidArgument("Request body must be a JSON object");
     }
 }

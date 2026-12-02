@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudkms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.protobuf.util.Durations;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;

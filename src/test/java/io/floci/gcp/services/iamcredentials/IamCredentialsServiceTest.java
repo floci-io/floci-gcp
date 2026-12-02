@@ -1,7 +1,8 @@
 package io.floci.gcp.services.iamcredentials;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.credentials.CredentialTokenService;
@@ -77,10 +78,10 @@ class IamCredentialsServiceTest {
 
         String[] parts = response.get("signedJwt").split("\\.");
         assertEquals(3, parts.length);
-        JsonNode header = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(parts[0]));
-        assertEquals("RS256", header.get("alg").asText());
-        assertEquals("JWT", header.get("typ").asText());
-        assertEquals(response.get("keyId"), header.get("kid").asText());
+        JsonNode header = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[0]));
+        assertEquals("RS256", header.get("alg").asString());
+        assertEquals("JWT", header.get("typ").asString());
+        assertEquals(response.get("keyId"), header.get("kid").asString());
         assertEquals(claims, new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8));
         StoredSigningKey key = signingKeys.scan(k -> true).get(0);
         assertEquals(key.getKeyId(), response.get("keyId"));
@@ -121,8 +122,8 @@ class IamCredentialsServiceTest {
         String[] parts = response.get("token").split("\\.");
         assertEquals(3, parts.length);
         StoredSigningKey key = signingKeys.scan(k -> true).get(0);
-        ObjectMapper json = new ObjectMapper();
-        assertEquals(key.getKeyId(), json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asText());
+        ObjectMapper json = JacksonConfig.jsonMapper();
+        assertEquals(key.getKeyId(), json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asString());
         assertTrue(SigningKeyFixtures.verifies(SigningKeyFixtures.publicKey(key),
                 (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
                 Base64.getUrlDecoder().decode(parts[2])));
@@ -142,12 +143,12 @@ class IamCredentialsServiceTest {
         String token = signingService.mintIdToken("taltap@appspot.gserviceaccount.com", "https://supply-api.taltap.run");
 
         String[] parts = token.split("\\.");
-        JsonNode claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
-        assertEquals("https://accounts.google.com", claims.get("iss").asText());
-        assertEquals("https://supply-api.taltap.run", claims.get("aud").asText());
-        assertEquals("taltap@appspot.gserviceaccount.com", claims.get("email").asText());
-        assertTrue(claims.get("sub").asText().matches("1\\d{20}"), claims.get("sub").asText());
-        assertEquals(claims.get("sub").asText(), claims.get("azp").asText());
+        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
+        assertEquals("https://accounts.google.com", claims.get("iss").asString());
+        assertEquals("https://supply-api.taltap.run", claims.get("aud").asString());
+        assertEquals("taltap@appspot.gserviceaccount.com", claims.get("email").asString());
+        assertTrue(claims.get("sub").asString().matches("1\\d{20}"), claims.get("sub").asString());
+        assertEquals(claims.get("sub").asString(), claims.get("azp").asString());
         assertTrue(claims.get("email_verified").asBoolean());
         assertEquals(3600, claims.get("exp").asLong() - claims.get("iat").asLong());
         StoredSigningKey key = signingKeys.scan(k -> true).get(0);
@@ -158,19 +159,19 @@ class IamCredentialsServiceTest {
 
     @Test
     void mintIdTokenGivesAnUnknownServiceAccountAStableNumericId() throws Exception {
-        String first = mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asText();
+        String first = mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asString();
 
-        assertEquals(first, mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asText());
-        assertNotEquals(first, mintedClaims("b@p.iam.gserviceaccount.com").get("sub").asText());
+        assertEquals(first, mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asString());
+        assertNotEquals(first, mintedClaims("b@p.iam.gserviceaccount.com").get("sub").asString());
     }
 
     @Test
     void mintIdTokenDerivesTheSameAsciiIdUnderAnyDefaultLocale() throws Exception {
-        String underRoot = mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asText();
+        String underRoot = mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asString();
         Locale original = Locale.getDefault();
         Locale.setDefault(Locale.forLanguageTag("ar-EG"));
         try {
-            assertEquals(underRoot, mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asText());
+            assertEquals(underRoot, mintedClaims("a@p.iam.gserviceaccount.com").get("sub").asString());
         } finally {
             Locale.setDefault(original);
         }
@@ -184,14 +185,14 @@ class IamCredentialsServiceTest {
 
         JsonNode claims = mintedClaims(SIGNER);
 
-        assertEquals(uniqueId, claims.get("sub").asText());
-        assertEquals(uniqueId, claims.get("azp").asText());
-        assertEquals(SIGNER, claims.get("email").asText());
+        assertEquals(uniqueId, claims.get("sub").asString());
+        assertEquals(uniqueId, claims.get("azp").asString());
+        assertEquals(SIGNER, claims.get("email").asString());
     }
 
     private JsonNode mintedClaims(String serviceAccountEmail) throws Exception {
         String token = signingService.mintIdToken(serviceAccountEmail, "https://aud.test");
-        return new ObjectMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        return JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
     }
 
     @Test
@@ -200,8 +201,8 @@ class IamCredentialsServiceTest {
 
         String token = signingService.generateIdToken(SIGNER, "https://foo.bar", true).get("token");
 
-        JsonNode claims = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
-        assertEquals(SIGNER, claims.get("email").asText());
+        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        assertEquals(SIGNER, claims.get("email").asString());
         assertTrue(claims.get("email_verified").asBoolean());
     }
 
@@ -243,9 +244,9 @@ class IamCredentialsServiceTest {
         String[] parts = credentials.generateIdToken(SIGNER, "https://foo.bar", false).get("token").split("\\.");
         replacing.join(5000);
 
-        ObjectMapper json = new ObjectMapper();
-        String kid = json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asText();
-        String sub = json.readTree(Base64.getUrlDecoder().decode(parts[1])).get("sub").asText();
+        ObjectMapper json = JacksonConfig.jsonMapper();
+        String kid = json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asString();
+        String sub = json.readTree(Base64.getUrlDecoder().decode(parts[1])).get("sub").asString();
         String secondId = racing.getServiceAccount("p1", SIGNER).getUniqueId();
         assertNotEquals(firstId, secondId);
         assertEquals(kid.equals(firstKey) ? firstId : secondId, sub);

@@ -1,7 +1,8 @@
 package io.floci.gcp.services.pubsub;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import com.google.pubsub.v1.StreamingPullRequest;
@@ -32,7 +33,7 @@ class PubSubIamAuthorizationAdapterServiceTest {
         when(service.getSubscription(SUBSCRIPTION))
                 .thenReturn(new StoredSubscription(SUBSCRIPTION, TOPIC, 10));
         PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(service);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Map<String, String> path = Map.of("project", "iam-inventory", "topic", "topic",
                 "subscription", "subscription", "snapshot", "snapshot");
         ObjectNode body = mapper.createObjectNode().put("topic", TOPIC).put("subscription", SUBSCRIPTION);

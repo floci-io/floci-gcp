@@ -1,6 +1,7 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.RequestBaseUrl;
@@ -30,7 +31,7 @@ import java.util.Map;
 
 @ApplicationScoped
 @Path("/upload/storage/v1/b/{bucket}/o")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsUploadController {
 
     private static final Charset ISO = StandardCharsets.ISO_8859_1;

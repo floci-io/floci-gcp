@@ -1,7 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.RequestScopes;
@@ -28,8 +29,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -2872,7 +2873,7 @@ public class BigQueryService {
                 return JSON.writeValueAsString(JSON.readValue(json, Object.class));
             }
             return JSON.writeValueAsString(value);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw QueryEngine.invalidQuery("Value cannot be coerced to JSON.");
         }
     }
@@ -6414,7 +6415,7 @@ public class BigQueryService {
 
     // ── Load jobs ────────────────────────────────────────────────────────────────
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> LOAD_FORMATS = Set.of("CSV", "NEWLINE_DELIMITED_JSON", "PARQUET");
 
     @SuppressWarnings("unchecked")
@@ -7095,7 +7096,7 @@ public class BigQueryService {
                             badRecords++;
                             continue;
                         }
-                    } catch (IOException e) {
+                    } catch (JacksonException e) {
                         badRecords++;
                         continue;
                     }
@@ -7131,7 +7132,7 @@ public class BigQueryService {
         for (Map<String, Object> row : result.rows()) {
             try {
                 outputBytes += JSON.writeValueAsBytes(row).length;
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw GcpException.internal("Could not size loaded rows: " + e.getMessage());
             }
         }

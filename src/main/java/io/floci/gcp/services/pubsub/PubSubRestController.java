@@ -1,5 +1,6 @@
 package io.floci.gcp.services.pubsub;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
@@ -41,7 +42,7 @@ import java.util.Map;
 
 @Path("/v1/projects/{project}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class PubSubRestController {
 

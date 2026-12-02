@@ -1,7 +1,8 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -167,7 +168,7 @@ public class KafkaService {
             cluster.setState(ClusterState.CREATING);
             clusterStore.put(name, cluster);
             ObjectNode operation = operations.start(name, "create");
-            String operationName = operation.get("name").asText();
+            String operationName = JsonNodes.text(operation.get("name"));
             lifecycle.execute(() -> provision(name, operationName));
             return operation;
         }
@@ -208,7 +209,7 @@ public class KafkaService {
             cluster.setUpdateTime(Instant.now());
             clusterStore.put(name, cluster);
             ObjectNode operation = operations.start(name, "delete");
-            String operationName = operation.get("name").asText();
+            String operationName = JsonNodes.text(operation.get("name"));
             lifecycle.execute(() -> teardown(name, operationName));
             return operation;
         }
@@ -727,9 +728,9 @@ public class KafkaService {
             }
         }
         for (ObjectNode operation : operations.unfinished()) {
-            String operationName = operation.path("name").asText();
-            String target = operation.path("metadata").path("target").asText();
-            String verb = operation.path("metadata").path("verb").asText();
+            String operationName = JsonNodes.text(operation.path("name"));
+            String target = JsonNodes.text(operation.path("metadata").path("target"));
+            String verb = JsonNodes.text(operation.path("metadata").path("verb"));
             synchronized (lock(target)) {
                 boolean clusterLeft = clusterStore.get(target).isPresent();
                 if ("delete".equals(verb) && !clusterLeft) {

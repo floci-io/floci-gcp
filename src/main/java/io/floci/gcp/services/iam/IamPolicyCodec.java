@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import com.google.iam.v1.AuditConfig;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.Policy;
@@ -12,6 +12,7 @@ import com.google.type.Expr;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.iam.model.StoredPolicy;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,7 +28,7 @@ public final class IamPolicyCodec {
 
     // Strict, so an unknown field or log type is refused rather than dropped from the stored configuration.
     private static final JsonFormat.Parser AUDIT_CONFIG_PARSER = JsonFormat.parser();
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private IamPolicyCodec() {}
 
@@ -143,7 +144,7 @@ public final class IamPolicyCodec {
             AuditConfig.Builder builder = AuditConfig.newBuilder();
             AUDIT_CONFIG_PARSER.merge(JSON.writeValueAsString(config), builder);
             return builder.build();
-        } catch (InvalidProtocolBufferException | JsonProcessingException e) {
+        } catch (InvalidProtocolBufferException | JacksonException e) {
             throw GcpException.invalidArgument("Invalid policy auditConfigs: " + e.getMessage());
         }
     }

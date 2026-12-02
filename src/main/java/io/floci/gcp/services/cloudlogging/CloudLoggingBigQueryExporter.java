@@ -1,8 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.google.logging.v2.LogSink;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
@@ -15,6 +14,7 @@ import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -195,7 +195,7 @@ public class CloudLoggingBigQueryExporter {
     private Table table(Map<String, Object> body) {
         try {
             return json.readValue(json.writeValueAsString(body), Table.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable BigQuery table body", e);
         }
     }

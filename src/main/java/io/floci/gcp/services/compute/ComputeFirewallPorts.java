@@ -1,7 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.services.compute.model.ComputeProject;
 import org.jboss.logging.Logger;
 
@@ -27,28 +28,28 @@ final class ComputeFirewallPorts {
 
     static List<Integer> forInstance(ComputeProject state, ObjectNode instance) {
         Set<String> networks = new HashSet<>();
-        for (JsonNode nic : instance.path("networkInterfaces")) { networks.add(networkPath(nic.path("network").asText())); }
+        for (JsonNode nic : instance.path("networkInterfaces")) { networks.add(networkPath(JsonNodes.text(nic.path("network")))); }
         Set<String> tags = new HashSet<>();
-        instance.path("tags").path("items").forEach(tag -> tags.add(tag.asText()));
+        instance.path("tags").path("items").forEach(tag -> tags.add(JsonNodes.text(tag)));
         TreeSet<Integer> ports = new TreeSet<>(Set.of(SSH));
         for (Map.Entry<String, ObjectNode> entry : state.resources.entrySet()) {
             if (!entry.getKey().startsWith("global/firewalls/")) { continue; }
             ObjectNode rule = entry.getValue();
-            if (!"INGRESS".equals(rule.path("direction").asText("INGRESS")) || rule.path("disabled").asBoolean()
-                    || !networks.contains(networkPath(rule.path("network").asText()))) {
+            if (!"INGRESS".equals(JsonNodes.text(rule.path("direction"), "INGRESS")) || JsonNodes.asBoolean(rule.path("disabled"))
+                    || !networks.contains(networkPath(JsonNodes.text(rule.path("network"))))) {
                 continue;
             }
             JsonNode targets = rule.path("targetTags");
             if (targets.isArray() && !targets.isEmpty()) {
                 boolean matches = false;
-                for (JsonNode target : targets) { matches |= tags.contains(target.asText()); }
+                for (JsonNode target : targets) { matches |= tags.contains(JsonNodes.text(target)); }
                 if (!matches) { continue; }
             }
             for (JsonNode allowed : rule.path("allowed")) {
                 // A protocol name or its IP protocol number: 6 is TCP.
-                String protocol = allowed.path("IPProtocol").asText();
+                String protocol = JsonNodes.text(allowed.path("IPProtocol"));
                 if (!"tcp".equalsIgnoreCase(protocol) && !"6".equals(protocol)) { continue; }
-                for (JsonNode spec : allowed.path("ports")) { add(ports, spec.asText(), entry.getKey(), instance); }
+                for (JsonNode spec : allowed.path("ports")) { add(ports, JsonNodes.text(spec), entry.getKey(), instance); }
             }
         }
         return List.copyOf(ports);
@@ -62,7 +63,7 @@ final class ComputeFirewallPorts {
             for (int port = from; port <= to; port++) {
                 if (ports.size() >= MAX_PORTS && !ports.contains(port)) {
                     LOG.warnf("Compute instance %s: %s allows more than %d ports; publishing the first %d",
-                            instance.path("name").asText(), rule, MAX_PORTS, MAX_PORTS);
+                            JsonNodes.text(instance.path("name")), rule, MAX_PORTS, MAX_PORTS);
                     return;
                 }
                 ports.add(port);

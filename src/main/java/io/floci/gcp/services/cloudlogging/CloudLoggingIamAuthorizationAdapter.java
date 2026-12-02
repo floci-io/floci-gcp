@@ -1,6 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
 import com.google.logging.v2.CreateLogMetricRequest;
 import com.google.logging.v2.CreateSinkRequest;
 import com.google.logging.v2.DeleteLogMetricRequest;
@@ -58,7 +59,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
             String metric = path.containsKey("metricId") ? project + "/metrics/" + path.get("metricId") : project;
             return switch (method) {
                 case "createLogMetric" -> new IamOperation("CreateLogMetric",
-                        project + "/metrics/" + body.path("name").asText());
+                        project + "/metrics/" + JsonNodes.text(body.path("name")));
                 case "listLogMetrics" -> new IamOperation("ListLogMetrics", project);
                 case "getLogMetric" -> new IamOperation("GetLogMetric", metric);
                 case "updateLogMetric" -> new IamOperation("UpdateLogMetric", metric);
@@ -69,7 +70,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
         String parent = path.get("parentType") + "/" + path.get("parentId");
         String name = path.containsKey("sinkId") ? parent + "/sinks/" + path.get("sinkId") : parent;
         return switch (method) {
-            case "createSink" -> new IamOperation("CreateSink", parent + "/sinks/" + body.path("name").asText());
+            case "createSink" -> new IamOperation("CreateSink", parent + "/sinks/" + JsonNodes.text(body.path("name")));
             case "listSinks" -> new IamOperation("ListSinks", parent);
             case "getSink" -> new IamOperation("GetSink", name);
             case "updateSink", "patchSink" -> new IamOperation("UpdateSink", name);

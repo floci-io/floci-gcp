@@ -1,7 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.util.List;
@@ -26,17 +27,17 @@ public class ComputeImageResources implements ComputeResourceHandler {
         ObjectNode original = c.reference(r, source, collection);
         if (c.collection().equals("images") && source.equals("sourceDisk") && !original.path("users").isEmpty()
                 && !c.option("forceCreate", "false").equals("true")) { throw GcpException.failedPrecondition("Source disk is in use; forceCreate is required"); }
-        r.put(source + "Id", original.path("id").asText());
-        r.put("diskSizeGb", original.path(source.equals("sourceDisk") ? "sizeGb" : "diskSizeGb").asText());
+        r.put(source + "Id", JsonNodes.text(original.path("id")));
+        r.put("diskSizeGb", JsonNodes.text(original.path(source.equals("sourceDisk") ? "sizeGb" : "diskSizeGb")));
         for (String field : List.of("licenses", "guestOsFeatures", "architecture")) {
             if (!r.has(field) && original.has(field)) { r.set(field, original.get(field).deepCopy()); }
         }
         for (JsonNode location : r.path("storageLocations")) {
-            if (!Set.of("us", "eu", "asia").contains(location.asText())) { c.require("regions/" + location.asText()); }
+            if (!Set.of("us", "eu", "asia").contains(JsonNodes.text(location))) { c.require("regions/" + JsonNodes.text(location)); }
         }
         if (r.has("family")) { name(required(r, "family")); }
         if (c.collection().equals("snapshots")) {
-            if (!r.path("snapshotType").asText("STANDARD").equals("STANDARD")) {
+            if (!JsonNodes.text(r.path("snapshotType"), "STANDARD").equals("STANDARD")) {
                 throw GcpException.unimplemented("Only standard snapshots are supported");
             }
             r.put("snapshotType", "STANDARD");

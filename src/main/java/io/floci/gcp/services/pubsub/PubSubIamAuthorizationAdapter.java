@@ -1,6 +1,7 @@
 package io.floci.gcp.services.pubsub;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
 import com.google.protobuf.Message;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.CreateSnapshotRequest;
@@ -127,15 +128,15 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
                     new IamOperation(method, topic);
             case "listTopics" -> new IamOperation(method, project);
             case "createSubscription" -> new IamOperation(method, subscription,
-                    required(body.path("topic").asText(), "topic"));
+                    required(JsonNodes.text(body.path("topic")), "topic"));
             case "getSubscription", "updateSubscription", "deleteSubscription", "pull", "acknowledge",
                     "modifyAckDeadline",
                     "getSubscriptionIamPolicy", "setSubscriptionIamPolicy",
                     "testSubscriptionIamPermissions" -> new IamOperation(method, subscription);
             case "listSubscriptions" -> new IamOperation(method, project);
-            case "seek" -> new IamOperation(method, subscription, body.path("snapshot").asText());
+            case "seek" -> new IamOperation(method, subscription, JsonNodes.text(body.path("snapshot")));
             case "createSnapshot" -> new IamOperation(method, snapshot,
-                    required(body.path("subscription").asText(), "subscription"));
+                    required(JsonNodes.text(body.path("subscription")), "subscription"));
             case "getSnapshot", "updateSnapshot", "deleteSnapshot",
                     "getSnapshotIamPolicy", "setSnapshotIamPolicy", "testSnapshotIamPermissions" ->
                     new IamOperation(method, snapshot);
@@ -147,24 +148,24 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
     @Override
     public IamOperation grpcOperation(String method, JsonNode request) {
         return switch (method) {
-            case "CreateTopic" -> new IamOperation("createTopic", required(request.path("name").asText(), "name"));
+            case "CreateTopic" -> new IamOperation("createTopic", required(JsonNodes.text(request.path("name")), "name"));
             case "GetTopic" -> named("getTopic", request, "topic");
             case "ListTopics" -> named("listTopics", request, "project");
             case "UpdateTopic" -> new IamOperation("updateTopic",
-                    required(request.path("topic").path("name").asText(), "topic.name"));
+                    required(JsonNodes.text(request.path("topic").path("name")), "topic.name"));
             case "DeleteTopic" -> named("deleteTopic", request, "topic");
             case "Publish" -> named("publish", request, "topic");
             case "ListTopicSubscriptions" -> named("listTopicSubscriptions", request, "topic");
             case "ListTopicSnapshots" -> named("listTopicSnapshots", request, "topic");
             case "DetachSubscription" -> new IamOperation("detachSubscription",
-                    required(request.path("subscription").asText(), "subscription"));
+                    required(JsonNodes.text(request.path("subscription")), "subscription"));
             case "CreateSubscription" -> new IamOperation("createSubscription",
-                    required(request.path("name").asText(), "name"),
-                    required(request.path("topic").asText(), "topic"));
+                    required(JsonNodes.text(request.path("name")), "name"),
+                    required(JsonNodes.text(request.path("topic")), "topic"));
             case "GetSubscription" -> named("getSubscription", request, "subscription");
             case "ListSubscriptions" -> named("listSubscriptions", request, "project");
             case "UpdateSubscription" -> new IamOperation("updateSubscription",
-                    required(request.path("subscription").path("name").asText(), "subscription.name"));
+                    required(JsonNodes.text(request.path("subscription").path("name")), "subscription.name"));
             case "DeleteSubscription" -> named("deleteSubscription", request, "subscription");
             case "Pull" -> named("pull", request, "subscription");
             case "Acknowledge" -> named("acknowledge", request, "subscription");
@@ -172,15 +173,15 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "ModifyAckDeadline" -> named("modifyAckDeadline", request, "subscription");
             case "StreamingPull" -> named("streamingPull", request, "subscription");
             case "CreateSnapshot" -> new IamOperation("createSnapshot",
-                    required(request.path("name").asText(), "name"),
-                    required(request.path("subscription").asText(), "subscription"));
+                    required(JsonNodes.text(request.path("name")), "name"),
+                    required(JsonNodes.text(request.path("subscription")), "subscription"));
             case "GetSnapshot" -> named("getSnapshot", request, "snapshot");
             case "ListSnapshots" -> named("listSnapshots", request, "project");
             case "UpdateSnapshot" -> new IamOperation("updateSnapshot",
-                    required(request.path("snapshot").path("name").asText(), "snapshot.name"));
+                    required(JsonNodes.text(request.path("snapshot").path("name")), "snapshot.name"));
             case "DeleteSnapshot" -> named("deleteSnapshot", request, "snapshot");
-            case "Seek" -> new IamOperation("seek", required(request.path("subscription").asText(),
-                    "subscription"), request.path("snapshot").asText());
+            case "Seek" -> new IamOperation("seek", required(JsonNodes.text(request.path("subscription")),
+                    "subscription"), JsonNodes.text(request.path("snapshot")));
             default -> throw unsupported("gRPC operation " + method);
         };
     }
@@ -330,7 +331,7 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
     }
 
     private static IamOperation named(String method, JsonNode request, String field) {
-        return new IamOperation(method, required(request.path(field).asText(), field));
+        return new IamOperation(method, required(JsonNodes.text(request.path(field)), field));
     }
 
     private static String required(String value, String field) {

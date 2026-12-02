@@ -1,5 +1,6 @@
 package io.floci.gcp.lifecycle;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.Resettable;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -36,7 +37,7 @@ import java.util.stream.Stream;
  * which would read the prefix as a bucket name.
  */
 @Path("/_floci-gcp")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EmulatorInfoController {
 
     static final String CLOUD = "gcp";

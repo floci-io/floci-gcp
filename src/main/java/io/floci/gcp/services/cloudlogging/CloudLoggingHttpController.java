@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
@@ -29,7 +30,7 @@ import java.util.Set;
  */
 @Path("/v2")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudLoggingHttpController {
 

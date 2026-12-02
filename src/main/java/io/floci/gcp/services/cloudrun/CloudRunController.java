@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudrun;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
@@ -21,7 +22,7 @@ import jakarta.ws.rs.core.Response;
 
 @Path("/v2/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudRunController {
 

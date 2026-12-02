@@ -1,6 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.ErrorProto;
 import io.floci.gcp.services.bigquery.model.TableCell;
@@ -106,7 +107,7 @@ class RowCodecTest {
         assertEquals("20", ((Map<String, Object>) out.get("rec")).get("j"));
         assertEquals(List.of("20", "\"This is a string\"", "{\"a\":1}"), out.get("arr"));
 
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         Map<String, Object> staged = RowCodec.stagingRow(schema, out);
         assertEquals(json.readTree("20"), ((Map<String, Object>) staged.get("rec")).get("j"));
         assertEquals(List.of(json.readTree("20"), json.readTree("\"This is a string\""), json.readTree("{\"a\":1}")),

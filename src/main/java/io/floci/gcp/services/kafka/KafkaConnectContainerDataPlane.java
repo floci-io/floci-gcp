@@ -1,8 +1,9 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
@@ -18,6 +19,7 @@ import io.floci.gcp.services.kafka.model.StoredCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.io.StringWriter;
@@ -230,7 +232,7 @@ public class KafkaConnectContainerDataPlane implements KafkaConnectDataPlane {
         try {
             JsonNode all = read(connectCluster, "/connectors?expand=status");
             Map<String, ConnectorState> states = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = all.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = all.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 states.put(entry.getKey(), connectorState(entry.getValue().path("status")));
@@ -407,12 +409,8 @@ public class KafkaConnectContainerDataPlane implements KafkaConnectDataPlane {
         if (body == null) {
             return builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
-        try {
-            return builder.header("Content-Type", "application/json")
-                    .method(method, HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return builder.header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
     }
 
     private JsonNode readTree(String body) {
@@ -421,7 +419,7 @@ public class KafkaConnectContainerDataPlane implements KafkaConnectDataPlane {
         }
         try {
             return mapper.readTree(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw GcpException.internal("Unreadable response from the Kafka Connect worker: " + e.getMessage());
         }
     }
@@ -430,9 +428,9 @@ public class KafkaConnectContainerDataPlane implements KafkaConnectDataPlane {
         try {
             JsonNode node = mapper.readTree(body);
             if (node != null && node.hasNonNull("message")) {
-                return node.get("message").asText();
+                return JsonNodes.text(node.get("message"));
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.tracef("Kafka Connect error body is not JSON: %s", e.getMessage());
         }
         return body == null ? "" : body;
@@ -482,11 +480,11 @@ public class KafkaConnectContainerDataPlane implements KafkaConnectDataPlane {
      */
     static ConnectorState connectorState(JsonNode status) {
         for (JsonNode task : status.path("tasks")) {
-            if ("FAILED".equals(task.path("state").asText())) {
+            if ("FAILED".equals(JsonNodes.text(task.path("state")))) {
                 return ConnectorState.FAILED;
             }
         }
-        String state = status.path("connector").path("state").asText("");
+        String state = JsonNodes.text(status.path("connector").path("state"), "");
         try {
             return state.isEmpty() ? ConnectorState.UNASSIGNED : ConnectorState.valueOf(state);
         } catch (IllegalArgumentException e) {

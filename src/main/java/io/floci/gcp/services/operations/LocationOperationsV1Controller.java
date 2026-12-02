@@ -1,9 +1,9 @@
 package io.floci.gcp.services.operations;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpExceptionMapper;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -29,6 +29,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -46,7 +47,7 @@ import java.util.Optional;
  */
 @Path("/v1/projects/{project}/locations/{location}/operations")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class LocationOperationsV1Controller {
 
     private final Instance<LocationOperationsV1Provider> providers;
@@ -211,7 +212,7 @@ public class LocationOperationsV1Controller {
     private ObjectNode parse(String json) {
         try {
             return (ObjectNode) mapper.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.internal("Stored operation is not JSON: " + e.getOriginalMessage());
         }
     }

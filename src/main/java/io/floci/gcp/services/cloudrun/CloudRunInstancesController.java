@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudrun;
 
+import io.floci.gcp.core.common.MediaTypes;
 import com.google.cloud.run.v2.StartInstanceRequest;
 import com.google.cloud.run.v2.StopInstanceRequest;
 import com.google.iam.v1.Policy;
@@ -27,7 +28,7 @@ import jakarta.ws.rs.core.Response;
  */
 @Path("/v2/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudRunInstancesController {
 

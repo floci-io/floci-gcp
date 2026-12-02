@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.JsonNodeFactory;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.compute.model.ComputeProject;

@@ -1,7 +1,8 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProtoJsonBytes;
@@ -711,7 +712,7 @@ public class IamService {
 
         String jsonKeyStr;
         try {
-            jsonKeyStr = new ObjectMapper().writeValueAsString(jsonKey);
+            jsonKeyStr = JacksonConfig.jsonMapper().writeValueAsString(jsonKey);
         } catch (Exception e) {
             throw GcpException.internal("JSON serialization failed: " + e.getMessage());
         }

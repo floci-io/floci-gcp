@@ -1,8 +1,8 @@
 package io.floci.gcp.services.locations;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +11,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
 
 /**
  * Shared REST handling for the Locations mixin. JAX-RS picks the resource class with the longest
@@ -21,7 +22,7 @@ import jakarta.ws.rs.core.UriInfo;
 @ApplicationScoped
 public class LocationsRestHandler {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private final LocationsService service;
 
@@ -38,7 +39,7 @@ public class LocationsRestHandler {
                 body.set("locations", JSON.createArrayNode());
             }
             return Response.ok(JSON.writeValueAsString(body), MediaType.APPLICATION_JSON_TYPE).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.internal("Failed to serialize locations: " + e.getMessage());
         }
     }

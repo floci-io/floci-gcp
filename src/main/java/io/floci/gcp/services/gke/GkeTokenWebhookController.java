@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -28,7 +29,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path(GkeTokenWebhookController.PATH)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class GkeTokenWebhookController {
 

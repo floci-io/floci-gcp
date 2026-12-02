@@ -1,8 +1,10 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
@@ -15,6 +17,7 @@ import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -45,7 +48,7 @@ public class RedpandaSchemaRegistryDataPlane implements SchemaRegistryDataPlane 
     private static final int SCHEMA_REGISTRY_PORT = 8081;
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final String CONTENT_TYPE = "application/vnd.schemaregistry.v1+json";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -379,8 +382,8 @@ public class RedpandaSchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         }
         if (response.statusCode() >= 400) {
             JsonNode json = parse(registry, method, path, response);
-            int errorCode = json != null ? json.path("error_code").asInt(response.statusCode()) : response.statusCode();
-            String message = json != null && json.hasNonNull("message") ? json.get("message").asText()
+            int errorCode = json != null ? JsonNodes.asInt(json.path("error_code"), response.statusCode()) : response.statusCode();
+            String message = json != null && json.hasNonNull("message") ? JsonNodes.text(json.get("message"))
                     : "Schema registry returned HTTP " + response.statusCode();
             throw new SchemaRegistryException(response.statusCode(), errorCode, message);
         }
@@ -407,7 +410,7 @@ public class RedpandaSchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         }
         try {
             return MAPPER.readTree(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnf("Schema registry %s answered %s %s with HTTP %s and a body that is not JSON: %s",
                     registry.getName(), method, path, response.statusCode(),
                     body.length() > 200 ? body.substring(0, 200) + "..." : body);

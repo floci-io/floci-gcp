@@ -1,7 +1,8 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.logging.v2.LogExclusion;
 import com.google.logging.v2.LogSink;
 import com.google.pubsub.v1.PubsubMessage;
@@ -73,10 +74,10 @@ class CloudLoggingPubSubExporterServiceTest {
         verify(pubsub).publish(eq(TOPIC), published.capture());
         List<PubsubMessage> messages = published.getValue();
         assertEquals(2, messages.size());
-        JsonNode first = new ObjectMapper().readTree(messages.get(0).getData().toStringUtf8());
-        assertEquals("first", first.path("textPayload").asText());
-        assertEquals("projects/test-project/logs/app", first.path("logName").asText());
-        assertEquals("WARNING", first.path("severity").asText());
+        JsonNode first = JacksonConfig.jsonMapper().readTree(messages.get(0).getData().toStringUtf8());
+        assertEquals("first", first.path("textPayload").asString());
+        assertEquals("projects/test-project/logs/app", first.path("logName").asString());
+        assertEquals("WARNING", first.path("severity").asString());
         assertEquals("2026-11-17T10:00:00Z", messages.get(0).getAttributesOrThrow("logging.googleapis.com/timestamp"));
         assertEquals("2026-11-17T10:00:03.250Z", messages.get(1).getAttributesOrThrow("logging.googleapis.com/timestamp"));
         assertEquals(1, messages.get(0).getAttributesCount());

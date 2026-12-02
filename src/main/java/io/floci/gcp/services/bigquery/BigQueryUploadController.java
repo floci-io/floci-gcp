@@ -1,6 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.MediaTypes;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.RequestBaseUrl;
@@ -20,9 +21,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,7 +45,7 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 @Path("/upload/bigquery/v2/projects/{projectId}/jobs")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class BigQueryUploadController {
 
     private static final int RESUME_INCOMPLETE = 308;
@@ -287,7 +288,7 @@ public class BigQueryUploadController {
         }
         try {
             return mapper.readValue(json, Map.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid job resource: " + e.getMessage()).withReason("invalid");
         }
     }

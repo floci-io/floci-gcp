@@ -1,9 +1,10 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.ProjectNumbers;
 
 import java.util.ArrayList;
@@ -57,36 +58,36 @@ final class ComputeMetadataTree {
     static Dir build(String project, String zone, ComputeService.MetadataView view) {
         String number = ProjectNumbers.of(project);
         ObjectNode vm = view.instance();
-        String name = vm.path("name").asText();
+        String name = JsonNodes.text(vm.path("name"));
 
         Dir instance = new Dir();
         instance.put("attributes", attributes(vm.path("metadata")));
-        if (vm.has("description")) { instance.put("description", vm.path("description").asText()); }
+        if (vm.has("description")) { instance.put("description", JsonNodes.text(vm.path("description"))); }
         Dir disks = Dir.indexedList();
         int index = 0;
         for (JsonNode attachment : vm.path("disks")) {
             disks.put(Integer.toString(index), new Dir()
-                    .put("device-name", attachment.path("deviceName").asText(name))
+                    .put("device-name", JsonNodes.text(attachment.path("deviceName"), name))
                     .put("index", Leaf.number(Integer.toString(index)))
-                    .put("interface", attachment.path("interface").asText("SCSI"))
-                    .put("mode", attachment.path("mode").asText("READ_WRITE"))
-                    .put("type", attachment.path("type").asText("PERSISTENT")));
+                    .put("interface", JsonNodes.text(attachment.path("interface"), "SCSI"))
+                    .put("mode", JsonNodes.text(attachment.path("mode"), "READ_WRITE"))
+                    .put("type", JsonNodes.text(attachment.path("type"), "PERSISTENT")));
             index++;
         }
         instance.put("disks", disks);
         instance.put("hostname", name + "." + zone + ".c." + project + ".internal");
-        instance.put("id", Leaf.number(vm.path("id").asText()));
+        instance.put("id", Leaf.number(JsonNodes.text(vm.path("id"))));
         if (view.bootImage() != null) {
             String image = view.bootImage();
             instance.put("image", image.substring(image.indexOf("projects/")));
         }
-        String machine = vm.path("machineType").asText();
+        String machine = JsonNodes.text(vm.path("machineType"));
         instance.put("machine-type", "projects/" + number + "/machineTypes/" + machine.substring(machine.lastIndexOf('/') + 1));
         instance.put("name", name);
         instance.put("network-interfaces", networkInterfaces(vm, view.subnet(), number));
         instance.put("service-accounts", serviceAccounts(vm, number));
         List<String> tags = new ArrayList<>();
-        vm.path("tags").path("items").forEach(tag -> tags.add(tag.asText()));
+        vm.path("tags").path("items").forEach(tag -> tags.add(JsonNodes.text(tag)));
         instance.put("tags", Leaf.list(tags));
         instance.put("zone", "projects/" + number + "/zones/" + zone);
 
@@ -103,7 +104,7 @@ final class ComputeMetadataTree {
     private static Dir attributes(JsonNode metadata) {
         Dir attributes = Dir.raw();
         for (JsonNode item : metadata.path("items")) {
-            attributes.put(item.path("key").asText(), item.path("value").asText());
+            attributes.put(JsonNodes.text(item.path("key")), JsonNodes.text(item.path("value")));
         }
         return attributes;
     }
@@ -116,20 +117,20 @@ final class ComputeMetadataTree {
             Dir accessConfigs = Dir.indexedList();
             int accessIndex = 0;
             for (JsonNode access : nic.path("accessConfigs")) {
-                Dir config = new Dir().put("type", access.path("type").asText("ONE_TO_ONE_NAT"));
-                if (access.has("natIP")) { config.put("external-ip", access.path("natIP").asText()); }
+                Dir config = new Dir().put("type", JsonNodes.text(access.path("type"), "ONE_TO_ONE_NAT"));
+                if (access.has("natIP")) { config.put("external-ip", JsonNodes.text(access.path("natIP"))); }
                 accessConfigs.put(Integer.toString(accessIndex++), config);
             }
             dir.put("access-configs", accessConfigs);
             dir.put("dns-servers", "169.254.169.254");
-            if (subnet.has("gatewayAddress")) { dir.put("gateway", subnet.path("gatewayAddress").asText()); }
-            String ip = nic.path("networkIP").asText();
+            if (subnet.has("gatewayAddress")) { dir.put("gateway", JsonNodes.text(subnet.path("gatewayAddress"))); }
+            String ip = JsonNodes.text(nic.path("networkIP"));
             dir.put("ip", ip);
-            dir.put("mac", mac(vm.path("id").asText() + "/" + index));
+            dir.put("mac", mac(JsonNodes.text(vm.path("id")) + "/" + index));
             dir.put("mtu", Leaf.number("1460"));
-            String network = nic.path("network").asText();
+            String network = JsonNodes.text(nic.path("network"));
             dir.put("network", "projects/" + number + "/networks/" + network.substring(network.lastIndexOf('/') + 1));
-            if (subnet.has("ipCidrRange")) { dir.put("subnetmask", netmask(subnet.path("ipCidrRange").asText())); }
+            if (subnet.has("ipCidrRange")) { dir.put("subnetmask", netmask(JsonNodes.text(subnet.path("ipCidrRange")))); }
             interfaces.put(Integer.toString(index++), dir);
         }
         return interfaces;
@@ -139,10 +140,10 @@ final class ComputeMetadataTree {
         Dir accounts = Dir.raw();
         boolean first = true;
         for (JsonNode account : vm.path("serviceAccounts")) {
-            String email = account.path("email").asText();
+            String email = JsonNodes.text(account.path("email"));
             if (email.isEmpty() || email.equals("default")) { email = number + "-compute@developer.gserviceaccount.com"; }
             List<String> scopes = new ArrayList<>();
-            account.path("scopes").forEach(scope -> scopes.add(scope.asText()));
+            account.path("scopes").forEach(scope -> scopes.add(JsonNodes.text(scope)));
             Dir dir = new Dir()
                     .put("aliases", Leaf.list(first ? List.of("default") : List.of()))
                     .put("email", email)

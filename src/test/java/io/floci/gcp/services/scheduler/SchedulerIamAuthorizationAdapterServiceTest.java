@@ -1,6 +1,7 @@
 package io.floci.gcp.services.scheduler;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import com.google.cloud.scheduler.v1.CloudSchedulerGrpc;
 import com.google.cloud.scheduler.v1.CreateJobRequest;
 import com.google.cloud.scheduler.v1.DeleteJobRequest;
@@ -34,7 +35,7 @@ class SchedulerIamAuthorizationAdapterServiceTest {
     private static final String PARENT = "projects/test/locations/us-central1";
     private static final String JOB = PARENT + "/jobs/intended";
     private final SchedulerIamAuthorizationAdapter adapter = new SchedulerIamAuthorizationAdapter();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void everyRestHandlerAndGrpcMethodHasTheSamePermissionAndTarget() {

@@ -1,7 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.pubsub.v1.PubsubMessage;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.gcp.services.eventarc.EventarcService;
@@ -26,7 +27,7 @@ class GcsMultipartNotificationIntegrationTest {
     @Inject GcsService gcs;
     @Inject EventarcService eventarc;
     @InjectMock PubSubService pubsub;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Test void serializedNotificationsMatchThePublishedGeneration() throws Exception {
         String bucket = "events-" + UUID.randomUUID(), topic = "projects/test-project/topics/" + bucket;
@@ -61,7 +62,7 @@ class GcsMultipartNotificationIntegrationTest {
                     .post(path + "?uploadId=" + upload).then().statusCode(200);
             JsonNode multipart = metadata(bucket);
             assertFalse(multipart.hasNonNull("md5Hash"));
-            assertEquals("multipart", multipart.path("metadata").path("test").asText());
+            assertEquals("multipart", multipart.path("metadata").path("test").asString());
             assertEvents(multipart, notifications, deliveries);
             assertArrayEquals(bytes, given().get(path).asByteArray());
             // Overwrite normally: the next generation and both events must retain its MD5.

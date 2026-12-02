@@ -1,7 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.api.MonitoredResource;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.LogEntry;
@@ -71,15 +71,15 @@ class CloudLoggingPubSubExportIntegrationTest {
             List<ReceivedMessage> received = pubsub.pull(subscription, 10);
             assertEquals(2, received.size());
             JsonNode rest = json.readTree(received.get(0).getMessage().getData().toStringUtf8());
-            assertEquals("kept", rest.path("jsonPayload").path("message").asText());
-            assertEquals(log, rest.path("logName").asText());
-            assertFalse(rest.path("insertId").asText().isEmpty());
+            assertEquals("kept", rest.path("jsonPayload").path("message").asString());
+            assertEquals(log, rest.path("logName").asString());
+            assertFalse(rest.path("insertId").asString().isEmpty());
             assertTrue(rest.has("receiveTimestamp"));
             assertEquals("2026-11-17T10:00:00Z",
                     received.get(0).getMessage().getAttributesOrThrow("logging.googleapis.com/timestamp"));
             JsonNode grpc = json.readTree(received.get(1).getMessage().getData().toStringUtf8());
-            assertEquals("grpc-kept", grpc.path("textPayload").asText());
-            assertEquals(grpc.path("timestamp").asText(),
+            assertEquals("grpc-kept", grpc.path("textPayload").asString());
+            assertEquals(grpc.path("timestamp").asString(),
                     received.get(1).getMessage().getAttributesOrThrow("logging.googleapis.com/timestamp"));
         } finally {
             sinks.deleteSink(PARENT + "/sinks/" + id);

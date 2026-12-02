@@ -1,5 +1,6 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.bigquery.model.Dataset;
@@ -43,7 +44,7 @@ import java.util.Set;
  */
 @ApplicationScoped
 @Path("/bigquery/v2/projects")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class BigQueryController {
 
     private final BigQueryService service;

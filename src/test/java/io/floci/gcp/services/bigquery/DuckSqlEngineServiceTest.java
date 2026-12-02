@@ -1,6 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerDetector;
@@ -164,7 +165,7 @@ class DuckSqlEngineServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.services()).thenReturn(services);
         return new DuckSqlEngine(client, new DockerHostResolver(mock(ContainerDetector.class)), config,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
     }
 
     @Test

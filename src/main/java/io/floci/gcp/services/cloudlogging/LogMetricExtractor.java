@@ -1,11 +1,12 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.BoundedRegex;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,7 +30,7 @@ final class LogMetricExtractor {
     private static final Pattern EXTRACT = Pattern.compile("(?s)\\s*EXTRACT\\s*\\((.+)\\)\\s*");
     private static final Pattern REGEXP_EXTRACT = Pattern.compile(
             "(?s)\\s*REGEXP_EXTRACT\\s*\\((.+?),\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*\\)\\s*");
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(LogMetricExtractor.class);
     private static final double LONG_RANGE = 0x1p63;
 
@@ -103,7 +104,7 @@ final class LogMetricExtractor {
         if (normalized instanceof Map<?, ?> || normalized instanceof Collection<?>) {
             try {
                 return JSON.writeValueAsString(normalized);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 return String.valueOf(normalized);
             }
         }

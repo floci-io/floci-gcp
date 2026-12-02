@@ -1,7 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.storage.v2.StorageGrpc;
@@ -40,7 +41,7 @@ import static org.mockito.Mockito.doAnswer;
 @QuarkusTest
 class GcsNotificationEventsIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @InjectMock
     PubSubService pubsub;
@@ -96,8 +97,8 @@ class GcsNotificationEventsIntegrationTest {
         PubsubMessage message = single("OBJECT_METADATA_UPDATE");
         assertNotNull(message.getAttributesMap().get("eventTime"));
         JsonNode payload = JSON.readTree(message.getData().toByteArray());
-        assertEquals("2", payload.path("metageneration").asText());
-        assertEquals("v", payload.path("metadata").path("k").asText());
+        assertEquals("2", payload.path("metageneration").asString());
+        assertEquals("v", payload.path("metadata").path("k").asString());
     }
 
     @Test
@@ -110,7 +111,7 @@ class GcsNotificationEventsIntegrationTest {
                 .put("/storage/v1/b/" + bucket + "/o/a.txt").then().statusCode(200);
 
         PubsubMessage message = single("OBJECT_METADATA_UPDATE");
-        assertEquals("video/mp4", JSON.readTree(message.getData().toByteArray()).path("contentType").asText());
+        assertEquals("video/mp4", JSON.readTree(message.getData().toByteArray()).path("contentType").asString());
     }
 
     @Test
@@ -134,7 +135,7 @@ class GcsNotificationEventsIntegrationTest {
         }
 
         PubsubMessage message = single("OBJECT_METADATA_UPDATE");
-        assertEquals("v", JSON.readTree(message.getData().toByteArray()).path("metadata").path("k").asText());
+        assertEquals("v", JSON.readTree(message.getData().toByteArray()).path("metadata").path("k").asString());
     }
 
     @Test

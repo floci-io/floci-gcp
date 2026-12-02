@@ -1,10 +1,12 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -107,25 +109,25 @@ public class OidcSubjectTokenVerifier {
             header = mapper.readTree(Base64.getUrlDecoder().decode(parts[0]));
             claims = mapper.readTree(Base64.getUrlDecoder().decode(parts[1]));
             signature = Base64.getUrlDecoder().decode(parts[2]);
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new StsException("invalid_grant", "Malformed JWT subject_token.");
         }
         if (header == null || !header.isObject() || claims == null || !claims.isObject()) {
             throw new StsException("invalid_grant", "Malformed JWT subject_token.");
         }
 
-        String issuerUri = oidc.path("issuerUri").asText("");
+        String issuerUri = JsonNodes.text(oidc.path("issuerUri"), "");
         verifyIssuer(claims, issuerUri);
         verifyAudience(claims, oidc.get("allowedAudiences"), canonicalProviderName);
         verifyTimeframe(claims);
         verifySignature(header, (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
-                signature, issuerUri, oidc.path("jwksJson").asText(""));
+                signature, issuerUri, JsonNodes.text(oidc.path("jwksJson"), ""));
 
         return toAssertionMap(claims);
     }
 
     private static void verifyIssuer(JsonNode claims, String expectedIssuer) {
-        String actualIssuer = claims.path("iss").isTextual() ? claims.get("iss").asText() : null;
+        String actualIssuer = claims.path("iss").isString() ? JsonNodes.text(claims.get("iss")) : null;
         if (actualIssuer == null || actualIssuer.isBlank() || !actualIssuer.equals(expectedIssuer)) {
             throw new StsException("invalid_grant", "The JWT issuer does not match the provider issuerUri.");
         }
@@ -141,8 +143,8 @@ public class OidcSubjectTokenVerifier {
         Set<String> allowed = new LinkedHashSet<>();
         if (allowedAudiencesNode != null && allowedAudiencesNode.isArray() && !allowedAudiencesNode.isEmpty()) {
             for (JsonNode entry : allowedAudiencesNode) {
-                if (entry.isTextual() && !entry.asText().isBlank()) {
-                    allowed.add(entry.asText());
+                if (entry.isString() && !JsonNodes.text(entry).isBlank()) {
+                    allowed.add(JsonNodes.text(entry));
                 }
             }
         } else {
@@ -163,14 +165,14 @@ public class OidcSubjectTokenVerifier {
         if (audNode == null || audNode.isNull()) {
             return List.of();
         }
-        if (audNode.isTextual()) {
-            return audNode.asText().isBlank() ? List.of() : List.of(audNode.asText());
+        if (audNode.isString()) {
+            return JsonNodes.text(audNode).isBlank() ? List.of() : List.of(JsonNodes.text(audNode));
         }
         if (audNode.isArray()) {
             List<String> result = new ArrayList<>();
             for (JsonNode element : audNode) {
-                if (element.isTextual() && !element.asText().isBlank()) {
-                    result.add(element.asText());
+                if (element.isString() && !JsonNodes.text(element).isBlank()) {
+                    result.add(JsonNodes.text(element));
                 }
             }
             return result;
@@ -181,22 +183,22 @@ public class OidcSubjectTokenVerifier {
     private void verifyTimeframe(JsonNode claims) {
         long now = clock.instant().getEpochSecond();
         JsonNode expNode = claims.get("exp");
-        if (expNode == null || !expNode.canConvertToLong()) {
+        if (expNode == null || !JsonNodes.canConvertToLong(expNode)) {
             throw new StsException("invalid_grant", "The JWT exp claim is missing or invalid.");
         }
-        long exp = expNode.asLong();
+        long exp = JsonNodes.asLong(expNode);
         if (exp <= now) {
             throw new StsException("invalid_grant", "The JWT subject_token is expired.");
         }
         JsonNode nbfNode = claims.get("nbf");
         if (nbfNode != null && !nbfNode.isNull()) {
-            if (!nbfNode.canConvertToLong() || nbfNode.asLong() > now + MAX_CLOCK_SKEW_SECONDS) {
+            if (!JsonNodes.canConvertToLong(nbfNode) || JsonNodes.asLong(nbfNode) > now + MAX_CLOCK_SKEW_SECONDS) {
                 throw new StsException("invalid_grant", "The JWT subject_token is not yet valid.");
             }
         }
         JsonNode iatNode = claims.get("iat");
         if (iatNode != null && !iatNode.isNull()) {
-            if (!iatNode.canConvertToLong() || iatNode.asLong() > now + MAX_CLOCK_SKEW_SECONDS) {
+            if (!JsonNodes.canConvertToLong(iatNode) || JsonNodes.asLong(iatNode) > now + MAX_CLOCK_SKEW_SECONDS) {
                 throw new StsException("invalid_grant", "The JWT iat claim is invalid.");
             }
         }
@@ -204,12 +206,12 @@ public class OidcSubjectTokenVerifier {
 
     private void verifySignature(JsonNode header, byte[] signedInput, byte[] signature,
             String issuerUri, String jwksJson) {
-        String alg = header.path("alg").asText("");
+        String alg = JsonNodes.text(header.path("alg"), "");
         String jcaAlg = jcaAlgorithm(alg);
         if (jcaAlg == null) {
             throw new StsException("invalid_grant", "Unsupported JWT signing algorithm: " + alg);
         }
-        String kid = header.path("kid").isTextual() ? header.get("kid").asText() : null;
+        String kid = header.path("kid").isString() ? JsonNodes.text(header.get("kid")) : null;
 
         if (jwksJson != null && !jwksJson.isBlank()) {
             List<JwkKey> keys = parseJwks(jwksJson);
@@ -299,18 +301,18 @@ public class OidcSubjectTokenVerifier {
             JsonNode discovery;
             try {
                 discovery = mapper.readTree(discoveryBody);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw new StsException("invalid_grant", "Invalid OIDC discovery document JSON.");
             }
             if (discovery == null || !discovery.isObject()) {
                 throw new StsException("invalid_grant", "Invalid OIDC discovery document JSON.");
             }
-            String discoveredIssuer = discovery.path("issuer").asText("");
+            String discoveredIssuer = JsonNodes.text(discovery.path("issuer"), "");
             if (!discoveredIssuer.isBlank() && !discoveredIssuer.equals(issuerUri)) {
                 throw new StsException("invalid_grant",
                         "OIDC discovery issuer does not match provider issuerUri.");
             }
-            String jwksUriText = discovery.path("jwks_uri").asText("");
+            String jwksUriText = JsonNodes.text(discovery.path("jwks_uri"), "");
             if (jwksUriText.isBlank()) {
                 throw new StsException("invalid_grant",
                         "OIDC discovery document is missing jwks_uri.");
@@ -413,7 +415,7 @@ public class OidcSubjectTokenVerifier {
         JsonNode root;
         try {
             root = mapper.readTree(jwksJson);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new StsException("invalid_grant", "Invalid OIDC provider jwksJson.");
         }
         JsonNode keysNode = root.get("keys");
@@ -425,14 +427,14 @@ public class OidcSubjectTokenVerifier {
             if (!jwk.isObject()) {
                 continue;
             }
-            String use = jwk.path("use").asText("");
+            String use = JsonNodes.text(jwk.path("use"), "");
             if (!use.isBlank() && !"sig".equals(use)) {
                 continue;
             }
-            String kty = jwk.path("kty").asText("");
-            String kid = jwk.path("kid").isTextual() ? jwk.get("kid").asText() : null;
-            String jwkAlg = jwk.path("alg").isTextual() ? jwk.get("alg").asText() : null;
-            String crv = jwk.path("crv").isTextual() ? jwk.get("crv").asText() : null;
+            String kty = JsonNodes.text(jwk.path("kty"), "");
+            String kid = jwk.path("kid").isString() ? JsonNodes.text(jwk.get("kid")) : null;
+            String jwkAlg = jwk.path("alg").isString() ? JsonNodes.text(jwk.get("alg")) : null;
+            String crv = jwk.path("crv").isString() ? JsonNodes.text(jwk.get("crv")) : null;
             PublicKey key = parsePublicKey(kty, jwk);
             if (key != null) {
                 result.add(new JwkKey(kty, kid, jwkAlg, crv, key));
@@ -444,8 +446,8 @@ public class OidcSubjectTokenVerifier {
     private static PublicKey parsePublicKey(String kty, JsonNode jwk) {
         try {
             if ("RSA".equals(kty)) {
-                String n = jwk.path("n").asText("");
-                String e = jwk.path("e").asText("");
+                String n = JsonNodes.text(jwk.path("n"), "");
+                String e = JsonNodes.text(jwk.path("e"), "");
                 if (n.isBlank() || e.isBlank()) {
                     return null;
                 }
@@ -454,9 +456,9 @@ public class OidcSubjectTokenVerifier {
                 return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
             }
             if ("EC".equals(kty)) {
-                String crv = jwk.path("crv").asText("");
-                String x = jwk.path("x").asText("");
-                String y = jwk.path("y").asText("");
+                String crv = JsonNodes.text(jwk.path("crv"), "");
+                String x = JsonNodes.text(jwk.path("x"), "");
+                String y = JsonNodes.text(jwk.path("y"), "");
                 String stdCurve = ecCurveName(crv);
                 if (stdCurve == null || x.isBlank() || y.isBlank()) {
                     return null;
@@ -508,7 +510,7 @@ public class OidcSubjectTokenVerifier {
 
     private static Map<String, Object> toAssertionMap(JsonNode claims) {
         Map<String, Object> map = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = claims.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = claims.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             map.put(entry.getKey(), toJavaValue(entry.getValue()));
@@ -520,17 +522,17 @@ public class OidcSubjectTokenVerifier {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (node.isTextual()) {
-            return node.asText();
+        if (node.isString()) {
+            return JsonNodes.text(node);
         }
         if (node.isBoolean()) {
-            return node.asBoolean();
+            return JsonNodes.asBoolean(node);
         }
         if (node.isIntegralNumber()) {
-            return node.asLong();
+            return JsonNodes.asLong(node);
         }
         if (node.isFloatingPointNumber()) {
-            return node.asDouble();
+            return JsonNodes.asDouble(node);
         }
         if (node.isArray()) {
             List<Object> items = new ArrayList<>(node.size());
@@ -542,7 +544,7 @@ public class OidcSubjectTokenVerifier {
         if (node.isObject()) {
             return toAssertionMap(node);
         }
-        return node.asText();
+        return JsonNodes.text(node);
     }
 
     private record JwkKey(String kty, String kid, String alg, String crv, PublicKey publicKey) {

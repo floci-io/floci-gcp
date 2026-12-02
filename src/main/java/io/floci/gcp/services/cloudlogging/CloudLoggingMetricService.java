@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import tools.jackson.core.type.TypeReference;
 import com.google.api.Distribution;
 import com.google.api.LabelDescriptor;
 import com.google.api.MetricDescriptor;

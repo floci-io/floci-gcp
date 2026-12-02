@@ -1,7 +1,7 @@
 package io.floci.gcp.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,6 +14,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.util.List;
@@ -142,7 +143,7 @@ public class ServiceEnabledFilter implements ContainerRequestFilter {
                 byte[] bytes = RequestBody.of(ctx);
                 JsonNode parsed = bytes.length > 0 ? mapper.readTree(bytes) : null;
                 return parsed != null && parsed.isObject() ? parsed : mapper.createObjectNode();
-            } catch (IOException e) {
+            } catch (JacksonException | IOException e) {
                 LOG.debugf(e, "Service Usage gate could not read the body of %s %s as JSON",
                         ctx.getMethod(), ctx.getUriInfo().getPath());
                 return mapper.createObjectNode();

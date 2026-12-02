@@ -1,6 +1,7 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.core.type.TypeReference;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -437,7 +438,7 @@ class IamServiceTest {
         service.createServiceAccount("p1", "sa1", "SA1", "");
         StoredServiceAccountKey key = service.createKey("p1", "sa1@p1.iam.gserviceaccount.com");
 
-        Map<?, ?> keyFile = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+        Map<?, ?> keyFile = JacksonConfig.jsonMapper().readValue(
                 Base64.getDecoder().decode(key.getPrivateKeyData()), Map.class);
         String privatePem = (String) keyFile.get("private_key");
         assertTrue(privatePem.startsWith("-----BEGIN PRIVATE KEY-----\n"), privatePem);

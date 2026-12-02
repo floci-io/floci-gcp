@@ -541,6 +541,6 @@ public class SchemaRegistryService {
     }
 
     private static List<String> toStrings(JsonNode array) {
-        return StreamSupport.stream(array.spliterator(), false).map(JsonNode::asString).toList();
+        return StreamSupport.stream(array.spliterator(), false).map(JsonNodes::text).toList();
     }
 }

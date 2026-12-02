@@ -12662,10 +12662,16 @@ final class SqlDialectTranslator {
     /**
      * Adds the paths, below {@code prefix}, of the unnamed fields of a declared {@code STRUCT<...>} type at any depth,
      * as {@link #addNestedAnonymousFields} does for an untyped constructor: {@code STRUCT<m STRUCT<INT64>>} gives
-     * [m, _field_1]. An ARRAY's element is not followed, since a path cannot reach it.
+     * [m, _field_1]. An ARRAY's element keeps the array field's path, as {@link #addNestedAnonymousFields} reads an
+     * array literal, so the missing-field message writes the element's unnamed fields by type.
      */
     private static void addTypeAnonymousFields(List<Token> type, List<String> prefix, Set<List<String>> anonymous) {
         List<Token> tokens = splitClosingAngles(type);
+        if (tokens.size() >= 3 && tokens.get(0).isKeyword("ARRAY") && tokens.get(1).isPunct("<")
+                && tokens.getLast().isPunct(">")) {
+            addTypeAnonymousFields(tokens.subList(2, tokens.size() - 1), prefix, anonymous);
+            return;
+        }
         if (tokens.size() < 3 || !tokens.get(0).isKeyword("STRUCT") || !tokens.get(1).isPunct("<")
                 || !tokens.getLast().isPunct(">")) {
             return;

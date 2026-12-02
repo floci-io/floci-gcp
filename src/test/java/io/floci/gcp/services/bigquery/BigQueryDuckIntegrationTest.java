@@ -3823,6 +3823,8 @@ class BigQueryDuckIntegrationTest {
                         + " ORDER BY s.m._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
                 {"SELECT STRUCT(STRUCT(STRUCT<n INT64, n STRING>(x, 'a') AS d) AS m) AS s FROM UNNEST([2, 1]) x"
                         + " ORDER BY s.m.d._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
+                {"SELECT STRUCT<m ARRAY<STRUCT<INT64>>>([STRUCT(x)]) AS s FROM UNNEST([2, 1]) x ORDER BY s.zz", "zz",
+                        "STRUCT<m ARRAY<STRUCT<INT64>>>"},
                 {"SELECT STRUCT<INT64>(x + 1) AS s FROM UNNEST([2, 1]) x ORDER BY s._field_1", "_field_1",
                         "STRUCT<INT64>"},
                 {"SELECT STRUCT<m STRUCT<INT64>>(STRUCT(x + 1)) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",

@@ -4,6 +4,7 @@ import io.floci.gcp.core.common.ProjectNumbers;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -119,7 +120,7 @@ class GcsObjectAclRestIntegrationTest {
 
     private static String createBucket(String prefix, Map<String, Object> settings) {
         String bucket = prefix + UUID.randomUUID().toString().substring(0, 8);
-        Map<String, Object> body = new java.util.HashMap<>(settings);
+        Map<String, Object> body = new HashMap<>(settings);
         body.put("name", bucket);
         given().contentType("application/json")
                 .body(body)

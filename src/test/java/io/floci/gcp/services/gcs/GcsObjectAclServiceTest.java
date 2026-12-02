@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -184,6 +185,19 @@ class GcsObjectAclServiceTest {
                 .findAny().orElse(null));
     }
 
+    @Test
+    void aMigrationStoppedAfterWritingTheReplacementFinishesOnTheNextStart() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        put("bucket", "obj.txt");
+        service.upsertObjectAcl("bucket", "obj.txt", null, "allUsers", "WRITER");
+        aclStore.put("oacl:bucket\0obj.txt:allUsers", legacyAcl("bucket", "obj.txt", "allUsers"));
+
+        GcsService restarted = newService();
+
+        assertEquals("READER", restarted.getObjectAcl("bucket", "obj.txt", null, "allUsers").getRole());
+        assertFalse(aclStore.keys().contains("oacl:bucket\0obj.txt:allUsers"));
+    }
+
     private GcsService newService() {
         return new GcsService(bucketStore, objectMetaStore, objectDataStore, aclStore, "test-project");
     }
@@ -200,7 +214,7 @@ class GcsObjectAclServiceTest {
     }
 
     private static Map<String, StoredAcl> byEntity(List<StoredAcl> acls) {
-        Map<String, StoredAcl> out = new java.util.TreeMap<>();
+        Map<String, StoredAcl> out = new TreeMap<>();
         acls.forEach(acl -> out.put(acl.getEntity(), acl));
         return out;
     }

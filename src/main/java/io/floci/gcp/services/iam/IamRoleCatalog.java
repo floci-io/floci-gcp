@@ -22,9 +22,9 @@ public class IamRoleCatalog {
     private static final Set<String> OBJECT_CREATOR = Set.of(
             "storage.multipartUploads.abort", "storage.multipartUploads.create",
             "storage.multipartUploads.listParts", "storage.objects.create");
-    // Same permissions as OBJECT_ADMIN for now. In GCP, objectAdmin also has
-    // storage.objects.getIamPolicy, setIamPolicy, setRetention and overrideUnlockedRetention.
-    // floci does not check these yet. When it does, add them to OBJECT_ADMIN only.
+    // objectAdmin ("storage.objects.*") also has storage.objects.getIamPolicy and setIamPolicy, which
+    // objectUser lacks; setIamPolicy gates objects.restore with copySourceAcl. objectAdmin's
+    // setRetention and overrideUnlockedRetention are not checked yet.
     private static final Set<String> OBJECT_USER = Set.of(
             "storage.multipartUploads.abort", "storage.multipartUploads.create",
             "storage.multipartUploads.list", "storage.multipartUploads.listParts",
@@ -34,14 +34,16 @@ public class IamRoleCatalog {
             "storage.multipartUploads.abort", "storage.multipartUploads.create",
             "storage.multipartUploads.list", "storage.multipartUploads.listParts",
             "storage.objects.get", "storage.objects.list", "storage.objects.create",
-            "storage.objects.delete", "storage.objects.update", "storage.objects.move", "storage.objects.restore");
+            "storage.objects.delete", "storage.objects.update", "storage.objects.move", "storage.objects.restore",
+            "storage.objects.getIamPolicy", "storage.objects.setIamPolicy");
     private static final Set<String> STORAGE_ADMIN = Set.of(
             "storage.buckets.get", "storage.buckets.update", "storage.buckets.delete",
             "storage.buckets.getIamPolicy", "storage.buckets.setIamPolicy",
             "storage.multipartUploads.abort", "storage.multipartUploads.create",
             "storage.multipartUploads.list", "storage.multipartUploads.listParts",
             "storage.objects.get", "storage.objects.list", "storage.objects.create",
-            "storage.objects.delete", "storage.objects.update", "storage.objects.move", "storage.objects.restore");
+            "storage.objects.delete", "storage.objects.update", "storage.objects.move", "storage.objects.restore",
+            "storage.objects.getIamPolicy", "storage.objects.setIamPolicy");
 
     private final Map<String, Set<String>> permissionsByRole;
     private final IamRoleService customRoles;

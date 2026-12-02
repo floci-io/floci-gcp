@@ -459,7 +459,7 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   restores only when nothing is live, and a failed one returns `412 conditionNotMet` without
   changing anything. Restoring a live or noncurrent generation returns `412 objectNotSoftDeleted`,
   and restoring in a bucket whose policy is `0` returns `400 SoftDeletePolicyRequired`.
-  `copySourceAcl` is not supported. Once its
+  `copySourceAcl` is described under Object ACLs. Once its
   `hardDeleteTime` passes, a soft-deleted object leaves the listing and can no longer be restored, and a background sweep frees its bytes
 - Pre-signed GET/PUT URLs (V4 signature via IAM `SignBlob`)
 - Batch requests (`/batch/storage/v1`), including when the container's published port

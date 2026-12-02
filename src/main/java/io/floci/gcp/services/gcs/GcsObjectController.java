@@ -460,8 +460,11 @@ public class GcsObjectController {
             @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
+        boolean copiesSourceAcl = copySourceAcl && service.findBucket(bucket)
+                .map(found -> !found.isUniformBucketLevelAccessEnabled())
+                .orElse(false);
         return iamAuthorizationService.authorizeObjectRestore(
-                authorization, bucket, objectPath,
+                authorization, bucket, objectPath, copiesSourceAcl,
                 requireOverwritePermission -> Response.ok(service.restoreObject(
                         bucket, objectPath, generation, copySourceAcl, preconditions,
                         requireOverwritePermission)).build());

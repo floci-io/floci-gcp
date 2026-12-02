@@ -532,7 +532,7 @@ gcloud secrets versions access latest --secret=my-secret
 
 Use `GenericContainer` to start an isolated floci-gcp instance directly from your tests. This avoids shared state, manual daemon setup, and port conflicts.
 
-The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), and `POST /_floci/state/reset` (wipe all emulator state between tests without a restart). `GET /health` and the `/_floci-gcp/*` paths keep working. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
+The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), `POST /_floci/state/reset` (wipe all emulator state between tests without a restart), and `GET /_floci/ca.pem` (the TLS trust anchor). `GET /health` keeps working. The older `/_floci-gcp/*` paths are deprecated: they still answer, log a deprecation warning naming the `/_floci` replacement, and will be removed in a future release. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
 
 <details>
 <summary><strong>Java</strong></summary>

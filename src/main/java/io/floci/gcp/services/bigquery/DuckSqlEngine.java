@@ -569,7 +569,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             if (i > 0) {
                 urls.append(", ");
             }
-            urls.append(DuckTypes.quoteLiteral(flociEndpoint + "/_floci-gcp/bigquery/projects/"
+            urls.append(DuckTypes.quoteLiteral(flociEndpoint + BigQueryInternalController.PATH + "/projects/"
                     + encode(source.projectId()) + "/load-files/" + source.fileIds().get(i)));
         }
         urls.append(']');
@@ -801,7 +801,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         }
         for (InformationSchema.Ref ref : informationSchema) {
             boolean empty = tables.informationSchema(ref).isEmpty();
-            StringBuilder url = new StringBuilder(flociEndpoint).append("/_floci-gcp/bigquery/projects/")
+            StringBuilder url = new StringBuilder(flociEndpoint).append(BigQueryInternalController.PATH + "/projects/")
                     .append(encode(projectId)).append("/information-schema/").append(ref.view()).append("?");
             if (ref.dataset() != null) {
                 url.append("dataset=").append(encode(ref.dataset()));
@@ -1475,7 +1475,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             throw SqlDialectTranslator.invalidQuery("Table " + projectId + ":" + ref.datasetId() + "."
                     + ref.tableId() + " has no schema.");
         }
-        String url = flociEndpoint + "/_floci-gcp/bigquery/projects/" + encode(projectId)
+        String url = flociEndpoint + BigQueryInternalController.PATH + "/projects/" + encode(projectId)
                 + "/datasets/" + encode(ref.datasetId()) + "/tables/" + encode(ref.tableId()) + "/rows.ndjson";
         return stageRows(target, fields, empty, url);
     }

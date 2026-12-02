@@ -7752,9 +7752,12 @@ class BigQueryDuckIntegrationTest {
                 .when().post(other + "/datasets/vault/tables/secrets/insertAll").then().statusCode(200);
         // The address floci-duck itself stages rows from: reachable from the sidecar by construction.
         String rows = engine.flociEndpoint()
+                + "/_floci/bigquery/projects/bq-duck-it-other/datasets/vault/tables/secrets/rows.ndjson";
+        String legacyRows = engine.flociEndpoint()
                 + "/_floci-gcp/bigquery/projects/bq-duck-it-other/datasets/vault/tables/secrets/rows.ndjson";
 
         for (String sql : List.of("SELECT content FROM read_text('" + rows + "')",
+                "SELECT content FROM read_text('" + legacyRows + "')",
                 "SELECT (SELECT content FROM read_text('" + rows + "')) AS c FROM shop.users",
                 "SELECT * FROM '" + rows + "'",
                 "SELECT * FROM read_csv('/etc/hostname')")) {

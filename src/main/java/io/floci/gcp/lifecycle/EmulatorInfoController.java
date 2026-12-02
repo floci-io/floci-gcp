@@ -28,8 +28,10 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * The Floci control plane (floci-loft decision 0022) under the legacy {@code /_floci-gcp} prefix.
- * {@link FlociControlPlaneController} serves the same endpoints under the canonical {@code /_floci}.
+ * The Floci control plane under the deprecated {@code /_floci-gcp} prefix, which
+ * {@link LegacyPrefixDeprecationFilter} warns about and which will be removed once the Floci clients
+ * have moved to {@code /_floci}. {@link FlociControlPlaneController} serves the same endpoints under the
+ * canonical {@code /_floci}.
  * An unknown path under either prefix answers a JSON 404 instead of falling into the GCS routes,
  * which would read the prefix as a bucket name.
  */
@@ -40,6 +42,7 @@ public class EmulatorInfoController {
     static final String CLOUD = "gcp";
     static final int MANIFEST_VERSION = 1;
     static final int CONSOLE_CONTRACT = 2;
+    static final String PEM_FILE = "application/x-pem-file";
 
     /** Each served endpoint and the methods it answers, sent as {@code Allow} on a 405. */
     private static final Map<String, String> ENDPOINT_METHODS = Map.of(
@@ -47,8 +50,8 @@ public class EmulatorInfoController {
             "info", "GET, HEAD",
             "init", "GET, HEAD",
             "tls-cert", "GET, HEAD",
-            "state/reset", "POST",
-            "state/nuke", "POST");
+            "ca.pem", "GET, HEAD",
+            "state/reset", "POST");
 
     private static final Logger LOG = Logger.getLogger(EmulatorInfoController.class);
 
@@ -114,7 +117,25 @@ public class EmulatorInfoController {
 
     @GET
     @Path("/tls-cert")
+    @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
     public Response tlsCert() {
+        return certificate(PEM_FILE);
+    }
+
+    /**
+     * The trust anchor a client adds to its trust store, as {@code text/plain}. floci-gcp has no
+     * separate CA: the served certificate is self-signed or user-supplied, so this is the same PEM as
+     * {@code tls-cert}, with the same JSON 404 when there is none. Both endpoints declare the PEM type
+     * and JSON, so a client sending {@code Accept: text/plain} reaches the method instead of a 406.
+     */
+    @GET
+    @Path("/ca.pem")
+    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
+    public Response caPem() {
+        return certificate(MediaType.TEXT_PLAIN);
+    }
+
+    private Response certificate(String mediaType) {
         String pem = TlsConfigSource.currentCertPem;
         if (pem == null || pem.isBlank()) {
             boolean tlsEnabled = config.tls().enabled();
@@ -133,9 +154,9 @@ public class EmulatorInfoController {
                         + "started, the certificate is still being generated — retry shortly. "
                         + "Otherwise check the startup logs for certificate generation/read errors.");
             }
-            return Response.status(Response.Status.NOT_FOUND).entity(body).build();
+            return Response.status(Response.Status.NOT_FOUND).entity(body).type(MediaType.APPLICATION_JSON).build();
         }
-        return Response.ok(pem).type("application/x-pem-file").build();
+        return Response.ok(pem).type(mediaType).build();
     }
 
     @GET
@@ -165,12 +186,6 @@ public class EmulatorInfoController {
     public Response reset() {
         performReset();
         return Response.ok(Map.of("status", "OK")).build();
-    }
-
-    @POST
-    @Path("/state/nuke")
-    public Response nuke() {
-        return reset();
     }
 
     @GET

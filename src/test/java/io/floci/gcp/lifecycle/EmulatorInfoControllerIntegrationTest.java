@@ -20,16 +20,6 @@ class EmulatorInfoControllerIntegrationTest {
     }
 
     @Test
-    void stateNuke_returnsOk() {
-        given()
-                .when().post("/_floci-gcp/state/nuke")
-                .then()
-                .statusCode(200)
-                .contentType("application/json")
-                .body("status", equalTo("OK"));
-    }
-
-    @Test
     void stateReset_clearsServiceState() {
         String project = "reset-it";
         String topicName = "projects/" + project + "/topics/to-be-reset";

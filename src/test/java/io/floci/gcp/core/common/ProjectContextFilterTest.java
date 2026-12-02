@@ -42,6 +42,10 @@ class ProjectContextFilterTest {
         assertEquals("p-one", ProjectContextFilter.explicitProject("/compute/v1/projects/p-one/zones", null, null));
         assertEquals("p-one", ProjectContextFilter.explicitProject(
                 "/_floci-gcp/bigquery/projects/p-one/datasets/d/tables/t/rows.ndjson", null, null));
+        assertEquals("p-one", ProjectContextFilter.explicitProject(
+                "/_floci/bigquery/projects/p-one/datasets/d/tables/t/rows.ndjson", null, null));
+        assertEquals("p-one", ProjectContextFilter.explicitProject(
+                "/_floci/bigquery/projects/p-one/load-files/f", null, null));
     }
 
     @Test

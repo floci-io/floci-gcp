@@ -111,7 +111,7 @@ public final class TestFixtures {
     // ── TLS ──────────────────────────────────────────────────────────────────────
     // floci-gcp serves HTTP and HTTPS on the same port, so the TLS endpoint is the
     // plain endpoint with the scheme swapped. Trust material is bootstrapped at
-    // runtime from GET /_floci-gcp/tls-cert (served over plain HTTP), so nothing has
+    // runtime from GET /_floci/tls-cert (served over plain HTTP), so nothing has
     // to be bundled with the suite. Everything below is inert when TLS is disabled:
     // the endpoint 404s and tlsAvailable() reports false.
 
@@ -148,7 +148,7 @@ public final class TestFixtures {
         try {
             HttpResponse<String> resp = HttpClient.newHttpClient().send(
                     HttpRequest.newBuilder()
-                            .uri(URI.create(endpoint() + "/_floci-gcp/tls-cert"))
+                            .uri(URI.create(endpoint() + "/_floci/tls-cert"))
                             .GET()
                             .build(),
                     HttpResponse.BodyHandlers.ofString());

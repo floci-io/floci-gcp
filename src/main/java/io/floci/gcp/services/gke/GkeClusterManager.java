@@ -314,7 +314,7 @@ public class GkeClusterManager {
 
     /** floci-gcp's GKE token-webhook URL, reachable from inside the k3s container. */
     String webhookUrl() {
-        return "http://" + dockerHostResolver.resolve() + ":" + config.port() + "/_floci-gcp/gke/token-webhook";
+        return "http://" + dockerHostResolver.resolve() + ":" + config.port() + GkeTokenWebhookController.PATH;
     }
 
     /**

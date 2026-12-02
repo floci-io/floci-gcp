@@ -140,7 +140,7 @@ public class BigQueryService {
                 .storageKey("bigquery")
                 .protocol(ServiceProtocol.REST)
                 .resourceClasses(BigQueryController.class, BigQueryInternalController.class,
-                        BigQueryUploadController.class, BigQueryReadController.class,
+                        LegacyBigQueryInternalController.class, BigQueryUploadController.class, BigQueryReadController.class,
                         BigQueryWriteController.class)
                 .api("bigquery.googleapis.com", "BigQuery API")
                 .build());

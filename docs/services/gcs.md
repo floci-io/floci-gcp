@@ -367,6 +367,9 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 - `GetBucketAcl` / `UpdateBucketAcl` / `DeleteBucketAcl`
 - `ListDefaultObjectAcl` / `CreateDefaultObjectAcl`
 - `GetDefaultObjectAcl` / `UpdateDefaultObjectAcl` / `DeleteDefaultObjectAcl`
+- A new bucket's default object ACL is `projectPrivate`: `project-owners-<number>` and
+  `project-editors-<number>` with `OWNER`, `project-viewers-<number>` with `READER`, each with its
+  `projectTeam`. Buckets created before this default existed keep the default object ACL they had
 
 **Project resources (REST JSON):**
 
@@ -475,6 +478,15 @@ Object names containing `/`, spaces, `+`, or percent-encoded sequences round-tri
 
 - `ListObjectAcl` / `CreateObjectAcl`
 - `GetObjectAcl` / `UpdateObjectAcl` / `DeleteObjectAcl`
+- Each generation has its own ACL. The `generation` parameter selects a noncurrent version (the
+  live one by default), and a generation that does not exist is `404`. A noncurrent or
+  soft-deleted generation keeps its ACL; it is dropped once the generation is permanently deleted
+- Every new object generation (upload, copy, rewrite, compose, move) starts with a copy of the
+  bucket's default object ACL. The uploader is not added as `OWNER`, because the emulator has no
+  caller identity by default
+- `objects.restore` gives the restored object the bucket's default object ACL, or the
+  soft-deleted generation's ACL with `copySourceAcl=true`; `copySourceAcl` is ignored on a bucket
+  with uniform bucket-level access
 - On a bucket with `iamConfiguration.uniformBucketLevelAccess.enabled: true`, every bucket ACL,
   default object ACL and object ACL method returns `400` with reason `badRequest`, and so does an
   `objects.update` or `objects.patch` that carries a non-empty `acl` or a `predefinedAcl`

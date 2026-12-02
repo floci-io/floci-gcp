@@ -64,6 +64,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.CRC32C;
 
 @ApplicationScoped
@@ -109,6 +111,7 @@ public class GcsService {
     jakarta.enterprise.inject.Instance<io.floci.gcp.services.eventarc.EventarcService> eventarcServiceInstance;
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Pattern PROJECT_TEAM_ENTITY = Pattern.compile("project-(owners|editors|viewers)-(.+)");
 
     @Inject
     public GcsService(ServiceRegistry serviceRegistry, EmulatorConfig config,
@@ -134,6 +137,7 @@ public class GcsService {
         this.generationSequence = new AtomicLong(maxGeneration(objectMetaStore));
         this.aclStore = storageFactory.createGlobal("gcs-acls", "gcs-acls.json",
                 new TypeReference<Map<String, StoredAcl>>() {});
+        migrateLegacyObjectAcls();
         this.multipartUploadStore = storageFactory.createGlobal("gcs-multipart", "gcs-multipart.json",
                 new TypeReference<Map<String, GcsMultipartUpload>>() {});
         this.notificationStore = storageFactory.createGlobal("gcs-notifications", "gcs-notifications.json",
@@ -190,6 +194,7 @@ public class GcsService {
         migrateLegacyObjectKeys();
         this.generationSequence = new AtomicLong(maxGeneration(objectMetaStore));
         this.aclStore = aclStore;
+        migrateLegacyObjectAcls();
         this.defaultProjectId = defaultProjectId;
         this.notificationStore = StorageFactory.createInMemory();
         this.serviceRegistry = null;
@@ -305,6 +310,8 @@ public class GcsService {
                             ? (Map<String, Object>) requested : Map.of(),
                     null));
             bucketStore.put(name, bucket);
+            deleteBucketAcls(name);
+            seedDefaultObjectAcl(bucket);
             return bucket;
         }
     }
@@ -328,6 +335,7 @@ public class GcsService {
             if (bucketStore.get(name).orElse(null) == created) {
                 bucketStore.delete(name);
                 bucketStore.checkpoint();
+                deleteBucketAcls(name);
             }
         } catch (RuntimeException | Error rollbackFailure) {
             failure.addSuppressed(rollbackFailure);
@@ -623,6 +631,7 @@ public class GcsService {
                 }
             }
             multipartUploadStore.checkpoint();
+            deleteBucketAcls(name);
             bucketStore.delete(name);
             return true;
         });
@@ -835,6 +844,10 @@ public class GcsService {
 
         objectDataStore.put(key, data);
         objectMetaStore.put(key, meta);
+        inheritDefaultObjectAcl(bucket, objectName, meta.getGeneration());
+        if (existing != null) {
+            releaseObjectAcl(bucket, objectName, existing.getGeneration());
+        }
         // "Replacing an existing object with a new one of the same name triggers two separate
         // events: OBJECT_FINALIZE for the new version of the object and either OBJECT_ARCHIVE or
         // OBJECT_DELETE for the replaced object"
@@ -1098,6 +1111,7 @@ public class GcsService {
         }
         objectMetaStore.delete(key);
         objectDataStore.delete(key);
+        releaseObjectAcl(bucket, objectName, live.getGeneration());
         return new RemovedLiveObject(eventMeta, eventType, live);
     }
 
@@ -1190,6 +1204,41 @@ public class GcsService {
             objectDataStore.checkpoint();
             objectMetaStore.checkpoint();
             LOG.infof("Migrated %d legacy GCS object storage keys", migrated);
+        }
+    }
+
+    /**
+     * Object ACLs used to be keyed {@code oacl:<bucket>\0<name>:<entity>}, with no generation. Each
+     * such entry moves onto the live generation of its object, read from the entry's own bucket,
+     * object and entity fields because the old key cannot be split reliably; an entry whose object
+     * is gone is dropped.
+     */
+    private void migrateLegacyObjectAcls() {
+        int migrated = 0;
+        for (String aclKey : List.copyOf(aclStore.keys())) {
+            if (!aclKey.startsWith("oacl:")) {
+                continue;
+            }
+            StoredAcl legacy = aclStore.get(aclKey).orElse(null);
+            if (legacy == null || legacy.getGeneration() != null) {
+                continue;
+            }
+            aclStore.delete(aclKey);
+            migrated++;
+            if (legacy.getBucket() == null || legacy.getObject() == null || legacy.getEntity() == null) {
+                continue;
+            }
+            objectMetaStore.get(objectKey(legacy.getBucket(), legacy.getObject()))
+                    .filter(live -> live.getTimeDeleted() == null && live.getGeneration() != null)
+                    .ifPresent(live -> aclStore.put(
+                            objectAclPrefix(legacy.getBucket(), legacy.getObject(), live.getGeneration())
+                                    + legacy.getEntity(),
+                            buildObjectAcl(legacy.getBucket(), legacy.getObject(), live.getGeneration(),
+                                    legacy.getEntity(), legacy.getRole())));
+        }
+        if (migrated > 0) {
+            aclStore.checkpoint();
+            LOG.infof("Migrated %d legacy GCS object ACL entries", migrated);
         }
     }
 
@@ -1332,6 +1381,7 @@ public class GcsService {
                     if (meta != null && isPastHardDeleteTime(meta, now) && isSoftDeletedObject(storeKey)) {
                         objectMetaStore.delete(storeKey);
                         objectDataStore.delete(storeKey);
+                        releaseObjectAcl(meta.getBucket(), meta.getName(), meta.getGeneration());
                         purged++;
                     }
                 }
@@ -1401,11 +1451,20 @@ public class GcsService {
 
     /** Restores a soft-deleted generation back to live, as {@code objects.restore} does. */
     public GcsObjectMeta restoreObject(String bucket, String objectName, String generation) {
-        return restoreObject(bucket, objectName, generation, GcsObjectPreconditions.NONE, null);
+        return restoreObject(bucket, objectName, generation, false, GcsObjectPreconditions.NONE, null);
     }
 
+    /**
+     * With {@code copySourceAcl}, "copies the soft-deleted object's ACL and applies it to the
+     * restored object. If false or not specified, the restored object inherits the bucket's default
+     * object ACL" (https://cloud.google.com/storage/docs/json_api/v1/objects/restore). The flag is
+     * "Applicable only for buckets that don't have uniform bucket-level access enabled", and restore
+     * needs {@code storage.objects.setIamPolicy} only "if copySourceAcl is true and the relevant
+     * bucket has uniform bucket-level access disabled", so on a uniform bucket it is ignored rather
+     * than refused.
+     */
     public GcsObjectMeta restoreObject(String bucket, String objectName, String generation,
-            GcsObjectPreconditions preconditions, Runnable requireOverwritePermission) {
+            boolean copySourceAcl, GcsObjectPreconditions preconditions, Runnable requireOverwritePermission) {
         synchronized (bucketLock(bucket)) {
             synchronized (objectLock(bucket, objectName)) {
                 if (generation == null || generation.isBlank()) {
@@ -1478,6 +1537,11 @@ public class GcsService {
 
                 objectDataStore.get(archiveKey).ifPresent(data -> objectDataStore.put(key, data));
                 objectMetaStore.put(key, restored);
+                if (copySourceAcl && !getBucket(bucket).isUniformBucketLevelAccessEnabled()) {
+                    copyObjectAcl(bucket, objectName, generation, restoredGeneration);
+                } else {
+                    inheritDefaultObjectAcl(bucket, objectName, restoredGeneration);
+                }
                 LOG.debugf("restoreObject bucket=%s name=%s generation=%s restoredGeneration=%s",
                         bucket, objectName, generation, restoredGeneration);
                 // A restore that displaces a live object is a replace: "OBJECT_FINALIZE for the new
@@ -1519,6 +1583,7 @@ public class GcsService {
             softDelete(bucket, objectName, live, liveKey);
             objectMetaStore.delete(liveKey);
             objectDataStore.delete(liveKey);
+            releaseObjectAcl(bucket, objectName, generation);
             return;
         }
         String archiveKey = liveKey + "\0" + generation;
@@ -1530,6 +1595,7 @@ public class GcsService {
         softDelete(bucket, objectName, archived.get(), archiveKey);
         objectMetaStore.delete(archiveKey);
         objectDataStore.delete(archiveKey);
+        releaseObjectAcl(bucket, objectName, generation);
     }
 
     public GcsObjectMeta patchObject(String bucket, String objectName, Map<String, Object> patch) {
@@ -2101,78 +2167,178 @@ public class GcsService {
 
     // ── ACLs ───────────────────────────────────────────────────────────────────
 
-    public List<StoredAcl> listObjectAcls(String bucket, String objectName) {
+    /**
+     * Object ACLs belong to one generation: every {@code objectAccessControls} method takes a
+     * {@code generation} parameter, "If present, selects a specific revision of this object (as
+     * opposed to the latest version, the default)", and the resource carries "The content
+     * generation of the object, if applied to an object". A noncurrent generation keeps its own ACL.
+     */
+    public List<StoredAcl> listObjectAcls(String bucket, String objectName, String generation) {
         requireAclsAllowed(bucket);
-        getObjectMeta(bucket, objectName);
-        String prefix = "oacl:" + bucket + "\0" + objectName + ":";
+        String prefix = objectAclPrefix(bucket, objectName, aclGeneration(bucket, objectName, generation));
         return aclStore.scan(k -> k.startsWith(prefix));
     }
 
-    public StoredAcl upsertObjectAcl(String bucket, String objectName, String entity, String role) {
+    public StoredAcl upsertObjectAcl(String bucket, String objectName, String generation, String entity,
+            String role) {
         requireAclsAllowed(bucket);
-        getObjectMeta(bucket, objectName);
-        StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, objectName, entity, role);
-        aclStore.put("oacl:" + bucket + "\0" + objectName + ":" + entity, acl);
+        String target = aclGeneration(bucket, objectName, generation);
+        StoredAcl acl = buildObjectAcl(bucket, objectName, target, entity, role);
+        aclStore.put(objectAclPrefix(bucket, objectName, target) + entity, acl);
         return acl;
     }
 
-    public StoredAcl getObjectAcl(String bucket, String objectName, String entity) {
+    public StoredAcl getObjectAcl(String bucket, String objectName, String generation, String entity) {
         requireAclsAllowed(bucket);
-        return aclStore.get("oacl:" + bucket + "\0" + objectName + ":" + entity)
+        String target = aclGeneration(bucket, objectName, generation);
+        return aclStore.get(objectAclPrefix(bucket, objectName, target) + entity)
                 .orElseThrow(() -> GcpException.notFound("ACL not found: " + entity));
     }
 
-    public void deleteObjectAcl(String bucket, String objectName, String entity) {
+    public void deleteObjectAcl(String bucket, String objectName, String generation, String entity) {
         requireAclsAllowed(bucket);
-        aclStore.delete("oacl:" + bucket + "\0" + objectName + ":" + entity);
+        String target = aclGeneration(bucket, objectName, generation);
+        aclStore.delete(objectAclPrefix(bucket, objectName, target) + entity);
+    }
+
+    /** The generation an ACL call addresses: the live one by default; NOT_FOUND when it does not exist. */
+    private String aclGeneration(String bucket, String objectName, String generation) {
+        if (generation == null || generation.isBlank()) {
+            return getObjectMeta(bucket, objectName).getGeneration();
+        }
+        return getObjectMeta(bucket, objectName, generation).getGeneration();
+    }
+
+    /**
+     * Keyed by the base64url name so no name can be a prefix of another's entries, and by
+     * generation so each generation's ACL is separate.
+     */
+    private static String objectAclPrefix(String bucket, String objectName, String generation) {
+        return objectAclBucketPrefix(bucket)
+                + Base64.getUrlEncoder().withoutPadding().encodeToString(objectName.getBytes(StandardCharsets.UTF_8))
+                + "\0" + generation + "\0";
+    }
+
+    private static String objectAclBucketPrefix(String bucket) {
+        return "oacl:" + bucket + "\0";
+    }
+
+    // "If you don't specify an ACL, Cloud Storage applies the bucket's default object ACL to the
+    // object" (https://cloud.google.com/storage/docs/access-control/lists). That holds on a bucket
+    // with uniform bucket-level access too, so the ACL is there if uniform access is turned off again.
+    private void inheritDefaultObjectAcl(String bucket, String objectName, String generation) {
+        String target = objectAclPrefix(bucket, objectName, generation);
+        for (StoredAcl defaultAcl : aclStore.scan(k -> k.startsWith(defaultAclPrefix(bucket)))) {
+            aclStore.put(target + defaultAcl.getEntity(),
+                    buildObjectAcl(bucket, objectName, generation, defaultAcl.getEntity(), defaultAcl.getRole()));
+        }
+    }
+
+    private void copyObjectAcl(String bucket, String objectName, String fromGeneration, String toGeneration) {
+        String target = objectAclPrefix(bucket, objectName, toGeneration);
+        String source = objectAclPrefix(bucket, objectName, fromGeneration);
+        for (StoredAcl sourceAcl : aclStore.scan(k -> k.startsWith(source))) {
+            aclStore.put(target + sourceAcl.getEntity(),
+                    buildObjectAcl(bucket, objectName, toGeneration, sourceAcl.getEntity(), sourceAcl.getRole()));
+        }
+    }
+
+    /**
+     * Drops a generation's ACL once nothing holds that generation any more: not the live object,
+     * not a noncurrent version, not a soft-deleted copy.
+     */
+    private void releaseObjectAcl(String bucket, String objectName, String generation) {
+        if (bucket == null || objectName == null || generation == null) {
+            return;
+        }
+        String key = objectKey(bucket, objectName);
+        boolean retained = objectMetaStore.get(key).map(meta -> generation.equals(meta.getGeneration())).orElse(false)
+                || objectMetaStore.get(key + "\0" + generation).isPresent()
+                || objectMetaStore.get(softDeleteKey(bucket, objectName, generation)).isPresent();
+        if (!retained) {
+            deleteAclKeys(objectAclPrefix(bucket, objectName, generation));
+        }
+    }
+
+    private void deleteBucketAcls(String bucket) {
+        deleteAclKeys(objectAclBucketPrefix(bucket));
+        deleteAclKeys(bucketAclPrefix(bucket));
+        deleteAclKeys(defaultAclPrefix(bucket));
+    }
+
+    private void deleteAclKeys(String prefix) {
+        List<String> keys = aclStore.keys().stream().filter(k -> k.startsWith(prefix)).toList();
+        keys.forEach(aclStore::delete);
+    }
+
+    private static String bucketAclPrefix(String bucket) {
+        return "bacl:" + bucket + ":";
+    }
+
+    private static String defaultAclPrefix(String bucket) {
+        return "dacl:" + bucket + ":";
+    }
+
+    // "The initial value for the default object ACL of every bucket is projectPrivate", which gives
+    // project owners and editors OWNER and project viewers READER
+    // (https://cloud.google.com/storage/docs/access-control/lists#default).
+    private void seedDefaultObjectAcl(GcsBucket bucket) {
+        String projectNumber = bucket.getProjectNumber();
+        Map<String, String> teamRoles = new LinkedHashMap<>();
+        teamRoles.put("owners", "OWNER");
+        teamRoles.put("editors", "OWNER");
+        teamRoles.put("viewers", "READER");
+        teamRoles.forEach((team, role) -> {
+            String entity = "project-" + team + "-" + projectNumber;
+            aclStore.put(defaultAclPrefix(bucket.getName()) + entity,
+                    buildAcl("storage#objectAccessControl", bucket.getName(), null, entity, role));
+        });
     }
 
     public List<StoredAcl> listBucketAcls(String bucket) {
         requireAclsAllowed(bucket);
-        String prefix = "bacl:" + bucket + ":";
-        return aclStore.scan(k -> k.startsWith(prefix));
+        return aclStore.scan(k -> k.startsWith(bucketAclPrefix(bucket)));
     }
 
     public StoredAcl upsertBucketAcl(String bucket, String entity, String role) {
         requireAclsAllowed(bucket);
         StoredAcl acl = buildAcl("storage#bucketAccessControl", bucket, null, entity, role);
-        aclStore.put("bacl:" + bucket + ":" + entity, acl);
+        aclStore.put(bucketAclPrefix(bucket) + entity, acl);
         return acl;
     }
 
     public StoredAcl getBucketAcl(String bucket, String entity) {
         requireAclsAllowed(bucket);
-        return aclStore.get("bacl:" + bucket + ":" + entity)
+        return aclStore.get(bucketAclPrefix(bucket) + entity)
                 .orElseThrow(() -> GcpException.notFound("ACL not found: " + entity));
     }
 
     public void deleteBucketAcl(String bucket, String entity) {
         requireAclsAllowed(bucket);
-        aclStore.delete("bacl:" + bucket + ":" + entity);
+        aclStore.delete(bucketAclPrefix(bucket) + entity);
     }
 
     public List<StoredAcl> listDefaultAcls(String bucket) {
         requireAclsAllowed(bucket);
-        String prefix = "dacl:" + bucket + ":";
-        return aclStore.scan(k -> k.startsWith(prefix));
+        return aclStore.scan(k -> k.startsWith(defaultAclPrefix(bucket)));
     }
 
     public StoredAcl upsertDefaultAcl(String bucket, String entity, String role) {
         requireAclsAllowed(bucket);
         StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, null, entity, role);
-        aclStore.put("dacl:" + bucket + ":" + entity, acl);
+        aclStore.put(defaultAclPrefix(bucket) + entity, acl);
         return acl;
     }
 
     public StoredAcl getDefaultAcl(String bucket, String entity) {
         requireAclsAllowed(bucket);
-        return aclStore.get("dacl:" + bucket + ":" + entity)
+        return aclStore.get(defaultAclPrefix(bucket) + entity)
                 .orElseThrow(() -> GcpException.notFound("Default ACL not found: " + entity));
     }
 
     public void deleteDefaultAcl(String bucket, String entity) {
         requireAclsAllowed(bucket);
-        aclStore.delete("dacl:" + bucket + ":" + entity);
+        aclStore.delete(defaultAclPrefix(bucket) + entity);
     }
 
     /**
@@ -2198,6 +2364,14 @@ public class GcsService {
         }
     }
 
+    private static StoredAcl buildObjectAcl(String bucket, String objectName, String generation,
+            String entity, String role) {
+        StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, objectName, entity, role);
+        acl.setGeneration(generation);
+        acl.setId(bucket + "/" + objectName + "/" + generation + "/" + entity);
+        return acl;
+    }
+
     private static StoredAcl buildAcl(String kind, String bucket, String objectName,
             String entity, String role) {
         StoredAcl acl = new StoredAcl();
@@ -2209,6 +2383,12 @@ public class GcsService {
         acl.setEtag("CAE=");
         if (entity != null && entity.startsWith("user:")) {
             acl.setEmail(entity.substring("user:".length()));
+        }
+        if (entity != null) {
+            Matcher projectTeam = PROJECT_TEAM_ENTITY.matcher(entity);
+            if (projectTeam.matches()) {
+                acl.setProjectTeam(Map.of("projectNumber", projectTeam.group(2), "team", projectTeam.group(1)));
+            }
         }
         acl.setId(bucket + (objectName != null ? "/" + objectName : "") + "/" + entity);
         return acl;
@@ -2736,6 +2916,7 @@ public class GcsService {
         LOG.warnf("Removing stale GCS object metadata without data bucket=%s name=%s generation=%s",
                 meta.getBucket(), meta.getName(), meta.getGeneration());
         objectMetaStore.delete(key);
+        releaseObjectAcl(meta.getBucket(), meta.getName(), meta.getGeneration());
         return false;
     }
 

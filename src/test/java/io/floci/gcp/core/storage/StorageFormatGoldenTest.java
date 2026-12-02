@@ -20,6 +20,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,7 +58,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code persistent-0.14.0.json}: a {@code persistent}-mode store that put {@link #ALPHA},
  *       {@link #BETA} (its second version) and {@link #ORDERS}; {@code hybrid} mode reads and writes
  *       the same file format.</li>
+ *   <li>{@code wal-0.14.0-records.wal}: a {@code wal}-mode log with no checkpoint, holding PUTs of
+ *       {@link #ALPHA}, {@link #BETA} (its second version) and {@link #ORDERS}, so every stored model
+ *       is pinned in the WAL's CBOR encoding as well as in JSON.</li>
  * </ul>
+ *
+ * <p>The JSON files are written with Jackson's pretty printer, which ends lines with the platform
+ * separator, so fresh JSON writes are compared with line endings normalised to {@code \n}. WAL bytes
+ * are compared exactly.
  *
  * <p>The fixtures must stay byte for byte. If a change makes these tests fail, it changes the storage
  * format that existing users have on disk; never regenerate the fixtures to make it pass.
@@ -79,6 +88,10 @@ class StorageFormatGoldenTest {
     private static final String PERSISTENT_SHA256 =
             "c8b4e880eda8a96b7989eb4b47c86cf40bb5ce2f5ef71bc6cabe69fc6e34bc66";
 
+    private static final String WAL_RECORDS = "/storage/wal-0.14.0-records.wal";
+    private static final String WAL_RECORDS_SHA256 =
+            "2ebb572e31c56c2a97cc85e74327dd7e15f5d3e7340ff4963c84c756c1c33f20";
+
     @TempDir
     Path tempDir;
 
@@ -87,6 +100,32 @@ class StorageFormatGoldenTest {
         assertEquals(WAL_SHA256, sha256(resource(WAL)), WAL);
         assertEquals(SNAPSHOT_SHA256, sha256(resource(SNAPSHOT)), SNAPSHOT);
         assertEquals(PERSISTENT_SHA256, sha256(resource(PERSISTENT)), PERSISTENT);
+        assertEquals(WAL_RECORDS_SHA256, sha256(resource(WAL_RECORDS)), WAL_RECORDS);
+    }
+
+    @Test
+    void walRecordsFixtureHasOnePutPerRecord() throws IOException {
+        List<Byte> ops = parseWal(resource(WAL_RECORDS)).stream().map(WalRecord::op).toList();
+        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_PUT, WalStorage.OP_PUT), ops);
+    }
+
+    @Test
+    void walRecordsFixtureReplaysEveryStoredModel() throws IOException {
+        Files.write(tempDir.resolve("fixtures.wal"), resource(WAL_RECORDS));
+        WalStorage<String, Fixture> storage = new WalStorage<>(tempDir.resolve("fixtures-snapshot.json"),
+                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000);
+        try {
+            storage.load();
+            assertPersistentState(storage);
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    @Test
+    void freshWalRecordsMatchTheFixtureBytes() throws IOException {
+        assertArrayEquals(resource(WAL_RECORDS), writeWalRecords(tempDir),
+                "WAL records differ from the 0.14.0 bytes");
     }
 
     @Test
@@ -163,13 +202,13 @@ class StorageFormatGoldenTest {
     @Test
     void freshWalWritesMatchTheFixtureBytes() throws IOException {
         WrittenWal fresh = writeWal(tempDir);
-        assertArrayEquals(resource(SNAPSHOT), fresh.snapshot(), "snapshot differs from the 0.14.0 bytes");
+        assertArrayEquals(lf(resource(SNAPSHOT)), lf(fresh.snapshot()), "snapshot differs from the 0.14.0 bytes");
         assertArrayEquals(resource(WAL), fresh.log(), "WAL differs from the 0.14.0 bytes");
     }
 
     @Test
     void freshPersistentWritesMatchTheFixtureBytes() throws IOException {
-        assertArrayEquals(resource(PERSISTENT), writePersistent(tempDir.resolve("fresh.json")),
+        assertArrayEquals(lf(resource(PERSISTENT)), lf(writePersistent(tempDir.resolve("fresh.json"))),
                 "persistent file differs from the 0.14.0 bytes");
     }
 
@@ -183,7 +222,7 @@ class StorageFormatGoldenTest {
             storage.put(BETA, betaV2());
             storage.put(ORDERS, orders());
             storage.flush();
-            assertArrayEquals(resource(PERSISTENT), Files.readAllBytes(file),
+            assertArrayEquals(lf(resource(PERSISTENT)), lf(Files.readAllBytes(file)),
                     "hybrid file differs from the 0.14.0 bytes");
         } finally {
             storage.shutdown();
@@ -208,6 +247,22 @@ class StorageFormatGoldenTest {
             storage.put(BETA, betaV2());
             // Read before shutdown(), which compacts and truncates the log.
             return new WrittenWal(Files.readAllBytes(snapshot), Files.readAllBytes(log));
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    static byte[] writeWalRecords(Path dir) throws IOException {
+        Path log = dir.resolve("records.wal");
+        WalStorage<String, Fixture> storage = new WalStorage<>(dir.resolve("records-snapshot.json"), log,
+                FIXTURE_MAP, 3_600_000);
+        try {
+            storage.load();
+            storage.put(ALPHA, alpha());
+            storage.put(BETA, betaV2());
+            storage.put(ORDERS, orders());
+            // Read before shutdown(), which compacts and truncates the log.
+            return Files.readAllBytes(log);
         } finally {
             storage.shutdown();
         }
@@ -360,7 +415,7 @@ class StorageFormatGoldenTest {
                 "2026-11-30T08:15:30.123456Z", "2026-11-30T08:15:31Z", fields);
     }
 
-    private static StoredValue value(String type, java.util.function.Consumer<StoredValue> init) {
+    private static StoredValue value(String type, Consumer<StoredValue> init) {
         StoredValue value = new StoredValue();
         value.setType(type);
         init.accept(value);
@@ -647,6 +702,11 @@ class StorageFormatGoldenTest {
             assertNotNull(in, "missing test resource " + name);
             return in.readAllBytes();
         }
+    }
+
+    /** The bytes with CRLF line endings turned into LF, for comparing pretty-printed JSON. */
+    private static byte[] lf(byte[] bytes) {
+        return new String(bytes, StandardCharsets.UTF_8).replace("\r\n", "\n").getBytes(StandardCharsets.UTF_8);
     }
 
     private static String sha256(byte[] bytes) throws NoSuchAlgorithmException {

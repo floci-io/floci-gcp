@@ -11,6 +11,8 @@ import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.floci.gcp.services.firestore.model.StoredValue;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
+import io.floci.gcp.services.gke.operations.OperationType;
+import io.floci.gcp.services.gke.operations.StoredOperation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,6 +64,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code wal-0.14.0-records.wal}: a {@code wal}-mode log with no checkpoint, holding PUTs of
  *       {@link #ALPHA}, {@link #BETA} (its second version) and {@link #ORDERS}, so every stored model
  *       is pinned in the WAL's CBOR encoding as well as in JSON.</li>
+ *   <li>{@code wal-0.14.0-gke-operations.wal}: a {@code wal}-mode log of two stored GKE operations. The
+ *       first was written through the storage code; the second carries {@code SET_LOCATIONS}, a type
+ *       name floci-gcp persisted before its operation types were held to the proto enum, which
+ *       {@link OperationType#fromJson} reads back as {@code UPDATE_CLUSTER}.</li>
  * </ul>
  *
  * <p>The JSON files are written with Jackson's pretty printer, which ends lines with the platform
@@ -92,6 +99,15 @@ class StorageFormatGoldenTest {
     private static final String WAL_RECORDS_SHA256 =
             "2ebb572e31c56c2a97cc85e74327dd7e15f5d3e7340ff4963c84c756c1c33f20";
 
+    static final String OP_CURRENT = "demo-project/operations/operation-current";
+    static final String OP_RETIRED = "demo-project/operations/operation-retired";
+    static final TypeReference<Map<String, StoredOperation>> OPERATION_MAP = new TypeReference<>() {};
+    static final TypeReference<Map<String, Map<String, Object>>> RAW_MAP = new TypeReference<>() {};
+
+    private static final String WAL_GKE = "/storage/wal-0.14.0-gke-operations.wal";
+    private static final String WAL_GKE_SHA256 =
+            "fad9185a56599412e9504177d18c05c777fdc471a5ca2b0f3b9cf6f1147fa72e";
+
     @TempDir
     Path tempDir;
 
@@ -101,6 +117,44 @@ class StorageFormatGoldenTest {
         assertEquals(SNAPSHOT_SHA256, sha256(resource(SNAPSHOT)), SNAPSHOT);
         assertEquals(PERSISTENT_SHA256, sha256(resource(PERSISTENT)), PERSISTENT);
         assertEquals(WAL_RECORDS_SHA256, sha256(resource(WAL_RECORDS)), WAL_RECORDS);
+        assertEquals(WAL_GKE_SHA256, sha256(resource(WAL_GKE)), WAL_GKE);
+    }
+
+    @Test
+    void gkeOperationsWalReplaysCurrentAndRetiredTypes() throws IOException {
+        Files.write(tempDir.resolve("gke.wal"), resource(WAL_GKE));
+        WalStorage<String, StoredOperation> storage = new WalStorage<>(tempDir.resolve("gke-snapshot.json"),
+                tempDir.resolve("gke.wal"), OPERATION_MAP, 3_600_000);
+        try {
+            storage.load();
+            assertEquals(Set.of(OP_CURRENT, OP_RETIRED), storage.keys());
+            assertOperation(currentOperation(), storage.get(OP_CURRENT).orElseThrow());
+
+            StoredOperation retired = storage.get(OP_RETIRED).orElseThrow();
+            assertEquals(OperationType.UPDATE_CLUSTER, retired.getOperationType());
+            assertEquals("operation-retired", retired.getName());
+            assertEquals("RUNNING", retired.getStatus());
+            assertEquals("us-central1-a", retired.getZone());
+            assertEquals("2026-01-02T03:04:05Z", retired.getStartTime());
+            assertNull(retired.getEndTime());
+            assertNull(retired.getError());
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    @Test
+    void freshGkeOperationRecordMatchesTheFixtureBytes() throws IOException {
+        byte[] fixture = resource(WAL_GKE);
+        List<WalRecord> fixtureRecords = parseWal(fixture);
+        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_PUT),
+                fixtureRecords.stream().map(WalRecord::op).toList());
+        // A PUT is the op byte, then the key and the value, each after a 4-byte length.
+        byte[] firstRecord = Arrays.copyOf(fixture, 1 + 8 + fixtureRecords.get(0).payload().length);
+
+        byte[] fresh = writeOperationRecord(tempDir);
+        assertEquals(List.of(WalStorage.OP_PUT), parseWal(fresh).stream().map(WalRecord::op).toList());
+        assertArrayEquals(firstRecord, fresh, "GKE operation WAL record differs from the 0.14.0 bytes");
     }
 
     @Test
@@ -268,6 +322,47 @@ class StorageFormatGoldenTest {
         }
     }
 
+    /** The PUT of {@link #currentOperation()}, written through the storage code. */
+    static byte[] writeOperationRecord(Path dir) throws IOException {
+        Path log = dir.resolve("operation.wal");
+        WalStorage<String, StoredOperation> storage = new WalStorage<>(dir.resolve("operation-snapshot.json"), log,
+                OPERATION_MAP, 3_600_000);
+        try {
+            storage.load();
+            storage.put(OP_CURRENT, currentOperation());
+            return Files.readAllBytes(log);
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    /**
+     * The PUT of an operation as floci-gcp stored it before its types were held to the proto enum. The
+     * current enum cannot write that name, so the record is written from a map with the same properties
+     * in the same order as {@link StoredOperation}.
+     */
+    static byte[] writeRetiredOperationRecord(Path dir) throws IOException {
+        Path log = dir.resolve("retired.wal");
+        WalStorage<String, Map<String, Object>> storage = new WalStorage<>(dir.resolve("retired-snapshot.json"), log,
+                RAW_MAP, 3_600_000);
+        try {
+            storage.load();
+            Map<String, Object> op = new LinkedHashMap<>();
+            op.put("name", "operation-retired");
+            op.put("operationType", "SET_LOCATIONS");
+            op.put("status", "RUNNING");
+            op.put("zone", "us-central1-a");
+            op.put("location", "us-central1-a");
+            op.put("targetLink", "https://container.googleapis.com/v1/projects/demo-project/locations/us-central1-a/clusters/c1");
+            op.put("selfLink", "https://container.googleapis.com/v1/projects/demo-project/locations/us-central1-a/operations/operation-retired");
+            op.put("startTime", "2026-01-02T03:04:05Z");
+            storage.put(OP_RETIRED, op);
+            return Files.readAllBytes(log);
+        } finally {
+            storage.shutdown();
+        }
+    }
+
     static byte[] writePersistent(Path file) throws IOException {
         PersistentStorage<String, Fixture> storage = new PersistentStorage<>(file, FIXTURE_MAP);
         storage.load();
@@ -324,6 +419,20 @@ class StorageFormatGoldenTest {
 
         public Table getTable() { return table; }
         public void setTable(Table table) { this.table = table; }
+    }
+
+    static StoredOperation currentOperation() {
+        StoredOperation op = new StoredOperation("operation-current", OperationType.UPGRADE_NODES, "DONE",
+                "us-central1-a",
+                "https://container.googleapis.com/v1/projects/demo-project/locations/us-central1-a/clusters/c1/nodePools/p1",
+                "https://container.googleapis.com/v1/projects/demo-project/locations/us-central1-a/operations/operation-current",
+                "2026-11-30T08:15:30.123Z", "2026-11-30T08:16:00Z");
+        op.setStatusMessage("node pool upgraded");
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", 0);
+        error.put("message", "");
+        op.setError(error);
+        return op;
     }
 
     static Fixture alpha() {
@@ -509,6 +618,20 @@ class StorageFormatGoldenTest {
         assertFixture(alpha(), storage.get(ALPHA).orElseThrow());
         assertFixture(betaV2(), storage.get(BETA).orElseThrow());
         assertFixture(orders(), storage.get(ORDERS).orElseThrow());
+    }
+
+    private static void assertOperation(StoredOperation expected, StoredOperation actual) {
+        assertEquals(expected.getName(), actual.getName());
+        assertEquals(expected.getOperationType(), actual.getOperationType());
+        assertEquals(expected.getStatus(), actual.getStatus());
+        assertEquals(expected.getZone(), actual.getZone());
+        assertEquals(expected.getLocation(), actual.getLocation());
+        assertEquals(expected.getTargetLink(), actual.getTargetLink());
+        assertEquals(expected.getSelfLink(), actual.getSelfLink());
+        assertEquals(expected.getStartTime(), actual.getStartTime());
+        assertEquals(expected.getEndTime(), actual.getEndTime());
+        assertEquals(expected.getStatusMessage(), actual.getStatusMessage());
+        assertEquals(expected.getError(), actual.getError());
     }
 
     private static void assertFixture(Fixture expected, Fixture actual) {

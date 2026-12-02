@@ -128,6 +128,24 @@ public class GcsBucket {
         return iamConfiguration;
     }
 
+    /** Whether {@code iamConfiguration.uniformBucketLevelAccess.enabled} is true on this bucket. */
+    @JsonIgnore
+    public boolean isUniformBucketLevelAccessEnabled() {
+        return uniformBucketLevelAccessEnabled(iamConfiguration);
+    }
+
+    /** Whether an {@code iamConfiguration} resource, stored or requested, enables uniform bucket-level access. */
+    public static boolean uniformBucketLevelAccessEnabled(Object iamConfiguration) {
+        if (!(iamConfiguration instanceof Map<?, ?> iamConfigurationMap)) {
+            return false;
+        }
+        Object uniformBucketLevelAccess = iamConfigurationMap.get("uniformBucketLevelAccess");
+        if (!(uniformBucketLevelAccess instanceof Map<?, ?> uniformBucketLevelAccessMap)) {
+            return false;
+        }
+        return Boolean.TRUE.equals(uniformBucketLevelAccessMap.get("enabled"));
+    }
+
     public void setIamConfiguration(Map<String, Object> iamConfiguration) {
         if (iamConfiguration == null) {
             this.iamConfiguration = null;

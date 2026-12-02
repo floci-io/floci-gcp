@@ -2092,12 +2092,14 @@ public class GcsService {
     // ── ACLs ───────────────────────────────────────────────────────────────────
 
     public List<StoredAcl> listObjectAcls(String bucket, String objectName) {
+        requireAclsAllowed(bucket);
         getObjectMeta(bucket, objectName);
         String prefix = "oacl:" + bucket + "\0" + objectName + ":";
         return aclStore.scan(k -> k.startsWith(prefix));
     }
 
     public StoredAcl upsertObjectAcl(String bucket, String objectName, String entity, String role) {
+        requireAclsAllowed(bucket);
         getObjectMeta(bucket, objectName);
         StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, objectName, entity, role);
         aclStore.put("oacl:" + bucket + "\0" + objectName + ":" + entity, acl);
@@ -2105,56 +2107,85 @@ public class GcsService {
     }
 
     public StoredAcl getObjectAcl(String bucket, String objectName, String entity) {
+        requireAclsAllowed(bucket);
         return aclStore.get("oacl:" + bucket + "\0" + objectName + ":" + entity)
                 .orElseThrow(() -> GcpException.notFound("ACL not found: " + entity));
     }
 
     public void deleteObjectAcl(String bucket, String objectName, String entity) {
+        requireAclsAllowed(bucket);
         aclStore.delete("oacl:" + bucket + "\0" + objectName + ":" + entity);
     }
 
     public List<StoredAcl> listBucketAcls(String bucket) {
-        getBucket(bucket);
+        requireAclsAllowed(bucket);
         String prefix = "bacl:" + bucket + ":";
         return aclStore.scan(k -> k.startsWith(prefix));
     }
 
     public StoredAcl upsertBucketAcl(String bucket, String entity, String role) {
-        getBucket(bucket);
+        requireAclsAllowed(bucket);
         StoredAcl acl = buildAcl("storage#bucketAccessControl", bucket, null, entity, role);
         aclStore.put("bacl:" + bucket + ":" + entity, acl);
         return acl;
     }
 
     public StoredAcl getBucketAcl(String bucket, String entity) {
+        requireAclsAllowed(bucket);
         return aclStore.get("bacl:" + bucket + ":" + entity)
                 .orElseThrow(() -> GcpException.notFound("ACL not found: " + entity));
     }
 
     public void deleteBucketAcl(String bucket, String entity) {
+        requireAclsAllowed(bucket);
         aclStore.delete("bacl:" + bucket + ":" + entity);
     }
 
     public List<StoredAcl> listDefaultAcls(String bucket) {
-        getBucket(bucket);
+        requireAclsAllowed(bucket);
         String prefix = "dacl:" + bucket + ":";
         return aclStore.scan(k -> k.startsWith(prefix));
     }
 
     public StoredAcl upsertDefaultAcl(String bucket, String entity, String role) {
-        getBucket(bucket);
+        requireAclsAllowed(bucket);
         StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, null, entity, role);
         aclStore.put("dacl:" + bucket + ":" + entity, acl);
         return acl;
     }
 
     public StoredAcl getDefaultAcl(String bucket, String entity) {
+        requireAclsAllowed(bucket);
         return aclStore.get("dacl:" + bucket + ":" + entity)
                 .orElseThrow(() -> GcpException.notFound("Default ACL not found: " + entity));
     }
 
     public void deleteDefaultAcl(String bucket, String entity) {
+        requireAclsAllowed(bucket);
         aclStore.delete("dacl:" + bucket + ":" + entity);
+    }
+
+    /**
+     * Refuses an objects.patch or objects.update that sets ACLs on a bucket with uniform bucket-level
+     * access: a non-empty {@code acl} in the body or a {@code predefinedAcl} parameter. An empty or
+     * absent {@code acl} is accepted, and both stay ignored on other buckets.
+     */
+    public void requireNoObjectAclsOnUniformBucket(String bucket, Map<String, Object> body, String predefinedAcl) {
+        boolean setsAcl = body != null && body.get("acl") instanceof List<?> acl && !acl.isEmpty();
+        if (setsAcl || predefinedAcl != null) {
+            requireAclsAllowed(bucket);
+        }
+    }
+
+    // "Requests to set, read, or modify bucket and object ACLs fail with 400 Bad Request errors"
+    // once uniform bucket-level access is on (https://cloud.google.com/storage/docs/uniform-bucket-level-access);
+    // the status codes page lists it under badRequest: "you cannot set ACLs if the requested bucket has
+    // uniform bucket-level access enabled."
+    private void requireAclsAllowed(String bucket) {
+        if (getBucket(bucket).isUniformBucketLevelAccessEnabled()) {
+            throw GcpException.invalidArgument("Cannot use ACLs on bucket " + bucket
+                    + " because uniform bucket-level access is enabled").withReason("badRequest");
+        }
     }
 
     private static StoredAcl buildAcl(String kind, String bucket, String objectName,

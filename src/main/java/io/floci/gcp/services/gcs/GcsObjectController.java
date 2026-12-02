@@ -355,6 +355,7 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response patchObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -362,6 +363,7 @@ public class GcsObjectController {
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             Map<String, Object> body) {
         iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+        service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
         return Response.ok(service.patchObject(bucket, objectPath, body, preconditions)).build();
@@ -372,6 +374,7 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response updateObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -379,6 +382,7 @@ public class GcsObjectController {
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             Map<String, Object> body) {
         iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+        service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
         return Response.ok(service.updateObject(bucket, objectPath, body, preconditions)).build();
@@ -390,6 +394,7 @@ public class GcsObjectController {
     public Response postObjectMethodOverride(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
             @HeaderParam("X-HTTP-Method-Override") String methodOverride,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -398,6 +403,7 @@ public class GcsObjectController {
             Map<String, Object> body) {
         if ("PATCH".equalsIgnoreCase(methodOverride)) {
             iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+            service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
             GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                     ifMetagenerationMatch, ifMetagenerationNotMatch);
             return Response.ok(service.patchObject(bucket, objectPath, body, preconditions)).build();

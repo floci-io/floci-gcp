@@ -463,8 +463,12 @@ Object names containing `/`, spaces, `+`, or percent-encoded sequences round-tri
 **Object ACLs (REST JSON):**
 
 - `ListObjectAcl` / `CreateObjectAcl`
-
 - `GetObjectAcl` / `UpdateObjectAcl` / `DeleteObjectAcl`
+- On a bucket with `iamConfiguration.uniformBucketLevelAccess.enabled: true`, every bucket ACL,
+  default object ACL and object ACL method returns `400` with reason `badRequest`, and so does an
+  `objects.update` or `objects.patch` that carries a non-empty `acl` or a `predefinedAcl`
+  parameter (nothing on the object changes). An empty `acl` is accepted. Elsewhere `predefinedAcl`
+  is not applied yet
 
 ## IAM allow-policy enforcement
 

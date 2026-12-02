@@ -17035,15 +17035,17 @@ final class SqlDialectTranslator {
      * {@code JSON[]} would turn it into SQL NULL), but it lists nothing for a scalar or an object, so the
      * {@code json_type} check comes first. {@code cast_to_type} keeps BigQuery's return type, which follows the
      * input: {@code ARRAY<STRING>} of JSON text for a STRING, {@code ARRAY<JSON>} for a JSON; its template
-     * argument is only typed, never evaluated. The lambda evaluates the extracted value once.
+     * argument is only typed, never evaluated. It wraps the lambda rather than sitting in its body, so the
+     * input expression in the template cannot bind to the lambda parameter when a column has the
+     * parameter's name. The lambda evaluates the extracted value once.
      */
     private static String renderJsonQueryArray(List<String> arguments, String name) {
         rangedArgs(arguments, 1, 2, name);
         String json = at(arguments, 0);
         String path = arguments.size() == 2 ? at(arguments, 1) : "'$'";
-        return "list_extract(list_transform([json_extract(" + json + ", " + path + ")], lambda _floci_json_array:"
-                + " CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
-                + " THEN cast_to_type(json_extract(_floci_json_array, '$[*]'), [" + json + "]) END), 1)";
+        return "cast_to_type(list_extract(list_transform([json_extract(" + json + ", " + path + ")],"
+                + " lambda _floci_json_array: CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
+                + " THEN json_extract(_floci_json_array, '$[*]') END), 1), [" + json + "])";
     }
 
     /**

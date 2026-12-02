@@ -14298,6 +14298,14 @@ final class SqlDialectTranslator {
     private void addNestedAnonymousFields(int start, int end, String field, Set<List<String>> anonymous,
                                           Map<List<String>, String> declared) {
         int keyword = nextSignificant(start, end);
+        if (keyword >= 0 && tokens.get(keyword).isPunct("(")) {
+            // A parenthesized value, (STRUCT<INT64>(x)) or (STRUCT(x)), has the same fields as the bare one.
+            int close = matchingParen(keyword);
+            if (close >= 0 && close < end && nextSignificant(close + 1, end) < 0) {
+                addNestedAnonymousFields(keyword + 1, close, field, anonymous, declared);
+            }
+            return;
+        }
         if (keyword >= 0 && tokens.get(keyword).isPunct("[")) {
             // An array literal of structs ([STRUCT(x + 1)]): its elements share one type, read from the first.
             int bracket = matchingBracket(keyword);

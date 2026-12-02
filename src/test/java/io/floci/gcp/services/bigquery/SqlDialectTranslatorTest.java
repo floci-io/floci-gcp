@@ -1642,7 +1642,8 @@ class SqlDialectTranslatorTest {
                 "ARRAY_AGG(x ORDER BY x)[1]", "ARRAY_CONCAT_AGG(a)[0]", "ARRAY<INT64>[1, 2, 3][1]",
                 "ARRAY<STRUCT<n INT64>>[(1)][0]", "ARRAY<INT64>[][0]",
                 "CAST([1, 2, 3] AS ARRAY<INT64>)[1]", "SAFE_CAST([1, 2] AS ARRAY<INT64>)[0]",
-                "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]")) {
+                "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]",
+                "JSON_QUERY_ARRAY(j)[0]", "JSON_EXTRACT_ARRAY(j, '$.a')[0]")) {
             String rendered = sql("SELECT " + visible + " AS v FROM ds.t");
             assertTrue(rendered.startsWith("SELECT (list_transform([struct_pack(a := ") && rendered.contains("_s.a[_s.i + 1]"),
                     visible + " -> " + rendered);
@@ -3768,6 +3769,21 @@ class SqlDialectTranslatorTest {
                         + " WHEN 'BIGINT' THEN 'number' WHEN 'UBIGINT' THEN 'number' WHEN 'HUGEINT' THEN 'number'"
                         + " WHEN 'DOUBLE' THEN 'number' END) AS t",
                 sql("SELECT JSON_TYPE(j) AS t"));
+    }
+
+    @Test
+    void jsonQueryArrayReadsTheExtractedValueOnceAndKeepsTheInputType() {
+        String expected = "SELECT list_extract(list_transform([json_extract(j, '$.a')], lambda _floci_json_array:"
+                + " CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
+                + " THEN cast_to_type(json_extract(_floci_json_array, '$[*]'), [j]) END), 1) AS a FROM \"ds\".\"t\"";
+        assertEquals(expected, sql("SELECT JSON_QUERY_ARRAY(j, '$.a') AS a FROM ds.t"));
+        assertEquals(expected, sql("SELECT JSON_EXTRACT_ARRAY(j, '$.a') AS a FROM ds.t"));
+        assertTrue(sql("SELECT JSON_QUERY_ARRAY(j) AS a FROM ds.t").contains("[json_extract(j, '$')]"),
+                "the path defaults to $");
+        for (String call : List.of("JSON_QUERY_ARRAY()", "JSON_EXTRACT_ARRAY(j, '$', 1)")) {
+            GcpException e = assertThrows(GcpException.class, () -> sql("SELECT " + call + " AS a FROM ds.t"), call);
+            assertTrue(e.getMessage().startsWith("No matching signature for function JSON_"), e.getMessage());
+        }
     }
 
     @Test

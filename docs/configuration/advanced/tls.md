@@ -88,8 +88,9 @@ curl http://localhost:4588/_floci/tls-cert -o floci-gcp.crt
 curl --cacert floci-gcp.crt https://localhost:4588/health
 ```
 
-`GET /_floci/ca.pem` serves the same PEM as `text/plain`. It is the trust-store path every Floci
-emulator serves, so a client that builds its trust store the same way for every cloud can use it.
+`GET /_floci/ca.pem` serves the same PEM as `text/plain`. floci-aws serves its trust anchor on the
+same path, so a client that builds its trust store from `/_floci/ca.pem` can use one code path for
+both. Other Floci emulators may expose only `/_floci/tls-cert`.
 
 For a Java SDK client:
 
@@ -142,4 +143,4 @@ TLS, configure the client's endpoint and transport credentials explicitly.
 | Endpoint | Description |
 |---|---|
 | `GET /_floci/tls-cert` | The active certificate in PEM form; `404` with a JSON explanation when TLS is off. `/_floci-gcp/tls-cert` is the deprecated path; it answers the same and logs a deprecation warning |
-| `GET /_floci/ca.pem` | The same PEM as `text/plain`, the trust-store path every Floci emulator serves; the same `404` when TLS is off |
+| `GET /_floci/ca.pem` | The same PEM as `text/plain`, for clients that build their trust store from `/_floci/ca.pem`; the same `404` when TLS is off |

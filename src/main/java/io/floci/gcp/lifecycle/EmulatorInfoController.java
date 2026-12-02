@@ -42,6 +42,7 @@ public class EmulatorInfoController {
     static final String CLOUD = "gcp";
     static final int MANIFEST_VERSION = 1;
     static final int CONSOLE_CONTRACT = 2;
+    static final String PEM_FILE = "application/x-pem-file";
 
     /** Each served endpoint and the methods it answers, sent as {@code Allow} on a 405. */
     private static final Map<String, String> ENDPOINT_METHODS = Map.of(
@@ -116,17 +117,20 @@ public class EmulatorInfoController {
 
     @GET
     @Path("/tls-cert")
+    @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
     public Response tlsCert() {
-        return certificate("application/x-pem-file");
+        return certificate(PEM_FILE);
     }
 
     /**
      * The trust anchor a client adds to its trust store, as {@code text/plain}. floci-gcp has no
      * separate CA: the served certificate is self-signed or user-supplied, so this is the same PEM as
-     * {@code tls-cert}, with the same JSON 404 when there is none.
+     * {@code tls-cert}, with the same JSON 404 when there is none. Both endpoints declare the PEM type
+     * and JSON, so a client sending {@code Accept: text/plain} reaches the method instead of a 406.
      */
     @GET
     @Path("/ca.pem")
+    @Produces({MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON})
     public Response caPem() {
         return certificate(MediaType.TEXT_PLAIN);
     }
@@ -150,7 +154,7 @@ public class EmulatorInfoController {
                         + "started, the certificate is still being generated — retry shortly. "
                         + "Otherwise check the startup logs for certificate generation/read errors.");
             }
-            return Response.status(Response.Status.NOT_FOUND).entity(body).build();
+            return Response.status(Response.Status.NOT_FOUND).entity(body).type(MediaType.APPLICATION_JSON).build();
         }
         return Response.ok(pem).type(mediaType).build();
     }

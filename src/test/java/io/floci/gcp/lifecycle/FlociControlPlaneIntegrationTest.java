@@ -113,6 +113,45 @@ class FlociControlPlaneIntegrationTest {
     }
 
     @Test
+    void certificateEndpointsAnswerTheirOwnAcceptType() {
+        String previous = TlsConfigSource.currentCertPem;
+        TlsConfigSource.currentCertPem = TEST_PEM;
+        try {
+            for (String path : new String[] {"/_floci/ca.pem", "/_floci-gcp/ca.pem"}) {
+                given()
+                        .accept("text/plain")
+                        .when().get(path)
+                        .then()
+                        .statusCode(200)
+                        .contentType(startsWith("text/plain"))
+                        .body(equalTo(TEST_PEM));
+            }
+            given()
+                    .accept("application/x-pem-file")
+                    .when().get("/_floci/tls-cert")
+                    .then()
+                    .statusCode(200)
+                    .contentType("application/x-pem-file")
+                    .body(equalTo(TEST_PEM));
+        } finally {
+            TlsConfigSource.currentCertPem = previous;
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text/plain", "application/json"})
+    void caPemAnswersTheJsonExplanationWhenTlsIsOffWhateverTheAcceptType(String accept) {
+        given()
+                .accept(accept)
+                .when().get("/_floci/ca.pem")
+                .then()
+                .statusCode(404)
+                .contentType("application/json")
+                .body("tlsEnabled", equalTo(false))
+                .body("error", equalTo("TLS is not enabled"));
+    }
+
+    @Test
     void caPemCalledWithPostNamesGetInAllow() {
         given()
                 .when().post("/_floci/ca.pem")

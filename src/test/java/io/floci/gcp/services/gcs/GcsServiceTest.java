@@ -425,6 +425,76 @@ class GcsServiceTest {
     }
 
     @Test
+    void cancelledResumableSessionAcceptsNoMoreChunks() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        service.applyResumableChunk(uploadId, new GcsContentRange(0, 3, 6L, false),
+                "test".getBytes(StandardCharsets.UTF_8), BASE_URL);
+
+        service.cancelResumableUpload(uploadId);
+
+        assertNull(service.findResumableUpload(uploadId));
+        GcpException exception = assertThrows(GcpException.class, () -> service.applyResumableChunk(
+                uploadId, new GcsContentRange(4, 5, 6L, false), "ok".getBytes(StandardCharsets.UTF_8), BASE_URL));
+        assertEquals(404, exception.getHttpStatus());
+        assertThrows(GcpException.class,
+                () -> service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+    }
+
+    @Test
+    void cancellingACompletedResumableSessionIsNotFoundAndKeepsTheObject() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        service.applyResumableChunk(uploadId, null, "done".getBytes(StandardCharsets.UTF_8), BASE_URL);
+
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelResumableUpload(uploadId));
+
+        assertEquals(404, exception.getHttpStatus());
+        assertNotNull(service.completedResumableUpload(uploadId));
+        assertArrayEquals("done".getBytes(StandardCharsets.UTF_8),
+                service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+    }
+
+    @Test
+    void cancellingAnEvictedResumableSessionIsNotFound() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        assertEquals(1, service.evictExpiredUploadSessions(Long.MAX_VALUE, 1));
+
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelResumableUpload(uploadId));
+
+        assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
+    void cancellingAResumableSessionOfARecreatedBucketIsNotFound() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startResumableUpload(
+                "bucket", "object", "text/plain", GcsCustomerEncryption.none(), GcsObjectPreconditions.NONE);
+        service.deleteBucket("bucket");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelResumableUpload(uploadId));
+
+        assertEquals(404, exception.getHttpStatus());
+        assertNull(service.findResumableUpload(uploadId));
+    }
+
+    @Test
+    void cancellingAnUnknownResumableSessionIsNotFound() {
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelResumableUpload("does-not-exist"));
+
+        assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
     void getObjectForDownloadReturnsMatchingMetaAndData() {
         service.createBucket("bucket", "p1", BASE_URL, Map.of());
         var data = "payload".getBytes(StandardCharsets.UTF_8);

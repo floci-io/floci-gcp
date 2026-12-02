@@ -228,8 +228,14 @@ Session behavior matches GCS:
 | Status query (`Content-Range: bytes */<total>` or `bytes */*`) | `308` with the received range, or `200` with the object metadata once complete |
 | Chunk already received in full | `308` with the unchanged received range, without appending it again |
 | Chunk starting past the received bytes | `503` with a `text/plain` body, matching GCS |
-| Any request after completion | `200` with the stored object metadata |
+| Any chunk or status query after completion | `200` with the stored object metadata |
+| `DELETE` on an unfinished session | `499`, and the session is cancelled without creating the object |
+| Any request after cancellation | `404` |
 | Unknown or expired `upload_id` | `404` |
+
+A `DELETE` on a session that has already completed answers `404` and leaves the object in
+place. How GCS answers that case is not documented, so this behavior is not verified
+against it.
 
 The offset gap is the one session error GCS does not serve as JSON. Its body is the bare
 message as `text/plain`, and the Java SDK sniffs that content type to tell a client-side

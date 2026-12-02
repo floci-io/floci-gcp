@@ -329,6 +329,49 @@ class GcsResumableSessionRestIntegrationTest {
     }
 
     @Test
+    void deleteCancelsTheSessionWith499() {
+        ensureBucket();
+        String uploadId = startUpload("cancelled-session-obj");
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 0-3/6")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(308);
+
+        given()
+                .header("Content-Length", "0")
+                .when().delete(sessionPath(uploadId))
+                .then().statusCode(499);
+
+        given()
+                .header("Content-Range", "bytes */6")
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(404);
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 4-5/6")
+                .body("ok".getBytes(StandardCharsets.UTF_8))
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(404);
+
+        given()
+                .when().get("/storage/v1/b/" + BUCKET + "/o/cancelled-session-obj")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void deleteOnAnUnknownSessionIsNotFound() {
+        ensureBucket();
+        given()
+                .header("Content-Length", "0")
+                .when().delete(sessionPath("does-not-exist"))
+                .then().statusCode(404);
+    }
+
+    @Test
     void unknownUploadIdIsNotFound() {
         ensureBucket();
         given()

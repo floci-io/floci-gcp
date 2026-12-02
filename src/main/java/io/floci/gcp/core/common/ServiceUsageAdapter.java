@@ -1,9 +1,9 @@
 package io.floci.gcp.core.common;
 
-import tools.jackson.databind.JsonNode;
 import com.google.protobuf.Message;
 import com.google.rpc.Status;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;

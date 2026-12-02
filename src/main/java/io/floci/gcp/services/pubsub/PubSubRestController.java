@@ -1,12 +1,12 @@
 package io.floci.gcp.services.pubsub;
 
-import io.floci.gcp.core.common.MediaTypes;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.ReceivedMessage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.services.iam.IamPolicyCodec;

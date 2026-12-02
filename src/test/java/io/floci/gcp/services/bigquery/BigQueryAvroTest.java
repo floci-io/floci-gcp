@@ -1,10 +1,10 @@
 package io.floci.gcp.services.bigquery;
 
 import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
 import java.util.HashMap;

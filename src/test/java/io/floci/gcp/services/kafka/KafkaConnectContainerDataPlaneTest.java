@@ -1,13 +1,13 @@
 package io.floci.gcp.services.kafka;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.kafka.model.ConnectorState;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.StringReader;

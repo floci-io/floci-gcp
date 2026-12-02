@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.monitoring.v3.AlertPolicy;
 import com.google.monitoring.v3.ListAlertPoliciesResponse;
 import com.google.monitoring.v3.MutationRecord;
@@ -22,6 +21,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;

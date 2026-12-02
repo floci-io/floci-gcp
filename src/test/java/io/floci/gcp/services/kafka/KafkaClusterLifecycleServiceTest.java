@@ -1,10 +1,8 @@
 package io.floci.gcp.services.kafka;
 
-import tools.jackson.databind.ObjectMapper;
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.storage.InMemoryStorage;
@@ -17,6 +15,8 @@ import io.floci.gcp.services.kafka.model.StoredTopic;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;

@@ -1,9 +1,7 @@
 package io.floci.gcp.services.locations;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -12,6 +10,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Shared REST handling for the Locations mixin. JAX-RS picks the resource class with the longest

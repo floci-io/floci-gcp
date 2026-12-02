@@ -1,7 +1,5 @@
 package io.floci.gcp.services.compute;
 
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.node.JsonNodeFactory;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.compute.model.ComputeProject;
@@ -9,6 +7,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.JsonNodeFactory;
 import java.util.Map;
 import java.util.UUID;
 import static io.restassured.RestAssured.given;

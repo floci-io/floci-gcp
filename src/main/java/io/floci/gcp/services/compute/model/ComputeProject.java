@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute.model;
 
-import tools.jackson.databind.node.ObjectNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashMap;
 import java.util.Map;
 

@@ -1,10 +1,10 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.MediaTypes;
 import com.google.logging.v2.LogSink;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.FieldMaskUtil;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

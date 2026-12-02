@@ -1,6 +1,5 @@
 package io.floci.gcp.services.datastore;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.CompositeFilter;
 import com.google.datastore.v1.Entity;
@@ -29,6 +28,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.time.Instant;

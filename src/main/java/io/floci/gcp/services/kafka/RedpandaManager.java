@@ -1,9 +1,5 @@
 package io.floci.gcp.services.kafka;
 
-import io.floci.gcp.core.common.JsonNodes;
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -11,6 +7,8 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpResourceNames;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
@@ -24,6 +22,8 @@ import io.floci.gcp.services.kafka.model.StoredConsumerGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.HttpURLConnection;
 import java.net.URI;

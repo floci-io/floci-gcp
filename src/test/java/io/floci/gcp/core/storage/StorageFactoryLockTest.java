@@ -1,9 +1,9 @@
 package io.floci.gcp.core.storage;
 
-import tools.jackson.core.type.TypeReference;
 import io.floci.gcp.config.EmulatorConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.BufferedReader;
 import java.io.IOException;

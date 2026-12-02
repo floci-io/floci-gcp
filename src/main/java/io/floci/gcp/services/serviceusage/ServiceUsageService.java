@@ -1,6 +1,5 @@
 package io.floci.gcp.services.serviceusage;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.api.serviceusage.v1.BatchEnableServicesRequest;
 import com.google.api.serviceusage.v1.BatchEnableServicesResponse;
 import com.google.api.serviceusage.v1.BatchGetServicesResponse;
@@ -33,6 +32,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;

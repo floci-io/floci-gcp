@@ -1,7 +1,7 @@
 package io.floci.gcp.services.gcs;
 
-import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
 import jakarta.enterprise.context.ApplicationScoped;

@@ -1,7 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.google.api.MonitoredResource;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.LogEntry;
@@ -17,6 +15,8 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;

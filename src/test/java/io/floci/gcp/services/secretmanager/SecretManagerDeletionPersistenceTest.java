@@ -1,6 +1,5 @@
 package io.floci.gcp.services.secretmanager;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.Policy;
 import io.floci.gcp.core.common.GcpException;
@@ -15,6 +14,7 @@ import io.floci.gcp.services.secretmanager.model.StoredSecretVersion;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.Map;

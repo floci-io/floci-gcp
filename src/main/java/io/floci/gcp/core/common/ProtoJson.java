@@ -1,7 +1,5 @@
 package io.floci.gcp.core.common;
 
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 import com.google.api.serviceusage.v1beta1.ServiceIdentity;
 import com.google.cloud.audit.AuditLog;
 import com.google.cloud.kms.v1.LocationMetadata;
@@ -19,6 +17,8 @@ import com.google.protobuf.Message;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.util.JsonFormat;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 

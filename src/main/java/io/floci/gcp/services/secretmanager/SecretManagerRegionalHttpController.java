@@ -1,7 +1,7 @@
 package io.floci.gcp.services.secretmanager;
 
-import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;

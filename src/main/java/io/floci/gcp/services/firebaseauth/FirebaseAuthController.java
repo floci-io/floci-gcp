@@ -1,7 +1,7 @@
 package io.floci.gcp.services.firebaseauth;
 
-import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;

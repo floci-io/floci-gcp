@@ -1,10 +1,10 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
+import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
-import io.floci.gcp.core.common.GcpException;
-import jakarta.enterprise.context.ApplicationScoped;
 import java.util.*;
 import static io.floci.gcp.services.compute.ComputeService.*;
 

@@ -1,12 +1,10 @@
 package io.floci.gcp.services.gcs;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.storage.v2.StorageGrpc;
 import com.google.storage.v2.UpdateObjectRequest;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -15,6 +13,8 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Instant;

@@ -1,9 +1,9 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import io.floci.gcp.core.common.MediaTypes;
 import com.google.monitoring.v3.AlertPolicy;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.FieldMaskUtil;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

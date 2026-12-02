@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
-import tools.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.regex.Matcher;

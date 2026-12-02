@@ -1,7 +1,5 @@
 package io.floci.gcp.services.datastore;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.ObjectMapper;
 import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.ArrayValue;
 import com.google.datastore.v1.Entity;
@@ -19,11 +17,13 @@ import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
 import com.google.protobuf.Timestamp;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.datastore.model.StoredEntity;
 import io.floci.gcp.services.datastore.model.StoredProperty;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;

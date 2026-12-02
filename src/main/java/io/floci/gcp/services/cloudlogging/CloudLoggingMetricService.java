@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.api.Distribution;
 import com.google.api.LabelDescriptor;
 import com.google.api.MetricDescriptor;
@@ -20,6 +19,7 @@ import io.floci.gcp.services.cloudmonitoring.CloudMonitoringService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;

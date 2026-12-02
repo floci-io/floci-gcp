@@ -1,6 +1,5 @@
 package io.floci.gcp.services.secretmanager;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.iam.v1.Policy;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
@@ -24,6 +23,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.Arrays;

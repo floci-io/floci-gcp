@@ -1,9 +1,9 @@
 package io.floci.gcp.services.bigquery;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;

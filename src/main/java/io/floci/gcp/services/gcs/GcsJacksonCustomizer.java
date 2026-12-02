@@ -1,11 +1,11 @@
 package io.floci.gcp.services.gcs;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import tools.jackson.databind.json.JsonMapper;
 import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.quarkus.jackson.JsonMapperBuilderCustomizer;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.inject.Singleton;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Keeps storage-only bucket fields out of the JSON API. The storage backends use their own

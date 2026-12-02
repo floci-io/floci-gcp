@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudrun;
 
-import tools.jackson.core.type.TypeReference;
 import com.google.api.FieldBehavior;
 import com.google.api.FieldBehaviorProto;
 import com.google.api.LaunchStage;
@@ -47,6 +46,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
 import java.time.Instant;

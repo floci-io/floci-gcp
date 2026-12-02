@@ -1,9 +1,9 @@
 package io.floci.gcp.services.cloudrun;
 
-import io.floci.gcp.core.common.MediaTypes;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

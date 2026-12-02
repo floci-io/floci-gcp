@@ -1,7 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.MediaTypes;
 import com.google.logging.v2.LogMetric;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

@@ -1,10 +1,10 @@
 package io.floci.gcp.services.pubsub;
 
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpServer;
 import io.floci.gcp.core.common.JacksonConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.Headers;
-import com.sun.net.httpserver.HttpServer;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
@@ -26,6 +26,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
+import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +44,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -1512,10 +1512,10 @@ class PubSubServiceTest {
                     received.await(5, TimeUnit.SECONDS),
                     "Timed out waiting for push delivery");
 
-            tools.jackson.databind.JsonNode root =
+            JsonNode root =
                     JacksonConfig.jsonMapper()
                             .readTree(requestBody.get());
-            tools.jackson.databind.JsonNode pushedMessage =
+            JsonNode pushedMessage =
                     root.get("message");
 
             assertEquals(

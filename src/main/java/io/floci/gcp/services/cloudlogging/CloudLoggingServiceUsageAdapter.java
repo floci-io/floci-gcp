@@ -1,13 +1,13 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.JsonNodes;
-import tools.jackson.databind.JsonNode;
 import com.google.logging.v2.ListLogEntriesRequest;
 import com.google.logging.v2.LogEntry;
 import com.google.logging.v2.WriteLogEntriesRequest;
 import com.google.protobuf.Message;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.RequestTarget;
 import io.floci.gcp.core.common.ServiceUsageAdapter;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Collection;
 import java.util.LinkedHashSet;

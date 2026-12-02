@@ -1,7 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.ObjectMapper;
 import com.google.cloud.audit.AuditLog;
 import com.google.logging.v2.LogEntryOperation;
 import com.google.protobuf.Any;
@@ -10,8 +8,10 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProtoJson;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 

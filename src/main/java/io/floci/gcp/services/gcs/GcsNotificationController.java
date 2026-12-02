@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gcs;
 
 import io.floci.gcp.core.common.MediaTypes;
-import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import io.floci.gcp.services.gcs.model.StoredNotification;
+import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;

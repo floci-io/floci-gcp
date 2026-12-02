@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;

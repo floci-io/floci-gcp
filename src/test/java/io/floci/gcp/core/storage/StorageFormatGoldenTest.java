@@ -1,6 +1,5 @@
 package io.floci.gcp.core.storage;
 
-import tools.jackson.core.type.TypeReference;
 import io.floci.gcp.services.bigquery.model.StoredTableData;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
@@ -13,6 +12,7 @@ import io.floci.gcp.services.firestore.model.StoredValue;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;

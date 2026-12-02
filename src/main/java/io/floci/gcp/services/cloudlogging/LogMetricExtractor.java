@@ -1,12 +1,12 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.JacksonConfig;
-import tools.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.BoundedRegex;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collection;

@@ -1,6 +1,7 @@
 package io.floci.gcp.core.common;
 
 import com.google.protobuf.Descriptors;
+import io.grpc.MethodDescriptor;
 import io.grpc.ServiceDescriptor;
 import io.grpc.protobuf.ProtoServiceDescriptorSupplier;
 
@@ -15,9 +16,9 @@ public record ProtoServiceSchema(Descriptors.ServiceDescriptor service) implemen
     }
 
     /** A service descriptor named {@code name} with this schema and {@code methods}. */
-    public ServiceDescriptor descriptor(String name, io.grpc.MethodDescriptor<?, ?>... methods) {
+    public ServiceDescriptor descriptor(String name, MethodDescriptor<?, ?>... methods) {
         ServiceDescriptor.Builder builder = ServiceDescriptor.newBuilder(name).setSchemaDescriptor(this);
-        for (io.grpc.MethodDescriptor<?, ?> method : methods) {
+        for (MethodDescriptor<?, ?> method : methods) {
             builder.addMethod(method);
         }
         return builder.build();

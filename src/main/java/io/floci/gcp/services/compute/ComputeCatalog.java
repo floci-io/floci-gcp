@@ -1,9 +1,9 @@
 package io.floci.gcp.services.compute;
 
 import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.LocationCatalog;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
-import io.floci.gcp.core.common.LocationCatalog;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;

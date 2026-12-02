@@ -7664,6 +7664,28 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void jsonQueryArrayKeepsTheInputTypeOfAColumnNamedLikeItsLambdaParameter() {
+        // The rewrite's lambda parameter is _floci_json_array; a column of that name must still type the result.
+        for (String function : List.of("JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY")) {
+            query(Map.of("query", "SELECT " + function + "(_floci_json_array) AS a"
+                            + " FROM (SELECT '[1, null]' AS _floci_json_array)",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("STRING"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("1", "null")));
+            query(Map.of("query", "SELECT " + function + "(_floci_json_array, '$.a') AS a"
+                            + " FROM (SELECT JSON '{\"a\": [1, null]}' AS _floci_json_array)",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("JSON"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("1", "null")));
+        }
+    }
+
+    @Test
+    @Order(5)
     void arrayAggNullModifiersMatchBigQuery() {
         query("""
                 {"query": "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY x) a, ARRAY_AGG(DISTINCT x IGNORE NULLS ORDER BY x DESC) b, ARRAY_AGG(IF(x = 1, 'keep ignore nulls', NULL) IGNORE NULLS) c FROM UNNEST([1, NULL, 3, 3]) x", "useLegacySql": false}

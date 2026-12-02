@@ -3773,9 +3773,9 @@ class SqlDialectTranslatorTest {
 
     @Test
     void jsonQueryArrayReadsTheExtractedValueOnceAndKeepsTheInputType() {
-        String expected = "SELECT list_extract(list_transform([json_extract(j, '$.a')], lambda _floci_json_array:"
-                + " CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
-                + " THEN cast_to_type(json_extract(_floci_json_array, '$[*]'), [j]) END), 1) AS a FROM \"ds\".\"t\"";
+        String expected = "SELECT cast_to_type(list_extract(list_transform([json_extract(j, '$.a')],"
+                + " lambda _floci_json_array: CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
+                + " THEN json_extract(_floci_json_array, '$[*]') END), 1), [j]) AS a FROM \"ds\".\"t\"";
         assertEquals(expected, sql("SELECT JSON_QUERY_ARRAY(j, '$.a') AS a FROM ds.t"));
         assertEquals(expected, sql("SELECT JSON_EXTRACT_ARRAY(j, '$.a') AS a FROM ds.t"));
         assertTrue(sql("SELECT JSON_QUERY_ARRAY(j) AS a FROM ds.t").contains("[json_extract(j, '$')]"),

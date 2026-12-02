@@ -26,11 +26,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Every Docker image floci-gcp launches by default must name an exact tag. The image cache never
  * re-pulls a tag it already has, so a moving tag ({@code latest}, {@code 2025-latest}, no tag at
- * all) leaves each machine on whatever that tag pointed to on its first pull.
+ * all, a channel such as {@code stable}) leaves each machine on whatever that tag pointed to on its
+ * first pull.
  */
 class ImageDefaultsPinnedTest {
 
     private static final Path APPLICATION_YML = Path.of("src/main/resources/application.yml");
+
+    /**
+     * Channel names that registries move between releases. A tag must also carry a version number,
+     * which rules out bare channels such as {@code alpine} or {@code bookworm}; this list catches a
+     * channel combined with a number, as in {@code 2025-latest} or {@code nightly-20260101}.
+     */
+    private static final Set<String> MOVING_TAG_WORDS = Set.of(
+            "latest", "stable", "edge", "nightly", "main", "master", "dev", "develop", "rolling",
+            "current", "beta", "canary", "snapshot", "unstable", "next");
 
     @Test
     void applicationYmlImageDefaultsArePinned() throws IOException {
@@ -56,14 +66,17 @@ class ImageDefaultsPinnedTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"rancher/k3s:latest", "rancher/k3s", "mcr.microsoft.com/mssql/server:2025-latest",
-            "container-registry.oracle.com/database/free:latest-26ai", "localhost:5000/app", "floci/floci-duck:LATEST"})
+            "container-registry.oracle.com/database/free:latest-26ai", "localhost:5000/app", "floci/floci-duck:LATEST",
+            "rancher/k3s:stable", "alpine:edge", "redpandadata/redpanda:nightly", "app:main", "app:dev",
+            "app:rolling", "postgres:alpine", "app:nightly-20260101", "app:v2-beta", "app:latest2", "rancher/k3s:"})
     void movingTagsAreRejected(String image) {
         assertFalse(isPinned(image), image);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"rancher/k3s:v1.37.2-k3s1", "postgres:16.14-alpine", "localhost:5000/app:1.2.3",
-            "floci/floci-duck:0.4.3", "debian:12", "busybox@sha256:0123456789abcdef"})
+            "floci/floci-duck:0.4.3", "debian:12", "busybox@sha256:0123456789abcdef",
+            "redpandadata/redpanda:v26.3.1", "mysql:8.4.11"})
     void exactTagsAreAccepted(String image) {
         assertTrue(isPinned(image), image);
     }
@@ -78,7 +91,15 @@ class ImageDefaultsPinnedTest {
             return false;
         }
         String tag = image.substring(colon + 1).toLowerCase(Locale.ROOT);
-        return !tag.isBlank() && !tag.contains("latest");
+        if (tag.contains("latest") || !tag.matches(".*\\d.*")) {
+            return false;
+        }
+        for (String part : tag.split("[-._]")) {
+            if (MOVING_TAG_WORDS.contains(part)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void assertAllPinned(Map<String, String> images) {

@@ -13,6 +13,7 @@ import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
@@ -49,6 +50,13 @@ public class GcsUploadController {
         this.objectMapper = objectMapper;
 		this.authorizationService = authorizationService;
         this.iamAuthorizationService = iamAuthorizationService;
+    }
+
+    // GcsCorsFilter only sees requests matched to a resource method, so without this the
+    // framework's default OPTIONS reply answers a browser preflight on a session URI.
+    @OPTIONS
+    public Response options() {
+        return Response.ok().build();
     }
 
     @POST

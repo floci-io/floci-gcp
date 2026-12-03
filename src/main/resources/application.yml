@@ -16,11 +16,19 @@ quarkus:
 
   grpc:
     server:
-      use-separate-server: false
       max-inbound-message-size: 4194304
 
   shutdown:
     delay-enabled: true
+
+  jackson:
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
 
   native:
     # Classpath resources read at run time; native image bundles only what is listed here.

@@ -1,8 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.DockerHostResolver;
 import io.floci.gcp.services.bigquery.model.Table;
@@ -10,6 +10,7 @@ import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import io.floci.gcp.services.bigquery.model.TableSchema;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -164,7 +165,7 @@ class DuckSqlEngineServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.services()).thenReturn(services);
         return new DuckSqlEngine(client, new DockerHostResolver(mock(ContainerDetector.class)), config,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
     }
 
     @Test

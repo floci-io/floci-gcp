@@ -1,6 +1,5 @@
 package io.floci.gcp.services.secretmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.cloud.secretmanager.v1.AccessSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.CreateSecretRequest;
@@ -17,11 +16,13 @@ import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.Message;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -79,11 +80,11 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
     @Override
     public IamOperation grpcOperation(String method, JsonNode request) {
         String target = switch (method) {
-            case "CreateSecret", "ListSecrets" -> request.path("parent").asText();
-            case "AddSecretVersion", "ListSecretVersions" -> request.path("parent").asText();
-            case "UpdateSecret" -> request.path("secret").path("name").asText();
-            case "GetIamPolicy", "SetIamPolicy", "TestIamPermissions" -> request.path("resource").asText();
-            default -> request.path("name").asText();
+            case "CreateSecret", "ListSecrets" -> JsonNodes.text(request.path("parent"));
+            case "AddSecretVersion", "ListSecretVersions" -> JsonNodes.text(request.path("parent"));
+            case "UpdateSecret" -> JsonNodes.text(request.path("secret").path("name"));
+            case "GetIamPolicy", "SetIamPolicy", "TestIamPermissions" -> JsonNodes.text(request.path("resource"));
+            default -> JsonNodes.text(request.path("name"));
         };
         return new IamOperation(method, target);
     }

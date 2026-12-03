@@ -1,10 +1,9 @@
 package io.floci.gcp.services.firestore;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.firestore.v1.Cursor;
 import com.google.firestore.v1.Document;
-import com.google.firestore.v1.DocumentTransform;
 import com.google.firestore.v1.DocumentMask;
+import com.google.firestore.v1.DocumentTransform;
 import com.google.firestore.v1.Precondition;
 import com.google.firestore.v1.StructuredAggregationQuery;
 import com.google.firestore.v1.StructuredQuery;
@@ -30,6 +29,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -54,8 +54,8 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntPredicate;
-import java.util.function.UnaryOperator;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 @ApplicationScoped

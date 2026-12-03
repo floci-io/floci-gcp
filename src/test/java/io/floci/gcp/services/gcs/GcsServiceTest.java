@@ -1,10 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.storage.v2.Bucket;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.storage.HybridStorage;
 import io.floci.gcp.core.storage.InMemoryStorage;
@@ -32,6 +30,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -1034,11 +1036,12 @@ class GcsServiceTest {
 
             GcsBucket bucket = restarted.getBucket("project-x-bucket");
             assertEquals("project-x", bucket.getProjectId());
-            ObjectMapper apiMapper = new ObjectMapper();
-            new GcsJacksonCustomizer().customize(apiMapper);
+            JsonMapper.Builder apiMapperBuilder = JacksonConfig.jsonMapperBuilder();
+            new GcsJacksonCustomizer().customize(apiMapperBuilder);
+            ObjectMapper apiMapper = apiMapperBuilder.build();
             JsonNode rendered = apiMapper.valueToTree(bucket);
             assertFalse(rendered.has("projectId"));
-            assertEquals(ProjectNumbers.of("project-x"), rendered.path("projectNumber").asText());
+            assertEquals(ProjectNumbers.of("project-x"), rendered.path("projectNumber").asString());
         } finally {
             closeMigrationStorage(reloaded);
         }

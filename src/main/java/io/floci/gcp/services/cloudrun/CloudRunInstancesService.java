@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudrun;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.LaunchStage;
 import com.google.cloud.run.v2.Container;
 import com.google.cloud.run.v2.ContainerPort;
@@ -34,6 +33,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.security.SecureRandom;

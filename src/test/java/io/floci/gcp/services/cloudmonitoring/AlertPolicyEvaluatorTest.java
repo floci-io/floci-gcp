@@ -1,7 +1,5 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.api.Metric;
 import com.google.api.MonitoredResource;
 import com.google.monitoring.v3.Aggregation;
@@ -17,12 +15,15 @@ import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
 import com.google.pubsub.v1.PubsubMessage;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.pubsub.PubSubService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -41,7 +42,7 @@ class AlertPolicyEvaluatorTest {
     private static final Instant NOW = Instant.parse("2026-11-17T12:00:00Z");
 
     private final List<String> posts = new ArrayList<>();
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = JacksonConfig.jsonMapper();
     private CloudMonitoringService monitoring;
     private NotificationChannelService channels;
     private AlertPolicyService policies;
@@ -81,12 +82,12 @@ class AlertPolicyEvaluatorTest {
         assertEquals(Map.of("type", "gce_instance", "labels", Map.of("instance_id", "vm-1")), open.getFirst().get("resource"));
         assertEquals(1, posts.size());
         JsonNode opened = packet(0);
-        assertEquals("1.2", opened.path("version").asText());
-        assertEquals("open", opened.path("incident").path("state").asText());
-        assertEquals("0.95", opened.path("incident").path("observed_value").asText());
-        assertEquals("0.9", opened.path("incident").path("threshold_value").asText());
-        assertEquals("CPU high", opened.path("incident").path("policy_name").asText());
-        assertEquals("text/markdown", opened.path("incident").path("documentation").path("mime_type").asText());
+        assertEquals("1.2", opened.path("version").asString());
+        assertEquals("open", opened.path("incident").path("state").asString());
+        assertEquals("0.95", opened.path("incident").path("observed_value").asString());
+        assertEquals("0.9", opened.path("incident").path("threshold_value").asString());
+        assertEquals("CPU high", opened.path("incident").path("policy_name").asString());
+        assertEquals("text/markdown", opened.path("incident").path("documentation").path("mime_type").asString());
         assertTrue(opened.path("incident").path("ended_at").isNull());
         assertEquals(NOW.getEpochSecond(), opened.path("incident").path("started_at").asLong());
         assertTrue(posts.getFirst().startsWith("http://hook.example/alert?auth_token=t null "));
@@ -97,7 +98,7 @@ class AlertPolicyEvaluatorTest {
         assertEquals("CLOSED", alertsList(null).getFirst().get("state"));
         assertEquals(2, posts.size());
         JsonNode closed = packet(1);
-        assertEquals("closed", closed.path("incident").path("state").asText());
+        assertEquals("closed", closed.path("incident").path("state").asString());
         assertEquals(NOW.plusSeconds(60).getEpochSecond(), closed.path("incident").path("ended_at").asLong());
     }
 
@@ -166,7 +167,7 @@ class AlertPolicyEvaluatorTest {
         ArgumentCaptor<List<PubsubMessage>> messages = ArgumentCaptor.forClass(List.class);
         verify(pubsub).publish(eq("projects/test-project/topics/alerts"), messages.capture());
         assertEquals("open", json.readTree(messages.getValue().getFirst().getData().toStringUtf8())
-                .path("incident").path("state").asText());
+                .path("incident").path("state").asString());
         assertTrue(posts.isEmpty());
     }
 

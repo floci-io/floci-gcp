@@ -1,11 +1,12 @@
 package io.floci.gcp.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.gcp.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.cfg.DateTimeFeature;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -65,14 +66,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         this.walPath = walPath;
         this.typeReference = typeReference;
 
-        this.snapshotMapper = new ObjectMapper();
-        this.snapshotMapper.registerModule(new JavaTimeModule());
-        this.snapshotMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        this.snapshotMapper.enable(SerializationFeature.INDENT_OUTPUT);
+        this.snapshotMapper = JacksonConfig.isoDateMapperBuilder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
-        this.walMapper = new ObjectMapper(new CBORFactory());
-        this.walMapper.registerModule(new JavaTimeModule());
-        this.walMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        this.walMapper = JacksonConfig.cborMapperBuilder().disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
 
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "wal-storage-compaction");
@@ -141,7 +137,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 store.clear();
                 store.putAll(data);
                 LOG.infov("Loaded {0} entries from snapshot {1}", store.size(), snapshotPath);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 LOG.errorv(e, "Failed to load snapshot from {0}", snapshotPath);
             }
         }
@@ -223,7 +219,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             openWalWriter();
 
             LOG.debugv("Compacted {0} entries to snapshot, WAL truncated", store.size());
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new StorageException("Failed to compact WAL storage", e);
         } finally {
             compactionLock.writeLock().unlock();
@@ -244,7 +240,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 out.write(valueBytes);
                 out.flush();
             }
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to append PUT WAL entry");
         }
     }
@@ -260,7 +256,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 out.write(keyBytes);
                 out.flush();
             }
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to append DELETE WAL entry");
         }
     }
@@ -301,7 +297,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                     break;
                 }
             }
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to replay WAL from {0} (replayed {1} entries before error)",
                     walPath, replayed);
         }

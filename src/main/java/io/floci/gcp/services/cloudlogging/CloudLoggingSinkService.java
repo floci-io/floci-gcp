@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.logging.v2.ListSinksResponse;
 import com.google.logging.v2.LogExclusion;
 import com.google.logging.v2.LogSink;
@@ -19,6 +18,7 @@ import io.floci.gcp.services.cloudlogging.model.StoredLogSink;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.HashSet;

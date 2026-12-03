@@ -1,9 +1,9 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.ws.rs.Path;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * {@link BigQueryInternalController}'s routes under the deprecated {@code /_floci-gcp/bigquery} prefix.

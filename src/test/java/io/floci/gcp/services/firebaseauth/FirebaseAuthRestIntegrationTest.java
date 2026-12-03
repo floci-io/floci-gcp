@@ -1,11 +1,12 @@
 package io.floci.gcp.services.firebaseauth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
 import java.util.List;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class FirebaseAuthRestIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CLIENT = "/identitytoolkit.googleapis.com/v1/accounts";
     private static final String PROJECT = "/identitytoolkit.googleapis.com/v1/projects/test-project";
     private static final String ADMIN = String.format("%s/accounts", PROJECT);

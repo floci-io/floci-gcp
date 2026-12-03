@@ -1,7 +1,7 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.api.expr.v1alpha1.Decl;
+import io.floci.gcp.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.projectnessie.cel.Ast;
 import org.projectnessie.cel.Env;
@@ -13,6 +13,7 @@ import org.projectnessie.cel.common.types.Err;
 import org.projectnessie.cel.common.types.StringT;
 import org.projectnessie.cel.common.types.ref.Val;
 import org.projectnessie.cel.interpreter.functions.Overload;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -104,11 +105,11 @@ public class WorkloadIdentityCelEvaluator {
         Map<String, String> mapping = new LinkedHashMap<>();
         JsonNode node = provider.get("attributeMapping");
         if (node != null && node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
-                if (field.getValue().isTextual()) {
-                    mapping.put(field.getKey(), field.getValue().asText());
+                if (field.getValue().isString()) {
+                    mapping.put(field.getKey(), JsonNodes.text(field.getValue()));
                 }
             }
         }

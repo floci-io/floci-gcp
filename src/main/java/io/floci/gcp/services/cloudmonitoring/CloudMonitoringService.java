@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.LabelDescriptor;
 import com.google.api.MetricDescriptor;
 import com.google.api.MonitoredResourceDescriptor;
@@ -14,6 +13,7 @@ import com.google.protobuf.util.Timestamps;
 import com.google.rpc.Status;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.core.common.ServiceDescriptor;
@@ -22,7 +22,6 @@ import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
-import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.cloudmonitoring.model.StoredTimeSeriesPoint;
 import io.quarkus.runtime.StartupEvent;
@@ -30,6 +29,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;

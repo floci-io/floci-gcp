@@ -1,11 +1,13 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -85,15 +87,15 @@ public class ComputeImageCatalog {
             JsonNode root;
             Optional<String> custom = config.services().compute().imageCatalogPath().filter(p -> !p.isBlank());
             if (custom.isPresent()) {
-                root = new ObjectMapper().readTree(Files.readAllBytes(Path.of(custom.get())));
+                root = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(Path.of(custom.get())));
             } else {
                 try (InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(BUNDLED)) {
                     if (in == null) { throw new IOException(BUNDLED + " is missing"); }
-                    root = new ObjectMapper().readTree(in);
+                    root = JacksonConfig.jsonMapper().readTree(in);
                 }
             }
             return parse(root);
-        } catch (IOException | RuntimeException e) {
+        } catch ( IOException | RuntimeException e) {
             LOG.warnf("Could not load the Compute image catalog, every image runs the default image: %s", e.getMessage());
             return List.of();
         }
@@ -103,13 +105,13 @@ public class ComputeImageCatalog {
         List<Entry> result = new ArrayList<>();
         for (JsonNode image : root.path("images")) {
             List<String> prefixes = new ArrayList<>();
-            image.path("prefixes").forEach(p -> prefixes.add(p.asText()));
-            String family = image.path("family").asText(null);
-            String dockerImage = image.path("dockerImage").asText(null);
+            image.path("prefixes").forEach(p -> prefixes.add(JsonNodes.text(p)));
+            String family = JsonNodes.text(image.path("family"), null);
+            String dockerImage = JsonNodes.text(image.path("dockerImage"), null);
             if (dockerImage == null || dockerImage.isBlank()) {
                 throw new IllegalArgumentException("Image catalog entry without dockerImage: " + image);
             }
-            String cloudInit = image.path("cloudInit").asText("");
+            String cloudInit = JsonNodes.text(image.path("cloudInit"), "");
             CloudInit mode = switch (cloudInit) {
                 case "" -> CloudInit.NONE;
                 case "per-instance" -> CloudInit.PER_INSTANCE;

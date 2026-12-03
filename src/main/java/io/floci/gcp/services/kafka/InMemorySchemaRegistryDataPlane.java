@@ -1,17 +1,19 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -41,7 +43,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
             "FORWARD_TRANSITIVE", "FULL", "FULL_TRANSITIVE");
     static final Set<String> MODES = Set.of("READONLY", "READWRITE", "IMPORT");
     private static final String DEFAULT_CONTEXT = ".";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, RegistryData> store;
 
@@ -243,7 +245,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
 
         int id;
         if (schema.hasNonNull("id")) {
-            id = schema.get("id").asInt();
+            id = JsonNodes.asInt(schema.get("id"));
             SchemaDef existing = context.schemas.get(id);
             if (existing != null && !existing.sameAs(def)) {
                 throw new SchemaRegistryException(422, 42207,
@@ -255,7 +257,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         }
         int version;
         if (schema.hasNonNull("version")) {
-            version = schema.get("version").asInt();
+            version = JsonNodes.asInt(schema.get("version"));
             if (versions.stream().anyMatch(v -> v.version == version)) {
                 throw new SchemaRegistryException(422, 42206, "Version " + version + " already exists");
             }
@@ -320,9 +322,9 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         subject.data().subjects.values().forEach(versions -> versions.stream().filter(v -> !v.deleted)
                 .forEach(v -> {
                     for (JsonNode ref : references(subject.data().schemas.get(v.id))) {
-                        String refSubject = ref.path("subject").asText();
+                        String refSubject = JsonNodes.text(ref.path("subject"));
                         boolean sameSubject = refSubject.equals(subject.name()) || refSubject.equals(subject.qualified());
-                        if (sameSubject && ref.path("version").asInt() == target.version) {
+                        if (sameSubject && JsonNodes.asInt(ref.path("version")) == target.version) {
                             ids.add(v.id);
                         }
                     }
@@ -642,7 +644,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         }
         try {
             return MAPPER.readTree(def.references);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Stored schema references are not JSON: " + def.references, e);
         }
     }
@@ -655,8 +657,8 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
 
     private static SchemaDef toSchemaDef(ObjectNode schema) {
         SchemaDef def = new SchemaDef();
-        def.schemaType = schema.hasNonNull("schemaType") ? schema.get("schemaType").asText() : "AVRO";
-        def.schema = schema.path("schema").asText(null);
+        def.schemaType = schema.hasNonNull("schemaType") ? JsonNodes.text(schema.get("schemaType")) : "AVRO";
+        def.schema = JsonNodes.text(schema.path("schema"), null);
         JsonNode references = schema.get("references");
         def.references = references != null && references.isArray() && !references.isEmpty()
                 ? references.toString() : null;
@@ -673,7 +675,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
         if (!"PROTOBUF".equals(def.schemaType)) {
             try {
                 MAPPER.readTree(def.schema);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new SchemaRegistryException(422, 42201, "Invalid schema: " + e.getOriginalMessage());
             }
         }

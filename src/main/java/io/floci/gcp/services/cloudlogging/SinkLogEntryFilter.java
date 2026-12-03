@@ -1,15 +1,16 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Timestamp;
 import com.ibm.icu.text.Normalizer2;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -27,7 +28,7 @@ import java.util.function.Predicate;
 /** Strict routing subset: unsupported syntax rejects the whole sink evaluation, including exclusions. */
 final class SinkLogEntryFilter {
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final List<String> SEVERITIES = List.of(
             "DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY");
@@ -407,7 +408,7 @@ final class SinkLogEntryFilter {
         }
         try {
             return JSON.readValue(value, String.class);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw unsupported();
         }
     }

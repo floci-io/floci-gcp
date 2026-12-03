@@ -1,8 +1,9 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.net.URLEncoder;
@@ -28,7 +29,7 @@ import java.util.Map;
  */
 final class StsFederationTestFixtures {
 
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String VALID_HEX_SIGNATURE =
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private static final DateTimeFormatter AMZ_DATE_FORMAT =

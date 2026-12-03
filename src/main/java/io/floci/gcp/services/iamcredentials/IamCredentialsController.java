@@ -1,5 +1,6 @@
 package io.floci.gcp.services.iamcredentials;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,7 +18,7 @@ import java.util.Map;
 
 @Path("/v1/projects")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IamCredentialsController {
 

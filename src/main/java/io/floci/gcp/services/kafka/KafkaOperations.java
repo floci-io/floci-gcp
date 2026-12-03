@@ -1,15 +1,16 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.operations.LocationOperationsV1Provider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -89,7 +90,7 @@ public class KafkaOperations implements LocationOperationsV1Provider {
     synchronized List<ObjectNode> unfinished() {
         return store.scan(k -> true).stream()
                 .map(this::parse)
-                .filter(operation -> !operation.path("done").asBoolean())
+                .filter(operation -> !JsonNodes.asBoolean(operation.path("done")))
                 .toList();
     }
 
@@ -125,7 +126,7 @@ public class KafkaOperations implements LocationOperationsV1Provider {
     public List<Entry> list(String project, String location) {
         String prefix = "projects/" + project + "/locations/" + location + "/operations/";
         return store.scan(k -> k.startsWith(prefix)).stream()
-                .map(json -> new Entry(parse(json).path("name").asText(), json))
+                .map(json -> new Entry(JsonNodes.text(parse(json).path("name")), json))
                 .sorted(Comparator.comparing(Entry::name))
                 .toList();
     }
@@ -164,13 +165,13 @@ public class KafkaOperations implements LocationOperationsV1Provider {
     }
 
     private void save(ObjectNode operation) {
-        store.put(operation.get("name").asText(), operation.toString());
+        store.put(JsonNodes.text(operation.get("name")), operation.toString());
     }
 
     private ObjectNode parse(String json) {
         try {
             return (ObjectNode) mapper.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.internal("Stored Kafka operation is not JSON: " + e.getOriginalMessage());
         }
     }

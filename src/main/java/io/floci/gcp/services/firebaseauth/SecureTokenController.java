@@ -1,6 +1,7 @@
 package io.floci.gcp.services.firebaseauth;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,7 +17,7 @@ import java.util.Map;
 /** Secure Token refresh endpoint; accepts both form-urlencoded (SDK default) and JSON. */
 @Path("/securetoken.googleapis.com/v1")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SecureTokenController {
 
     private final FirebaseAuthService service;

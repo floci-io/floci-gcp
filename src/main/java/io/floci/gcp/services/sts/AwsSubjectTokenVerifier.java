@@ -1,11 +1,12 @@
 package io.floci.gcp.services.sts;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -72,19 +73,19 @@ public class AwsSubjectTokenVerifier {
             throw new StsException("invalid_grant",
                     "The target Workload Identity Pool Provider is not configured for AWS.");
         }
-        String expectedAccountId = aws.path("accountId").asText("");
+        String expectedAccountId = JsonNodes.text(aws.path("accountId"), "");
         if (!expectedAccountId.matches("\\d{12}")) {
             throw new StsException("invalid_grant", "AWS provider has an invalid accountId.");
         }
 
         JsonNode request = parseTokenJson(subjectToken);
-        String method = request.path("method").asText("");
+        String method = JsonNodes.text(request.path("method"), "");
         if (!"POST".equalsIgnoreCase(method)) {
             throw new StsException("invalid_grant",
                     "AWS subject_token request method must be POST.");
         }
 
-        URI uri = parseAndValidateUrl(request.path("url").asText(""));
+        URI uri = parseAndValidateUrl(JsonNodes.text(request.path("url"), ""));
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         Matcher hostMatcher = AWS_STS_HOST.matcher(host);
         if (!hostMatcher.matches()) {
@@ -188,7 +189,7 @@ public class AwsSubjectTokenVerifier {
                 throw new StsException("invalid_grant", "AWS subject_token must be a JSON object.");
             }
             return node;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new StsException("invalid_grant", "Malformed JSON in AWS subject_token.");
         }
     }
@@ -240,8 +241,8 @@ public class AwsSubjectTokenVerifier {
             if (!entry.isObject()) {
                 continue;
             }
-            String key = entry.path("key").asText("");
-            String value = entry.path("value").asText("");
+            String key = JsonNodes.text(entry.path("key"), "");
+            String value = JsonNodes.text(entry.path("value"), "");
             if (!key.isBlank()) {
                 headers.put(key.toLowerCase(Locale.ROOT), value);
             }

@@ -1,9 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.compute.ComputeMetadataTree.Dir;
 import io.floci.gcp.services.compute.ComputeMetadataTree.Leaf;
@@ -21,6 +20,9 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @ApplicationScoped
 @Path("/computeMetadata/v1")
 public class ComputeMetadataController {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TEXT = "application/text";
     private static final String JSON_TYPE = "application/json";
     private static final long POLL_MILLIS = 250;
@@ -286,9 +288,9 @@ public class ComputeMetadataController {
         if ("full".equals(format)) {
             ObjectNode engine = claims.putObject("google").putObject("compute_engine")
                     .put("instance_creation_timestamp",
-                            Instant.parse(view.instance().path("creationTimestamp").asText(Instant.now().toString()))
+                            Instant.parse(JsonNodes.text(view.instance().path("creationTimestamp"), Instant.now().toString()))
                                     .getEpochSecond())
-                    .put("instance_id", view.instance().path("id").asText())
+                    .put("instance_id", JsonNodes.text(view.instance().path("id")))
                     .put("instance_name", instance.name())
                     .put("project_id", instance.project())
                     .put("project_number", Long.parseLong(ProjectNumbers.of(instance.project())))

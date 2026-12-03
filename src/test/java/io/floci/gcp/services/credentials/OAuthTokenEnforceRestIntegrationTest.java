@@ -1,7 +1,6 @@
 package io.floci.gcp.services.credentials;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.iam.model.StoredServiceAccountKey;
@@ -14,6 +13,8 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -49,7 +50,7 @@ import static org.mockito.Mockito.doAnswer;
 @TestProfile(IamEnforceProfile.class)
 class OAuthTokenEnforceRestIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String AUDIENCE = "https://oauth2.googleapis.com/token";
     private static final String SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 
@@ -397,13 +398,13 @@ class OAuthTokenEnforceRestIntegrationTest {
     private KeyFile createKey(String account) throws Exception {
         StoredServiceAccountKey key = iam.createKey(project, account);
         JsonNode file = MAPPER.readTree(Base64.getDecoder().decode(key.getPrivateKeyData()));
-        String pem = file.get("private_key").asText()
+        String pem = file.get("private_key").asString()
                 .replace("-----BEGIN PRIVATE KEY-----", "")
                 .replace("-----END PRIVATE KEY-----", "")
                 .replaceAll("\\s", "");
         PrivateKey privateKey = KeyFactory.getInstance("RSA")
                 .generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(pem)));
-        return new KeyFile(file.get("client_email").asText(), key.getKeyId(), privateKey);
+        return new KeyFile(file.get("client_email").asString(), key.getKeyId(), privateKey);
     }
 
     private static KeyFile unrelatedKey(String account) throws GeneralSecurityException {

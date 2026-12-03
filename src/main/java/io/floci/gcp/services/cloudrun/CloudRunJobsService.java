@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudrun;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.LaunchStage;
 import com.google.cloud.run.v2.CancelExecutionRequest;
 import com.google.cloud.run.v2.Condition;
@@ -43,6 +42,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;

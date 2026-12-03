@@ -1,6 +1,5 @@
 package io.floci.gcp.services.datastore;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.ArrayValue;
 import com.google.datastore.v1.Entity;
@@ -18,11 +17,13 @@ import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
 import com.google.protobuf.Timestamp;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.datastore.model.StoredEntity;
 import io.floci.gcp.services.datastore.model.StoredProperty;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -148,7 +149,7 @@ class DatastoreServiceTest {
         upsertProperty("Person", "bob", "address", value);
         StoredEntity stored = service.lookupEntity(PROJECT, namedKey("Person", "bob")).orElseThrow();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         StoredEntity reloaded = mapper.readValue(mapper.writeValueAsString(stored), StoredEntity.class);
 
         assertEquals(value, service.toProto(reloaded).getPropertiesOrThrow("address"));
@@ -200,7 +201,7 @@ class DatastoreServiceTest {
         upsertProperty("Person", "dave", "bio", value);
         StoredEntity stored = service.lookupEntity(PROJECT, namedKey("Person", "dave")).orElseThrow();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         StoredEntity reloaded = mapper.readValue(mapper.writeValueAsString(stored), StoredEntity.class);
 
         assertEquals(value, service.toProto(reloaded).getPropertiesOrThrow("bio"));
@@ -209,7 +210,7 @@ class DatastoreServiceTest {
     @Test
     void aPropertyStoredWithoutMeaningOrExcludeFromIndexesStillLoads() throws Exception {
         // The JSON shape entities were persisted in before these two fields existed.
-        StoredProperty legacy = new ObjectMapper().readValue(
+        StoredProperty legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"type\":\"string\",\"stringValue\":\"hello\"}", StoredProperty.class);
 
         assertEquals(Value.newBuilder().setStringValue("hello").build(), legacy.toProto());

@@ -1,9 +1,10 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -28,23 +29,23 @@ class BigQueryAvroTest {
 
     @Test
     void schemaFollowsTheDocumentedTypeMapping() throws Exception {
-        JsonNode schema = new ObjectMapper().readTree(BigQueryAvro.schema(List.of(
+        JsonNode schema = JacksonConfig.jsonMapper().readTree(BigQueryAvro.schema(List.of(
                 field("id", "INTEGER", "REQUIRED"),
                 field("amount", "NUMERIC", "NULLABLE"),
                 field("at", "TIMESTAMP", "NULLABLE"),
                 field("local", "DATETIME", "NULLABLE"),
                 field("tags", "STRING", "REPEATED"),
                 field("place", "RECORD", "NULLABLE", field("city", "STRING", "NULLABLE")))));
-        assertEquals("record", schema.get("type").asText());
+        assertEquals("record", schema.get("type").asString());
         JsonNode fields = schema.get("fields");
-        assertEquals("long", fields.get(0).get("type").asText());
-        assertEquals("null", fields.get(1).get("type").get(0).asText());
-        assertEquals("decimal", fields.get(1).get("type").get(1).get("logicalType").asText());
+        assertEquals("long", fields.get(0).get("type").asString());
+        assertEquals("null", fields.get(1).get("type").get(0).asString());
+        assertEquals("decimal", fields.get(1).get("type").get(1).get("logicalType").asString());
         assertEquals(9, fields.get(1).get("type").get(1).get("scale").asInt());
-        assertEquals("timestamp-micros", fields.get(2).get("type").get(1).get("logicalType").asText());
-        assertEquals("datetime", fields.get(3).get("type").get(1).get("logicalType").asText());
-        assertEquals("array", fields.get(4).get("type").get("type").asText());
-        assertEquals("record", fields.get(5).get("type").get(1).get("type").asText());
+        assertEquals("timestamp-micros", fields.get(2).get("type").get(1).get("logicalType").asString());
+        assertEquals("datetime", fields.get(3).get("type").get(1).get("logicalType").asString());
+        assertEquals("array", fields.get(4).get("type").get("type").asString());
+        assertEquals("record", fields.get(5).get("type").get(1).get("type").asString());
     }
 
     @Test

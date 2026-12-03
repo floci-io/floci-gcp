@@ -20,6 +20,7 @@ import io.grpc.Status;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Vertx;
 import io.vertx.ext.web.Router;
+import io.vertx.grpc.common.ServiceMethod;
 import io.vertx.grpc.server.GrpcServerOptions;
 import io.vertx.grpcio.server.GrpcIoServer;
 import io.vertx.grpcio.server.GrpcIoServiceBridge;
@@ -29,6 +30,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -49,6 +52,7 @@ public class GrpcServerManager {
     private final String defaultProjectId;
 
     private GrpcIoServer grpcServer;
+    private final Map<String, GrpcIoServiceBridge> bound = new HashMap<>();
 
     @Inject
     GrpcServerManager(Vertx vertx, Router router, Instance<BindableService> services,
@@ -130,6 +134,28 @@ public class GrpcServerManager {
         // Outermost, so the gate and IAM check the project ID the handler acts on, never a number.
         ServerServiceDefinition canonical = ServerInterceptors.intercept(gated,
                 new ProjectNumberGrpcInterceptor(projectRegistry));
-        GrpcIoServiceBridge.bridge(() -> canonical).bind(grpcServer);
+        register(canonical.getServiceDescriptor().getName(), GrpcIoServiceBridge.bridge(() -> canonical));
+    }
+
+    /**
+     * Vert.x refuses a second service of the same name, so binding a service again replaces the
+     * handlers of the one bound before, which is what binding did on Vert.x 4.
+     */
+    private synchronized void register(String serviceName, GrpcIoServiceBridge bridge) {
+        GrpcIoServiceBridge previous = bound.put(serviceName, bridge);
+        if (previous == null) {
+            bridge.bind(grpcServer);
+            return;
+        }
+        previous.methods().forEach(this::removeHandler);
+        bridge.methods().forEach(method -> replaceHandler(bridge, method));
+    }
+
+    private <Req, Resp> void removeHandler(ServiceMethod<Req, Resp> method) {
+        grpcServer.callHandler(method, null);
+    }
+
+    private <Req, Resp> void replaceHandler(GrpcIoServiceBridge bridge, ServiceMethod<Req, Resp> method) {
+        grpcServer.callHandler(method, bridge.handler(method));
     }
 }

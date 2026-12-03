@@ -1,6 +1,5 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.core.storage.PersistentStorage;
@@ -10,6 +9,7 @@ import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.ArrayList;

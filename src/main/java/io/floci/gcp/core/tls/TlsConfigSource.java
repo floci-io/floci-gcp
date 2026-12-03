@@ -1,9 +1,11 @@
 package io.floci.gcp.core.tls;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.File;
 import java.io.IOException;
@@ -48,7 +50,7 @@ public class TlsConfigSource implements ConfigSource {
     private static final String SELF_SIGNED_METADATA_NAME = "floci-gcp-selfsigned.metadata.json";
     private static final String TLS_DIR = "tls";
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // Internal ports used when TLS proxy is active
     public static final int HTTP_INTERNAL_PORT  = 4580;
@@ -269,7 +271,7 @@ public class TlsConfigSource implements ConfigSource {
             String json = OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
     }
@@ -294,7 +296,7 @@ public class TlsConfigSource implements ConfigSource {
             }
             LOG.debug("TLS: hostname configuration unchanged, reusing certificate");
             return false;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;
         }

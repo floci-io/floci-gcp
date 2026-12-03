@@ -1,6 +1,7 @@
 package io.floci.gcp.services.secretmanager;
 
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -8,7 +9,6 @@ import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 
 /**
  * Regional Secret Manager REST paths (projects/{project}/locations/{location}/secrets/...).
@@ -16,7 +16,7 @@ import jakarta.ws.rs.core.MediaType;
  */
 @Path("/v1/projects/{project}/locations/{location}/secrets")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SecretManagerRegionalHttpController {
 
     @GET

@@ -1,12 +1,13 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.logging.v2.ListLogEntriesRequest;
 import com.google.logging.v2.LogEntry;
 import com.google.logging.v2.WriteLogEntriesRequest;
 import com.google.protobuf.Message;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.RequestTarget;
 import io.floci.gcp.core.common.ServiceUsageAdapter;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -40,10 +41,10 @@ final class CloudLoggingServiceUsageAdapter implements ServiceUsageAdapter {
     public Optional<List<String>> restProjects(RestRequest request) {
         if (request.path().endsWith("/entries:write")) {
             JsonNode body = request.jsonBody();
-            String defaultLogName = body.path("logName").asText("");
+            String defaultLogName = JsonNodes.text(body.path("logName"), "");
             Set<String> names = new LinkedHashSet<>();
             for (JsonNode entry : body.path("entries")) {
-                String logName = entry.path("logName").asText("");
+                String logName = JsonNodes.text(entry.path("logName"), "");
                 names.add(logName.isBlank() ? defaultLogName : logName);
             }
             return Optional.of(projects(names));
@@ -51,7 +52,7 @@ final class CloudLoggingServiceUsageAdapter implements ServiceUsageAdapter {
         if (request.path().endsWith("/entries:list")) {
             Set<String> names = new LinkedHashSet<>();
             for (JsonNode name : request.jsonBody().path("resourceNames")) {
-                names.add(name.asText(""));
+                names.add(JsonNodes.text(name, ""));
             }
             return Optional.of(projects(names));
         }

@@ -1,6 +1,5 @@
 package io.floci.gcp.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.cloud.scheduler.v1.CreateJobRequest;
 import com.google.cloud.scheduler.v1.DeleteJobRequest;
 import com.google.cloud.scheduler.v1.GetJobRequest;
@@ -17,6 +16,7 @@ import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;

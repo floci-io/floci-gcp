@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.regex.Matcher;
@@ -19,7 +19,7 @@ class ComputePublicImagesTest {
             List<ObjectNode> images = ComputePublicImages.images(project);
             assertFalse(images.isEmpty(), project);
             for (ObjectNode image : images) {
-                String name = image.path("name").asText(), family = image.path("family").asText();
+                String name = image.path("name").asString(), family = image.path("family").asString();
                 assertTrue(terraformFamilyEquals(name, family), project + ": " + name + " vs family " + family);
             }
         }
@@ -28,10 +28,10 @@ class ComputePublicImagesTest {
     @Test
     void referencesResolveOnlyIntoPublicProjects() {
         assertEquals("debian-12-bookworm-v20261001",
-                ComputePublicImages.resolve("projects/debian-cloud/global/images/family/debian-12").orElseThrow().path("name").asText());
+                ComputePublicImages.resolve("projects/debian-cloud/global/images/family/debian-12").orElseThrow().path("name").asString());
         assertEquals("cos-stable-121-18867-0-50", ComputePublicImages.resolve(
                 "https://www.googleapis.com/compute/v1/projects/cos-cloud/global/images/cos-stable-121-18867-0-50")
-                .orElseThrow().path("name").asText());
+                .orElseThrow().path("name").asString());
         assertTrue(ComputePublicImages.resolve("projects/debian-cloud/global/images/family/nope").isEmpty());
         assertTrue(ComputePublicImages.resolve("projects/my-project/global/images/family/debian-12").isEmpty());
         assertTrue(ComputePublicImages.resolve("global/images/debian-12").isEmpty());

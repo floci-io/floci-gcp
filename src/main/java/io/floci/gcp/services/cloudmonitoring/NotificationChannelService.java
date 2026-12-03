@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.LabelDescriptor;
 import com.google.api.LaunchStage;
 import com.google.monitoring.v3.GetNotificationChannelVerificationCodeResponse;
@@ -22,6 +21,7 @@ import io.floci.gcp.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;

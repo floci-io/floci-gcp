@@ -1,6 +1,7 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.Resettable;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.storage.StorageFactory;
@@ -8,7 +9,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 
 /**
  * The Floci control plane under the canonical {@code /_floci} prefix shared by every Floci emulator.
@@ -16,7 +16,7 @@ import jakarta.ws.rs.core.MediaType;
  * their own services' controllers, which take precedence over this class's catch-all.
  */
 @Path("/_floci")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class FlociControlPlaneController extends EmulatorInfoController {
 
     @Inject

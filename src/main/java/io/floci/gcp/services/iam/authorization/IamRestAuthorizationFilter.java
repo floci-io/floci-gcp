@@ -1,7 +1,5 @@
 package io.floci.gcp.services.iam.authorization;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.RequestBody;
 import jakarta.annotation.Priority;
@@ -13,6 +11,9 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.ext.Provider;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -52,7 +53,7 @@ public class IamRestAuthorizationFilter implements ContainerRequestFilter {
         if (bytes.length > 0) {
             try {
                 body = mapper.readTree(bytes);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw GcpException.invalidArgument("Invalid JSON request body");
             }
         }

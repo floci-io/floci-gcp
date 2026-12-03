@@ -1,7 +1,7 @@
 package io.floci.gcp.services.resourcemanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamBinding;
 import io.floci.gcp.services.iam.IamPolicy;
 import io.floci.gcp.services.iam.IamResource;
@@ -9,6 +9,7 @@ import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
 import java.util.List;
@@ -45,7 +46,7 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             return new IamOperation(name, "projects/" + path.get("operation").substring("cp.".length()));
         }
         return new IamOperation(name, "CreateProject".equals(name)
-                ? "projects/" + body.path("projectId").asText("") : "projects");
+                ? "projects/" + JsonNodes.text(body.path("projectId"), "") : "projects");
     }
 
     @Override

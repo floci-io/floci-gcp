@@ -39,7 +39,7 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 All emulated API endpoints, including gRPC, REST, and binary HTTP/protobuf, are available on port **4588** via ALPN negotiation:
 
 - `http2=true`: enables HTTP/2 support
-- `grpc.server.use-separate-server=false`: gRPC and HTTP APIs share the same port
+- gRPC is served by the HTTP server, so gRPC and HTTP APIs share the same port
 
 Clients using plain HTTP/1.1 are served REST or binary HTTP/protobuf endpoints. Clients using HTTP/2 (gRPC) are served gRPC endpoints. Docker-backed Kafka, PostgreSQL, and Kubernetes data planes expose separate generated endpoints for their native protocols.
 

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.inject.Singleton;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.Path;
@@ -14,7 +15,7 @@ import jakarta.ws.rs.core.MediaType;
  */
 @Singleton
 @Path(LegacyGkeTokenWebhookController.PATH)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LegacyGkeTokenWebhookController extends GkeTokenWebhookController {
 

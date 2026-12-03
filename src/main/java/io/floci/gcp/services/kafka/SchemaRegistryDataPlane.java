@@ -1,8 +1,8 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The data behind a schema registry, spoken in the Confluent Schema Registry API that the Google

@@ -1,10 +1,9 @@
 package io.floci.gcp.services.iamcredentials;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
@@ -18,6 +17,9 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -46,7 +48,7 @@ public class IamCredentialsService {
     static final String ID_TOKEN_ISSUER = "https://accounts.google.com";
     /** iamcredentials names a service account only through the {@code -} project wildcard. */
     private static final String WILDCARD_PROJECT = "-";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SUPPORTED_SCOPES = Set.of(DEVSTORAGE_READ_WRITE_SCOPE, CLOUD_PLATFORM_SCOPE);
 
     private final ServiceRegistry serviceRegistry;
@@ -250,14 +252,14 @@ public class IamCredentialsService {
         if (exp == null) {
             return;
         }
-        if (!exp.canConvertToLong() || !exp.isIntegralNumber()) {
+        if (!JsonNodes.canConvertToLong(exp) || !exp.isIntegralNumber()) {
             throw GcpException.invalidArgument("exp must be an integer timestamp");
         }
         long now = clock.instant().getEpochSecond();
-        if (exp.asLong() < now) {
+        if (JsonNodes.asLong(exp) < now) {
             throw GcpException.invalidArgument("exp must not be in the past");
         }
-        if (exp.asLong() > now + MAX_JWT_LIFETIME_SECONDS) {
+        if (JsonNodes.asLong(exp) > now + MAX_JWT_LIFETIME_SECONDS) {
             throw GcpException.invalidArgument("exp must be no more than 12 hours in the future");
         }
     }

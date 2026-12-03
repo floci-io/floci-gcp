@@ -1,9 +1,9 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.kafka.SchemaRegistryService.Target;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,6 +18,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -35,14 +38,14 @@ import java.util.Map;
  */
 @Path("/v1/projects/{project}/locations/{location}/schemaRegistries")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class SchemaRegistryController {
 
     /** An optional {@code /contexts/{context}} segment after the registry id. */
     private static final String CONTEXT = "{ctx: (/contexts/[^/]+)?}";
     private static final String CONTEXT_PREFIX = "/contexts/";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SchemaRegistryService service;
 
@@ -57,7 +60,7 @@ public class SchemaRegistryController {
     public Response createRegistry(@PathParam("project") String project, @PathParam("location") String location,
             String body) {
         JsonNode request = parse(body);
-        return ok(service.createRegistry(project, location, request.path("schemaRegistryId").asText(null)));
+        return ok(service.createRegistry(project, location, JsonNodes.text(request.path("schemaRegistryId"), null)));
     }
 
     @GET
@@ -342,7 +345,7 @@ public class SchemaRegistryController {
         try {
             MAPPER.readTree(schema);
             type = MediaType.APPLICATION_JSON_TYPE;
-        } catch (JsonProcessingException expected) {
+        } catch (JacksonException expected) {
             // Not JSON: a Protobuf schema, served as text.
         }
         return Response.ok(schema, type).build();
@@ -358,7 +361,7 @@ public class SchemaRegistryController {
                 throw GcpException.invalidArgument("Request body must be a JSON object");
             }
             return node;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid JSON payload: " + e.getOriginalMessage());
         }
     }

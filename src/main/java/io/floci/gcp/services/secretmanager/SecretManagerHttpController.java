@@ -1,6 +1,7 @@
 package io.floci.gcp.services.secretmanager;
 
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.secretmanager.model.StoredSecret;
@@ -38,7 +39,7 @@ import java.util.stream.Collectors;
  */
 @Path("/v1/projects/{project}/secrets")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SecretManagerHttpController {
 

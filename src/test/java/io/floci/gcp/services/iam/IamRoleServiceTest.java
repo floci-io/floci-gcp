@@ -1,8 +1,7 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.storage.InMemoryStorage;
@@ -12,6 +11,8 @@ import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.file.Path;
@@ -22,7 +23,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -58,7 +59,7 @@ class IamRoleServiceTest {
         assertEquals(ROLE, created.getName());
         assertEquals(List.of("pubsub.topics.get"), created.getIncludedPermissions());
         assertNotNull(created.getEtag());
-        Map<String, Object> json = new ObjectMapper().convertValue(created, new TypeReference<>() {});
+        Map<String, Object> json = JacksonConfig.jsonMapper().convertValue(created, new TypeReference<>() {});
         assertEquals(Set.of("name", "title", "includedPermissions", "etag"), json.keySet());
 
         StoredRole ga = service.create("organizations/42", "reader", Map.of("stage", "GA"));
@@ -151,7 +152,7 @@ class IamRoleServiceTest {
 
     @Test
     void stageAcceptsItsNumberOfAnyNumericTypeAndRejectsUndefinedNumbers() throws Exception {
-        Map<String, Object> json = new ObjectMapper().readValue(
+        Map<String, Object> json = JacksonConfig.jsonMapper().readValue(
                 "{\"stage\": 4294967298, \"description\": \"long\"}", new TypeReference<>() {});
         assertEquals(Long.class, json.get("stage").getClass());
 

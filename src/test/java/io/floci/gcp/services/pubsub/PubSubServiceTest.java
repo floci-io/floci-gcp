@@ -1,17 +1,15 @@
 package io.floci.gcp.services.pubsub;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.Headers;
-import com.sun.net.httpserver.HttpServer;
-
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsResponse;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpServer;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.IamServices;
@@ -24,6 +22,9 @@ import io.floci.gcp.services.pubsub.model.StoredTopic;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -32,6 +33,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,14 +49,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.Test;
-
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1511,18 +1510,18 @@ class PubSubServiceTest {
                     received.await(5, TimeUnit.SECONDS),
                     "Timed out waiting for push delivery");
 
-            com.fasterxml.jackson.databind.JsonNode root =
-                    new com.fasterxml.jackson.databind.ObjectMapper()
+            JsonNode root =
+                    JacksonConfig.jsonMapper()
                             .readTree(requestBody.get());
-            com.fasterxml.jackson.databind.JsonNode pushedMessage =
+            JsonNode pushedMessage =
                     root.get("message");
 
             assertEquals(
-                    pushedMessage.get("messageId").asText(),
-                    pushedMessage.get("message_id").asText());
+                    pushedMessage.get("messageId").asString(),
+                    pushedMessage.get("message_id").asString());
             assertEquals(
-                    pushedMessage.get("publishTime").asText(),
-                    pushedMessage.get("publish_time").asText());
+                    pushedMessage.get("publishTime").asString(),
+                    pushedMessage.get("publish_time").asString());
         } finally {
             server.stop(0);
         }
@@ -1738,7 +1737,7 @@ class PubSubServiceTest {
         assertNotNull(authorization, "push request carried no Authorization header");
         assertTrue(authorization.startsWith("Bearer "), authorization);
         String jwt = authorization.substring("Bearer ".length());
-        return new ObjectMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]));
+        return JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]));
     }
 
     private IamCredentialsService credentials() {
@@ -1750,8 +1749,8 @@ class PubSubServiceTest {
         JsonNode claims = bearerClaims(pushAndGetAuthorization(new PubSubService.PushOidcToken(
                 "taltap@appspot.gserviceaccount.com", "https://supply-api.taltap.run"), new AtomicReference<>()));
 
-        assertEquals("https://supply-api.taltap.run", claims.get("aud").asText());
-        assertEquals("taltap@appspot.gserviceaccount.com", claims.get("email").asText());
+        assertEquals("https://supply-api.taltap.run", claims.get("aud").asString());
+        assertEquals("taltap@appspot.gserviceaccount.com", claims.get("email").asString());
     }
 
     @Test
@@ -1761,7 +1760,7 @@ class PubSubServiceTest {
         JsonNode claims = bearerClaims(pushAndGetAuthorization(
                 new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null), endpoint));
 
-        assertEquals(endpoint.get(), claims.get("aud").asText());
+        assertEquals(endpoint.get(), claims.get("aud").asString());
     }
 
     @Test
@@ -1776,7 +1775,7 @@ class PubSubServiceTest {
 
         assertNull(pushed.headers().getFirst("Upgrade"));
         assertNull(pushed.headers().getFirst("HTTP2-Settings"));
-        String data = new ObjectMapper().readTree(pushed.body()).path("message").path("data").asText();
+        String data = JacksonConfig.jsonMapper().readTree(pushed.body()).path("message").path("data").asString();
         assertEquals("body", new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8));
     }
 
@@ -2097,25 +2096,25 @@ class PubSubServiceTest {
                     "Timed out waiting for push delivery");
             assertNotNull(body.get());
 
-            JsonNode envelope = new ObjectMapper().readTree(body.get());
+            JsonNode envelope = JacksonConfig.jsonMapper().readTree(body.get());
 
             assertEquals(
                     "Ym9keQ==",
-                    envelope.get("message").get("data").asText());
+                    envelope.get("message").get("data").asString());
             assertEquals(
                     "value",
                     envelope.get("message")
                             .get("attributes")
                             .get("key")
-                            .asText());
+                            .asString());
             assertEquals(
                     "projects/p/subscriptions/s",
-                    envelope.get("subscription").asText());
+                    envelope.get("subscription").asString());
             assertTrue(envelope.get("message").has("messageId"));
             assertTrue(envelope.get("message").has("publishTime"));
             assertEquals(
                     "orders",
-                    envelope.get("message").get("orderingKey").asText());
+                    envelope.get("message").get("orderingKey").asString());
 
             assertEquals(
                     0,
@@ -2529,9 +2528,9 @@ class PubSubServiceTest {
         CountDownLatch replayed = new CountDownLatch(2);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
-            JsonNode envelope = new ObjectMapper().readTree(exchange.getRequestBody());
+            JsonNode envelope = JacksonConfig.jsonMapper().readTree(exchange.getRequestBody());
             String data = new String(Base64.getDecoder().decode(
-                    envelope.path("message").path("data").asText()), StandardCharsets.UTF_8);
+                    envelope.path("message").path("data").asString()), StandardCharsets.UTF_8);
             if (accept.get()) {
                 pushed.add(data);
                 exchange.sendResponseHeaders(204, -1);
@@ -2668,9 +2667,9 @@ class PubSubServiceTest {
         CountDownLatch twice = new CountDownLatch(2);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
-            JsonNode envelope = new ObjectMapper().readTree(exchange.getRequestBody());
+            JsonNode envelope = JacksonConfig.jsonMapper().readTree(exchange.getRequestBody());
             pushed.add(new String(Base64.getDecoder().decode(
-                    envelope.path("message").path("data").asText()), StandardCharsets.UTF_8));
+                    envelope.path("message").path("data").asString()), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
             twice.countDown();

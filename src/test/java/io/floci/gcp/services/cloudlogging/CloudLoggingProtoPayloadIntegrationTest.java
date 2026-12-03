@@ -1,7 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.api.MonitoredResource;
 import com.google.cloud.audit.AuditLog;
 import com.google.cloud.audit.AuthenticationInfo;
@@ -37,6 +35,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -222,9 +222,9 @@ class CloudLoggingProtoPayloadIntegrationTest {
             JsonNode exported = json.readTree(storage.getObjectData(bucket, objects.getFirst().getName()));
             assertEquals(1, exported.size());
             JsonNode payload = exported.get(0).path("protoPayload");
-            assertEquals(AUDIT_LOG_TYPE, payload.path("@type").asText());
-            assertEquals("SetIamPolicy", payload.path("methodName").asText());
-            assertEquals("admin@example.com", payload.path("authenticationInfo").path("principalEmail").asText());
+            assertEquals(AUDIT_LOG_TYPE, payload.path("@type").asString());
+            assertEquals("SetIamPolicy", payload.path("methodName").asString());
+            assertEquals("admin@example.com", payload.path("authenticationInfo").path("principalEmail").asString());
         } finally {
             sinks.deleteSink(PARENT + "/sinks/" + id);
         }

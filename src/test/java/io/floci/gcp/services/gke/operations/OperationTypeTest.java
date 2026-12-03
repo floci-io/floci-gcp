@@ -1,12 +1,13 @@
 package io.floci.gcp.services.gke.operations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.JsonMappingException;
+import io.floci.gcp.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +30,7 @@ class OperationTypeTest {
             "SET_MASTER_AUTH", "SET_NODE_POOL_SIZE", "SET_NETWORK_POLICY", "SET_MAINTENANCE_POLICY",
             "RESIZE_CLUSTER", "FLEET_FEATURE_UPGRADE");
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @EnumSource(OperationType.class)
@@ -71,7 +72,7 @@ class OperationTypeTest {
         for (OperationType type : OperationType.values()) {
             assertEquals(type, objectMapper.readValue("\"" + type.name() + "\"", OperationType.class));
         }
-        assertThrows(JsonMappingException.class,
+        assertThrows(DatabindException.class,
                 () -> objectMapper.readValue("\"NOT_A_TYPE\"", OperationType.class));
     }
 }

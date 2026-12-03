@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gke;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.gke.model.StoredCluster;
 import io.floci.gcp.services.gke.model.StoredNodePool;
@@ -16,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -112,7 +113,7 @@ class GkeServiceTest {
 
         assertEquals("RUNNING", op.getStatus());
         assertNull(op.getEndTime());
-        assertFalse(new ObjectMapper().writeValueAsString(op).contains("endTime"));
+        assertFalse(JacksonConfig.jsonMapper().writeValueAsString(op).contains("endTime"));
         assertEquals("PROVISIONING", service.getCluster(PROJECT, LOCATION, "real-cluster").getStatus());
 
         service.pollReadiness();

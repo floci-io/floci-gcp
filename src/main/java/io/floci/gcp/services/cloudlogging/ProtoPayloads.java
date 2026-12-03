@@ -1,7 +1,5 @@
 package io.floci.gcp.services.cloudlogging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.cloud.audit.AuditLog;
 import com.google.logging.v2.LogEntryOperation;
 import com.google.protobuf.Any;
@@ -10,7 +8,10 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProtoJson;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -27,7 +28,7 @@ final class ProtoPayloads {
 
     static final String AUDIT_LOG_TYPE = "type.googleapis.com/" + AuditLog.getDescriptor().getFullName();
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private ProtoPayloads() {}
 
@@ -120,7 +121,7 @@ final class ProtoPayloads {
     private static String write(Object json) {
         try {
             return JSON.writeValueAsString(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid protobuf JSON: " + e.getOriginalMessage());
         }
     }

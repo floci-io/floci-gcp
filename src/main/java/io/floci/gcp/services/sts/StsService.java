@@ -2,6 +2,7 @@ package io.floci.gcp.services.sts;
 
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -171,7 +172,7 @@ public class StsService {
             assertion = oidcVerifier.verify(subjectToken, active.provider(), active.providerName());
         }
 
-        String attributeCondition = active.provider().path("attributeCondition").asText(null);
+        String attributeCondition = JsonNodes.text(active.provider().path("attributeCondition"), null);
         WorkloadIdentityCelEvaluator.MappedAttributes mapped =
                 celEvaluator.evaluate(assertion, attributeMapping, attributeCondition);
 

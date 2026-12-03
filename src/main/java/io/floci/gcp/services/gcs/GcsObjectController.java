@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.RequestBaseUrl;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
@@ -32,6 +32,8 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -45,7 +47,7 @@ import java.util.TreeSet;
 
 @ApplicationScoped
 @Path("/storage/v1/b/{bucket}/o")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsObjectController {
 
     // Injected per request rather than threaded through every method signature: the
@@ -596,7 +598,7 @@ public class GcsObjectController {
             Map<?, ?> metadata = objectMapper.readValue(body, Map.class);
             return metadata.get("storageClass") instanceof String storageClass && !storageClass.isBlank()
                     ? storageClass : null;
-        } catch (java.io.IOException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("invalid rewrite request body");
         }
     }

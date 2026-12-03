@@ -30,6 +30,7 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.GqlParser;
 import io.floci.gcp.core.common.ProtoMethodSchema;
+import io.floci.gcp.core.common.ProtoServiceSchema;
 import io.floci.gcp.services.datastore.model.StoredEntity;
 import io.grpc.BindableService;
 import io.grpc.MethodDescriptor;
@@ -128,7 +129,9 @@ public class DatastoreController implements BindableService {
 
     @Override
     public ServerServiceDefinition bindService() {
-        return ServerServiceDefinition.builder(SERVICE_NAME)
+        return ServerServiceDefinition.builder(ProtoServiceSchema.of(DatastoreProto.getDescriptor(), "Datastore")
+                        .descriptor(SERVICE_NAME, LOOKUP_METHOD, RUN_QUERY_METHOD, COMMIT_METHOD, BEGIN_TX_METHOD,
+                                ROLLBACK_METHOD, ALLOCATE_IDS_METHOD, RESERVE_IDS_METHOD, RUN_AGG_METHOD))
                 .addMethod(LOOKUP_METHOD, ServerCalls.asyncUnaryCall(this::lookup))
                 .addMethod(RUN_QUERY_METHOD, ServerCalls.asyncUnaryCall(this::runQuery))
                 .addMethod(COMMIT_METHOD, ServerCalls.asyncUnaryCall(this::commit))

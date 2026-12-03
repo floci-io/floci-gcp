@@ -148,6 +148,8 @@ floci-gcp:
       enabled: true
     billingbudgets:
       enabled: true
+    clouddns:
+      enabled: true
     firebaseauth:
       enabled: true
     # docker-network:                 # shared Docker network for all spawned sidecars (FLOCI_GCP_SERVICES_DOCKER_NETWORK)

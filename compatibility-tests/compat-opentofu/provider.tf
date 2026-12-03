@@ -73,4 +73,7 @@ provider "google" {
   service_usage_custom_endpoint    = "${var.endpoint}/v1/"
   resource_manager_custom_endpoint = "${var.endpoint}/v1/"
   cloud_billing_custom_endpoint    = "${var.endpoint}/v1/"
+
+  # Cloud DNS keeps its real /dns/v1/ base path.
+  dns_custom_endpoint = "${var.endpoint}/dns/v1/"
 }

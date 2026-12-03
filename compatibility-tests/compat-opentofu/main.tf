@@ -510,3 +510,34 @@ resource "google_monitoring_uptime_check_config" "health" {
     matcher = "CONTAINS_STRING"
   }
 }
+
+# ── Cloud DNS ─────────────────────────────────────────────────────────────────
+resource "google_dns_managed_zone" "compat" {
+  name        = "floci-compat-zone-tofu"
+  dns_name    = "floci-compat-tofu.example.com."
+  description = "floci-gcp compat zone"
+
+  labels = {
+    env = "compat-test"
+  }
+}
+
+resource "google_dns_record_set" "www" {
+  managed_zone = google_dns_managed_zone.compat.name
+  name         = "www.${google_dns_managed_zone.compat.dns_name}"
+  type         = "A"
+  ttl          = 300
+  rrdatas      = ["10.0.0.1", "10.0.0.2"]
+}
+
+resource "google_dns_record_set" "txt" {
+  managed_zone = google_dns_managed_zone.compat.name
+  name         = "txt.${google_dns_managed_zone.compat.dns_name}"
+  type         = "TXT"
+  ttl          = 60
+  rrdatas      = ["\"v=spf1 -all\""]
+}
+
+output "dns_zone_name_servers" {
+  value = google_dns_managed_zone.compat.name_servers
+}

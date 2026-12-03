@@ -2157,7 +2157,9 @@ final class SqlDialectTranslator {
      * moved to DuckDB's 1-based one, so the largest INT64 is out of range rather than an overflow. The array
      * and the index are bound once, as the fields of a struct a one-element {@code list_transform} reads, so
      * each is written (and each positional parameter consumed) once and in its own order, and a chain of
-     * subscripts grows linearly. The brackets written here are RAW tokens, so a rewritten subscript is not
+     * subscripts grows linearly. The lambda reads the fields as {@code _s['a']} and {@code _s['i']}, not
+     * {@code _s.a}: in a grouped query DuckDB's HAVING binder takes a dotted name for a column of the FROM
+     * clause, so {@code _s.i} failed as "column i must appear in the GROUP BY clause". The brackets written here are RAW tokens, so a rewritten subscript is not
      * seen again; scanning resumes at the array, so nested ones are too.
      * Only the DuckDB renderings run it, not {@link #prepare}: a CREATE TABLE/VIEW keeps its query as
      * GoogleSQL text and translates it again when it runs, and this rewrite is not idempotent.
@@ -2195,14 +2197,15 @@ final class SqlDialectTranslator {
             int ordinalBase = accessor.endsWith("ORDINAL") ? 1 : 0;
             List<Token> array = new ArrayList<>(tokens.subList(start, i));
             String bound = ordinalBase == 0 ? "" : " + 1";
-            String position = ordinalBase == 0 ? "_s.i + 1" : "_s.i";
+            String position = ordinalBase == 0 ? "_s['i'] + 1" : "_s['i']";
             String body = accessor.startsWith("SAFE_")
-                    ? "CASE WHEN _s.i >= " + ordinalBase + " AND _s.i < len(_s.a)" + bound + " THEN _s.a[" + position + "] END"
-                    : "CASE WHEN _s.i IS NULL OR _s.a IS NULL THEN NULL WHEN _s.i < " + ordinalBase
-                            + " THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (underflow)')"
-                            + " WHEN _s.i >= len(_s.a)" + bound
-                            + " THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (overflow)')"
-                            + " ELSE _s.a[" + position + "] END";
+                    ? "CASE WHEN _s['i'] >= " + ordinalBase + " AND _s['i'] < len(_s['a'])" + bound
+                            + " THEN _s['a'][" + position + "] END"
+                    : "CASE WHEN _s['i'] IS NULL OR _s['a'] IS NULL THEN NULL WHEN _s['i'] < " + ordinalBase
+                            + " THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (underflow)')"
+                            + " WHEN _s['i'] >= len(_s['a'])" + bound
+                            + " THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (overflow)')"
+                            + " ELSE _s['a'][" + position + "] END";
             List<Token> replacement = new ArrayList<>();
             replacement.add(new Token(Kind.PUNCT, "(", "("));
             replacement.add(Token.raw(INDEXED_AGGREGATE_PREFIX));

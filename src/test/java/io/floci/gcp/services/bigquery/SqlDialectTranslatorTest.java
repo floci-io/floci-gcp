@@ -1579,9 +1579,10 @@ class SqlDialectTranslatorTest {
 
     @Test
     void safeArraySubscriptsBecomeOneBasedIndexes() {
-        assertEquals("SELECT (list_transform([struct_pack(a := a, i := i)], lambda _s: CASE WHEN _s.i >= 0 AND _s.i < len(_s.a)"
-                + " THEN _s.a[_s.i + 1] END)[1]) AS f0_, (list_transform([struct_pack(a := a, i := 2)], lambda _s: CASE"
-                + " WHEN _s.i >= 1 AND _s.i < len(_s.a) + 1 THEN _s.a[_s.i] END)[1]) AS f1_ FROM \"ds\".\"t\"",
+        assertEquals("SELECT (list_transform([struct_pack(a := a, i := i)], lambda _s: CASE"
+                + " WHEN _s['i'] >= 0 AND _s['i'] < len(_s['a'])"
+                + " THEN _s['a'][_s['i'] + 1] END)[1]) AS f0_, (list_transform([struct_pack(a := a, i := 2)], lambda _s: CASE"
+                + " WHEN _s['i'] >= 1 AND _s['i'] < len(_s['a']) + 1 THEN _s['a'][_s['i']] END)[1]) AS f1_ FROM \"ds\".\"t\"",
                 sql("SELECT a[SAFE_OFFSET(i)], a[SAFE_ORDINAL(2)] FROM ds.t"));
         assertTrue(sql("SELECT ARRAY_AGG(x ORDER BY x)[SAFE_OFFSET(0)] AS top FROM ds.t")
                 .startsWith("SELECT (list_transform([struct_pack(a := ARRAY_AGG(x ORDER BY x), i := 0)]"));
@@ -1626,18 +1627,18 @@ class SqlDialectTranslatorTest {
     @Test
     void plainArraySubscriptsCheckTheirBounds() {
         String offset = sql("SELECT a[OFFSET(i)] AS v FROM ds.t");
-        assertTrue(offset.contains("WHEN _s.i < 0 THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (underflow)')"), offset);
-        assertTrue(offset.contains("WHEN _s.i >= len(_s.a) THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (overflow)')"), offset);
-        assertTrue(offset.contains("ELSE _s.a[_s.i + 1] END)[1]) AS v"), offset);
+        assertTrue(offset.contains("WHEN _s['i'] < 0 THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (underflow)')"), offset);
+        assertTrue(offset.contains("WHEN _s['i'] >= len(_s['a']) THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (overflow)')"), offset);
+        assertTrue(offset.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), offset);
         assertEquals("SELECT a[i] AS v, j['a'] AS f FROM \"ds\".\"t\"", sql("SELECT a[i] AS v, j['a'] AS f FROM ds.t"),
                 "a bare subscript is left as it is: it is also the JSON subscript operator");
         String ordinal = sql("SELECT a[ORDINAL(i)] AS v FROM ds.t");
-        assertTrue(ordinal.contains("WHEN _s.i < 1 THEN") && ordinal.contains("WHEN _s.i >= len(_s.a) + 1 THEN")
-                && ordinal.contains("ELSE _s.a[_s.i] END)[1]) AS v"), ordinal);
+        assertTrue(ordinal.contains("WHEN _s['i'] < 1 THEN") && ordinal.contains("WHEN _s['i'] >= len(_s['a']) + 1 THEN")
+                && ordinal.contains("ELSE _s['a'][_s['i']] END)[1]) AS v"), ordinal);
         assertEquals("SELECT [1, 2] AS a", sql("SELECT [1, 2] AS a"), "an array literal is not a subscript");
         String literal = sql("SELECT [10, 20, 30][2] AS v");
         assertTrue(literal.startsWith("SELECT (list_transform([struct_pack(a := [10, 20, 30], i := 2)], lambda _s:")
-                && literal.contains("ELSE _s.a[_s.i + 1] END)[1]) AS v"), literal);
+                && literal.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), literal);
         for (String visible : List.of("([10, 20, 30])[1]", "((SPLIT(s)))[1]", "ARRAY_AGG(x) OVER (ORDER BY x)[0]", "SPLIT(s)[1]", "ARRAY(SELECT 1)[0]", "GENERATE_ARRAY(1, 5)[0]",
                 "ARRAY_AGG(x ORDER BY x)[1]", "ARRAY_CONCAT_AGG(a)[0]", "ARRAY<INT64>[1, 2, 3][1]",
                 "ARRAY<STRUCT<n INT64>>[(1)][0]", "ARRAY<INT64>[][0]",
@@ -1645,7 +1646,7 @@ class SqlDialectTranslatorTest {
                 "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]",
                 "JSON_QUERY_ARRAY(j)[0]", "JSON_EXTRACT_ARRAY(j, '$.a')[0]")) {
             String rendered = sql("SELECT " + visible + " AS v FROM ds.t");
-            assertTrue(rendered.startsWith("SELECT (list_transform([struct_pack(a := ") && rendered.contains("_s.a[_s.i + 1]"),
+            assertTrue(rendered.startsWith("SELECT (list_transform([struct_pack(a := ") && rendered.contains("_s['a'][_s['i'] + 1]"),
                     visible + " -> " + rendered);
         }
         assertEquals("SELECT (SELECT [1] AS \"$col1\")[0] AS v FROM \"ds\".\"t\"", sql("SELECT (SELECT [1])[0] AS v FROM ds.t"),
@@ -3995,7 +3996,7 @@ class SqlDialectTranslatorTest {
     @Test
     void selectAsStructAppliesOffsetBoundsBeforeRenderingItsFields() {
         String safe = sql("SELECT AS STRUCT ['zero'][SAFE_OFFSET(-1)] AS value");
-        assertTrue(safe.contains("CASE WHEN _s.i >= 0"), safe);
+        assertTrue(safe.contains("CASE WHEN _s['i'] >= 0"), safe);
         assertFalse(safe.contains("[SAFE_OFFSET("), safe);
 
         String ordinary = sql("SELECT AS STRUCT ['zero'][OFFSET(1)] AS value");

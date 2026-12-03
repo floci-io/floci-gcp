@@ -3161,6 +3161,28 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void havingReadsASubscriptOfAnAggregateLikeBigQuery() {
+        String source = "WITH t AS (SELECT 'a' AS k, 1 AS v UNION ALL SELECT 'a', 2 UNION ALL SELECT 'b', 3) ";
+        for (String sql : List.of(
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[OFFSET(0)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[SAFE_OFFSET(0)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[ORDINAL(1)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[SAFE_ORDINAL(1)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[0] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, MAX(v) AS top_v FROM t GROUP BY k HAVING ARRAY_AGG(v ORDER BY v DESC)[OFFSET(0)] > 2")) {
+            query(Map.of("query", source + sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("totalRows", equalTo("1"))
+                    .body("rows[0].f.v", equalTo(List.of("b", "3")));
+        }
+        query(Map.of("query", source + "SELECT k FROM t GROUP BY k HAVING ARRAY_AGG(v)[OFFSET(5)] > 2",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", containsString("Array index 5 is out of bounds (overflow)"));
+    }
+
+    @Test
+    @Order(5)
     void yearElementsDropLeadingZerosLikeBigQuery() {
         query(Map.of("query", "SELECT d, FORMAT_DATE('%Y', d) e0, FORMAT_DATE('%G', d) e1, FORMAT_DATE('%C', d) e2, FORMAT_DATE('%y', d) e3, FORMAT_DATE('%g', d) e4, FORMAT_DATE('%F', d) e5, FORMAT_DATE('%c', d) e6, FORMAT_DATE('%x', d) e7, FORMAT_DATE('%D', d) e8, FORMAT_DATE('%E4Y', d) e9 FROM UNNEST([DATE '0009-01-05', DATE '0099-01-02', DATE '0999-12-31', DATE '1000-01-01', DATE '2024-03-05']) d ORDER BY d",
                 "useLegacySql", false))

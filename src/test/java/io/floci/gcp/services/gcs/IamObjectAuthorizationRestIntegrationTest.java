@@ -342,6 +342,39 @@ class IamObjectAuthorizationRestIntegrationTest {
     }
 
     @Test
+    void restoreWithCopySourceAclAlsoNeedsSetIamPolicy() {
+        // storage.objects.setIamPolicy is "only required if copySourceAcl is true and the relevant
+        // bucket has uniform bucket-level access disabled"
+        // (https://cloud.google.com/storage/docs/json_api/v1/objects/restore); objectUser lacks it.
+        String bucket = "iam-object-" + UUID.randomUUID().toString().substring(0, 8);
+        given().contentType("application/json")
+                .body(Map.of("name", bucket, "softDeletePolicy", Map.of("retentionDurationSeconds", "604800")))
+                .when().post("/storage/v1/b?project=test-project").then().statusCode(200);
+        String generation = gcsService.putObject(bucket, "restore.txt", "text/plain", "archived".getBytes(),
+                GcsCustomerEncryption.none(), "http://localhost:4588").getGeneration();
+        gcsService.deleteObject(bucket, "restore.txt");
+        setRole(bucket, "roles/storage.objectUser");
+
+        given().queryParam("generation", generation)
+                .queryParam("copySourceAcl", true)
+                .when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "restore.txt")
+                .then().statusCode(403);
+        assertFalse(gcsService.objectExists(bucket, "restore.txt"));
+
+        given().queryParam("generation", generation)
+                .when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "restore.txt")
+                .then().statusCode(200);
+        gcsService.deleteObject(bucket, "restore.txt");
+
+        setRole(bucket, "roles/storage.objectAdmin");
+        given().queryParam("generation", generation)
+                .queryParam("copySourceAcl", true)
+                .when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "restore.txt")
+                .then().statusCode(200);
+        assertTrue(gcsService.objectExists(bucket, "restore.txt"));
+    }
+
+    @Test
     void objectViewerCannotUseXmlMultipartOperations() {
         String bucket = createBucket();
         String object = "denied-multipart.txt";

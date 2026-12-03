@@ -149,12 +149,21 @@ public class GcsIamAuthorizationService {
         requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.delete");
     }
 
+    /**
+     * {@code copiesSourceAcl} is true when the restore copies the soft-deleted object's ACL, which
+     * needs storage.objects.setIamPolicy "only required if copySourceAcl is true and the relevant
+     * bucket has uniform bucket-level access disabled"
+     * (https://cloud.google.com/storage/docs/json_api/v1/objects/restore).
+     */
     public <T> T authorizeObjectRestore(String authorizationHeader, String bucket, String object,
-            Function<Runnable, T> mutation) {
+            boolean copiesSourceAcl, Function<Runnable, T> mutation) {
         return withObjectPolicyLocks(List.of(bucket), () -> {
             cabAuthorization.requireObjectWrite(authorizationHeader, bucket, object);
             requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.restore");
             requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.create");
+            if (copiesSourceAcl) {
+                requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.setIamPolicy");
+            }
             return mutation.apply(deferredObjectDelete(authorizationHeader, bucket, object));
         });
     }

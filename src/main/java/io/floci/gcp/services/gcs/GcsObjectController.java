@@ -209,9 +209,10 @@ public class GcsObjectController {
     @Path("/{object: .+}/acl")
     public Response listObjectAcls(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathParam("object") String objectPath) {
+            @PathParam("object") String objectPath,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        List<StoredAcl> items = service.listObjectAcls(bucket, objectPath);
+        List<StoredAcl> items = service.listObjectAcls(bucket, objectPath, generation);
         return Response.ok(Map.of("kind", "storage#objectAccessControls", "items", items)).build();
     }
 
@@ -220,11 +221,12 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response insertObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathParam("object") String objectPath, Map<String, Object> body) {
+            @PathParam("object") String objectPath,
+            @QueryParam("generation") String generation, Map<String, Object> body) {
         authorizationService.rejectDownscopedToken(authorization);
         String entity = body != null ? (String) body.get("entity") : null;
         String role = body != null ? (String) body.get("role") : "READER";
-        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, entity, role);
+        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, generation, entity, role);
         return Response.ok(acl).build();
     }
 
@@ -233,9 +235,10 @@ public class GcsObjectController {
     public Response getObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        return Response.ok(service.getObjectAcl(bucket, objectPath, entity)).build();
+        return Response.ok(service.getObjectAcl(bucket, objectPath, generation, entity)).build();
     }
 
     @PUT
@@ -244,10 +247,11 @@ public class GcsObjectController {
     public Response updateObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity, Map<String, Object> body) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation, Map<String, Object> body) {
         authorizationService.rejectDownscopedToken(authorization);
         String role = body != null ? (String) body.get("role") : "READER";
-        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, entity, role);
+        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, generation, entity, role);
         return Response.ok(acl).build();
     }
 
@@ -256,9 +260,10 @@ public class GcsObjectController {
     public Response deleteObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        service.deleteObjectAcl(bucket, objectPath, entity);
+        service.deleteObjectAcl(bucket, objectPath, generation, entity);
         return Response.noContent().build();
     }
 
@@ -447,6 +452,7 @@ public class GcsObjectController {
     public Response restoreObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
             @QueryParam("generation") String generation,
+            @QueryParam("copySourceAcl") boolean copySourceAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -454,10 +460,14 @@ public class GcsObjectController {
             @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
+        boolean copiesSourceAcl = copySourceAcl && service.findBucket(bucket)
+                .map(found -> !found.isUniformBucketLevelAccessEnabled())
+                .orElse(false);
         return iamAuthorizationService.authorizeObjectRestore(
-                authorization, bucket, objectPath,
+                authorization, bucket, objectPath, copiesSourceAcl,
                 requireOverwritePermission -> Response.ok(service.restoreObject(
-                        bucket, objectPath, generation, preconditions, requireOverwritePermission)).build());
+                        bucket, objectPath, generation, copiesSourceAcl, preconditions,
+                        requireOverwritePermission)).build());
     }
 
     @POST

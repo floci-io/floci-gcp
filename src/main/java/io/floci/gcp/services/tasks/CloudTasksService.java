@@ -1,5 +1,7 @@
 package io.floci.gcp.services.tasks;
 
+import com.google.cloud.tasks.v2.Queue;
+import com.google.protobuf.FieldMask;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
@@ -65,31 +67,30 @@ public class CloudTasksService {
                 .storageKey("cloudtasks")
                 .protocol(ServiceProtocol.GRPC)
                 .resourceClasses(CloudTasksController.class)
-                .api("cloudtasks.googleapis.com", "Cloud Tasks API")
+                .api("cloudtasks.googleapis.com", "Cloud Tasks API", CloudTasksHttpController.class)
                 .build());
         grpcServerManager.bind(new CloudTasksController(this));
     }
 
     // ── Queues ─────────────────────────────────────────────────────────────────
 
-    public StoredQueue createQueue(String project, String location, String queueId,
-            double maxDispatchesPerSecond, int maxConcurrentDispatches, int maxAttempts) {
+    /**
+     * Creates a queue. {@code requested.name} is the full queue name, which must sit under
+     * {@code projects/{project}/locations/{location}/queues/}, or a bare queue id. Settable fields the request
+     * leaves unset get GCP's defaults; output-only fields in the request are ignored.
+     */
+    public StoredQueue createQueue(String project, String location, Queue requested) {
         locations.requireLocation(location, LocationCatalog.Kind.REGION);
-        String name = "projects/" + project + "/locations/" + location + "/queues/" + queueId;
+        String parent = "projects/" + project + "/locations/" + location;
+        String queueId = queueId(parent, requested.getName());
+        String name = parent + "/queues/" + queueId;
         LOG.infof("createQueue name=%s", name);
+        Queue normalized = QueueMapper.normalize(requested);
         if (queueStore.get(name).isPresent()) {
             throw GcpException.alreadyExists("Queue already exists: " + name);
         }
         StoredQueue queue = new StoredQueue(name, Instant.now().toString());
-        if (maxDispatchesPerSecond > 0) {
-            queue.setMaxDispatchesPerSecond(maxDispatchesPerSecond);
-        }
-        if (maxConcurrentDispatches > 0) {
-            queue.setMaxConcurrentDispatches(maxConcurrentDispatches);
-        }
-        if (maxAttempts > 0) {
-            queue.setMaxAttempts(maxAttempts);
-        }
+        QueueMapper.copySettableFields(normalized, queue);
         queueStore.put(name, queue);
         return queue;
     }
@@ -107,20 +108,18 @@ public class CloudTasksService {
         return queueStore.scan(k -> k.startsWith(prefix));
     }
 
-    public StoredQueue updateQueue(String name, double maxDispatchesPerSecond,
-            int maxConcurrentDispatches, int maxAttempts) {
+    /**
+     * Updates a queue from {@code requested}, whose name identifies it. An empty mask replaces every settable
+     * field, as the API documents; otherwise only the masked fields change.
+     */
+    public StoredQueue updateQueue(Queue requested, FieldMask mask) {
+        String name = requested.getName();
         LOG.infof("updateQueue name=%s", name);
+        FieldMask validMask = QueueMapper.validMask(mask);
         StoredQueue queue = queueStore.get(name)
                 .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
-        if (maxDispatchesPerSecond > 0) {
-            queue.setMaxDispatchesPerSecond(maxDispatchesPerSecond);
-        }
-        if (maxConcurrentDispatches > 0) {
-            queue.setMaxConcurrentDispatches(maxConcurrentDispatches);
-        }
-        if (maxAttempts > 0) {
-            queue.setMaxAttempts(maxAttempts);
-        }
+        Queue updated = QueueMapper.applyUpdate(QueueMapper.toProto(queue), requested, validMask);
+        QueueMapper.copySettableFields(updated, queue);
         queueStore.put(name, queue);
         return queue;
     }
@@ -223,5 +222,17 @@ public class CloudTasksService {
         task.setDispatchCount(task.getDispatchCount() + 1);
         taskStore.put(name, task);
         return task;
+    }
+
+    private static String queueId(String parent, String name) {
+        if (name == null || name.isBlank()) {
+            throw GcpException.invalidArgument("Queue name is required");
+        }
+        String prefix = parent + "/queues/";
+        String id = name.contains("/") ? (name.startsWith(prefix) ? name.substring(prefix.length()) : null) : name;
+        if (id == null || id.isEmpty() || id.contains("/")) {
+            throw GcpException.invalidArgument("Queue name must be " + prefix + "QUEUE_ID, got: " + name);
+        }
+        return id;
     }
 }

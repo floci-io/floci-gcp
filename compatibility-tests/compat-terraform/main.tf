@@ -510,3 +510,31 @@ resource "google_monitoring_uptime_check_config" "health" {
     matcher = "CONTAINS_STRING"
   }
 }
+
+# Cloud Tasks is reached over its v2 REST API (cloud_tasks_custom_endpoint in provider.tf).
+resource "google_cloud_tasks_queue" "compat" {
+  name     = "floci-compat-queue"
+  location = var.region
+
+  rate_limits {
+    max_dispatches_per_second = 100
+    max_concurrent_dispatches = 50
+  }
+
+  retry_config {
+    max_attempts       = -1
+    max_retry_duration = "3024000s"
+    max_backoff        = "86400s"
+    min_backoff        = "1s"
+    max_doublings      = 17
+  }
+
+  app_engine_routing_override {
+    service = "payment"
+    version = "test"
+  }
+
+  stackdriver_logging_config {
+    sampling_ratio = 0.5
+  }
+}

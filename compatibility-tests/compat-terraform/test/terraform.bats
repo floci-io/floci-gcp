@@ -516,6 +516,29 @@ setup() {
     assert_success
 }
 
+# ── Cloud Tasks Spot Checks ───────────────────────────────────────────────────
+
+@test "Terraform: Cloud Tasks queue stores every configured field" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v2/projects/${FLOCI_PROJECT}/locations/${FLOCI_REGION:-us-central1}/queues/floci-compat-queue")
+    [[ "$result" == *'"maxDispatchesPerSecond":100'* ]]
+    [[ "$result" == *'"maxConcurrentDispatches":50'* ]]
+    [[ "$result" == *'"maxAttempts":-1'* ]]
+    [[ "$result" == *'"maxRetryDuration":"3024000s"'* ]]
+    [[ "$result" == *'"minBackoff":"1s"'* ]]
+    [[ "$result" == *'"maxBackoff":"86400s"'* ]]
+    [[ "$result" == *'"maxDoublings":17'* ]]
+    [[ "$result" == *'"service":"payment"'* ]]
+    [[ "$result" == *'"samplingRatio":0.5'* ]]
+}
+
+@test "Terraform: Cloud Tasks queue plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_cloud_tasks_queue.compat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # ── State Integrity ───────────────────────────────────────────────────────────
 
 @test "Terraform: all managed resources tracked in state" {

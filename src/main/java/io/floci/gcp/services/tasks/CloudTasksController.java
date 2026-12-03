@@ -1,6 +1,5 @@
 package io.floci.gcp.services.tasks;
 
-import com.google.cloud.tasks.v2.AppEngineHttpRequest;
 import com.google.cloud.tasks.v2.CloudTasksGrpc;
 import com.google.cloud.tasks.v2.CreateQueueRequest;
 import com.google.cloud.tasks.v2.CreateTaskRequest;
@@ -8,8 +7,6 @@ import com.google.cloud.tasks.v2.DeleteQueueRequest;
 import com.google.cloud.tasks.v2.DeleteTaskRequest;
 import com.google.cloud.tasks.v2.GetQueueRequest;
 import com.google.cloud.tasks.v2.GetTaskRequest;
-import com.google.cloud.tasks.v2.HttpMethod;
-import com.google.cloud.tasks.v2.HttpRequest;
 import com.google.cloud.tasks.v2.ListQueuesRequest;
 import com.google.cloud.tasks.v2.ListQueuesResponse;
 import com.google.cloud.tasks.v2.ListTasksRequest;
@@ -17,9 +14,7 @@ import com.google.cloud.tasks.v2.ListTasksResponse;
 import com.google.cloud.tasks.v2.PauseQueueRequest;
 import com.google.cloud.tasks.v2.PurgeQueueRequest;
 import com.google.cloud.tasks.v2.Queue;
-import com.google.cloud.tasks.v2.RateLimits;
 import com.google.cloud.tasks.v2.ResumeQueueRequest;
-import com.google.cloud.tasks.v2.RetryConfig;
 import com.google.cloud.tasks.v2.RunTaskRequest;
 import com.google.cloud.tasks.v2.Task;
 import com.google.cloud.tasks.v2.UpdateQueueRequest;
@@ -28,9 +23,7 @@ import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.iam.v1.TestIamPermissionsResponse;
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
-import com.google.protobuf.Timestamp;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.PageToken;
@@ -39,9 +32,7 @@ import io.floci.gcp.services.tasks.model.StoredTask;
 import io.grpc.stub.StreamObserver;
 import org.jboss.logging.Logger;
 
-import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 
 public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
 
@@ -65,7 +56,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
                     request.getPageSize(), request.getPageToken());
             ListQueuesResponse.Builder response = ListQueuesResponse.newBuilder();
             for (StoredQueue q : page.items()) {
-                response.addQueues(toQueueProto(q));
+                response.addQueues(QueueMapper.toProto(q));
             }
             if (page.nextPageToken() != null) {
                 response.setNextPageToken(page.nextPageToken());
@@ -83,7 +74,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.debugf("getQueue name=%s", request.getName());
         try {
             StoredQueue queue = service.getQueue(request.getName());
-            responseObserver.onNext(toQueueProto(queue));
+            responseObserver.onNext(QueueMapper.toProto(queue));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("getQueue failed: %s", e.getMessage());
@@ -96,17 +87,8 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.infof("createQueue parent=%s", request.getParent());
         try {
             GcpResourceNames.ProjectLocation parent = GcpResourceNames.parseLocationParent(request.getParent());
-            Queue q = request.getQueue();
-            String queueId = extractLastSegment(q.getName());
-
-            RateLimits rl = q.getRateLimits();
-            RetryConfig rc = q.getRetryConfig();
-
-            StoredQueue stored = service.createQueue(parent.project(), parent.location(), queueId,
-                    rl.getMaxDispatchesPerSecond(),
-                    rl.getMaxConcurrentDispatches(),
-                    rc.getMaxAttempts());
-            responseObserver.onNext(toQueueProto(stored));
+            StoredQueue stored = service.createQueue(parent.project(), parent.location(), request.getQueue());
+            responseObserver.onNext(QueueMapper.toProto(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("createQueue failed: %s", e.getMessage());
@@ -118,14 +100,8 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
     public void updateQueue(UpdateQueueRequest request, StreamObserver<Queue> responseObserver) {
         LOG.infof("updateQueue name=%s", request.getQueue().getName());
         try {
-            Queue q = request.getQueue();
-            RateLimits rl = q.getRateLimits();
-            RetryConfig rc = q.getRetryConfig();
-            StoredQueue stored = service.updateQueue(q.getName(),
-                    rl.getMaxDispatchesPerSecond(),
-                    rl.getMaxConcurrentDispatches(),
-                    rc.getMaxAttempts());
-            responseObserver.onNext(toQueueProto(stored));
+            StoredQueue stored = service.updateQueue(request.getQueue(), request.getUpdateMask());
+            responseObserver.onNext(QueueMapper.toProto(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("updateQueue failed: %s", e.getMessage());
@@ -151,7 +127,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.infof("purgeQueue name=%s", request.getName());
         try {
             StoredQueue queue = service.purgeQueue(request.getName());
-            responseObserver.onNext(toQueueProto(queue));
+            responseObserver.onNext(QueueMapper.toProto(queue));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("purgeQueue failed: %s", e.getMessage());
@@ -164,7 +140,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.infof("pauseQueue name=%s", request.getName());
         try {
             StoredQueue queue = service.pauseQueue(request.getName());
-            responseObserver.onNext(toQueueProto(queue));
+            responseObserver.onNext(QueueMapper.toProto(queue));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("pauseQueue failed: %s", e.getMessage());
@@ -177,7 +153,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.infof("resumeQueue name=%s", request.getName());
         try {
             StoredQueue queue = service.resumeQueue(request.getName());
-            responseObserver.onNext(toQueueProto(queue));
+            responseObserver.onNext(QueueMapper.toProto(queue));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("resumeQueue failed: %s", e.getMessage());
@@ -196,7 +172,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
                     request.getPageSize(), request.getPageToken());
             ListTasksResponse.Builder response = ListTasksResponse.newBuilder();
             for (StoredTask t : page.items()) {
-                response.addTasks(toTaskProto(t));
+                response.addTasks(TaskMapper.toProto(t));
             }
             if (page.nextPageToken() != null) {
                 response.setNextPageToken(page.nextPageToken());
@@ -214,7 +190,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.debugf("getTask name=%s", request.getName());
         try {
             StoredTask task = service.getTask(request.getName());
-            responseObserver.onNext(toTaskProto(task));
+            responseObserver.onNext(TaskMapper.toProto(task));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("getTask failed: %s", e.getMessage());
@@ -226,44 +202,8 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
     public void createTask(CreateTaskRequest request, StreamObserver<Task> responseObserver) {
         LOG.infof("createTask parent=%s", request.getParent());
         try {
-            Task t = request.getTask();
-            String taskId = extractLastSegment(t.getName());
-
-            String taskType;
-            String httpMethod = null;
-            String url = null;
-            Map<String, String> headers = null;
-            byte[] body = null;
-            String appEngineHttpMethod = null;
-            String relativeUri = null;
-            String scheduleTime = null;
-
-            if (t.hasHttpRequest()) {
-                taskType = "HTTP";
-                HttpRequest hr = t.getHttpRequest();
-                httpMethod = hr.getHttpMethod().name();
-                url = hr.getUrl();
-                headers = hr.getHeadersMap();
-                body = hr.getBody().toByteArray();
-            } else if (t.hasAppEngineHttpRequest()) {
-                taskType = "APP_ENGINE";
-                AppEngineHttpRequest ae = t.getAppEngineHttpRequest();
-                appEngineHttpMethod = ae.getHttpMethod().name();
-                relativeUri = ae.getRelativeUri();
-                headers = ae.getHeadersMap();
-                body = ae.getBody().toByteArray();
-            } else {
-                taskType = "HTTP";
-            }
-
-            if (t.hasScheduleTime()) {
-                scheduleTime = Instant.ofEpochSecond(
-                        t.getScheduleTime().getSeconds(), t.getScheduleTime().getNanos()).toString();
-            }
-
-            StoredTask stored = service.createTask(request.getParent(), taskId, taskType,
-                    httpMethod, url, headers, body, appEngineHttpMethod, relativeUri, scheduleTime);
-            responseObserver.onNext(toTaskProto(stored));
+            StoredTask stored = TaskMapper.create(service, request.getParent(), request.getTask());
+            responseObserver.onNext(TaskMapper.toProto(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("createTask failed: %s", e.getMessage());
@@ -289,7 +229,7 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
         LOG.infof("runTask name=%s", request.getName());
         try {
             StoredTask task = service.runTask(request.getName());
-            responseObserver.onNext(toTaskProto(task));
+            responseObserver.onNext(TaskMapper.toProto(task));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("runTask failed: %s", e.getMessage());
@@ -321,103 +261,5 @@ public class CloudTasksController extends CloudTasksGrpc.CloudTasksImplBase {
                 .addAllPermissions(request.getPermissionsList())
                 .build());
         responseObserver.onCompleted();
-    }
-
-    // ── Helpers ────────────────────────────────────────────────────────────────
-
-    private static Queue toQueueProto(StoredQueue stored) {
-        Queue.State state;
-        try {
-            state = Queue.State.valueOf(stored.getState());
-        } catch (Exception e) {
-            state = Queue.State.RUNNING;
-        }
-        Queue.Builder builder = Queue.newBuilder()
-                .setName(stored.getName())
-                .setState(state)
-                .setRateLimits(RateLimits.newBuilder()
-                        .setMaxDispatchesPerSecond(stored.getMaxDispatchesPerSecond())
-                        .setMaxConcurrentDispatches(stored.getMaxConcurrentDispatches())
-                        .setMaxBurstSize(stored.getMaxBurstSize())
-                        .build())
-                .setRetryConfig(RetryConfig.newBuilder()
-                        .setMaxAttempts(stored.getMaxAttempts())
-                        .build());
-        if (stored.getPurgeTime() != null) {
-            builder.setPurgeTime(toTimestamp(stored.getPurgeTime()));
-        }
-        return builder.build();
-    }
-
-    private static Task toTaskProto(StoredTask stored) {
-        Task.Builder builder = Task.newBuilder()
-                .setName(stored.getName())
-                .setCreateTime(toTimestamp(stored.getCreateTime()))
-                .setScheduleTime(toTimestamp(stored.getScheduleTime()))
-                .setDispatchCount(stored.getDispatchCount())
-                .setResponseCount(stored.getResponseCount());
-
-        if ("APP_ENGINE".equals(stored.getTaskType())) {
-            AppEngineHttpRequest.Builder ae = AppEngineHttpRequest.newBuilder();
-            if (stored.getAppEngineHttpMethod() != null) {
-                try {
-                    ae.setHttpMethod(HttpMethod.valueOf(stored.getAppEngineHttpMethod()));
-                } catch (Exception ignored) {
-                }
-            }
-            if (stored.getRelativeUri() != null) {
-                ae.setRelativeUri(stored.getRelativeUri());
-            }
-            if (stored.getHeaders() != null) {
-                ae.putAllHeaders(stored.getHeaders());
-            }
-            if (stored.getBody() != null && stored.getBody().length > 0) {
-                ae.setBody(ByteString.copyFrom(stored.getBody()));
-            }
-            builder.setAppEngineHttpRequest(ae.build());
-        } else {
-            HttpRequest.Builder hr = HttpRequest.newBuilder();
-            if (stored.getUrl() != null) {
-                hr.setUrl(stored.getUrl());
-            }
-            if (stored.getHttpMethod() != null) {
-                try {
-                    hr.setHttpMethod(HttpMethod.valueOf(stored.getHttpMethod()));
-                } catch (Exception ignored) {
-                }
-            }
-            if (stored.getHeaders() != null) {
-                hr.putAllHeaders(stored.getHeaders());
-            }
-            if (stored.getBody() != null && stored.getBody().length > 0) {
-                hr.setBody(ByteString.copyFrom(stored.getBody()));
-            }
-            builder.setHttpRequest(hr.build());
-        }
-
-        return builder.build();
-    }
-
-    private static Timestamp toTimestamp(String isoTime) {
-        if (isoTime == null) {
-            return Timestamp.getDefaultInstance();
-        }
-        try {
-            Instant instant = Instant.parse(isoTime);
-            return Timestamp.newBuilder()
-                    .setSeconds(instant.getEpochSecond())
-                    .setNanos(instant.getNano())
-                    .build();
-        } catch (Exception e) {
-            return Timestamp.getDefaultInstance();
-        }
-    }
-
-    private static String extractLastSegment(String name) {
-        if (name == null || name.isBlank()) {
-            return "";
-        }
-        int idx = name.lastIndexOf('/');
-        return idx >= 0 ? name.substring(idx + 1) : name;
     }
 }

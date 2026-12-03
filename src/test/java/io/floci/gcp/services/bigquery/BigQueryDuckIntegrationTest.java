@@ -3642,6 +3642,41 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aTypedArrayLiteralOfStructsMatchesFieldsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(x)] AS v FROM UNNEST([1]) x",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a")))
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(x AS p, 'q' AS r)] AS v"
+                + " FROM UNNEST([1]) x", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "q")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(x), STRUCT(x + 5)][OFFSET(1)].a AS v"
+                + " FROM UNNEST([1]) x", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("6"));
+        query(Map.of("query", "WITH t AS (SELECT STRUCT(1 AS p, 2 AS q) AS s, STRUCT(3 AS q, 4 AS p) AS u)"
+                + " SELECT ARRAY<STRUCT<a INT64, b INT64>>[s, u] AS v FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "2")))
+                .body("rows[0].f[0].v[1].v.f.v", equalTo(List.of("3", "4")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64, b INT64>>[STRUCT<a INT64, b INT64>(1, 2),"
+                + " STRUCT<x INT64, y INT64>(3, 4)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "2")))
+                .body("rows[0].f[0].v[1].v.f.v", equalTo(List.of("3", "4")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL, b INT64>>[STRUCT(1 < 2, 5)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("true", "5")));
+        // BigQuery: Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64>.
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(1, 2)] AS v", "useLegacySql", false))
+                .then().statusCode(400);
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

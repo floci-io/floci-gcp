@@ -12566,6 +12566,45 @@ final class SqlDialectTranslator {
             }
             List<Token> type = tokens.subList(i, closeAngle + 1).stream()
                     .filter(token -> token.kind != Kind.SPACE).toList();
+            if (type.stream().anyMatch(token -> token.isKeyword("STRUCT"))
+                    && nextSignificant(openBracket + 1, closeBracket) >= 0) {
+                // DuckDB casts a STRUCT element by field name; leaving the GoogleSQL type in place lets renderCast
+                // match each element's fields by position, as BigQuery coerces them: ARRAY<STRUCT<a INT64>>[STRUCT(x)]
+                // is [{a: x}]. Each element is cast on its own first, since DuckDB lines up a list's STRUCTs by
+                // name while it builds it. isArrayCast reads the outer cast, so a subscript is still an OFFSET.
+                List<Token> split = splitClosingAngles(type);
+                List<Token> elementType = split.subList(2, split.size() - 1);
+                List<List<Token>> elements = typedArrayElements(openBracket, closeBracket);
+                List<Token> list = new ArrayList<>(new Lexer("[").tokenize());
+                for (int k = 0; k < elements.size(); k++) {
+                    if (k > 0) {
+                        list.addAll(new Lexer(", ").tokenize());
+                    }
+                    list.addAll(new Lexer("CAST(").tokenize());
+                    list.addAll(elements.get(k));
+                    list.addAll(new Lexer(" AS").tokenize());
+                    for (Token token : elementType) {
+                        list.addAll(new Lexer(" ").tokenize());
+                        list.add(token);
+                    }
+                    list.addAll(new Lexer(")").tokenize());
+                }
+                list.addAll(new Lexer("]").tokenize());
+                tokens.subList(openBracket, closeBracket + 1).clear();
+                tokens.addAll(openBracket, list);
+                tokens.subList(i, openBracket).clear();
+                tokens.add(i, new Token(Kind.IDENT, "CAST", "CAST"));
+                tokens.add(i + 1, new Token(Kind.PUNCT, "(", null));
+                int structCastEnd = matchingBracket(i + 2) + 1;
+                List<Token> suffix = new ArrayList<>(new Lexer(" AS").tokenize());
+                for (Token token : type) {
+                    suffix.addAll(new Lexer(" ").tokenize());
+                    suffix.add(token);
+                }
+                suffix.add(new Token(Kind.PUNCT, ")", null));
+                tokens.addAll(structCastEnd, suffix);
+                continue;
+            }
             // DuckDB infers anonymous struct member names for e.g. [(id_type, company_id)].
             // Keep the GoogleSQL element type as a cast so ARRAY<STRUCT<type STRING,
             // company_id INT64>>[(...)] retains its declared field names. An empty literal
@@ -12578,6 +12617,45 @@ final class SqlDialectTranslator {
             tokens.add(castEnd, Token.raw(" AS " + translatedType));
             tokens.add(castEnd + 1, new Token(Kind.PUNCT, ")", null));
         }
+    }
+
+    /**
+     * The elements of a typed array literal between its brackets, split on the commas outside parentheses, brackets,
+     * braces and type angles, so an element written as a typed constructor ({@code STRUCT<a INT64, b INT64>(1, 2)})
+     * stays whole while a comparison ({@code 1 < 2}) is not read as a type.
+     */
+    private List<List<Token>> typedArrayElements(int openBracket, int closeBracket) {
+        List<List<Token>> elements = new ArrayList<>();
+        List<Token> element = new ArrayList<>();
+        int depth = 0;
+        int angles = 0;
+        for (int i = openBracket + 1; i < closeBracket; i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                depth++;
+            } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                depth--;
+            } else if (depth == 0 && token.isPunct("<") && opensTypeArguments(i, angles)) {
+                angles++;
+            } else if (depth == 0 && angles > 0 && token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                angles = Math.max(0, angles - token.text.length());
+            } else if (depth == 0 && angles == 0 && token.isPunct(",")) {
+                elements.add(element);
+                element = new ArrayList<>();
+                continue;
+            }
+            element.add(token);
+        }
+        elements.add(element);
+        for (List<Token> each : elements) {
+            while (!each.isEmpty() && each.getFirst().kind == Kind.SPACE) {
+                each.removeFirst();
+            }
+            while (!each.isEmpty() && each.getLast().kind == Kind.SPACE) {
+                each.removeLast();
+            }
+        }
+        return elements;
     }
 
     /**

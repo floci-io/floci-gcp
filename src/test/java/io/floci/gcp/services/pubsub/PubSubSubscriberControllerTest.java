@@ -1024,6 +1024,29 @@ class PubSubSubscriberControllerTest {
         assertEquals("Invalid seek time: seconds=4611686018427387904 nanos=0", status.getDescription());
     }
 
+    @Test
+    void emptyPushConfigRoundTripsAndStillAllowsPullDelivery() {
+        String topic = "projects/p1/topics/t1";
+        String name = "projects/p1/subscriptions/s1";
+        service.createTopic(topic);
+        Subscription.Builder subscription = Subscription.newBuilder().setTopic(topic).setName(name);
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(subscription.setPushConfig(PushConfig.getDefaultInstance()).build(), created);
+        assertTrue(created.values.getFirst().hasPushConfig());
+
+        RecordingObserver<Subscription> fetched = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(name).build(), fetched);
+        assertTrue(fetched.values.getFirst().hasPushConfig());
+        assertEquals(PushConfig.getDefaultInstance(), fetched.values.getFirst().getPushConfig());
+
+        service.publish(topic, List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("pull")).build()));
+        assertEquals("pull", service.pull(name, 1).getFirst().getMessage().getData().toStringUtf8());
+
+        RecordingObserver<Subscription> omitted = new RecordingObserver<>();
+        controller.createSubscription(subscription.clearPushConfig().setName(name + "-omitted").build(), omitted);
+        assertFalse(omitted.values.getFirst().hasPushConfig());
+    }
+
     private PubSubSubscriberController controllerWithOidcPush() {
         service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), Duration.ofSeconds(10),

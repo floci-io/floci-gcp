@@ -496,7 +496,7 @@ public class PubSubRestController {
         if (subscription.getFilter() != null) {
             response.put("filter", subscription.getFilter());
         }
-        if (subscription.getPushEndpoint() != null) {
+        if (subscription.hasPushEndpoint()) {
             Map<String, Object> pushConfig = new LinkedHashMap<>();
             pushConfig.put("pushEndpoint", subscription.getPushEndpoint());
             if (subscription.getPushOidcServiceAccountEmail() != null) {

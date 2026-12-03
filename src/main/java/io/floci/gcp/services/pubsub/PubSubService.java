@@ -381,7 +381,7 @@ public class PubSubService {
         sub.setRetainAckedMessages(retainAckedMessages);
         sub.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
         sub.setFilter(blankToNull(filter));
-        sub.setPushEndpoint(blankToNull(pushEndpoint));
+        sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
         sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         sub.setExpirationPolicy(emptyObjectMapToNull(expirationPolicy));
@@ -438,8 +438,7 @@ public class PubSubService {
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
                 case "push_config" -> {
-                    stored.setPushEndpoint(subProto.getPushConfig().getPushEndpoint().isEmpty() ? null
-                            : subProto.getPushConfig().getPushEndpoint());
+                    stored.setPushEndpoint(subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null);
                     setPushOidcToken(stored, PushOidcToken.of(subProto.getPushConfig()));
                 }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
@@ -555,9 +554,10 @@ public class PubSubService {
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
-        requireServiceAccountEmail(PushOidcToken.of(pushConfig));
-        stored.setPushEndpoint(pushConfig.getPushEndpoint().isEmpty() ? null : pushConfig.getPushEndpoint());
-        setPushOidcToken(stored, PushOidcToken.of(pushConfig));
+        PushOidcToken token = pushConfig == null ? null : PushOidcToken.of(pushConfig);
+        requireServiceAccountEmail(token);
+        stored.setPushEndpoint(pushConfig == null ? null : pushConfig.getPushEndpoint());
+        setPushOidcToken(stored, token);
         subStore.put(subName, stored);
     }
 
@@ -711,7 +711,7 @@ public class PubSubService {
                     StoredSubscription sub = subStore.get(entry).orElse(null);
                     if (sub != null && !sub.isDetached() && topicName.equals(sub.getTopic())
                             && matchesFilter(sub, attributes)) {
-                        if (sub.getPushEndpoint() != null) {
+                        if (sub.hasPushEndpoint()) {
                             submitPush(sub, stored);
                         } else {
                             queues.computeIfAbsent(entry, k -> new ConcurrentLinkedDeque<>())
@@ -826,7 +826,7 @@ public class PubSubService {
         return subStore.get(original.getName())
                 .filter(current -> Objects.equals(current.getCreationId(), original.getCreationId())
                         && !current.isDetached()
-                        && current.getPushEndpoint() != null);
+                        && current.hasPushEndpoint());
     }
 
     private void retryOrDeadLetterPush(StoredSubscription started, StoredMessage message, int attempt) {
@@ -1410,7 +1410,7 @@ public class PubSubService {
                     .filter(message -> matchesFilter(sub, message.getAttributes() == null
                             ? Map.of() : message.getAttributes()))
                     .toList();
-            if (sub.getPushEndpoint() == null) {
+            if (!sub.hasPushEndpoint()) {
                 queue = queues.computeIfAbsent(subscriptionName, k -> new ConcurrentLinkedDeque<>());
                 ConcurrentHashMap<String, Lease> deliveredMap =
                         delivered.computeIfAbsent(subscriptionName, k -> new ConcurrentHashMap<>());

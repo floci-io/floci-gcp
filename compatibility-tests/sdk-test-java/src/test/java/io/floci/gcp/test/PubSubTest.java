@@ -161,6 +161,8 @@ class PubSubTest {
         Subscription subscription = subscriptionAdminClient.getSubscription(subscriptionName);
         assertThat(subscription.getName()).isEqualTo(subscriptionName.toString());
         assertThat(subscription.getTopic()).isEqualTo(ProjectTopicName.of(PROJECT_ID, TOPIC_ID).toString());
+        assertThat(subscription.hasPushConfig()).isTrue();
+        assertThat(subscription.getPushConfig()).isEqualTo(PushConfig.getDefaultInstance());
     }
 
     @Test

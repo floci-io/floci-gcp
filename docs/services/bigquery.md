@@ -792,6 +792,10 @@ literal   := 'string' | "string" | integer | float | TRUE | FALSE
   `+0000` and `+00:00`. `PARSE_DATE`, `PARSE_DATETIME` and `PARSE_TIMESTAMP` need a constant
   format (a literal or a query parameter): DuckDB's `strptime` takes no format read from a column.
   `FORMAT_*` accepts a format read from a column.
+- A JSONPath reaches DuckDB as written. The double-quoted key form of `JSON_QUERY_ARRAY` and
+  `JSON_QUERY` (`$."a.b"`) works, but the bracket escaping documented for `JSON_EXTRACT_ARRAY`,
+  `JSON_EXTRACT` and `JSON_EXTRACT_SCALAR` (`$['a.b']`, `$[fruits]`) is not supported: it fails with
+  DuckDB's `JSON path error`.
 - A bare subscript `[i]` on an `ARRAY` reached through a field path, such as
   `CAST(STRUCT([1, 2] AS a) AS STRUCT<a ARRAY<INT64>>).a[1]`, is read as DuckDB's one-based subscript (`1`
   here, where BigQuery returns `2`): the translator does not know the field is an array. Write `[OFFSET(i)]`

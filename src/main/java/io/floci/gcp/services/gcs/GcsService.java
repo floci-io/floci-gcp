@@ -2412,6 +2412,21 @@ public class GcsService {
         }
     }
 
+    // Held under the same session lock as applyResumableChunk and the idle sweep, so a cancel
+    // and a final chunk cannot both win: whichever runs second finds the session gone. A
+    // completed session is no longer active and is left to replay its object.
+    public void cancelResumableUpload(String uploadId) {
+        synchronized (uploadLock(uploadId)) {
+            ResumableUpload upload = resumableUploads.get(uploadId);
+            if (upload == null) {
+                throw GcpException.notFound("Resumable upload not found: " + uploadId);
+            }
+            requireActiveResumableBucket(uploadId, upload);
+            resumableUploads.remove(uploadId, upload);
+            LOG.debugf("cancelResumableUpload uploadId=%s", uploadId);
+        }
+    }
+
     private void requireActiveResumableBucket(String uploadId, ResumableUpload upload) {
         synchronized (bucketLock(upload.bucket())) {
             if (bucketStore.get(upload.bucket()).orElse(null) != upload.bucketInstance()) {

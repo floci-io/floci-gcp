@@ -13,6 +13,7 @@ import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -35,6 +36,7 @@ import java.util.Map;
 public class GcsUploadController {
 
     private static final Charset ISO = StandardCharsets.ISO_8859_1;
+    private static final int RESUMABLE_UPLOAD_CANCELLED = 499;
 
     private final GcsService service;
     private final EmulatorConfig config;
@@ -101,6 +103,15 @@ public class GcsUploadController {
             throw GcpException.invalidArgument("missing upload_id query parameter");
         }
         return resumableChunk(uploadId, headers, uriInfo, body);
+    }
+
+    @DELETE
+    public Response cancelResumable(@QueryParam("upload_id") String uploadId) {
+        if (uploadId == null || uploadId.isBlank()) {
+            throw GcpException.invalidArgument("missing upload_id query parameter");
+        }
+        service.cancelResumableUpload(uploadId);
+        return Response.status(RESUMABLE_UPLOAD_CANCELLED).build();
     }
 
     private Response resumableChunk(String uploadId, HttpHeaders headers, UriInfo uriInfo, byte[] body) {

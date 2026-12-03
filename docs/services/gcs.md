@@ -219,6 +219,11 @@ status queries and chunks need only the session URL and may omit the `Authorizat
 header. Keep session URLs secret and share them only with clients that may complete
 the upload.
 
+A browser that receives the session URL sends a CORS preflight (`OPTIONS`) before its
+first chunk. floci-gcp answers it from the bucket's `cors` configuration, as it does for
+the other object routes, so the preflight carries `Access-Control-*` headers only when a
+rule allows the origin and the requested method.
+
 Session behavior matches GCS:
 
 | Request to the session URL | Response |

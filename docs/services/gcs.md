@@ -220,9 +220,8 @@ header. Keep session URLs secret and share them only with clients that may compl
 the upload.
 
 A browser that receives the session URL sends a CORS preflight (`OPTIONS`) before its
-first chunk. floci-gcp answers it from the bucket's `cors` configuration, as it does for
-the other object routes, so the preflight carries `Access-Control-*` headers only when a
-rule allows the origin and the requested method.
+first chunk. The session URL is a JSON API route, so the preflight gets the JSON API
+defaults described under [CORS](#cors), whatever the bucket's `cors` configuration says.
 
 Session behavior matches GCS:
 
@@ -316,6 +315,32 @@ http://my-bucket.localhost.floci.io:4588/hello.txt
 ```
 
 The embedded DNS server resolves `*.localhost.floci.io` to floci-gcp's container IP when running inside Docker, so virtual-hosted URLs work from sidecar containers without extra DNS configuration.
+
+## CORS
+
+As in GCS, the JSON API and the XML API answer cross-origin requests differently.
+
+The JSON API routes (`/storage/v1/...`, `/upload/storage/v1/...`, `/download/storage/v1/...`
+and `/batch/storage/v1`) always allow CORS requests and ignore the bucket's `cors`
+configuration:
+
+| Request | Response headers |
+|---|---|
+| Preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) | `200` with `Access-Control-Allow-Origin` set to the request's origin, `Access-Control-Allow-Methods: DELETE, GET, HEAD, PATCH, POST, PUT`, `Access-Control-Allow-Headers` set to the request's `Access-Control-Request-Headers` (omitted when the request sends none) and `Access-Control-Max-Age: 3600` |
+| Preflight without `Access-Control-Request-Method` | `404` with `Access-Control-Allow-Credentials: true` |
+| Any other request with `Origin` | `Access-Control-Allow-Origin` set to the request's origin and `Access-Control-Allow-Credentials: true` |
+
+The XML API path-style routes (`/{bucket}` and `/{bucket}/{object}`) evaluate the bucket's
+`cors` rules. A preflight gets CORS headers only when a rule lists the origin and the
+requested method, and a request gets them only when a rule lists its origin and method.
+Without a match the response carries no CORS headers.
+
+The JSON API rules follow the
+[GCS CORS documentation](https://cloud.google.com/storage/docs/cross-origin). Points it
+leaves open are not verified against GCS: whether a JSON API preflight carries
+`Access-Control-Allow-Credentials`, the body of the `404` answer to a preflight without a
+method, and `Access-Control-Expose-Headers` on JSON API responses, which floci-gcp does
+not send. floci-gcp also sends `Vary: Origin` whenever it echoes the request's origin.
 
 ## Supported Operations
 

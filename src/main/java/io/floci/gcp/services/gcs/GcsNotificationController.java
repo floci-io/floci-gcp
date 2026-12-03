@@ -9,6 +9,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -32,6 +33,17 @@ public class GcsNotificationController {
     public GcsNotificationController(GcsService service, GcsIamAuthorizationService iamAuthorizationService) {
         this.service = service;
         this.iamAuthorizationService = iamAuthorizationService;
+    }
+
+    @OPTIONS
+    public Response optionsRoot() {
+        return Response.ok().build();
+    }
+
+    @OPTIONS
+    @Path("/{anyPath: .*}")
+    public Response options() {
+        return Response.ok().build();
     }
 
     @POST

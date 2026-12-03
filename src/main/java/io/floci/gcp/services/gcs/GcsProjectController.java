@@ -7,6 +7,7 @@ import io.floci.gcp.core.common.ProjectRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -33,6 +34,12 @@ public class GcsProjectController {
     @Inject
     public GcsProjectController(ProjectRegistry projectRegistry) {
         this.projectRegistry = projectRegistry;
+    }
+
+    @OPTIONS
+    @Path("/serviceAccount")
+    public Response optionsServiceAccount() {
+        return Response.ok().build();
     }
 
     @GET

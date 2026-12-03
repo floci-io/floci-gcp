@@ -160,7 +160,10 @@ from its logical operators and regular expressions, field names are case-sensiti
   with `400 INVALID_ARGUMENT`, as Cloud Logging does, and no entry is written. A `null` member counts as unset,
   an empty one as set. Over gRPC the protobuf parser keeps the last member on the wire.
 - Entries are returned ordered by `timestamp` (ascending by default; `order_by: "timestamp desc"`
-  reverses).
+  reverses), and entries with equal timestamps in order of their `insertId`.
+- `ListLogEntries` returns at most 50 entries when `pageSize` is unset or 0, and rejects a negative
+  `pageSize` with `INVALID_ARGUMENT`, as the
+  [entries.list reference](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) says.
 - `DeleteLog` removes all entries for a log name (`NOT_FOUND` if the log has no entries).
 
 ## Supported Operations

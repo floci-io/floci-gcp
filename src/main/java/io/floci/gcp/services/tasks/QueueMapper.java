@@ -17,6 +17,7 @@ import io.floci.gcp.services.tasks.model.StoredQueue;
 
 import java.text.ParseException;
 import java.time.Instant;
+import java.util.function.Function;
 
 /**
  * Proto and model mapping for Cloud Tasks queues, shared by the gRPC and REST transports.
@@ -89,10 +90,19 @@ final class QueueMapper {
         return applyDefaults(builder.build());
     }
 
-    /** Defaults and validation, for a queue a client wants stored. Stored queues are read with defaults only. */
+    /** Defaults and validation of every field, for a queue a client wants created. */
     static Queue normalize(Queue queue) {
+        return normalize(queue, Queue.getDefaultInstance(), false);
+    }
+
+    /**
+     * Defaults, then validation. With {@code onlyChanges}, a field whose value equals the one in
+     * {@code existing} is not validated, so a queue stored by an older release with a value above today's
+     * limits can still be updated elsewhere.
+     */
+    private static Queue normalize(Queue queue, Queue existing, boolean onlyChanges) {
         Queue defaulted = applyDefaults(queue);
-        validate(defaulted.toBuilder());
+        validate(defaulted, onlyChanges ? existing : null);
         return defaulted;
     }
 
@@ -122,28 +132,36 @@ final class QueueMapper {
         return builder.build();
     }
 
-    private static void validate(Queue.Builder queue) {
-        RateLimits.Builder limits = queue.getRateLimitsBuilder();
-        if (limits.getMaxDispatchesPerSecond() < 0 || limits.getMaxDispatchesPerSecond() > MAX_DISPATCHES_PER_SECOND_LIMIT) {
+    private static void validate(Queue queue, Queue existing) {
+        RateLimits limits = queue.getRateLimits();
+        if (changed(existing, e -> e.getRateLimits().getMaxDispatchesPerSecond(), limits.getMaxDispatchesPerSecond())
+                && (limits.getMaxDispatchesPerSecond() < 0 || limits.getMaxDispatchesPerSecond() > MAX_DISPATCHES_PER_SECOND_LIMIT)) {
             throw GcpException.invalidArgument("rate_limits.max_dispatches_per_second must be between 0 and 500");
         }
-        if (limits.getMaxConcurrentDispatches() < 0 || limits.getMaxConcurrentDispatches() > MAX_CONCURRENT_DISPATCHES_LIMIT) {
+        if (changed(existing, e -> e.getRateLimits().getMaxConcurrentDispatches(), limits.getMaxConcurrentDispatches())
+                && (limits.getMaxConcurrentDispatches() < 0 || limits.getMaxConcurrentDispatches() > MAX_CONCURRENT_DISPATCHES_LIMIT)) {
             throw GcpException.invalidArgument("rate_limits.max_concurrent_dispatches must be between 0 and 5000");
         }
-        RetryConfig.Builder retry = queue.getRetryConfigBuilder();
-        if (retry.getMaxAttempts() < -1) {
+        RetryConfig retry = queue.getRetryConfig();
+        if (changed(existing, e -> e.getRetryConfig().getMaxAttempts(), retry.getMaxAttempts()) && retry.getMaxAttempts() < -1) {
             throw GcpException.invalidArgument("retry_config.max_attempts must be greater than or equal to -1");
         }
-        if (retry.getMaxDoublings() < 0) {
+        if (changed(existing, e -> e.getRetryConfig().getMaxDoublings(), retry.getMaxDoublings()) && retry.getMaxDoublings() < 0) {
             throw GcpException.invalidArgument("retry_config.max_doublings must not be negative");
         }
-        if (retry.hasMaxRetryDuration() && Durations.isNegative(retry.getMaxRetryDuration())) {
+        if (changed(existing, e -> e.getRetryConfig().getMaxRetryDuration(), retry.getMaxRetryDuration())
+                && retry.hasMaxRetryDuration() && Durations.isNegative(retry.getMaxRetryDuration())) {
             throw GcpException.invalidArgument("retry_config.max_retry_duration must not be negative");
         }
         double ratio = queue.getStackdriverLoggingConfig().getSamplingRatio();
-        if (ratio < 0 || ratio > 1) {
+        if (changed(existing, e -> e.getStackdriverLoggingConfig().getSamplingRatio(), ratio) && (ratio < 0 || ratio > 1)) {
             throw GcpException.invalidArgument("stackdriver_logging_config.sampling_ratio must be between 0.0 and 1.0");
         }
+    }
+
+    /** True when there is no stored queue to compare with, or the value differs from the stored one. */
+    private static <T> boolean changed(Queue existing, Function<Queue, T> field, T value) {
+        return existing == null || !field.apply(existing).equals(value);
     }
 
     /**
@@ -189,7 +207,7 @@ final class QueueMapper {
             builder.clearPurgeTime();
         }
         builder.getRateLimitsBuilder().setMaxBurstSize(existing.getRateLimits().getMaxBurstSize());
-        return normalize(builder.build());
+        return normalize(builder.build(), existing, true);
     }
 
     /** Parses a REST (camelCase) or gRPC (snake_case) update mask. */

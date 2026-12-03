@@ -246,4 +246,34 @@ class CloudTasksServiceTest {
         assertEquals(1000.0, queue.getRateLimits().getMaxDispatchesPerSecond());
         assertEquals(10000, queue.getRateLimits().getMaxConcurrentDispatches());
     }
+
+    private void storeLegacyQueueAboveLimit() {
+        service.createQueue("p1", "us-east1", queue("q1"));
+        // Written by the previous release, whose gRPC path accepted any positive rate.
+        service.getQueue(QUEUE).setMaxDispatchesPerSecond(1000.0);
+    }
+
+    @Test
+    void updateQueue_legacyValueAboveLimitNotInMask_stillSucceedsAndKeepsIt() {
+        storeLegacyQueueAboveLimit();
+
+        service.updateQueue(Queue.newBuilder().setName(QUEUE)
+                .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(3)).build(),
+                FieldMask.newBuilder().addPaths("retry_config.max_attempts").build());
+
+        Queue stored = QueueMapper.toProto(service.getQueue(QUEUE));
+        assertEquals(3, stored.getRetryConfig().getMaxAttempts());
+        assertEquals(1000.0, stored.getRateLimits().getMaxDispatchesPerSecond());
+    }
+
+    @Test
+    void updateQueue_legacyValueAboveLimitChangedToAnotherAboveLimit_throwsInvalidArgument() {
+        storeLegacyQueueAboveLimit();
+
+        GcpException ex = assertThrows(GcpException.class, () -> service.updateQueue(Queue.newBuilder().setName(QUEUE)
+                .setRateLimits(RateLimits.newBuilder().setMaxDispatchesPerSecond(2000)).build(),
+                FieldMask.newBuilder().addPaths("rate_limits.max_dispatches_per_second").build()));
+        assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
+        assertEquals(1000.0, service.getQueue(QUEUE).getMaxDispatchesPerSecond());
+    }
 }

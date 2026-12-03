@@ -45,8 +45,12 @@ import java.util.List;
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudTasksHttpController {
 
+    private final CloudTasksService service;
+
     @Inject
-    CloudTasksService service;
+    public CloudTasksHttpController(CloudTasksService service) {
+        this.service = service;
+    }
 
     // ── Queues ─────────────────────────────────────────────────────────────────
 

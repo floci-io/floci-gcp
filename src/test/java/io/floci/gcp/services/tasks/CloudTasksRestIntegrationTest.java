@@ -3,6 +3,7 @@ package io.floci.gcp.services.tasks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 @QuarkusTest
 class CloudTasksRestIntegrationTest {
+
+    @Inject
+    CloudTasksService service;
 
     private final String project = "tasks-" + UUID.randomUUID();
     private final String parent = "/v2/projects/" + project + "/locations/us-central1";
@@ -215,6 +219,21 @@ class CloudTasksRestIntegrationTest {
         create("mask", Map.of()).then().statusCode(200);
         patch("mask", "noSuchField", Map.of()).then().statusCode(400);
         patch("absent", "retryConfig", Map.of()).then().statusCode(404);
+    }
+
+    @Test
+    void updateQueue_legacyValueAboveLimit_onlyChangesAreValidated() {
+        create("legacy", Map.of()).then().statusCode(200);
+        // Written by the previous release, whose gRPC path accepted any positive rate.
+        service.getQueue(queueNamePrefix + "legacy").setMaxDispatchesPerSecond(1000.0);
+
+        patch("legacy", "retryConfig.maxAttempts", Map.of("retryConfig", Map.of("maxAttempts", 3))).then().statusCode(200);
+        JsonPath queue = get("legacy");
+        assertEquals(3, queue.getInt("retryConfig.maxAttempts"));
+        assertEquals(1000.0f, queue.getFloat("rateLimits.maxDispatchesPerSecond"));
+
+        patch("legacy", "rateLimits.maxDispatchesPerSecond", Map.of("rateLimits", Map.of("maxDispatchesPerSecond", 2000)))
+                .then().statusCode(400).body("error.status", Matchers.equalTo("INVALID_ARGUMENT"));
     }
 
     @Test

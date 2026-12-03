@@ -1699,6 +1699,10 @@ class SqlDialectTranslatorTest {
                 && !subscript.contains(".*"), subscript);
         String difference = sql("SELECT STRUCT(1 AS a).* EXCEPT DISTINCT SELECT 1 AS a");
         assertTrue(difference.startsWith("SELECT unnest(") && difference.contains(" EXCEPT "), difference);
+        // DuckDB cannot unnest a scalar subquery itself, so it is unnested as a one-element list.
+        String subquery = sql("SELECT (SELECT AS STRUCT u.a FROM ds.u WHERE u.id = t.id).* FROM ds.t t");
+        assertTrue(subquery.startsWith("SELECT unnest([(SELECT ") && subquery.contains("], max_depth := 2)"),
+                subquery);
     }
 
     @Test

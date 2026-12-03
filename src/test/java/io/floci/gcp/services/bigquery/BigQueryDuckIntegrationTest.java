@@ -772,6 +772,32 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(2)
+    void scalarSubqueryStructStarWithoutAStarListExpandsLikeBigQuery() {
+        String source = "WITH t AS (SELECT 1 AS id UNION ALL SELECT 2), u AS (SELECT 1 AS id, 'x' AS name) ";
+        query(Map.of("query", source + "SELECT t.*, (SELECT AS STRUCT u.name, u.id * 10 AS n FROM u"
+                        + " WHERE u.id = t.id).* FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("id", "name", "n")))
+                .body("rows.f.v", containsInAnyOrder(List.of("1", "x", "10"), Arrays.asList("2", null, null)));
+        query(Map.of("query", source + "SELECT t.*, (SELECT AS STRUCT u.name, u.id * 10 AS n FROM u"
+                        + " WHERE u.id = 1).* FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("id", "name", "n")))
+                .body("rows.f.v", containsInAnyOrder(List.of("1", "x", "10"), List.of("2", "x", "10")));
+        query(Map.of("query", "SELECT (SELECT STRUCT(1 AS a, 2 AS c)).*", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "c")))
+                .body("rows[0].f.v", equalTo(List.of("1", "2")));
+        // One level only: a STRUCT field of the subquery's STRUCT stays a single RECORD column.
+        query(Map.of("query", "SELECT (SELECT AS STRUCT 1 AS a, STRUCT(2 AS b) AS s).*", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "s")))
+                .body("schema.fields[1].type", equalTo("RECORD"))
+                .body("rows[0].f[1].v.f[0].v", equalTo("2"));
+    }
+
+    @Test
+    @Order(2)
     void multipleStructStarsRejectInvalidStarListsAndASiblingStar() {
         String bases = " FROM (SELECT STRUCT(1 AS a) s) t, (SELECT STRUCT(2 AS b, 8 AS d) s) u";
         query(Map.of("query", "SELECT t.s.* EXCEPT(z), u.s.* EXCEPT(b)" + bases, "useLegacySql", false))

@@ -65,10 +65,11 @@ final class SqlDialectTranslator {
      * alias down to the struct that lacks it, empty when the alias itself does, and {@code outermost} whether it
      * belongs to the outermost query, whose aliases are the result's columns. {@code declaredNames} holds, by path, the
      * declared name of a typed constructor's field renamed to {@code _field_N} because the name repeats, so the
-     * message writes it as declared.
+     * message writes it as declared. {@code throughArray} marks a field read through an ARRAY at the end of
+     * {@code parents}, which BigQuery refuses as {@code Cannot access field ... on a value with type ARRAY<...>}.
      */
     record MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields,
-                              List<String> parents, Map<List<String>, String> declaredNames) {}
+                              List<String> parents, Map<List<String>, String> declaredNames, boolean throughArray) {}
 
     /**
      * The dotted paths, such as {@code s.zz}, left in the outermost query's ORDER BY once the translator has
@@ -13935,13 +13936,14 @@ final class SqlDialectTranslator {
             if (fields != null && expression == null && orderBy) {
                 missingStructFields.add(new MissingStructField(alias.identifierText(),
                         tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields),
-                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of())));
+                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false));
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
             }
             if (expression != null && orderBy) {
                 List<String> path = new ArrayList<>(List.of(fieldKey));
                 Map<String, List<Token>> nested = nestedStructFields(expression);
+                List<Token> current = expression;
                 int last = field;
                 int nextDot = nextSignificant(last + 1, end);
                 int next = nextDot < 0 ? -1 : nextSignificant(nextDot + 1, end);
@@ -13950,19 +13952,31 @@ final class SqlDialectTranslator {
                     List<String> parents = List.copyOf(path);
                     String segment = tokens.get(next).identifierText().toLowerCase(Locale.ROOT);
                     path.add(segment);
+                    if (arrayValued(current)) {
+                        // BigQuery reads no field through an ARRAY, not even one its element has.
+                        String name = tokens.get(next).identifierText();
+                        missingStructFields.add(new MissingStructField(alias.identifierText(), name,
+                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
+                                structDeclaredNames.getOrDefault(fields, Map.of()), true));
+                        String message = "Cannot access field " + name + " on a value with type ARRAY";
+                        expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
+                        field = next;
+                        break;
+                    }
                     if (anonymousFields.contains(path) || nested != null && !nested.containsKey(segment)) {
                         // A field one level down is missing, or anonymous and no more reachable by its position than
                         // at the top; the nested STRUCT the alias was built from tells which.
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
                                 parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
-                                structDeclaredNames.getOrDefault(fields, Map.of())));
+                                structDeclaredNames.getOrDefault(fields, Map.of()), false));
                         String message = "Field name " + name + " does not exist in STRUCT";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
                         break;
                     }
-                    nested = nested == null ? null : nestedStructFields(nested.get(segment));
+                    current = nested == null ? null : nested.get(segment);
+                    nested = nestedStructFields(current);
                     last = next;
                     nextDot = nextSignificant(last + 1, end);
                     next = nextDot < 0 ? -1 : nextSignificant(nextDot + 1, end);
@@ -13980,6 +13994,46 @@ final class SqlDialectTranslator {
             // A nested path is longer than its replacement, so the clause's end moves with it.
             end += replacement.size() - (field + 1 - i);
         }
+    }
+
+    /**
+     * Whether a STRUCT select alias's field is written as an array, read where its tokens still stand: an
+     * {@code [...]} literal, an {@code ARRAY...} expression, or a cast to an array as {@link #isArrayCast} reads one
+     * (a typed constructor's {@code CAST(value AS ARRAY<...>)}, or a typed array literal once
+     * {@link #rewriteTypedArrayLiterals} has written it as {@code CAST(... AS T[])}), also inside parentheses.
+     */
+    private boolean arrayValued(List<Token> expression) {
+        if (expression == null || expression.isEmpty()) {
+            return false;
+        }
+        int start = -1;
+        int last = -1;
+        for (int i = 0; i < tokens.size() && (start < 0 || last < 0); i++) {
+            if (tokens.get(i) == expression.getFirst()) {
+                start = i;
+            }
+            if (tokens.get(i) == expression.getLast()) {
+                last = i;
+            }
+        }
+        if (start < 0 || last < start) {
+            return false;
+        }
+        while (tokens.get(start).isPunct("(") && matchingParen(start) == last) {
+            start = nextSignificant(start + 1, last);
+            last = previousSignificant(last - 1);
+            if (start < 0 || last < start) {
+                return false;
+            }
+        }
+        Token first = tokens.get(start);
+        if (first.isPunct("[")) {
+            return matchingBracket(start) == last;
+        }
+        if (first.isKeyword("ARRAY")) {
+            return true;
+        }
+        return isArrayCast(start, last);
     }
 
     /**

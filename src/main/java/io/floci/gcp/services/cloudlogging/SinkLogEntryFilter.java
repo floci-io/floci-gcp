@@ -123,15 +123,26 @@ final class SinkLogEntryFilter {
             } catch (NumberFormatException invalid) {
                 throw unsupported();
             }
-            return entry -> compare(Integer.compare(severity(entry.getSeverity()), target), operator);
+            return entry -> {
+                int actual;
+                try {
+                    actual = severity(entry.getSeverity());
+                } catch (NumberFormatException unreadable) {
+                    // A stored severity that is not a level fails the comparison, as a failed conversion does.
+                    return false;
+                }
+                return compare(Integer.compare(actual, target), operator);
+            };
         }
         if (field.equals("timestamp") || field.equals("receiveTimestamp")) {
             Instant target = instant(expected);
             if (target == null) {
                 throw unsupported();
             }
-            return entry -> accessor.apply(entry) instanceof String actual
-                    && compare(Instant.parse(actual).compareTo(target), operator);
+            return entry -> {
+                Instant actual = accessor.apply(entry) instanceof String text ? storedInstant(text) : null;
+                return actual != null && compare(actual.compareTo(target), operator);
+            };
         }
         if (field.startsWith("protoPayload.")) {
             Predicate<Object> typed = typed(ProtoPayloads.auditLogField(jsonPath(field.substring(13))),
@@ -152,7 +163,8 @@ final class SinkLogEntryFilter {
     /**
      * {@code log_id("cloudaudit.googleapis.com/activity")}: the entries whose log ID, URL-decoded, is the argument.
      * "Don't URL-encode the argument of the log_id function", so an encoded argument matches nothing
-     * (https://cloud.google.com/logging/docs/view/logging-query-language).
+     * (https://cloud.google.com/logging/docs/view/logging-query-language). A log ID that does not decode, such as one
+     * ending in an incomplete escape, matches nothing either.
      */
     private Predicate<StoredLogEntry> logId() {
         position += 2;
@@ -161,12 +173,24 @@ final class SinkLogEntryFilter {
             throw unsupported();
         }
         String expected = decode(raw);
-        return entry -> {
-            String name = entry.getLogName();
-            int marker = name == null ? -1 : name.indexOf("/logs/");
-            return marker >= 0
-                    && expected.equals(URLDecoder.decode(name.substring(marker + 6), StandardCharsets.UTF_8));
-        };
+        return entry -> expected.equals(decodedLogId(entry.getLogName()));
+    }
+
+    /**
+     * The log ID of a log name, URL-decoded, or null when it has none or does not decode. "[LOG_ID] must be
+     * URL-encoded within logName" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), and URL
+     * encoding keeps a literal plus sign, which {@link URLDecoder} would read as a space.
+     */
+    private static String decodedLogId(String name) {
+        int marker = name == null ? -1 : name.indexOf("/logs/");
+        if (marker < 0) {
+            return null;
+        }
+        try {
+            return URLDecoder.decode(name.substring(marker + 6).replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
     }
 
     static Function<StoredLogEntry, Object> accessor(String field) {
@@ -389,6 +413,15 @@ final class SinkLogEntryFilter {
         try {
             return timestamp(value);
         } catch (DateTimeException expectedFailure) {
+            return null;
+        }
+    }
+
+    /** A stored RFC 3339 timestamp, or null when it is not one, which fails the comparison. */
+    private static Instant storedInstant(String value) {
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeException unreadable) {
             return null;
         }
     }

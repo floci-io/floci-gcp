@@ -104,6 +104,63 @@ class CloudLoggingListFilterIntegrationTest {
         }
     }
 
+    /**
+     * Writes accept a timestamp, a severity and a log name that the filter cannot convert. Such a comparison fails,
+     * "If an attempted conversion fails, then the comparison fails"
+     * (https://cloud.google.com/logging/docs/view/logging-query-language), so the entry is left out and the rest of
+     * the list is answered.
+     */
+    @Test
+    void storedValuesThatFailConversionDoNotMatchOverBothTransports() {
+        writeRest(Map.of("textPayload", "bad-time", "severity", "INFO", "timestamp", "yesterday"));
+        writeRest(Map.of("textPayload", "bad-severity", "severity", "bogus", "timestamp", "2026-06-01T00:00:00Z"));
+        writeRest(Map.of("textPayload", "valid", "severity", "WARNING", "timestamp", "2026-06-01T00:00:00Z"));
+        write(PARENT + "/logs/" + logId + "-app%2", Map.of("textPayload", "incomplete-escape"));
+        write(PARENT + "/logs/" + logId + "-app%zz", Map.of("textPayload", "invalid-escape"));
+        String log = "log_id(\"" + logId + "\") AND ";
+
+        assertEquals(List.of("valid"), textPayloads(listGrpc(log + "severity>=WARNING")));
+        assertEquals(List.of("bad-severity", "valid"),
+                listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\""));
+        assertEquals(List.of(), textPayloads(listGrpc("log_id(\"other-" + logId + "\")")));
+        assertEquals(List.of(), listRest("log_id(\"other-" + logId + "\")"));
+    }
+
+    /**
+     * "[LOG_ID] must be URL-encoded within logName"
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry): URL encoding, unlike form encoding,
+     * reads a literal plus sign as a plus sign, as it reads {@code %2B}, and never as a space.
+     */
+    @Test
+    void logIdKeepsLiteralPlusSignsOverBothTransports() {
+        write(PARENT + "/logs/" + logId + "-a+b", Map.of("textPayload", "literal"));
+        write(PARENT + "/logs/" + logId + "-a%2Bb", Map.of("textPayload", "encoded"));
+
+        assertEquals(List.of("literal", "encoded"), textPayloads(listGrpc("log_id(\"" + logId + "-a+b\")")));
+        assertEquals(List.of("literal", "encoded"), listRest("log_id(\"" + logId + "-a+b\")"));
+        assertEquals(List.of(), textPayloads(listGrpc("log_id(\"" + logId + "-a b\")")));
+    }
+
+    private static List<String> textPayloads(List<LogEntry> entries) {
+        return entries.stream().map(LogEntry::getTextPayload).toList();
+    }
+
+    /** The text payloads of the entries REST lists for the filter. */
+    private static List<String> listRest(String filter) {
+        List<String> payloads = given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("resourceNames", List.of(PARENT), "filter", filter))
+                .post("/v2/entries:list")
+                .then().statusCode(200).extract().jsonPath().getList("entries.textPayload", String.class);
+        return payloads == null ? List.of() : payloads;
+    }
+
+    private static void write(String logName, Map<String, Object> entry) {
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("logName", logName, "entries", List.of(entry)))
+                .post("/v2/entries:write")
+                .then().statusCode(200);
+    }
+
     private static LogEntry audit(String methodName, long items, boolean first) {
         return LogEntry.newBuilder()
                 .setSeverity(LogSeverity.NOTICE)

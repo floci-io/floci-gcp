@@ -319,11 +319,16 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     if (request.getModifyDeadlineAckIdsCount() > 0 || request.getModifyDeadlineSecondsCount() > 0) {
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
-                    List<ReceivedMessage> messages = service.pull(sub, 1000, streamAckDeadlineSeconds);
+                    PubSubService.PullResult result = service.pull(sub, 1000, streamAckDeadlineSeconds);
+                    List<ReceivedMessage> messages = result.messages();
                     if (!messages.isEmpty()) {
                         LOG.debugf("streamingPull deliver subscription=%s messages=%d", sub, messages.size());
-                        responseObserver.onNext(StreamingPullResponse.newBuilder()
-                                .addAllReceivedMessages(messages).build());
+                        StreamingPullResponse.Builder response = StreamingPullResponse.newBuilder()
+                                .addAllReceivedMessages(messages);
+                        if (result.messageOrderingEnabled()) {
+                            response.getSubscriptionPropertiesBuilder().setMessageOrderingEnabled(true);
+                        }
+                        responseObserver.onNext(response.build());
                     }
                 }
             };

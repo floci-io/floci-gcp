@@ -907,12 +907,14 @@ public class PubSubService {
     // ── Pull ───────────────────────────────────────────────────────────────────
 
     public List<ReceivedMessage> pull(String subName, int maxMessages) {
-        return pull(subName, maxMessages, 0);
+        return pull(subName, maxMessages, 0).messages();
     }
+
+    record PullResult(List<ReceivedMessage> messages, boolean messageOrderingEnabled) {}
 
     // GCP gives messages delivered on a stream the stream's deadline, not the subscription's,
     // and treats a stream deadline under 10 seconds as 10.
-    List<ReceivedMessage> pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
+    PullResult pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
         LOG.debugf("pull subscription=%s maxMessages=%d", subName, maxMessages);
         StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
@@ -964,7 +966,7 @@ public class PubSubService {
             count++;
         }
         LOG.debugf("pull subscription=%s returned=%d", subName, result.size());
-        return result;
+        return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
     // ── Acknowledge ────────────────────────────────────────────────────────────

@@ -11147,7 +11147,9 @@ final class SqlDialectTranslator {
     /**
      * {@code expr.*} expands a STRUCT into one column per field. DuckDB only takes {@code name.*} on a bare
      * column or table, so {@code .*} after a dotted path, a call, a subscript or a parenthesized expression
-     * becomes {@code unnest(expr)}, which DuckDB expands the same way, inside aggregate queries too. It runs
+     * becomes {@code unnest(expr)}, which DuckDB expands the same way, inside aggregate queries too. A scalar
+     * subquery such as {@code (SELECT AS STRUCT ...).*} becomes {@code unnest([(SELECT ...)], max_depth := 2)}
+     * instead, because DuckDB cannot unnest the subquery itself; the depth keeps a nested STRUCT field whole. It runs
      * after {@link #nameAnonymousColumns}, so the expansion does not get a generated name.
      */
     private void expandStructStars() {
@@ -11184,10 +11186,19 @@ final class SqlDialectTranslator {
                 throw invalidQuery("Dot-star with " + tokens.get(after).upper() + " on a STRUCT expression is not"
                         + " supported by the floci BigQuery emulator yet.");
             }
+            // DuckDB cannot unnest a scalar subquery ("Cannot copy BoundSubqueryExpression"), so a query
+            // operand is unnested as the only element of a list, one level deep like the bare form.
+            boolean queryOperand = isQueryOperand(start, dot);
             List<Token> expansion = new ArrayList<>();
             expansion.add(Token.raw("unnest"));
             expansion.add(new Token(Kind.PUNCT, "(", "("));
+            if (queryOperand) {
+                expansion.add(Token.raw("["));
+            }
             expansion.addAll(tokens.subList(start, dot));
+            if (queryOperand) {
+                expansion.add(Token.raw("], max_depth := 2"));
+            }
             expansion.add(new Token(Kind.PUNCT, ")", ")"));
             tokens.subList(start, i + 1).clear();
             tokens.addAll(start, expansion);

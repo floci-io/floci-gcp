@@ -1427,11 +1427,16 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
-    void aNestedSetOperationBranchOrderedByAStructFieldIsNotWrapped() {
-        // Wrapping it would lose the unnamed ROW the outer UNION ALL matches by position (#723).
+    void aLaterNestedSetOperationBranchOrderedByAStructFieldIsWrappedWithRows() {
+        // The wrapper keeps the branch's own names for its ORDER BY and rebuilds each STRUCT as a ROW, which the
+        // outer UNION ALL matches by position (#723).
         String nested = sql("SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT STRUCT(2 AS q) AS s UNION ALL"
                 + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)");
-        assertFalse(nested.contains("_floci_set_operation"), nested);
+        assertTrue(nested.contains("_floci_set_operation_branch"), nested);
+        assertTrue(nested.contains("ROW(struct_extract_at("), nested);
+        String unknown = sql("SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT ANY_VALUE(t.s) AS s FROM ds.t UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)");
+        assertFalse(unknown.contains("_floci_set_operation"), unknown);
         String top = sql("SELECT STRUCT(2 AS n) AS s UNION ALL SELECT STRUCT(1 AS n) ORDER BY s.n");
         assertTrue(top.contains("_floci_set_operation"), top);
     }

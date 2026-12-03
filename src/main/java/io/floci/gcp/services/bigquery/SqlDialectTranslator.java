@@ -67,9 +67,13 @@ final class SqlDialectTranslator {
      * declared name of a typed constructor's field renamed to {@code _field_N} because the name repeats, so the
      * message writes it as declared. {@code throughArray} marks a field read through an ARRAY at the end of
      * {@code parents}, which BigQuery refuses as {@code Cannot access field ... on a value with type ARRAY<...>}.
+     * {@code unchecked} marks a path the translator cannot check, because it passes a field whose own fields it does
+     * not know (a scalar, a column); {@code parents} then holds the whole path as written, and the engine checks it
+     * against the described result, refusing it only when it does not hold.
      */
     record MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields,
-                              List<String> parents, Map<List<String>, String> declaredNames, boolean throughArray) {}
+                              List<String> parents, Map<List<String>, String> declaredNames, boolean throughArray,
+                              boolean unchecked) {}
 
     /**
      * The dotted paths, such as {@code s.zz}, left in the outermost query's ORDER BY once the translator has
@@ -4256,7 +4260,8 @@ final class SqlDialectTranslator {
 
     /**
      * The dotted paths in the outermost query's ORDER BY, with the query rendered without it, or null when there
-     * are none. DuckDB fails to bind {@code s.zz} on a STRUCT column it reads from a source, which the translator
+     * are none and no unchecked {@link MissingStructField} needs the query described without its ORDER BY.
+     * DuckDB fails to bind {@code s.zz} on a STRUCT column it reads from a source, which the translator
      * cannot see into, and the engine names the struct's type from the query without its ORDER BY.
      */
     private OrderByFieldPaths orderByFieldPaths(String replacementStarExclusion) {
@@ -4302,7 +4307,7 @@ final class SqlDialectTranslator {
             }
             i = last;
         }
-        if (paths.isEmpty()) {
+        if (paths.isEmpty() && missingStructFields.stream().noneMatch(MissingStructField::unchecked)) {
             return null;
         }
         // A statement wrapped in parentheses is described from inside them.
@@ -14209,7 +14214,7 @@ final class SqlDialectTranslator {
             if (fields != null && expression == null && orderBy) {
                 missingStructFields.add(new MissingStructField(alias.identifierText(),
                         tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields),
-                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false));
+                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
             }
@@ -14230,7 +14235,7 @@ final class SqlDialectTranslator {
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
                                 parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
-                                structDeclaredNames.getOrDefault(fields, Map.of()), true));
+                                structDeclaredNames.getOrDefault(fields, Map.of()), true, false));
                         String message = "Cannot access field " + name + " on a value with type ARRAY";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
@@ -14242,10 +14247,31 @@ final class SqlDialectTranslator {
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
                                 parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
-                                structDeclaredNames.getOrDefault(fields, Map.of()), false));
+                                structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
                         String message = "Field name " + name + " does not exist in STRUCT";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
+                        break;
+                    }
+                    if (nested == null) {
+                        // The parent's fields are not known here (a scalar, a column): the engine checks the whole path
+                        // against the described result, and the query runs as written when it holds.
+                        List<String> written = new ArrayList<>();
+                        written.add(tokens.get(field).identifierText());
+                        int rest = field;
+                        int restDot = nextSignificant(rest + 1, end);
+                        int restNext = restDot < 0 ? -1 : nextSignificant(restDot + 1, end);
+                        while (restNext >= 0 && tokens.get(restDot).isPunct(".")
+                                && (tokens.get(restNext).kind == Kind.IDENT
+                                || tokens.get(restNext).kind == Kind.QIDENT)) {
+                            written.add(tokens.get(restNext).identifierText());
+                            rest = restNext;
+                            restDot = nextSignificant(rest + 1, end);
+                            restNext = restDot < 0 ? -1 : nextSignificant(restDot + 1, end);
+                        }
+                        missingStructFields.add(new MissingStructField(alias.identifierText(), written.getLast(),
+                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), List.copyOf(written),
+                                structDeclaredNames.getOrDefault(fields, Map.of()), false, true));
                         break;
                     }
                     current = nested == null ? null : nested.get(segment);
@@ -14356,7 +14382,7 @@ final class SqlDialectTranslator {
             } else {
                 fields = googleSqlStructFields(open, last);
             }
-        } else if (tokens.get(start).isKeyword("CAST")) {
+        } else if (tokens.get(start).isKeyword("CAST") || tokens.get(start).isKeyword("SAFE_CAST")) {
             int open = nextSignificant(start + 1, last + 1);
             if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
                 return null;

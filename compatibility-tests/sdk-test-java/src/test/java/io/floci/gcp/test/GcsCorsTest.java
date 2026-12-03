@@ -112,6 +112,24 @@ class GcsCorsTest {
 
     @Test
     @Order(5)
+    void jsonApiPreflightIgnoresTheBucketCorsRules() throws Exception {
+        String endpoint = TestFixtures.endpoint();
+        URL url = new URL(endpoint + "/storage/v1/b/" + BUCKET_NAME + "/o/" + OBJECT_NAME);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("OPTIONS");
+        conn.setRequestProperty("Origin", "http://unlisted.example.com");
+        conn.setRequestProperty("Access-Control-Request-Method", "DELETE");
+        conn.setRequestProperty("Access-Control-Request-Headers", "x-goog-meta-a");
+        assertThat(conn.getResponseCode()).isEqualTo(200);
+        assertThat(conn.getHeaderField("Access-Control-Allow-Origin")).isEqualTo("http://unlisted.example.com");
+        assertThat(conn.getHeaderField("Access-Control-Allow-Methods"))
+                .isEqualTo("DELETE, GET, HEAD, PATCH, POST, PUT");
+        assertThat(conn.getHeaderField("Access-Control-Allow-Headers")).isEqualTo("x-goog-meta-a");
+        assertThat(conn.getHeaderField("Access-Control-Max-Age")).isEqualTo("3600");
+    }
+
+    @Test
+    @Order(6)
     void updateCorsConfigOnBucket() {
         Cors newRule = Cors.newBuilder()
                 .setOrigins(List.of(Cors.Origin.of("*")))

@@ -7,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
@@ -27,6 +28,12 @@ public class GcsDownloadController {
         this.service = service;
         this.authorizationService = authorizationService;
         this.iamAuthorizationService = iamAuthorizationService;
+    }
+
+    @OPTIONS
+    @Path("/{anyPath: .*}")
+    public Response options() {
+        return Response.ok().build();
     }
 
     @GET

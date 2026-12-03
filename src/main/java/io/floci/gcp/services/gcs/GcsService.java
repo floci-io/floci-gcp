@@ -426,6 +426,9 @@ public class GcsService {
         LOG.debugf("updateBucket name=%s", name);
         synchronized (bucketLock(name)) {
             GcsBucket bucket = getBucket(name);
+            // The fields below are set on the stored bucket one by one, so a wrong type has to be
+            // refused before the first of them or the update would be left half applied.
+            requireBucketFieldTypes(patch);
             Map<String, Object> updatedIamConfiguration = patch.containsKey("iamConfiguration")
                     ? updateIamConfiguration(
                             bucket.getCanonicalIamConfiguration(),
@@ -478,6 +481,22 @@ public class GcsService {
             bucket.setUpdated(nowTimestamp());
             bucketStore.put(name, bucket);
             return bucket;
+        }
+    }
+
+    private static void requireBucketFieldTypes(Map<String, Object> patch) {
+        for (String field : PATCHED_BUCKET_OBJECT_FIELDS) {
+            requireFieldType(patch, field, Map.class, "an object");
+        }
+        requireFieldType(patch, "storageClass", String.class, "a string");
+        requireFieldType(patch, "defaultEventBasedHold", Boolean.class, "a boolean");
+        requireFieldType(patch, "cors", List.class, "an array of objects");
+        if (patch.get("cors") instanceof List<?> rules) {
+            for (Object rule : rules) {
+                if (!(rule instanceof Map<?, ?>)) {
+                    throw GcpException.invalidArgument("Invalid value for field 'cors': expected an array of objects");
+                }
+            }
         }
     }
 
@@ -1119,6 +1138,9 @@ public class GcsService {
             "contentEncoding", "contentLanguage", "cacheControl", "metadata");
     private static final List<String> PATCHED_STRING_FIELDS = List.of("contentType", "contentDisposition",
             "contentEncoding", "contentLanguage", "cacheControl", "customTime");
+
+    private static final List<String> PATCHED_BUCKET_OBJECT_FIELDS = List.of("versioning", "lifecycle",
+            "retentionPolicy", "softDeletePolicy", "iamConfiguration");
 
     // ── Soft delete ──────────────────────────────────────────────────────────
     //

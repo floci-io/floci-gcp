@@ -12642,7 +12642,7 @@ final class SqlDialectTranslator {
                     declared.put(List.of(name.toLowerCase(Locale.ROOT)), type.get(0).identifierText());
                 }
                 addTypeAnonymousFields(named ? type.subList(1, type.size()) : type,
-                        List.of(name.toLowerCase(Locale.ROOT)), anonymous);
+                        List.of(name.toLowerCase(Locale.ROOT)), anonymous, declared);
                 if (k > 0) {
                     literal.addAll(new Lexer(", ").tokenize());
                 }
@@ -12678,14 +12678,16 @@ final class SqlDialectTranslator {
     /**
      * Adds the paths, below {@code prefix}, of the unnamed fields of a declared {@code STRUCT<...>} type at any depth,
      * as {@link #addNestedAnonymousFields} does for an untyped constructor: {@code STRUCT<m STRUCT<INT64>>} gives
-     * [m, _field_1]. An ARRAY's element keeps the array field's path, as {@link #addNestedAnonymousFields} reads an
+     * [m, _field_1]. A name that repeats at one level is {@code _field_N} too, with its declared name kept in
+     * {@code declared}. An ARRAY's element keeps the array field's path, as {@link #addNestedAnonymousFields} reads an
      * array literal, so the missing-field message writes the element's unnamed fields by type.
      */
-    private static void addTypeAnonymousFields(List<Token> type, List<String> prefix, Set<List<String>> anonymous) {
+    private static void addTypeAnonymousFields(List<Token> type, List<String> prefix, Set<List<String>> anonymous,
+                                               Map<List<String>, String> declared) {
         List<Token> tokens = splitClosingAngles(type);
         if (tokens.size() >= 3 && tokens.get(0).isKeyword("ARRAY") && tokens.get(1).isPunct("<")
                 && tokens.getLast().isPunct(">")) {
-            addTypeAnonymousFields(tokens.subList(2, tokens.size() - 1), prefix, anonymous);
+            addTypeAnonymousFields(tokens.subList(2, tokens.size() - 1), prefix, anonymous, declared);
             return;
         }
         if (tokens.size() < 3 || !tokens.get(0).isKeyword("STRUCT") || !tokens.get(1).isPunct("<")
@@ -12707,17 +12709,23 @@ final class SqlDialectTranslator {
                 items.getLast().add(token);
             }
         }
+        Set<String> names = new HashSet<>();
         for (int k = 0; k < items.size(); k++) {
             List<Token> item = items.get(k);
             boolean named = item.size() >= 2 && (item.get(0).kind == Kind.IDENT || item.get(0).kind == Kind.QIDENT)
                     && !item.get(1).isPunct("<") && !item.get(1).isPunct("(");
-            String name = named ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
+            boolean fresh = named && names.add(item.get(0).identifierText().toLowerCase(Locale.ROOT));
+            String name = fresh ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
             List<String> path = new ArrayList<>(prefix);
             path.add(name);
-            if (!named) {
+            if (!fresh) {
                 anonymous.add(List.copyOf(path));
             }
-            addTypeAnonymousFields(named ? item.subList(1, item.size()) : item, path, anonymous);
+            if (named && !fresh) {
+                // A repeated name is _field_N, as positionalCast names it; the message writes it as declared.
+                declared.put(List.copyOf(path), item.get(0).identifierText());
+            }
+            addTypeAnonymousFields(named ? item.subList(1, item.size()) : item, path, anonymous, declared);
         }
     }
 
@@ -18354,6 +18362,7 @@ final class SqlDialectTranslator {
             pos[0] += 2;
             String variable = DuckTypes.quoteIdentifier("_floci_struct_cast_" + depth);
             List<String> fields = new ArrayList<>();
+            Set<String> names = new HashSet<>();
             int position = 0;
             while (pos[0] < type.size() && !type.get(pos[0]).isPunct(">")) {
                 if (position > 0) {
@@ -18364,6 +18373,10 @@ final class SqlDialectTranslator {
                 boolean unnamed = after == null || after.isPunct(",") || after.isPunct(">") || after.isPunct("<")
                         || after.isPunct("(");
                 String fieldName = unnamed ? "_field_" + position : type.get(pos[0]++).identifierText();
+                if (!unnamed && !names.add(fieldName.toLowerCase(Locale.ROOT))) {
+                    // A repeated declared name, STRUCT<a INT64, a STRING>, gives the later field BigQuery's _field_N.
+                    fieldName = "_field_" + position;
+                }
                 String field = positionalCast(function, "struct_extract_at(" + variable + ", " + position + ")",
                         type, pos, depth + 1);
                 fields.add(DuckTypes.quoteIdentifier(fieldName) + " := " + field);
@@ -18401,6 +18414,7 @@ final class SqlDialectTranslator {
             }
             StringBuilder fields = new StringBuilder("STRUCT(");
             boolean first = true;
+            Set<String> names = new HashSet<>();
             int position = 0;
             while (pos[0] < type.size() && !type.get(pos[0]).isPunct(">")) {
                 if (!first) {
@@ -18413,6 +18427,10 @@ final class SqlDialectTranslator {
                 boolean unnamed = after == null || after.isPunct(",") || after.isPunct(">") || after.isPunct("<")
                         || after.isPunct("(");
                 String fieldName = unnamed ? "_field_" + position : type.get(pos[0]++).identifierText();
+                if (!unnamed && !names.add(fieldName.toLowerCase(Locale.ROOT))) {
+                    // A repeated name is _field_N, as positionalCast and the typed rewrite name it.
+                    fieldName = "_field_" + position;
+                }
                 fields.append(first ? "" : ", ").append(DuckTypes.quoteIdentifier(fieldName)).append(' ')
                         .append(parseTypeTokens(type, pos));
                 first = false;

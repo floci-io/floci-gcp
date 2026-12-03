@@ -319,6 +319,50 @@ class GcsObjectAclServiceTest {
         assertEquals(3, restarted.listDefaultAcls("bucket").size());
     }
 
+    @Test
+    void aBucketAclWriteRacingTheBucketsDeletionDoesNotReachABucketCreatedAgainUnderItsName() throws Exception {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        CountDownLatch writerInside = new CountDownLatch(1);
+        CountDownLatch letWriterGo = new CountDownLatch(1);
+        aclStore.beforePut = (key, acl) -> {
+            if (key.equals("bacl:bucket:allUsers") && Thread.currentThread().getName().equals("acl-writer")) {
+                writerInside.countDown();
+                await(letWriterGo);
+            }
+        };
+        Thread writer = new Thread(() -> service.upsertBucketAcl("bucket", "allUsers", "READER"), "acl-writer");
+        writer.start();
+        assertTrue(writerInside.await(5, TimeUnit.SECONDS));
+
+        Thread delete = new Thread(() -> service.deleteBucket("bucket"), "deleter");
+        delete.start();
+        awaitBlockedOrDone(delete);
+        letWriterGo.countDown();
+        writer.join(5_000);
+        delete.join(5_000);
+
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        assertEquals(List.of(), service.listBucketAcls("bucket"));
+    }
+
+    @Test
+    void anAclInsertWithoutAnEntityIsRefusedAndChangesNothing() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        GcsObjectMeta meta = put("bucket", "obj.txt");
+        List<StoredAcl> defaults = service.listDefaultAcls("bucket");
+
+        assertEquals(400, assertThrows(GcpException.class,
+                () -> service.upsertObjectAcl("bucket", "obj.txt", null, null, "READER")).getHttpStatus());
+        assertEquals(400, assertThrows(GcpException.class,
+                () -> service.upsertBucketAcl("bucket", null, "READER")).getHttpStatus());
+        assertEquals(400, assertThrows(GcpException.class,
+                () -> service.upsertDefaultAcl("bucket", null, "READER")).getHttpStatus());
+
+        assertEquals(defaults, service.listDefaultAcls("bucket"));
+        assertEquals(3, aclsOf(meta.getGeneration()).size());
+        assertEquals(List.of(), service.listBucketAcls("bucket"));
+    }
+
     private GcsService newService() {
         return new GcsService(bucketStore, objectMetaStore, objectDataStore, aclStore, "test-project");
     }

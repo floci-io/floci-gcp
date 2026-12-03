@@ -2224,6 +2224,7 @@ public class GcsService {
 
     public StoredAcl upsertObjectAcl(String bucket, String objectName, String generation, String entity,
             String role) {
+        requireEntity(entity);
         requireAclsAllowed(bucket);
         synchronized (objectLock(bucket, objectName)) {
             String target = aclGeneration(bucket, objectName, generation);
@@ -2291,6 +2292,14 @@ public class GcsService {
         record.setGeneration(generation);
         record.setEntries(new ArrayList<>(entries));
         aclStore.put(objectAclKey(bucket, objectName, generation), record);
+    }
+
+    // The discovery document marks entity required on objectAccessControls.insert,
+    // bucketAccessControls.insert and defaultObjectAccessControls.insert.
+    private static void requireEntity(String entity) {
+        if (entity == null || entity.isBlank()) {
+            throw GcpException.invalidArgument("Required parameter: entity").withReason("required");
+        }
     }
 
     /** Puts {@code acl} in place of the entry for the same entity, or at the end. */
@@ -2403,11 +2412,19 @@ public class GcsService {
         return aclStore.scan(k -> k.startsWith(bucketAclPrefix(bucket)));
     }
 
+    /**
+     * Bucket and default object ACL writes hold the bucket lock and check the bucket inside it, so a
+     * write cannot land after the bucket's ACLs are dropped and survive into a bucket created again
+     * under that name.
+     */
     public StoredAcl upsertBucketAcl(String bucket, String entity, String role) {
-        requireAclsAllowed(bucket);
-        StoredAcl acl = buildAcl("storage#bucketAccessControl", bucket, null, entity, role);
-        aclStore.put(bucketAclPrefix(bucket) + entity, acl);
-        return acl;
+        requireEntity(entity);
+        synchronized (bucketLock(bucket)) {
+            requireAclsAllowed(bucket);
+            StoredAcl acl = buildAcl("storage#bucketAccessControl", bucket, null, entity, role);
+            aclStore.put(bucketAclPrefix(bucket) + entity, acl);
+            return acl;
+        }
     }
 
     public StoredAcl getBucketAcl(String bucket, String entity) {
@@ -2417,8 +2434,10 @@ public class GcsService {
     }
 
     public void deleteBucketAcl(String bucket, String entity) {
-        requireAclsAllowed(bucket);
-        aclStore.delete(bucketAclPrefix(bucket) + entity);
+        synchronized (bucketLock(bucket)) {
+            requireAclsAllowed(bucket);
+            aclStore.delete(bucketAclPrefix(bucket) + entity);
+        }
     }
 
     public List<StoredAcl> listDefaultAcls(String bucket) {
@@ -2427,13 +2446,16 @@ public class GcsService {
     }
 
     public StoredAcl upsertDefaultAcl(String bucket, String entity, String role) {
-        requireAclsAllowed(bucket);
-        StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, null, entity, role);
-        changeDefaultObjectAcl(bucket, current -> {
-            aclStore.put(defaultAclPrefix(bucket) + entity, acl);
-            return withEntry(new ArrayList<>(current), acl);
-        });
-        return acl;
+        requireEntity(entity);
+        synchronized (bucketLock(bucket)) {
+            requireAclsAllowed(bucket);
+            StoredAcl acl = buildAcl("storage#objectAccessControl", bucket, null, entity, role);
+            changeDefaultObjectAcl(bucket, current -> {
+                aclStore.put(defaultAclPrefix(bucket) + entity, acl);
+                return withEntry(new ArrayList<>(current), acl);
+            });
+            return acl;
+        }
     }
 
     public StoredAcl getDefaultAcl(String bucket, String entity) {
@@ -2443,11 +2465,13 @@ public class GcsService {
     }
 
     public void deleteDefaultAcl(String bucket, String entity) {
-        requireAclsAllowed(bucket);
-        changeDefaultObjectAcl(bucket, current -> {
-            aclStore.delete(defaultAclPrefix(bucket) + entity);
-            return current.stream().filter(acl -> !entity.equals(acl.getEntity())).toList();
-        });
+        synchronized (bucketLock(bucket)) {
+            requireAclsAllowed(bucket);
+            changeDefaultObjectAcl(bucket, current -> {
+                aclStore.delete(defaultAclPrefix(bucket) + entity);
+                return current.stream().filter(acl -> !entity.equals(acl.getEntity())).toList();
+            });
+        }
     }
 
     /**

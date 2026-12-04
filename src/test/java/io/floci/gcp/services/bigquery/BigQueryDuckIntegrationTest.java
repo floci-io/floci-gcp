@@ -3405,6 +3405,27 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aSelectAsStructSourceIsAValueTableLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT(t AS m) AS s FROM (SELECT AS STRUCT 1 AS a) t ORDER BY s.m.a",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("m")))
+                .body("rows[0].f[0].v.f[0].v.f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT * FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f.v", equalTo(List.of("1", "x")));
+        query(Map.of("query", "SELECT t.a FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT t FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "x")));
+    }
+
+    @Test
+    @Order(5)
     void lowercaseTimestampStringParameterIsCoercedWhereComparedWithATimestampLikeBigQuery() {
         query(Map.of("query", "CREATE TABLE shop.lowercase_ts AS SELECT TIMESTAMP '2014-09-27 20:00:00+00' AS ts"
                 + " UNION ALL SELECT TIMESTAMP '2014-09-26 00:00:00+00'", "useLegacySql", false))

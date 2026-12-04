@@ -262,6 +262,8 @@ public interface EmulatorConfig {
 
         BillingBudgetsServiceConfig billingbudgets();
 
+        CloudDnsServiceConfig clouddns();
+
         FirebaseAuthServiceConfig firebaseauth();
 
         BigQueryServiceConfig bigquery();
@@ -340,6 +342,11 @@ public interface EmulatorConfig {
     }
 
     interface BillingBudgetsServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface CloudDnsServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

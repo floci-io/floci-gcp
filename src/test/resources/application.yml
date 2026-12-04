@@ -81,6 +81,8 @@ floci-gcp:
       enabled: true
     billingbudgets:
       enabled: true
+    clouddns:
+      enabled: true
     firebaseauth:
       enabled: true
   docker:

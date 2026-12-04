@@ -27,7 +27,7 @@ floci-gcp is a fast, free, and open-source local GCP emulator built for develope
 | **Cloud Run** | REST | Services and revisions, Jobs with executions and tasks, Worker Pools with revisions, Instances with `:start`/`:stop`; IAM policy operations, LRO polling; Docker-backed invocation, job runs, worker replicas and instances on by default (mock flag for control plane only) |
 | **Cloud Functions** | REST | Function create/get/list/update/delete, IAM policies, upload URL generation, LRO polling; control plane only |
 | **Cloud SQL (PostgreSQL, MySQL)** | REST | Instance lifecycle, LRO polling; Docker-backed PostgreSQL and MySQL data planes on by default (mock flag for control plane only) |
-| **Cloud Tasks** | gRPC | Queues (rate limits, retry, pause/resume/purge), tasks (HTTP/App Engine targets), `RunTask`; control plane only |
+| **Cloud Tasks** | gRPC + REST | Queues (rate limits, retry, logging config, masked updates, pause/resume/purge), tasks (HTTP/App Engine targets), `RunTask`; control plane only |
 | **Cloud Scheduler** | gRPC + REST | Cron jobs (Pub/Sub, HTTP, App Engine targets), `Pause`/`Resume`/`RunJob`, unix-cron + time zones; background dispatcher fires due jobs |
 | **Cloud Monitoring** | gRPC + REST | Metric descriptors, monitored resource descriptors, time series write (`CreateTimeSeries`) and read (`ListTimeSeries`) |
 | **GKE (Kubernetes Engine)** | REST | Cluster and operation APIs (`container.googleapis.com` v1); real k3s clusters via Docker or mock mode |

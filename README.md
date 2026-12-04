@@ -179,7 +179,7 @@ flowchart LR
         end
 
         subgraph REST ["HTTP API services"]
-            B["Cloud Storage\nPub/Sub\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Scheduler\nCloud Monitoring\nIAM and IAM Credentials\nSTS\nDatastore\nManaged Kafka\nCloud Run and Functions\nCloud SQL\nGKE\nBigQuery\nEventarc\nService Usage and Resource Manager\nFirebase Auth"]
+            B["Cloud Storage\nPub/Sub\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Tasks\nCloud Scheduler\nCloud Monitoring\nIAM and IAM Credentials\nSTS\nDatastore\nManaged Kafka\nCloud Run and Functions\nCloud SQL\nGKE\nBigQuery\nEventarc\nService Usage and Resource Manager\nFirebase Auth"]
         end
 
         subgraph DockerControl ["Docker-backed control planes"]
@@ -242,7 +242,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | **Eventarc** | REST JSON | Trigger CRUD (`eventarc.googleapis.com` v1); delivers CloudEvents from Pub/Sub publishes and GCS object events to Cloud Run and HTTP endpoint destinations |
 | **Cloud Functions** | REST JSON | Functions (including masked updates), IAM policies, source upload URL generation, long-running operations; control plane only, no runtime invocation |
 | **Cloud SQL for PostgreSQL and MySQL** | REST JSON | Instance, database, and user lifecycle (PostgreSQL 15 to 18, MySQL 8.0 and 8.4); long-running operations; Docker-backed data plane by default, with mock mode for control-plane-only use |
-| **Cloud Tasks** | gRPC | Queues (rate limits, retry config, pause/resume/purge), tasks (HTTP and App Engine targets, schedule time), `RunTask`; control plane only, tasks are tracked but not dispatched |
+| **Cloud Tasks** | gRPC + REST JSON | Queues (rate limits, retry config, logging config, HTTP target and App Engine routing override, masked updates, pause/resume/purge), tasks (HTTP and App Engine targets, schedule time), `RunTask`; control plane only, tasks are tracked but not dispatched |
 | **Cloud Scheduler** | gRPC + REST JSON | Cron jobs with Pub/Sub, HTTP, and App Engine targets; `Pause`/`Resume`/`RunJob`; unix-cron + time zones; background tick fires due jobs (Pub/Sub publishes into the local backend) |
 | **Cloud Monitoring** | gRPC + REST JSON | Metric descriptors (create/get/list/delete), monitored resource descriptors, time series write (`CreateTimeSeries` with GCP validation rules) and read (`ListTimeSeries` with alignment/reduction subset and pagination) |
 | **Service Usage** | REST JSON | Enable/disable/list a project's services (`serviceusage.googleapis.com` v1) with done LROs; accept-and-succeed state store for Terraform `google_project_service`, Pulumi, and `gcloud services` |

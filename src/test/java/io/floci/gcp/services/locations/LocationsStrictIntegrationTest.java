@@ -1,5 +1,6 @@
 package io.floci.gcp.services.locations;
 
+import com.google.cloud.tasks.v2.Queue;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -44,7 +45,7 @@ class LocationsStrictIntegrationTest {
     void strictCreateChecksAllRequiredServices() {
         List<Consumer<String>> creators = List.of(
             loc -> functions.createFunction("loc-strict", loc, "f1", "{}", false),
-            loc -> tasks.createQueue("loc-strict", loc, "q1", 0, 0, 0),
+            loc -> tasks.createQueue("loc-strict", loc, Queue.newBuilder().setName("q1").build()),
             loc -> {
                 StoredJob job = new StoredJob();
                 job.setName("projects/loc-strict/locations/" + loc + "/jobs/j1");

@@ -13444,31 +13444,282 @@ final class SqlDialectTranslator {
                 continue;
             }
             int body = queryBodyStart(start, order, depth);
-            if (body < 0 || setOperationBranch(start)) {
+            if (body < 0) {
                 continue;
+            }
+            String projection = "";
+            int branchClose = -1;
+            if (setOperationBranch(start) && laterSetOperationBranch(start)) {
+                // A later branch of an enclosing set operation takes the first branch's STRUCT field names by
+                // position. The wrapper keeps this branch's own names for its ORDER BY, so each STRUCT column is
+                // rebuilt as an unnamed ROW around it; a column whose type is not known here leaves it as it is.
+                projection = branchRowProjection(body, order, depth);
+                if (projection == null) {
+                    continue;
+                }
+                branchClose = matchingParen(significantBefore(start));
             }
             // Positions before this ORDER BY keep their places, so the scan goes on into the wrapped query, whose
             // own derived tables may sort a set operation too; the guard above keeps this one from a second wrap.
+            if (branchClose >= 0 && !projection.isEmpty()) {
+                tokens.add(branchClose, Token.raw(") AS " + DuckTypes.quoteIdentifier("_floci_set_operation_branch")));
+            }
             tokens.add(order, Token.raw(") AS " + DuckTypes.quoteIdentifier("_floci_set_operation") + " "));
             tokens.add(body, Token.raw("SELECT * FROM ("));
+            if (branchClose >= 0 && !projection.isEmpty()) {
+                tokens.add(body, Token.raw("SELECT " + projection + " FROM ("));
+            }
         }
     }
 
     /**
      * Whether the parenthesized query whose scope starts at {@code start} is itself a branch of an enclosing set
-     * operation. Its STRUCT fields take the first branch's names by position there, which a {@code SELECT *}
-     * wrapper would lose, so it is left as it is.
+     * operation. As a later branch its STRUCT fields take the first branch's names by position, which a
+     * {@code SELECT *} wrapper would lose, so {@link #branchRowProjection} rebuilds them around the wrapper.
      */
     private boolean setOperationBranch(int start) {
-        int open = significantBefore(start);
+        int open = enclosingBranchOpen(start);
         if (open < 0 || !tokens.get(open).isPunct("(")) {
             return false;
         }
-        int before = significantBefore(open);
         int after = nextSignificant(matchingParen(open) + 1, tokens.size());
-        return before >= 0 && (tokens.get(before).isKeyword("ALL") || tokens.get(before).isKeyword("DISTINCT"))
+        return followsSetOperatorQuantifier(open)
                 || after >= 0 && (tokens.get(after).isKeyword("UNION") || tokens.get(after).isKeyword("INTERSECT")
                 || tokens.get(after).isKeyword("EXCEPT"));
+    }
+
+    /**
+     * Whether {@code open} follows a set operator's {@code ALL} or {@code DISTINCT}; a {@code SELECT DISTINCT} or
+     * {@code SELECT ALL} before a scalar subquery does not count.
+     */
+    private boolean followsSetOperatorQuantifier(int open) {
+        int quantifier = significantBefore(open);
+        int operator = quantifier < 0 ? -1 : significantBefore(quantifier);
+        return quantifier >= 0 && (tokens.get(quantifier).isKeyword("ALL")
+                || tokens.get(quantifier).isKeyword("DISTINCT"))
+                && operator >= 0 && (tokens.get(operator).isKeyword("UNION")
+                || tokens.get(operator).isKeyword("INTERSECT") || tokens.get(operator).isKeyword("EXCEPT"));
+    }
+
+    /**
+     * The outermost of the parentheses that exactly enclose the query at {@code start}, so that
+     * {@code UNION ALL ((SELECT ...))} is read like {@code UNION ALL (SELECT ...)}; the token before {@code start}
+     * when it is not a parenthesis.
+     */
+    private int enclosingBranchOpen(int start) {
+        int open = significantBefore(start);
+        while (open >= 0 && tokens.get(open).isPunct("(")) {
+            int outer = significantBefore(open);
+            if (outer < 0 || !tokens.get(outer).isPunct("(")
+                    || matchingParen(outer) != nextSignificant(matchingParen(open) + 1, tokens.size())) {
+                break;
+            }
+            open = outer;
+        }
+        return open;
+    }
+
+    /** Whether the parenthesized query at {@code start} follows a set operator, a later branch of the enclosing one. */
+    private boolean laterSetOperationBranch(int start) {
+        int open = enclosingBranchOpen(start);
+        return open >= 0 && followsSetOperatorQuantifier(open);
+    }
+
+    /**
+     * The select list that keeps a wrapped later branch's columns matching the enclosing set operation by position:
+     * each STRUCT column rebuilt as an unnamed {@code ROW} of its fields, a STRUCT field as a {@code ROW} too at every
+     * depth (a NULL STRUCT stays NULL), every other column as it is.
+     * The columns are read from the branch's first query; empty when none is a STRUCT, and null
+     * when one cannot be read here (a {@code *}, an unnamed item, an expression whose type is not known), which
+     * leaves the branch unwrapped.
+     */
+    private String branchRowProjection(int body, int order, int depth) {
+        if (!tokens.get(body).isKeyword("SELECT")) {
+            return null;
+        }
+        List<int[]> items = selectItems(body);
+        if (items == null || items.isEmpty()) {
+            return null;
+        }
+        int from = nextSignificant(items.getLast()[1], order);
+        List<ProjectionSource> sources = from >= 0 && tokens.get(from).isKeyword("FROM")
+                ? projectionSources(from, depth) : List.of();
+        List<String> columns = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        boolean struct = false;
+        for (int[] item : items) {
+            String name = expandsStar(item) ? null : outputNameText(item[0], item[1]);
+            if (name == null || !names.add(name.toLowerCase(Locale.ROOT))) {
+                return null;
+            }
+            ValueShape shape = valueShape(item[0], expressionEnd(item[0], item[1]), sources);
+            if (shape == null) {
+                return null;
+            }
+            String column = DuckTypes.quoteIdentifier(name);
+            if (shape.fields() == null) {
+                columns.add(column);
+                continue;
+            }
+            struct = true;
+            columns.add(rowExpression(column, shape) + " AS " + column);
+        }
+        return struct ? String.join(", ", columns) : "";
+    }
+
+    /**
+     * The shape of a value as {@link #branchRowProjection} rebuilds it: {@code fields} lists a STRUCT's fields' shapes,
+     * and is null for a value that is not a STRUCT ({@link #SCALAR_SHAPE}).
+     */
+    private record ValueShape(List<ValueShape> fields) {}
+
+    private static final ValueShape SCALAR_SHAPE = new ValueShape(null);
+
+    /** The end of a select item's or STRUCT argument's expression: its top-level {@code AS}, or {@code end}. */
+    private int expressionEnd(int start, int end) {
+        int alias = end;
+        int nesting = 0;
+        for (int i = start; i < end; i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                nesting++;
+            } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                nesting--;
+            } else if (nesting == 0 && token.isKeyword("AS")) {
+                alias = i;
+            }
+        }
+        return alias;
+    }
+
+    /**
+     * The shape of the value from {@code start} to {@code end}, or null when it is not known here: a
+     * {@code STRUCT(...)} constructor (its arguments' shapes at every depth), a typed constructor's literal whose
+     * fields are not STRUCTs or arrays, a literal, or a column whose schema {@code sources} know (an ARRAY of STRUCTs
+     * is not known, since its elements would keep their names).
+     */
+    private ValueShape valueShape(int start, int end, List<ProjectionSource> sources) {
+        int first = nextSignificant(start, end);
+        int last = first < 0 ? -1 : previousSignificant(end - 1);
+        while (first >= 0 && last > first && tokens.get(first).isPunct("(") && matchingParen(first) == last) {
+            first = nextSignificant(first + 1, last);
+            last = previousSignificant(last - 1);
+        }
+        if (first < 0 || last < first) {
+            return null;
+        }
+        Token head = tokens.get(first);
+        if (head.isKeyword("STRUCT")) {
+            int open = nextSignificant(first + 1, last + 1);
+            if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
+                return null;
+            }
+            List<ValueShape> fields = new ArrayList<>();
+            for (int[] argument : argumentRanges(open, last)) {
+                ValueShape field = valueShape(argument[0], expressionEnd(argument[0], argument[1]), sources);
+                if (field == null) {
+                    return null;
+                }
+                fields.add(field);
+            }
+            return fields.isEmpty() ? null : new ValueShape(fields);
+        }
+        if (head.isPunct("{")) {
+            return matchingBrace(first) == last ? typedLiteralShape(first, last) : null;
+        }
+        if (first == last && (head.kind == Kind.NUMBER || head.kind == Kind.STRING || head.isKeyword("NULL")
+                || head.isKeyword("TRUE") || head.isKeyword("FALSE"))) {
+            return SCALAR_SHAPE;
+        }
+        List<String> segments = new ArrayList<>();
+        boolean expectName = true;
+        for (int i = first; i <= last; i++) {
+            Token token = tokens.get(i);
+            if (token.kind == Kind.SPACE) {
+                continue;
+            }
+            boolean name = token.kind == Kind.IDENT || token.kind == Kind.QIDENT;
+            if (expectName ? !name : !token.isPunct(".")) {
+                return null;
+            }
+            if (name) {
+                segments.add(token.identifierText());
+            }
+            expectName = !expectName;
+        }
+        return segments.isEmpty() || expectName ? null : schemaShape(sourcesColumnField(sources, segments));
+    }
+
+    /**
+     * The shape of a typed constructor's literal, {@code {'n': CAST(x AS BIGINT), ...}}, when each field is cast to a
+     * type that is not a STRUCT or an array; null otherwise.
+     */
+    private ValueShape typedLiteralShape(int open, int close) {
+        List<ValueShape> fields = new ArrayList<>();
+        int start = nextSignificant(open + 1, close);
+        while (start >= 0 && start < close) {
+            int colon = nextSignificant(start + 1, close);
+            int value = colon < 0 ? -1 : nextSignificant(colon + 1, close);
+            if (tokens.get(start).kind != Kind.STRING || colon < 0 || !tokens.get(colon).isPunct(":") || value < 0) {
+                return null;
+            }
+            int end = value;
+            int nesting = 0;
+            while (end < close) {
+                Token token = tokens.get(end);
+                if (token.isPunct("(") || token.isPunct("{") || token.isPunct("[")) {
+                    nesting++;
+                } else if (token.isPunct(")") || token.isPunct("}") || token.isPunct("]")) {
+                    nesting--;
+                } else if (nesting == 0 && token.isPunct(",")) {
+                    break;
+                }
+                end++;
+            }
+            int type = previousSignificantBefore(previousSignificant(end - 1));
+            String text = type >= 0 && tokens.get(type).kind == Kind.RAW ? tokens.get(type).text : "";
+            if (!text.trim().startsWith("AS ") || text.contains("STRUCT") || text.contains("[]")) {
+                return null;
+            }
+            fields.add(SCALAR_SHAPE);
+            start = nextSignificant(end + 1, close);
+        }
+        return fields.isEmpty() ? null : new ValueShape(fields);
+    }
+
+    /** The shape of a column's schema; an ARRAY of STRUCTs is not known. */
+    private static ValueShape schemaShape(TableFieldSchema field) {
+        if (field == null) {
+            return null;
+        }
+        boolean record = "RECORD".equals(field.getType()) || "STRUCT".equals(field.getType());
+        if (!record) {
+            return SCALAR_SHAPE;
+        }
+        if ("REPEATED".equals(field.getMode()) || field.getFields() == null || field.getFields().isEmpty()) {
+            return null;
+        }
+        List<ValueShape> fields = new ArrayList<>();
+        for (TableFieldSchema child : field.getFields()) {
+            ValueShape shape = schemaShape(child);
+            if (shape == null) {
+                return null;
+            }
+            fields.add(shape);
+        }
+        return new ValueShape(fields);
+    }
+
+    /** {@code value} rebuilt as an unnamed {@code ROW} at every STRUCT level of {@code shape}; NULL stays NULL. */
+    private static String rowExpression(String value, ValueShape shape) {
+        if (shape.fields() == null) {
+            return value;
+        }
+        List<String> fields = new ArrayList<>();
+        for (int k = 0; k < shape.fields().size(); k++) {
+            fields.add(rowExpression("struct_extract_at(" + value + ", " + (k + 1) + ")", shape.fields().get(k)));
+        }
+        return "CASE WHEN " + value + " IS NULL THEN NULL ELSE ROW(" + String.join(", ", fields) + ") END";
     }
 
     /** Whether the range holds a dotted path, {@code s.n}, outside a nested query. */

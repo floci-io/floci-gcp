@@ -3849,6 +3849,45 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aNestedSetOperationBranchSortedByAStructFieldKeepsFieldsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        query(Map.of("query", "(SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC"
+                + " LIMIT 1) UNION ALL SELECT STRUCT(1 AS n) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("3", "1")));
+        query(Map.of("query", "SELECT STRUCT(1 AS n, 'a' AS m) AS s, 10 AS k UNION ALL (SELECT STRUCT(2 AS q, 'b' AS r)"
+                + " AS s, 20 AS k UNION ALL SELECT STRUCT(3 AS q, 'c' AS r) AS s, 30 AS k ORDER BY s.q DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n", "m")))
+                .body("rows.collect { it.f[0].v.f[1].v }", equalTo(List.of("a", "c")))
+                .body("rows.collect { it.f[1].v }", equalTo(List.of("10", "30")));
+        query(Map.of("query", "SELECT STRUCT(STRUCT(1 AS n) AS a) AS s UNION ALL (SELECT STRUCT(STRUCT(2 AS q) AS b)"
+                + " AS s UNION ALL SELECT STRUCT(STRUCT(3 AS q) AS b) AS s ORDER BY s.b.q DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a")))
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL ((SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1))", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        // A scalar subquery after SELECT DISTINCT is not a set operation branch, so its STRUCT keeps its names.
+        query(Map.of("query", "SELECT t.v.q AS q FROM (SELECT DISTINCT ((SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)) AS v FROM UNNEST([1])) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("3"));
+    }
+
+    @Test
+    @Order(5)
     void orderByAFieldThroughAnArrayInAStructAliasCannotAccessItLikeBigQuery() {
         for (String[] c : new String[][] {
                 {"SELECT STRUCT([STRUCT(x + 1)] AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1", "_field_1",

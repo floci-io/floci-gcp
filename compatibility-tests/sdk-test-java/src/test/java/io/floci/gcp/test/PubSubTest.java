@@ -1,11 +1,14 @@
 package io.floci.gcp.test;
 
+import com.google.api.client.http.javanet.NetHttpTransport;
+import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.gax.core.NoCredentialsProvider;
 import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
 import com.google.api.gax.rpc.TransportChannelProvider;
+import com.google.api.services.pubsub.Pubsub;
 import com.google.cloud.pubsub.v1.MessageReceiver;
 import com.google.cloud.pubsub.v1.Publisher;
 import com.google.cloud.pubsub.v1.Subscriber;
@@ -47,6 +50,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -172,6 +177,27 @@ class PubSubTest {
                 .forEach(s -> subscriptionNames.add(s.getName()));
 
         assertThat(subscriptionNames).contains(ProjectSubscriptionName.of(PROJECT_ID, SUBSCRIPTION_ID).toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restGetReturnsEmptyPushConfigForGrpcPullSubscription(boolean explicitPushConfig) throws IOException {
+        ProjectTopicName topic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("rest-read-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("rest-read-sub"));
+        Pubsub rest = new Pubsub.Builder(new NetHttpTransport(), GsonFactory.getDefaultInstance(), null)
+                .setRootUrl(TestFixtures.endpoint() + "/").setApplicationName("pubsub-rest-readback").build();
+        try {
+            topicAdminClient.createTopic(topic);
+            Subscription.Builder request = Subscription.newBuilder().setName(sub.toString()).setTopic(topic.toString());
+            if (explicitPushConfig) {
+                request.setPushConfig(PushConfig.getDefaultInstance());
+            }
+            subscriptionAdminClient.createSubscription(request.build());
+
+            assertThat(rest.projects().subscriptions().get(sub.toString()).execute().getPushConfig()).isEmpty();
+        } finally {
+            deleteQuietly(sub, topic);
+        }
     }
 
     @Test

@@ -14,15 +14,25 @@ import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.tasks.model.StoredQueue;
 import io.floci.gcp.services.tasks.model.StoredTask;
+import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -281,69 +291,132 @@ class CloudTasksServiceTest {
         assertEquals(1000.0, service.getQueue(QUEUE).getMaxDispatchesPerSecond());
     }
 
-    @Test
-    void concurrentMaskedUpdates_bothSurvive() throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            for (int round = 0; round < 200; round++) {
-                String id = "race" + round;
-                String name = "projects/p1/locations/us-east1/queues/" + id;
-                service.createQueue("p1", "us-east1", queue(id));
-                CountDownLatch start = new CountDownLatch(1);
-                Future<?> rate = executor.submit(() -> {
-                    start.await();
-                    return service.updateQueue(Queue.newBuilder().setName(name)
-                            .setRateLimits(RateLimits.newBuilder().setMaxDispatchesPerSecond(42)).build(),
-                            FieldMask.newBuilder().addPaths("rate_limits.max_dispatches_per_second").build());
-                });
-                Future<?> retry = executor.submit(() -> {
-                    start.await();
-                    return service.updateQueue(Queue.newBuilder().setName(name)
-                            .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(7)).build(),
-                            FieldMask.newBuilder().addPaths("retry_config.max_attempts").build());
-                });
-                start.countDown();
-                rate.get();
-                retry.get();
 
-                Queue stored = QueueMapper.toProto(service.getQueue(name));
-                assertEquals(42, stored.getRateLimits().getMaxDispatchesPerSecond(), "round " + round);
-                assertEquals(7, stored.getRetryConfig().getMaxAttempts(), "round " + round);
+    @ParameterizedTest
+    @ValueSource(strings = {"update", "pause", "resume", "purge", "delete"})
+    void queueMutationWaitsForCompetingMutationInsideItsCriticalSection(String competing) throws Exception {
+        PausableQueueStore store = new PausableQueueStore();
+        CloudTasksService hooked = new CloudTasksService(store, new InMemoryStorage<>());
+        hooked.createQueue("p1", "us-east1", queue("q1"));
+        if (competing.equals("resume")) {
+            hooked.pauseQueue(QUEUE);
+        }
+        store.armPause();
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<?> first = executor.submit(() -> hooked.updateQueue(Queue.newBuilder().setName(QUEUE)
+                    .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(7)).build(),
+                    FieldMask.newBuilder().addPaths("retry_config.max_attempts").build()));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> second;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), "first update never reached its put");
+                second = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    switch (competing) {
+                        case "update" -> hooked.updateQueue(Queue.newBuilder().setName(QUEUE)
+                                .setRateLimits(RateLimits.newBuilder().setMaxDispatchesPerSecond(42)).build(),
+                                FieldMask.newBuilder().addPaths("rate_limits.max_dispatches_per_second").build());
+                        case "pause" -> hooked.pauseQueue(QUEUE);
+                        case "resume" -> hooked.resumeQueue(QUEUE);
+                        case "purge" -> hooked.purgeQueue(QUEUE);
+                        case "delete" -> hooked.deleteQueue(QUEUE);
+                        default -> fail(competing);
+                    }
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, second);
+                assertFalse(second.isDone(), competing + " ran while the first update held the queue");
+            } finally {
+                store.release.countDown();
             }
-        } finally {
-            executor.shutdownNow();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        }
+
+        if (competing.equals("delete")) {
+            assertTrue(store.get(QUEUE).isEmpty(), "deleted queue was resurrected");
+            return;
+        }
+        StoredQueue stored = store.get(QUEUE).orElseThrow();
+        assertEquals(7, stored.getMaxAttempts());
+        switch (competing) {
+            case "update" -> assertEquals(42.0, stored.getMaxDispatchesPerSecond());
+            case "pause" -> assertEquals("PAUSED", stored.getState());
+            case "resume" -> assertEquals("RUNNING", stored.getState());
+            case "purge" -> assertNotNull(stored.getPurgeTime());
+            default -> fail(competing);
         }
     }
 
     @Test
-    void concurrentPauseAndMaskedUpdate_bothSurvive() throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            for (int round = 0; round < 200; round++) {
-                String id = "pause" + round;
-                String name = "projects/p1/locations/us-east1/queues/" + id;
-                service.createQueue("p1", "us-east1", queue(id));
-                CountDownLatch start = new CountDownLatch(1);
-                Future<?> pause = executor.submit(() -> {
-                    start.await();
-                    return service.pauseQueue(name);
+    void createQueueWaitsForCompetingCreateInsideItsCriticalSection() throws Exception {
+        PausableQueueStore store = new PausableQueueStore();
+        CloudTasksService hooked = new CloudTasksService(store, new InMemoryStorage<>());
+        store.armPause();
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<?> first = executor.submit(() -> hooked.createQueue("p1", "us-east1", queue("q1")));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> second;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), "first create never reached its put");
+                second = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    return hooked.createQueue("p1", "us-east1", queue("q1"));
                 });
-                Future<?> update = executor.submit(() -> {
-                    start.await();
-                    return service.updateQueue(Queue.newBuilder().setName(name)
-                            .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(7)).build(),
-                            FieldMask.newBuilder().addPaths("retry_config.max_attempts").build());
-                });
-                start.countDown();
-                pause.get();
-                update.get();
-
-                StoredQueue stored = service.getQueue(name);
-                assertEquals("PAUSED", stored.getState(), "round " + round);
-                assertEquals(7, stored.getMaxAttempts(), "round " + round);
+                ThreadStates.awaitBlockedOrDone(secondThread, second);
+                assertFalse(second.isDone(), "second create ran while the first held the queue");
+            } finally {
+                store.release.countDown();
             }
-        } finally {
-            executor.shutdownNow();
+            first.get(5, TimeUnit.SECONDS);
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
+            GcpException ex = assertInstanceOf(GcpException.class, failure.getCause());
+            assertEquals("ALREADY_EXISTS", ex.getGcpStatus());
+        }
+        assertEquals(1, store.keys().size());
+    }
+
+    /**
+     * Queue store that behaves like a persistent backend: reads and writes hand out deep copies, so a stale copy
+     * held by a paused writer stays stale. The first put after {@link #armPause()} signals {@link #entered} and
+     * waits for {@link #release} before storing.
+     */
+    private static final class PausableQueueStore extends InMemoryStorage<String, StoredQueue> {
+        private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean armed = new AtomicBoolean();
+
+        void armPause() {
+            armed.set(true);
+        }
+
+        @Override
+        public void put(String key, StoredQueue value) {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS), "paused put was never released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            super.put(key, copy(value));
+        }
+
+        @Override
+        public Optional<StoredQueue> get(String key) {
+            return super.get(key).map(PausableQueueStore::copy);
+        }
+
+        @Override
+        public List<StoredQueue> scan(Predicate<String> keyFilter) {
+            return super.scan(keyFilter).stream().map(PausableQueueStore::copy).toList();
+        }
+
+        private static StoredQueue copy(StoredQueue queue) {
+            return MAPPER.readValue(MAPPER.writeValueAsString(queue), StoredQueue.class);
         }
     }
 }

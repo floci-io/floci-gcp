@@ -16,6 +16,7 @@ public class StoredSubscription {
     private int ackDeadlineSeconds = 10;
     private Map<String, String> labels;
     private String filter;
+    // null means no push config, an empty endpoint means an explicit pull configuration.
     private String pushEndpoint;
     private String pushOidcServiceAccountEmail;
     private String pushOidcAudience;

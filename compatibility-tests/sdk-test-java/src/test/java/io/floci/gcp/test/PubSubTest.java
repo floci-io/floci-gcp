@@ -30,6 +30,7 @@ import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
+import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.ProjectSubscriptionName;
 import com.google.pubsub.v1.ProjectTopicName;
 import com.google.pubsub.v1.PubsubMessage;
@@ -166,6 +167,8 @@ class PubSubTest {
         Subscription subscription = subscriptionAdminClient.getSubscription(subscriptionName);
         assertThat(subscription.getName()).isEqualTo(subscriptionName.toString());
         assertThat(subscription.getTopic()).isEqualTo(ProjectTopicName.of(PROJECT_ID, TOPIC_ID).toString());
+        assertThat(subscription.hasPushConfig()).isTrue();
+        assertThat(subscription.getPushConfig()).isEqualTo(PushConfig.getDefaultInstance());
     }
 
     @Test
@@ -967,6 +970,63 @@ class PubSubTest {
                 // Same as above.
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void updateSubscriptionPreservesPushConfigPresence(boolean explicitConfig) throws Exception {
+        ProjectTopicName topic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("push-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("push-sub"));
+        try {
+            createPushSubscription(topic, sub);
+            Subscription.Builder update = Subscription.newBuilder().setName(sub.toString());
+            if (explicitConfig) {
+                update.setPushConfig(PushConfig.getDefaultInstance());
+            }
+            subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(update)
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("push_config"))
+                    .build());
+            assertPushConfigAndPullDelivery(topic, sub, explicitConfig);
+        } finally {
+            deleteQuietly(sub, topic);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void modifyPushConfigPreservesPushConfigPresence(boolean explicitConfig) throws Exception {
+        ProjectTopicName topic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("push-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("push-sub"));
+        try {
+            createPushSubscription(topic, sub);
+            ModifyPushConfigRequest.Builder update = ModifyPushConfigRequest.newBuilder().setSubscription(sub.toString());
+            if (explicitConfig) {
+                update.setPushConfig(PushConfig.getDefaultInstance());
+            }
+            subscriptionAdminClient.modifyPushConfig(update.build());
+            assertPushConfigAndPullDelivery(topic, sub, explicitConfig);
+        } finally {
+            deleteQuietly(sub, topic);
+        }
+    }
+
+    private static void createPushSubscription(ProjectTopicName topic, ProjectSubscriptionName sub) {
+        topicAdminClient.createTopic(topic);
+        PushConfig push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
+        assertThat(subscriptionAdminClient.createSubscription(sub, topic, push, 10).getPushConfig()).isEqualTo(push);
+    }
+
+    private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
+            boolean explicitConfig) throws Exception {
+        Subscription stored = subscriptionAdminClient.getSubscription(sub);
+        assertThat(stored.hasPushConfig()).isEqualTo(explicitConfig);
+        assertThat(stored.getPushConfig()).isEqualTo(PushConfig.getDefaultInstance());
+
+        publishOne(topic, "after-update");
+        assertThat(subscriptionAdminClient.pull(sub, 1).getReceivedMessagesList())
+                .extracting(received -> received.getMessage().getData().toStringUtf8())
+                .containsExactly("after-update");
     }
 
     private static void publishOne(ProjectTopicName topicName, String data) throws Exception {

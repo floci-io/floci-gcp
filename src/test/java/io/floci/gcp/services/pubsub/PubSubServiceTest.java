@@ -5,6 +5,7 @@ import com.google.protobuf.Timestamp;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsResponse;
 import com.google.pubsub.v1.PubsubMessage;
+import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
@@ -1845,6 +1846,31 @@ class PubSubServiceTest {
     }
 
     @Test
+    void pendingPushRetryStopsAfterSwitchToEmptyPushConfig() throws Exception {
+        service.createTopic(TOPIC);
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = failingPushServer(hits, 0);
+        CountDownLatch releaseRetry = new CountDownLatch(1);
+        try {
+            // Hold the scheduler's only worker until the failed push has queued its retry.
+            retryExecutor.submit(() -> releaseRetry.await(30, TimeUnit.SECONDS));
+            createPushSubscription(server, null, null, 0);
+            String messageId = publishAndGetId("m");
+            awaitRetries(1);
+
+            service.modifyPushConfig("projects/p1/subscriptions/push", PushConfig.getDefaultInstance());
+            releaseRetry.countDown();
+
+            awaitPushSettled(messageId);
+            assertEquals(1, hits.get());
+            assertEquals(1, retryExecutor.delays.size());
+        } finally {
+            releaseRetry.countDown();
+            stopPushServer(server);
+        }
+    }
+
+    @Test
     void pushRetryUsesRetryPolicyBackoff() throws Exception {
         service.createTopic("projects/p1/topics/t1");
         AtomicInteger hits = new AtomicInteger();
@@ -2355,6 +2381,22 @@ class PubSubServiceTest {
     void seekToSnapshotRestoresMessagesAckedSinceIt() {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
+        publish("a");
+        publish("b");
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        service.acknowledge(SUB, service.pull(SUB, 10).stream().map(ReceivedMessage::getAckId).toList());
+        assertTrue(service.pull(SUB, 10).isEmpty());
+
+        service.seek(SUB, SNAPSHOT, null);
+
+        assertEquals(List.of("a", "b"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
+    void seekToSnapshotRestoresMessagesForPullWithEmptyPushConfig() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.modifyPushConfig(SUB, PushConfig.getDefaultInstance());
         publish("a");
         publish("b");
         service.createSnapshot(SNAPSHOT, SUB, null);

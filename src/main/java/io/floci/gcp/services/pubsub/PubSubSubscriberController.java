@@ -185,7 +185,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void modifyPushConfig(ModifyPushConfigRequest request, StreamObserver<Empty> responseObserver) {
         LOG.infof("modifyPushConfig subscription=%s", request.getSubscription());
         try {
-            service.modifyPushConfig(request.getSubscription(), request.getPushConfig());
+            service.modifyPushConfig(request.getSubscription(), request.hasPushConfig() ? request.getPushConfig() : null);
             responseObserver.onNext(Empty.getDefaultInstance());
             responseObserver.onCompleted();
         } catch (Exception e) {

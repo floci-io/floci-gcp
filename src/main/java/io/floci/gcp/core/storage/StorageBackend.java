@@ -28,6 +28,22 @@ public interface StorageBackend<K, V> {
     /** Return all keys in this store. */
     Set<K> keys();
 
+    /** Whether this store holds no keys. */
+    default boolean isEmpty() {
+        return keys().isEmpty();
+    }
+
+    /**
+     * Applies the batch as one change: readers of this backend see all of it or none of it, and where
+     * the backend's on-disk format has a batch record, a reload sees all of it or none of it too.
+     * Deletes run before puts, so a key in both ends up put. An empty batch does nothing.
+     *
+     * <p>The default throws {@link UnsupportedOperationException}; every core backend overrides it.
+     */
+    default void apply(StorageBatch<K, V> batch) {
+        throw new UnsupportedOperationException(getClass().getName() + " does not support batches");
+    }
+
     /** Persist data to disk if applicable. */
     void flush();
 

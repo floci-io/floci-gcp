@@ -4,6 +4,8 @@ import io.floci.gcp.core.common.RequestContext;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +52,11 @@ public class ProjectAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     @Override
+    public void apply(StorageBatch<String, V> batch) {
+        applyForProject(projectId(), batch);
+    }
+
+    @Override
     public List<V> scan(Predicate<String> keyFilter) {
         String prefix = projectId() + "/";
         return delegate.scan(k -> k.startsWith(prefix) && keyFilter.test(k.substring(prefix.length())));
@@ -84,6 +91,7 @@ public class ProjectAwareStorageBackend<V> implements StorageBackend<String, V> 
             public void put(String key, V value) { putForProject(projectId, key, value); }
             public Optional<V> get(String key) { return getForProject(projectId, key); }
             public void delete(String key) { deleteForProject(projectId, key); }
+            public void apply(StorageBatch<String, V> batch) { applyForProject(projectId, batch); }
             public List<V> scan(Predicate<String> filter) { return scanForProject(projectId, filter); }
             public Set<String> keys() { return keysForProject(projectId); }
             public void flush() { delegate.flush(); }
@@ -103,6 +111,16 @@ public class ProjectAwareStorageBackend<V> implements StorageBackend<String, V> 
 
     public void deleteForProject(String projectId, String key) {
         delegate.delete(projectId + "/" + key);
+    }
+
+    /** Prefixes both halves of the batch with the project and applies it to the delegate as one batch. */
+    public void applyForProject(String projectId, StorageBatch<String, V> batch) {
+        String prefix = projectId + "/";
+        Map<String, V> puts = new HashMap<>();
+        batch.puts().forEach((key, value) -> puts.put(prefix + key, value));
+        Set<String> deletes = new HashSet<>();
+        batch.deletes().forEach(key -> deletes.add(prefix + key));
+        delegate.apply(new StorageBatch<>(puts, deletes));
     }
 
     public List<V> scanForProject(String projectId, Predicate<String> keyFilter) {

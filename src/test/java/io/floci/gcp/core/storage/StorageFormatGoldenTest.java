@@ -261,6 +261,32 @@ class StorageFormatGoldenTest {
     }
 
     @Test
+    void applyOfPutsWritesTheFixturePutRecords() throws IOException {
+        Map<String, Fixture> puts = new LinkedHashMap<>();
+        puts.put(ALPHA, alpha());
+        puts.put(BETA, betaV2());
+        puts.put(ORDERS, orders());
+        byte[] log = writeWalBatch(tempDir, StorageBatch.puts(puts));
+
+        // The batch keeps the caller's order, so the log is the 0.14.0 one written put by put in that order.
+        assertArrayEquals(resource(WAL_RECORDS), log, "WAL records written by apply differ from the 0.14.0 bytes");
+    }
+
+    @Test
+    void applyOfPutsAndDeletesWritesTheFixtureRecordsWithDeletesFirst() throws IOException {
+        Map<String, Fixture> puts = new LinkedHashMap<>();
+        puts.put(ORDERS, orders());
+        puts.put(BETA, betaV2());
+        byte[] log = writeWalBatch(tempDir, StorageBatch.of(puts, List.of(ALPHA)));
+
+        // The 0.14.0 log holds PUT orders, DELETE alpha, PUT beta: apply writes the DELETE first, then the
+        // PUTs in the caller's order, each byte for byte as 0.14.0 wrote it.
+        List<String> fixture = rawRecords(resource(WAL));
+        assertEquals(List.of(fixture.get(1), fixture.get(0), fixture.get(2)), rawRecords(log),
+                "WAL records written by apply differ from the 0.14.0 bytes");
+    }
+
+    @Test
     void freshPersistentWritesMatchTheFixtureBytes() throws IOException {
         assertArrayEquals(lf(resource(PERSISTENT)), lf(writePersistent(tempDir.resolve("fresh.json"))),
                 "persistent file differs from the 0.14.0 bytes");
@@ -315,6 +341,21 @@ class StorageFormatGoldenTest {
             storage.put(ALPHA, alpha());
             storage.put(BETA, betaV2());
             storage.put(ORDERS, orders());
+            // Read before shutdown(), which compacts and truncates the log.
+            return Files.readAllBytes(log);
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    /** The log a fresh {@code wal}-mode store writes for one {@link StorageBackend#apply} call. */
+    static byte[] writeWalBatch(Path dir, StorageBatch<String, Fixture> batch) throws IOException {
+        Path log = dir.resolve("batch.wal");
+        WalStorage<String, Fixture> storage = new WalStorage<>(dir.resolve("batch-snapshot.json"), log,
+                FIXTURE_MAP, 3_600_000);
+        try {
+            storage.load();
+            storage.apply(batch);
             // Read before shutdown(), which compacts and truncates the log.
             return Files.readAllBytes(log);
         } finally {
@@ -818,6 +859,31 @@ class StorageFormatGoldenTest {
             throw new EOFException("Truncated WAL record");
         }
         return bytes;
+    }
+
+    /** Each WAL record's exact bytes, op byte and length prefixes included, as hex. */
+    private static List<String> rawRecords(byte[] log) throws IOException {
+        List<String> records = new ArrayList<>();
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(log))) {
+            int start = 0;
+            while (in.available() > 0) {
+                byte op = in.readByte();
+                readFrame(in);
+                if (op == WalStorage.OP_PUT) {
+                    readFrame(in);
+                } else if (op != WalStorage.OP_DELETE) {
+                    throw new IOException("Unknown WAL op byte " + op);
+                }
+                int end = log.length - in.available();
+                records.add(HexFormat.of().formatHex(log, start, end));
+                start = end;
+            }
+        }
+        return records;
+    }
+
+    private static List<String> sorted(List<String> values) {
+        return values.stream().sorted().toList();
     }
 
     private static byte[] resource(String name) throws IOException {

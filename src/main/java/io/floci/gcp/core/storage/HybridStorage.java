@@ -22,18 +22,24 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
  * Hybrid storage: in-memory reads with async flush to disk.
  * Writes go to memory immediately, then flushed to disk periodically.
+ *
+ * <p>{@link #apply(StorageBatch)} builds a new map and swaps it in, so readers and the flusher see the
+ * old map or the new one. Other writes share {@code swapLock} with each other, and a batch takes it
+ * exclusively, so no write lands in a map that is being replaced. Reads take no lock.
  */
 public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     private static final Logger LOG = Logger.getLogger(HybridStorage.class);
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    private final ReentrantReadWriteLock swapLock = new ReentrantReadWriteLock();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path filePath;
     private final ObjectMapper objectMapper;
     private final TypeReference<Map<K, V>> typeReference;
@@ -55,7 +61,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void put(K key, V value) {
-        store.put(key, value);
+        mutate(() -> store.put(key, value));
         dirty.set(true);
     }
 
@@ -66,8 +72,25 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void delete(K key) {
-        store.remove(key);
+        mutate(() -> store.remove(key));
         dirty.set(true);
+    }
+
+    @Override
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        swapLock.writeLock().lock();
+        try {
+            ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
+            candidate.keySet().removeAll(batch.deletes());
+            candidate.putAll(batch.puts());
+            store = candidate;
+            dirty.set(true);
+        } finally {
+            swapLock.writeLock().unlock();
+        }
     }
 
     @Override
@@ -101,8 +124,10 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
         }
         try {
             Map<K, V> data = objectMapper.readValue(filePath.toFile(), typeReference);
-            store.clear();
-            store.putAll(data);
+            mutate(() -> {
+                store.clear();
+                store.putAll(data);
+            });
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
         } catch (JacksonException e) {
             LOG.errorv(e, "Failed to load data from {0}", filePath);
@@ -111,7 +136,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
 
     @Override
     public void clear() {
-        store.clear();
+        mutate(() -> store.clear());
         dirty.set(true);
     }
 
@@ -146,6 +171,16 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     private void flushIfDirty() {
         if (dirty.compareAndSet(true, false)) {
             persistToDisk();
+        }
+    }
+
+    /** Changes the current map in place while no batch can swap it. */
+    private void mutate(Runnable change) {
+        swapLock.readLock().lock();
+        try {
+            change.run();
+        } finally {
+            swapLock.readLock().unlock();
         }
     }
 

@@ -21,6 +21,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,6 +30,13 @@ import java.util.UUID;
 public class CloudTasksService {
 
     private static final Logger LOG = Logger.getLogger(CloudTasksService.class);
+
+    private static final int LOCK_STRIPES = 256;
+
+    // Striped locks keyed by full queue name. Every mutation of a queue record (create, update, pause, resume,
+    // purge, delete) runs check-read-modify-write under one lock and never calls another locked method while
+    // holding it, so there is no lock nesting and no lock order to violate. Task methods are not locked.
+    private final Object[] locks = createLocks();
 
     private final StorageBackend<String, StoredQueue> queueStore;
     private final StorageBackend<String, StoredTask> taskStore;
@@ -66,8 +74,8 @@ public class CloudTasksService {
                 .enabled(config.services().cloudtasks().enabled())
                 .storageKey("cloudtasks")
                 .protocol(ServiceProtocol.GRPC)
-                .resourceClasses(CloudTasksController.class)
-                .api("cloudtasks.googleapis.com", "Cloud Tasks API", CloudTasksHttpController.class)
+                .resourceClasses(CloudTasksController.class, CloudTasksHttpController.class)
+                .api("cloudtasks.googleapis.com", "Cloud Tasks API")
                 .build());
         grpcServerManager.bind(new CloudTasksController(this));
     }
@@ -86,13 +94,15 @@ public class CloudTasksService {
         String name = parent + "/queues/" + queueId;
         LOG.infof("createQueue name=%s", name);
         Queue normalized = QueueMapper.normalize(requested);
-        if (queueStore.get(name).isPresent()) {
-            throw GcpException.alreadyExists("Queue already exists: " + name);
+        synchronized (lock(name)) {
+            if (queueStore.get(name).isPresent()) {
+                throw GcpException.alreadyExists("Queue already exists: " + name);
+            }
+            StoredQueue queue = new StoredQueue(name, Instant.now().toString());
+            QueueMapper.copySettableFields(normalized, queue);
+            queueStore.put(name, queue);
+            return queue;
         }
-        StoredQueue queue = new StoredQueue(name, Instant.now().toString());
-        QueueMapper.copySettableFields(normalized, queue);
-        queueStore.put(name, queue);
-        return queue;
     }
 
     public StoredQueue getQueue(String name) {
@@ -116,51 +126,61 @@ public class CloudTasksService {
         String name = requested.getName();
         LOG.infof("updateQueue name=%s", name);
         FieldMask validMask = QueueMapper.validMask(mask);
-        StoredQueue queue = queueStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
-        Queue updated = QueueMapper.applyUpdate(QueueMapper.toProto(queue), requested, validMask);
-        QueueMapper.copySettableFields(updated, queue);
-        queueStore.put(name, queue);
-        return queue;
+        synchronized (lock(name)) {
+            StoredQueue queue = queueStore.get(name)
+                    .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
+            Queue updated = QueueMapper.applyUpdate(QueueMapper.toProto(queue), requested, validMask);
+            QueueMapper.copySettableFields(updated, queue);
+            queueStore.put(name, queue);
+            return queue;
+        }
     }
 
     public void deleteQueue(String name) {
         LOG.infof("deleteQueue name=%s", name);
-        if (queueStore.get(name).isEmpty()) {
-            throw GcpException.notFound("Queue not found: " + name);
+        synchronized (lock(name)) {
+            if (queueStore.get(name).isEmpty()) {
+                throw GcpException.notFound("Queue not found: " + name);
+            }
+            String taskPrefix = name + "/tasks/";
+            taskStore.scan(k -> k.startsWith(taskPrefix)).forEach(t -> taskStore.delete(t.getName()));
+            queueStore.delete(name);
         }
-        String taskPrefix = name + "/tasks/";
-        taskStore.scan(k -> k.startsWith(taskPrefix)).forEach(t -> taskStore.delete(t.getName()));
-        queueStore.delete(name);
     }
 
     public StoredQueue purgeQueue(String name) {
         LOG.infof("purgeQueue name=%s", name);
-        StoredQueue queue = queueStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
-        String taskPrefix = name + "/tasks/";
-        taskStore.scan(k -> k.startsWith(taskPrefix)).forEach(t -> taskStore.delete(t.getName()));
-        queue.setPurgeTime(Instant.now().toString());
-        queueStore.put(name, queue);
-        return queue;
+        synchronized (lock(name)) {
+            StoredQueue queue = queueStore.get(name)
+                    .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
+            String taskPrefix = name + "/tasks/";
+            taskStore.scan(k -> k.startsWith(taskPrefix)).forEach(t -> taskStore.delete(t.getName()));
+            queue.setPurgeTime(Instant.now().toString());
+            queueStore.put(name, queue);
+            return queue;
+        }
     }
 
     public StoredQueue pauseQueue(String name) {
         LOG.infof("pauseQueue name=%s", name);
-        StoredQueue queue = queueStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
-        queue.setState("PAUSED");
-        queueStore.put(name, queue);
-        return queue;
+        synchronized (lock(name)) {
+            StoredQueue queue = queueStore.get(name)
+                    .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
+            queue.setState("PAUSED");
+            queueStore.put(name, queue);
+            return queue;
+        }
     }
 
     public StoredQueue resumeQueue(String name) {
         LOG.infof("resumeQueue name=%s", name);
-        StoredQueue queue = queueStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
-        queue.setState("RUNNING");
-        queueStore.put(name, queue);
-        return queue;
+        synchronized (lock(name)) {
+            StoredQueue queue = queueStore.get(name)
+                    .orElseThrow(() -> GcpException.notFound("Queue not found: " + name));
+            queue.setState("RUNNING");
+            queueStore.put(name, queue);
+            return queue;
+        }
     }
 
     // ── Tasks ──────────────────────────────────────────────────────────────────
@@ -222,6 +242,16 @@ public class CloudTasksService {
         task.setDispatchCount(task.getDispatchCount() + 1);
         taskStore.put(name, task);
         return task;
+    }
+
+    private Object lock(String queueName) {
+        return locks[Math.floorMod(queueName.hashCode(), locks.length)];
+    }
+
+    private static Object[] createLocks() {
+        Object[] stripes = new Object[LOCK_STRIPES];
+        Arrays.setAll(stripes, ignored -> new Object());
+        return stripes;
     }
 
     private static String queueId(String parent, String name) {

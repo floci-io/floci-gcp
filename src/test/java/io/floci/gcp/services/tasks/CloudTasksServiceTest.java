@@ -19,6 +19,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -275,5 +279,71 @@ class CloudTasksServiceTest {
                 FieldMask.newBuilder().addPaths("rate_limits.max_dispatches_per_second").build()));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals(1000.0, service.getQueue(QUEUE).getMaxDispatchesPerSecond());
+    }
+
+    @Test
+    void concurrentMaskedUpdates_bothSurvive() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 200; round++) {
+                String id = "race" + round;
+                String name = "projects/p1/locations/us-east1/queues/" + id;
+                service.createQueue("p1", "us-east1", queue(id));
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> rate = executor.submit(() -> {
+                    start.await();
+                    return service.updateQueue(Queue.newBuilder().setName(name)
+                            .setRateLimits(RateLimits.newBuilder().setMaxDispatchesPerSecond(42)).build(),
+                            FieldMask.newBuilder().addPaths("rate_limits.max_dispatches_per_second").build());
+                });
+                Future<?> retry = executor.submit(() -> {
+                    start.await();
+                    return service.updateQueue(Queue.newBuilder().setName(name)
+                            .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(7)).build(),
+                            FieldMask.newBuilder().addPaths("retry_config.max_attempts").build());
+                });
+                start.countDown();
+                rate.get();
+                retry.get();
+
+                Queue stored = QueueMapper.toProto(service.getQueue(name));
+                assertEquals(42, stored.getRateLimits().getMaxDispatchesPerSecond(), "round " + round);
+                assertEquals(7, stored.getRetryConfig().getMaxAttempts(), "round " + round);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentPauseAndMaskedUpdate_bothSurvive() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 200; round++) {
+                String id = "pause" + round;
+                String name = "projects/p1/locations/us-east1/queues/" + id;
+                service.createQueue("p1", "us-east1", queue(id));
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> pause = executor.submit(() -> {
+                    start.await();
+                    return service.pauseQueue(name);
+                });
+                Future<?> update = executor.submit(() -> {
+                    start.await();
+                    return service.updateQueue(Queue.newBuilder().setName(name)
+                            .setRetryConfig(RetryConfig.newBuilder().setMaxAttempts(7)).build(),
+                            FieldMask.newBuilder().addPaths("retry_config.max_attempts").build());
+                });
+                start.countDown();
+                pause.get();
+                update.get();
+
+                StoredQueue stored = service.getQueue(name);
+                assertEquals("PAUSED", stored.getState(), "round " + round);
+                assertEquals(7, stored.getMaxAttempts(), "round " + round);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

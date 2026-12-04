@@ -607,3 +607,28 @@ setup() {
         -input=false -no-color
     assert_success
 }
+
+@test "Terraform: Cloud DNS zone created with name servers and default record sets" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone"
+    assert_success
+    assert_output --partial '"dnsName":"floci-compat.example.com."'
+    assert_output --partial '"visibility":"public"'
+    assert_output --partial 'ns-cloud-a1.googledomains.com.'
+}
+
+@test "Terraform: Cloud DNS record sets created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone/rrsets"
+    assert_success
+    assert_output --partial '"name":"www.floci-compat.example.com.","type":"A","ttl":300,"rrdatas":["10.0.0.1","10.0.0.2"]'
+    assert_output --partial '"name":"txt.floci-compat.example.com.","type":"TXT","ttl":60'
+    assert_output --partial '"type":"SOA"'
+}
+
+@test "Terraform: Cloud DNS plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_dns_managed_zone.compat \
+        -target=google_dns_record_set.www -target=google_dns_record_set.txt \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}

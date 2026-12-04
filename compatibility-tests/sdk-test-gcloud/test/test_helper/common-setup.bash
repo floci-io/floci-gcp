@@ -34,6 +34,8 @@ export CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER="${FLOCI_GCP_ENDPOINT}/"
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDKMS="${FLOCI_GCP_ENDPOINT}/"
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM="${FLOCI_GCP_ENDPOINT}/"
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDSCHEDULER="${FLOCI_GCP_ENDPOINT}/"
+# Cloud DNS is the exception to "bare base URL": its override carries the /dns/v1/ path.
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_DNS="${FLOCI_GCP_ENDPOINT}/dns/v1/"
 # GKE lives under the /container prefix (it shares the canonical /v1/.../clusters path with
 # Managed Kafka). gcloud appends "v1/...", so the override base must end in /container/.
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER="${FLOCI_GCP_ENDPOINT}/container/"

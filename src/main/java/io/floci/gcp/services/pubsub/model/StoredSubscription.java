@@ -61,6 +61,7 @@ public class StoredSubscription {
     public void setFilter(String filter) { this.filter = filter; }
 
     public String getPushEndpoint() { return pushEndpoint; }
+    public boolean hasPushEndpoint() { return pushEndpoint != null && !pushEndpoint.isEmpty(); }
     public void setPushEndpoint(String pushEndpoint) { this.pushEndpoint = pushEndpoint; }
 
     public String getPushOidcServiceAccountEmail() { return pushOidcServiceAccountEmail; }

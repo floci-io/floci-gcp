@@ -89,6 +89,7 @@ class PubSubRestIntegrationTest {
                 .body("topic", equalTo(topicName))
                 .body("ackDeadlineSeconds", equalTo(10))
                 .body("labels.sink", equalTo("bigquery"))
+                .body("$", not(hasKey("pushConfig")))
                 .body("bigqueryConfig.table", equalTo(project + ".orders_analytics.order_events"))
                 .body("bigqueryConfig.state", equalTo("ACTIVE"));
 
@@ -205,7 +206,8 @@ class PubSubRestIntegrationTest {
                 .body("{\"topic\": \"projects/" + project + "/topics/events\", \"ackDeadlineSeconds\": 60}")
                 .when().put(base + "/subscriptions/worker")
                 .then()
-                .statusCode(200);
+                .statusCode(200)
+                .body("pushConfig", anEmptyMap());
 
         String payload = Base64.getEncoder().encodeToString("retry me".getBytes());
         given()

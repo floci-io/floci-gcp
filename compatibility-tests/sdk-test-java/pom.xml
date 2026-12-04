@@ -61,6 +61,11 @@
         </dependency>
         <dependency>
             <groupId>com.google.apis</groupId>
+            <artifactId>google-api-services-dns</artifactId>
+            <version>v1-rev20261009-2.0.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.google.apis</groupId>
             <artifactId>google-api-services-pubsub</artifactId>
             <version>v1-rev20260924-2.0.0</version>
         </dependency>

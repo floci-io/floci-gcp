@@ -11,6 +11,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.Value;
 import com.google.rpc.Status;
 import com.google.rpc.context.AttributeContext;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,6 +55,29 @@ class SinkLogEntryFilterTest {
                 "(severity=ERROR", "textPayload=\"unterminated", "jsonPayload..field=1", "sequence=1", "labels.env=:", "labels.env=\"prod\"garbage")) {
             assertThrows(RuntimeException.class, () -> SinkLogEntryFilter.parse(filter), filter);
         }
+    }
+
+    @Test
+    void invalidSeverityAndTimestampOperandsAreRejectedAsInvalidArguments() {
+        for (String filter : List.of("severity=bogus", "severity>=", "timestamp>=\"yesterday\"",
+                "receiveTimestamp<2026-13-01", "log_id(app)", "log_id(\"app\"", "log_id(\"app\", \"b\")")) {
+            GcpException error = assertThrows(GcpException.class, () -> SinkLogEntryFilter.parse(filter), filter);
+            assertEquals("INVALID_ARGUMENT", error.getGcpStatus(), filter);
+        }
+    }
+
+    @Test
+    void logIdMatchesTheUrlDecodedLogIdOfTheEntry() {
+        StoredLogEntry entry = entry();
+        entry.setLogName("projects/p/logs/cloudaudit.googleapis.com%2Factivity");
+        assertTrue(SinkLogEntryFilter.parse("log_id(\"cloudaudit.googleapis.com/activity\")").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("severity=ERROR log_id(\"cloudaudit.googleapis.com/activity\")")
+                .test(entry));
+        assertFalse(SinkLogEntryFilter.parse("log_id(\"cloudaudit.googleapis.com%2Factivity\")").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("log_id(\"cloudaudit.googleapis.com\")").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("NOT log_id(\"app\") OR log_id(\"app\")").test(entry));
+        entry.setLogName("folders/123/logs/app");
+        assertTrue(SinkLogEntryFilter.parse("log_id(\"app\")").test(entry));
     }
 
     @Test

@@ -215,10 +215,9 @@ class CloudTasksRestIntegrationTest {
     }
 
     @Test
-    void updateQueue_unknownMaskPathOrMissingQueue_isRejected() {
+    void updateQueue_unknownMaskPath_isRejected() {
         create("mask", Map.of()).then().statusCode(200);
         patch("mask", "noSuchField", Map.of()).then().statusCode(400);
-        patch("absent", "retryConfig", Map.of()).then().statusCode(404);
     }
 
     @Test

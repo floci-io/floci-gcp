@@ -496,7 +496,7 @@ public class PubSubRestController {
         if (subscription.getFilter() != null) {
             response.put("filter", subscription.getFilter());
         }
-        if (subscription.getPushEndpoint() != null) {
+        if (subscription.hasPushEndpoint()) {
             Map<String, Object> pushConfig = new LinkedHashMap<>();
             pushConfig.put("pushEndpoint", subscription.getPushEndpoint());
             if (subscription.getPushOidcServiceAccountEmail() != null) {
@@ -508,6 +508,8 @@ public class PubSubRestController {
                 pushConfig.put("oidcToken", oidcToken);
             }
             response.put("pushConfig", pushConfig);
+        } else if (subscription.getBigQueryConfig() == null) {
+            response.put("pushConfig", Map.of());
         }
         if (subscription.getBigQueryConfig() != null) {
             Map<String, Object> bigQueryConfig = new LinkedHashMap<>(subscription.getBigQueryConfig());

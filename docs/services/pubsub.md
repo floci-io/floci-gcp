@@ -103,6 +103,9 @@ The REST surface supports topic, subscription and snapshot create/read/list/upda
 - `PATCH /v1/projects/{project}/snapshots/{snapshot}?updateMask=...`
 - `DELETE /v1/projects/{project}/snapshots/{snapshot}`
 
+REST subscription responses include `"pushConfig": {}` for pull subscriptions, including those
+created over gRPC with the push configuration omitted.
+
 IAM policy methods are served for topics, subscriptions, and snapshots:
 
 - `GET /v1/projects/{project}/topics/{topic}:getIamPolicy`

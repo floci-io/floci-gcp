@@ -900,8 +900,11 @@ class SqlDialectTranslatorTest {
 
     @Test
     void retainsDeclaredNamesForPositionalTypedStructArrayElements() {
-        assertEquals("SELECT CAST([(item_category, owner_id)] AS STRUCT(\"category\" VARCHAR, \"owner_id\" BIGINT)[]) AS records",
-                sql("SELECT ARRAY<STRUCT<category STRING, owner_id INT64>>[(item_category, owner_id)] AS records"));
+        // Each element is rebuilt by position under the declared names (#826).
+        String records = sql("SELECT ARRAY<STRUCT<category STRING, owner_id INT64>>[(item_category, owner_id)]"
+                + " AS records");
+        assertTrue(records.contains("\"category\" := CAST(struct_extract_at("), records);
+        assertTrue(records.contains("\"owner_id\" := CAST(struct_extract_at("), records);
     }
 
     @Test

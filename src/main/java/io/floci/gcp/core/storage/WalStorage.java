@@ -42,6 +42,8 @@ import java.util.stream.Collectors;
  *
  * Key and value bytes are serialized via Jackson CBOR (compact binary format).
  * Snapshot files use indented JSON for debuggability.
+ *
+ * There is no batch record: {@link #apply(StorageBatch)} writes one record per entry.
  */
 public class WalStorage<K, V> implements StorageBackend<K, V> {
 
@@ -50,7 +52,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
     static final byte OP_PUT = 0x01;
     static final byte OP_DELETE = 0x02;
 
-    private final ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<K, V> store = new ConcurrentHashMap<>();
     private final Path snapshotPath;
     private final Path walPath;
     private final ObjectMapper snapshotMapper;
@@ -103,6 +105,31 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             appendDelete(key);
         } finally {
             compactionLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Applies the batch under the write lock: the map with the batch applied is swapped in at once, so
+     * readers see all of it or none of it, then one DELETE record per deleted key and one PUT record per
+     * put are appended, deletes first. The records are the same bytes {@link #delete} and {@link #put}
+     * write. The log has no batch record, so a crash while they are written can leave part of the batch
+     * on disk, and a reload then sees that part.
+     */
+    @Override
+    public void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        compactionLock.writeLock().lock();
+        try {
+            ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
+            candidate.keySet().removeAll(batch.deletes());
+            candidate.putAll(batch.puts());
+            store = candidate;
+            batch.deletes().forEach(this::appendDelete);
+            batch.puts().forEach(this::appendPut);
+        } finally {
+            compactionLock.writeLock().unlock();
         }
     }
 

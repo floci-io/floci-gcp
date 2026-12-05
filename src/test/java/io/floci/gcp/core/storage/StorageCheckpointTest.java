@@ -53,9 +53,9 @@ class StorageCheckpointTest {
         Files.writeString(invalidParent, "file");
         StorageBackend<String, String> storage = open(mode, invalidParent.resolve("store"), STRING_MAP, 60_000);
         if (mode == StorageMode.WAL) {
-            // floci-core's WAL write failures throw and leave memory unchanged: the put that cannot reach the
-            // log fails, not a later checkpoint.
-            assertThrows(RuntimeException.class, () -> storage.put("key", "value"));
+            // floci-core's WAL write failures throw StorageException, which StorageExceptionMapper answers, and
+            // leave memory unchanged: the put that cannot reach the log fails, not a later checkpoint.
+            assertThrows(StorageException.class, () -> storage.put("key", "value"));
             assertTrue(storage.get("key").isEmpty());
             close(storage);
             return;

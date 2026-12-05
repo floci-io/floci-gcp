@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam;
 
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.iam.model.StoredPolicy;

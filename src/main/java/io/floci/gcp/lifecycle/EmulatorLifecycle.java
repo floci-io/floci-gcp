@@ -1,10 +1,10 @@
 package io.floci.gcp.lifecycle;
 
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ContainerTeardown;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.storage.PersistentPathValidator;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.core.tls.TlsConfigSource;
 import io.floci.gcp.core.tls.TlsProxyServer;
 import io.floci.gcp.lifecycle.inithook.InitializationHook;

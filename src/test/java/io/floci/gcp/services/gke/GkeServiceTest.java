@@ -1,9 +1,9 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.gke.model.StoredCluster;
 import io.floci.gcp.services.gke.model.StoredNodePool;
 import io.floci.gcp.services.gke.operations.GkeOperationService;

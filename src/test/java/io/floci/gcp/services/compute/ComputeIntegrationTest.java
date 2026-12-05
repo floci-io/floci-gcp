@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.compute.model.ComputeProject;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;

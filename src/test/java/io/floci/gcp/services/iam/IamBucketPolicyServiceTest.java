@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;

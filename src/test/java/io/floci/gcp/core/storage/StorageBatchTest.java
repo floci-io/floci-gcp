@@ -1,5 +1,6 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

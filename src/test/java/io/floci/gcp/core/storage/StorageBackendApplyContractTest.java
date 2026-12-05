@@ -1,5 +1,12 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -75,7 +82,7 @@ class StorageBackendApplyContractTest {
             case HYBRID -> new HybridStorage<>(dir.resolve("store.json"), STRING_MAP, 3_600_000);
             case PERSISTENT, PROJECT_AWARE_OVER_PERSISTENT -> new PersistentStorage<>(dir.resolve("store.json"), STRING_MAP);
             case WAL, PROJECT_VIEW_OVER_WAL ->
-                    new WalStorage<>(dir.resolve("store.json"), dir.resolve("store.wal"), STRING_MAP, 3_600_000);
+                    new WalStorage<>(dir.resolve("store.json"), dir.resolve("store.wal"), STRING_MAP, 3_600_000, WalDialect.PUT_DELETE);
         };
         raw.load();
         StorageBackend<String, String> backend = switch (kind) {

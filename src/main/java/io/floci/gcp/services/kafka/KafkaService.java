@@ -1,5 +1,7 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
@@ -9,8 +11,6 @@ import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.kafka.model.AclEntry;
 import io.floci.gcp.services.kafka.model.ClusterState;
 import io.floci.gcp.services.kafka.model.StoredAcl;

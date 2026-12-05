@@ -1,8 +1,8 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.testing.ThreadStates;
 import jakarta.enterprise.inject.Instance;

@@ -1,7 +1,7 @@
 package io.floci.gcp.services.scheduler;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.scheduler.model.StoredJob;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

@@ -1,13 +1,13 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.kafka.SchemaRegistryDataPlane.Scope;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
 import jakarta.annotation.PreDestroy;

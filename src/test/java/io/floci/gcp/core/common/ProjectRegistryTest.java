@@ -1,10 +1,11 @@
 package io.floci.gcp.core.common;
 
-import io.floci.gcp.core.storage.HybridStorage;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.PersistentStorage;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.WalStorage;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -285,7 +286,7 @@ class ProjectRegistryTest {
             case PERSISTENT -> new PersistentStorage<>(base.resolve("projects.json"), type);
             case HYBRID -> new HybridStorage<>(base.resolve("projects.json"), type, BACKGROUND_INTERVAL_MS);
             case WAL -> new WalStorage<>(base.resolve("projects.json"), base.resolve("projects.wal"), type,
-                    BACKGROUND_INTERVAL_MS);
+                    BACKGROUND_INTERVAL_MS, WalDialect.PUT_DELETE);
         };
     }
 

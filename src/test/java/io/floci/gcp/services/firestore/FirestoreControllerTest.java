@@ -16,7 +16,7 @@ import com.google.firestore.v1.Value;
 import com.google.firestore.v1.Write;
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;

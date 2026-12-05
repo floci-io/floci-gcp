@@ -10,7 +10,7 @@ import com.google.firestore.v1.Value;
 import com.google.firestore.v1.Write;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.floci.gcp.testing.ThreadStates;
 import io.grpc.Status;

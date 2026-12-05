@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -213,6 +214,27 @@ class StorageBackendApplyContractTest {
                 new StorageBatch<>(Map.of("proj-a/topics/t1", "v"), Set.of("proj-a/topics/t0")),
                 new StorageBatch<>(Map.of("proj-b/topics/t2", "w"), Set.of("proj-b/topics/t3"))),
                 delegate.applied);
+    }
+
+    @Test
+    void projectDecoratorKeepsTheCallersOrderInBothHalves() {
+        RecordingStorage delegate = new RecordingStorage();
+        ProjectAwareStorageBackend<String> backend = new ProjectAwareStorageBackend<>(delegate, null, "proj-a");
+        Map<String, String> puts = new LinkedHashMap<>();
+        for (String key : List.of("k5", "k1", "k9", "k3", "k7")) {
+            puts.put(key, "v");
+        }
+
+        backend.apply(StorageBatch.of(puts, List.of("d4", "d2", "d8", "d6")));
+        backend.forProject("proj-b").apply(StorageBatch.of(puts, List.of("d4", "d2")));
+
+        assertEquals(List.of("proj-a/k5", "proj-a/k1", "proj-a/k9", "proj-a/k3", "proj-a/k7"),
+                List.copyOf(delegate.applied.get(0).puts().keySet()));
+        assertEquals(List.of("proj-a/d4", "proj-a/d2", "proj-a/d8", "proj-a/d6"),
+                List.copyOf(delegate.applied.get(0).deletes()));
+        assertEquals(List.of("proj-b/k5", "proj-b/k1", "proj-b/k9", "proj-b/k3", "proj-b/k7"),
+                List.copyOf(delegate.applied.get(1).puts().keySet()));
+        assertEquals(List.of("proj-b/d4", "proj-b/d2"), List.copyOf(delegate.applied.get(1).deletes()));
     }
 
     @Test

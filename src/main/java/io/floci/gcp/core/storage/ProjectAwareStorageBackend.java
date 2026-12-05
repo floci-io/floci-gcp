@@ -4,9 +4,8 @@ import io.floci.gcp.core.common.RequestContext;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -113,12 +112,15 @@ public class ProjectAwareStorageBackend<V> implements StorageBackend<String, V> 
         delegate.delete(projectId + "/" + key);
     }
 
-    /** Prefixes both halves of the batch with the project and applies it to the delegate as one batch. */
+    /**
+     * Prefixes both halves of the batch with the project and applies it to the delegate as one batch, keeping the
+     * caller's order, in which a WAL writes the records.
+     */
     public void applyForProject(String projectId, StorageBatch<String, V> batch) {
         String prefix = projectId + "/";
-        Map<String, V> puts = new HashMap<>();
+        Map<String, V> puts = new LinkedHashMap<>();
         batch.puts().forEach((key, value) -> puts.put(prefix + key, value));
-        Set<String> deletes = new HashSet<>();
+        Set<String> deletes = new LinkedHashSet<>();
         batch.deletes().forEach(key -> deletes.add(prefix + key));
         delegate.apply(new StorageBatch<>(puts, deletes));
     }

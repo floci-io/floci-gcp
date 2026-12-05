@@ -134,34 +134,96 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
      */
     private void rejectMissingStructFields(SqlDialectTranslator.ScriptTranslation translation, String sql,
                                            String setup, String flociEndpoint) {
-        if (translation.missingStructFields().isEmpty()) {
+        List<SqlDialectTranslator.MissingStructField> recorded = translation.missingStructFields();
+        if (recorded.isEmpty()) {
             return;
         }
+        // An unchecked path is still in the query as written, so the result is described without its ORDER BY.
+        SqlDialectTranslator.OrderByFieldPaths orderBy = translation.orderByFieldPaths();
+        String describedSql = orderBy != null ? orderBy.sqlWithoutOrderBy() : sql;
+        List<Column> described = recorded.stream().anyMatch(SqlDialectTranslator.MissingStructField::outermost)
+                ? columns(describeRows(describedSql, setup, flociEndpoint)) : List.of();
         // The translator rewrites from the end of the query, so the first reference is recorded last.
-        SqlDialectTranslator.MissingStructField missing = translation.missingStructFields().getLast();
-        String type = missing.throughArray() ? "ARRAY" : "STRUCT";
-        List<Column> columns = missing.outermost() ? columns(describeRows(sql, setup, flociEndpoint)) : List.of();
+        for (int k = recorded.size() - 1; k >= 0; k--) {
+            SqlDialectTranslator.MissingStructField missing = recorded.get(k);
+            List<Column> columns = missing.outermost() ? described : List.of();
+            if (missing.unchecked()) {
+                String error = uncheckedPathError(columns, missing);
+                if (error != null) {
+                    throw SqlDialectTranslator.invalidQuery(error);
+                }
+                continue;
+            }
+            String type = missing.throughArray() ? "ARRAY" : "STRUCT";
+            for (Column column : columns) {
+                TableFieldSchema field = column.field();
+                if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
+                        && !"REPEATED".equals(field.getMode()) && missing.throughArray()) {
+                    type = arrayType(field, missing);
+                    break;
+                }
+                if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
+                        && !"REPEATED".equals(field.getMode())) {
+                    field = nestedField(field, missing.parents());
+                    if (field != null) {
+                        type = structType(field, missing.anonymousFields(), missing.declaredNames(),
+                                missing.parents());
+                    }
+                    break;
+                }
+            }
+            if (missing.throughArray()) {
+                throw SqlDialectTranslator.invalidQuery("Cannot access field " + missing.field()
+                        + " on a value with type " + type);
+            }
+            throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+        }
+    }
+
+    /**
+     * BigQuery's error for an ORDER BY path the translator could not check, read against the described STRUCT
+     * column: a step onto a scalar or an ARRAY is {@code Cannot access field ... on a value with type ...}, a field
+     * the struct lacks is {@code Field name ... does not exist in ...}; null when the path holds or the column is
+     * not described (a nested query's alias).
+     */
+    private static String uncheckedPathError(List<Column> columns, SqlDialectTranslator.MissingStructField missing) {
         for (Column column : columns) {
             TableFieldSchema field = column.field();
-            if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
-                    && !"REPEATED".equals(field.getMode()) && missing.throughArray()) {
-                type = arrayType(field, missing);
-                break;
+            if (!column.name().equalsIgnoreCase(missing.alias()) || !"RECORD".equals(field.getType())
+                    || "REPEATED".equals(field.getMode())) {
+                continue;
             }
-            if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
-                    && !"REPEATED".equals(field.getMode())) {
-                field = nestedField(field, missing.parents());
-                if (field != null) {
-                    type = structType(field, missing.anonymousFields(), missing.declaredNames(), missing.parents());
+            List<String> prefix = new ArrayList<>();
+            for (String segment : missing.parents()) {
+                if ("JSON".equals(field.getType()) && !"REPEATED".equals(field.getMode())) {
+                    // A JSON value reads any field with a dotted path, so the rest of the path is not checked.
+                    return null;
                 }
-                break;
+                boolean struct = "RECORD".equals(field.getType()) || "STRUCT".equals(field.getType());
+                if ("REPEATED".equals(field.getMode()) || !struct) {
+                    String type = "REPEATED".equals(field.getMode()) && struct
+                            ? "ARRAY<" + structType(field, missing.anonymousFields(), missing.declaredNames(), prefix)
+                            + ">" : InformationSchema.dataType(field);
+                    return "Cannot access field " + segment + " on a value with type " + type;
+                }
+                TableFieldSchema child = null;
+                for (TableFieldSchema candidate : field.getFields() != null ? field.getFields()
+                        : List.<TableFieldSchema>of()) {
+                    if (candidate.getName().equalsIgnoreCase(segment)) {
+                        child = candidate;
+                        break;
+                    }
+                }
+                if (child == null) {
+                    return "Field name " + segment + " does not exist in "
+                            + structType(field, missing.anonymousFields(), missing.declaredNames(), prefix);
+                }
+                prefix.add(child.getName().toLowerCase(Locale.ROOT));
+                field = child;
             }
+            return null;
         }
-        if (missing.throughArray()) {
-            throw SqlDialectTranslator.invalidQuery("Cannot access field " + missing.field() + " on a value with type "
-                    + type);
-        }
-        throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+        return null;
     }
 
     /**

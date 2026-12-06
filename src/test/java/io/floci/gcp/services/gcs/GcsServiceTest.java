@@ -2635,6 +2635,7 @@ class GcsServiceTest {
         assertEquals(0, service.streamingUploadCount());
         assertEquals(404, assertThrows(GcpException.class,
                 () -> service.getStreamingUpload(uploadId)).getHttpStatus());
+        assertEquals(404, assertThrows(GcpException.class, stale::requireOpen).getHttpStatus());
         assertEquals(404, assertThrows(GcpException.class,
                 () -> stale.append(4, "ok".getBytes(StandardCharsets.UTF_8))).getHttpStatus());
         assertEquals(404, assertThrows(GcpException.class,

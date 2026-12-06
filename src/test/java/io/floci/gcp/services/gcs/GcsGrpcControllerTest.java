@@ -616,6 +616,48 @@ class GcsGrpcControllerTest {
     }
 
     @Test
+    void closingAWriteStreamAfterItsUploadWasCancelledAnswersNotFound() {
+        createBucket("cancel-open-bucket");
+        String uploadId = startResumableWrite("cancel-open-bucket", "object");
+        RecordingObserver<WriteObjectResponse> response = new RecordingObserver<>();
+        StreamObserver<WriteObjectRequest> stream = controller.writeObject(response);
+        stream.onNext(WriteObjectRequest.newBuilder().setUploadId(uploadId).setWriteOffset(0)
+                .setChecksummedData(data("partial".getBytes(StandardCharsets.UTF_8))).build());
+        assertNull(response.error);
+
+        RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+        controller.cancelResumableWrite(
+                CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build(), cancelled);
+        assertNull(cancelled.error);
+
+        stream.onCompleted();
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(response.error).getCode());
+        assertTrue(response.values.isEmpty());
+    }
+
+    @Test
+    void closingABidiWriteStreamAfterItsUploadWasCancelledAnswersNotFound() {
+        createBucket("cancel-open-bidi-bucket");
+        String uploadId = startResumableWrite("cancel-open-bidi-bucket", "object");
+        RecordingObserver<BidiWriteObjectResponse> response = new RecordingObserver<>();
+        StreamObserver<BidiWriteObjectRequest> stream = controller.bidiWriteObject(response);
+        stream.onNext(BidiWriteObjectRequest.newBuilder().setUploadId(uploadId).setWriteOffset(0)
+                .setChecksummedData(data("partial".getBytes(StandardCharsets.UTF_8))).build());
+        assertNull(response.error);
+
+        RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+        controller.cancelResumableWrite(
+                CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build(), cancelled);
+        assertNull(cancelled.error);
+
+        stream.onCompleted();
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(response.error).getCode());
+        assertTrue(response.values.isEmpty());
+    }
+
+    @Test
     void cancelResumableWriteOfAnUnknownUploadIsNotFound() {
         RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
         controller.cancelResumableWrite(

@@ -521,11 +521,17 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
                     fail(GcpException.invalidArgument("Non-resumable write closed without finish_write"));
                     return;
                 }
-                GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
-                synchronized (upload) {
-                    observer.onNext(WriteObjectResponse.newBuilder()
-                            .setPersistedSize(upload.size())
-                            .setPersistedDataChecksums(checksums(upload.data())).build());
+                try {
+                    GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+                    synchronized (upload) {
+                        upload.requireOpen();
+                        observer.onNext(WriteObjectResponse.newBuilder()
+                                .setPersistedSize(upload.size())
+                                .setPersistedDataChecksums(checksums(upload.data())).build());
+                    }
+                } catch (Exception e) {
+                    fail(e);
+                    return;
                 }
                 observer.onCompleted();
                 finished = true;
@@ -626,9 +632,15 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
                     fail(GcpException.invalidArgument("Non-resumable write closed without finish_write"));
                     return;
                 }
-                GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
-                synchronized (upload) {
-                    observer.onNext(status(upload));
+                try {
+                    GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+                    synchronized (upload) {
+                        upload.requireOpen();
+                        observer.onNext(status(upload));
+                    }
+                } catch (Exception e) {
+                    fail(e);
+                    return;
                 }
                 observer.onCompleted();
                 finished = true;

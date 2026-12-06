@@ -95,7 +95,11 @@ public final class GcsStreamingUpload {
         return data.clone();
     }
 
-    public synchronized void append(long offset, byte[] chunk) {
+    /**
+     * Fails unless the session is still in the map. A caller that looked the session up before
+     * taking this monitor calls it to catch an eviction or cancel that landed in between.
+     */
+    public synchronized void requireOpen() {
         if (evicted) {
             throw GcpException.notFound(
                     "Upload session has expired and is no longer available");
@@ -104,6 +108,10 @@ public final class GcsStreamingUpload {
             throw GcpException.notFound(
                     "Upload session has been cancelled and is no longer available");
         }
+    }
+
+    public synchronized void append(long offset, byte[] chunk) {
+        requireOpen();
         lastTouchedMillis = System.currentTimeMillis();
         if (finalizedObject != null) {
             return;

@@ -12976,6 +12976,11 @@ final class SqlDialectTranslator {
                 replacement.append(DuckTypes.quoteLiteral(name)).append(": ").append(expression);
             }
             replacement.append('}');
+            if (valueTableSource(select)) {
+                // A FROM source is a value table in BigQuery: its alias is the struct, and * or t.a reads the
+                // fields. UNNEST spreads the struct into columns, so DuckDB's row of the alias is that struct.
+                replacement.insert(0, "UNNEST(").append(')');
+            }
             if (listEnd < tokens.size() && tokens.get(listEnd).kind == Kind.IDENT) {
                 replacement.append(' ');
             }
@@ -12983,6 +12988,19 @@ final class SqlDialectTranslator {
             replaceSelectHead(select, modifier, replacement.toString());
             select = tokens.size();
         }
+    }
+
+    /**
+     * Whether the query at {@code select} is a whole parenthesized FROM or JOIN source,
+     * {@code FROM (SELECT AS STRUCT 1 AS a) t}, which BigQuery reads as a value table whose rows are the struct.
+     */
+    private boolean valueTableSource(int select) {
+        int open = enclosingParenthesis(select);
+        if (open < 0 || nextSignificant(open + 1, tokens.size()) != select) {
+            return false;
+        }
+        int before = significantBefore(open);
+        return before >= 0 && (tokens.get(before).isKeyword("FROM") || tokens.get(before).isKeyword("JOIN"));
     }
 
     /**

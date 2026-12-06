@@ -256,6 +256,12 @@ final class SqlDialectTranslator {
     private final Map<Token, Set<List<String>>> typedConstructorAnonymousFields = new IdentityHashMap<>();
     /** The declared names of a typed constructor's fields renamed to {@code _field_N}, keyed like the above. */
     private final Map<Token, Map<List<String>, String>> typedConstructorDeclaredNames = new IdentityHashMap<>();
+    /** A typed constructor's declared names stored under another name, path to stored name, keyed like the above. */
+    private final Map<Token, Map<String, String>> typedConstructorPathRemap = new IdentityHashMap<>();
+    /** For the fields {@link #declaredStructFields} reads, each declared name stored under another name. */
+    private final Map<Map<String, List<Token>>, Map<String, String>> declaredFieldRenames = new IdentityHashMap<>();
+    /** For a typed constructor's alias fields, each declared name read through a field stored under another name. */
+    private final Map<Map<String, List<Token>>, Map<String, String>> structPathRemap = new IdentityHashMap<>();
     /** For the fields of a STRUCT select alias, the declared names of those renamed to {@code _field_N}, by path. */
     private final Map<Map<String, List<Token>>, Map<List<String>, String>> structDeclaredNames =
             new IdentityHashMap<>();
@@ -13185,19 +13191,27 @@ final class SqlDialectTranslator {
             List<Token> literal = new ArrayList<>(new Lexer("{").tokenize());
             Set<List<String>> anonymous = new HashSet<>();
             Map<List<String>, String> declared = new HashMap<>();
+            Map<String, String> remap = new HashMap<>();
+            List<DeclaredField> declaredFields =
+                    declaredFieldNames(types.stream().map(SqlDialectTranslator::declaredFieldName).toList());
             for (int k = 0; k < types.size(); k++) {
                 List<Token> type = types.get(k);
                 boolean named = type.size() >= 2 && (type.get(0).kind == Kind.IDENT || type.get(0).kind == Kind.QIDENT)
                         && !type.get(1).isPunct("<") && !type.get(1).isPunct("(");
                 // A repeated declared name, STRUCT<n INT64, n STRING>, gives the later field BigQuery's _field_N,
                 // which no path can name; the message still writes it with its declared name.
-                boolean fresh = named && names.add(type.get(0).identifierText().toLowerCase(Locale.ROOT));
-                String name = fresh ? type.get(0).identifierText() : "_field_" + (k + 1);
-                if (!fresh) {
+                DeclaredField field = declaredFields.get(k);
+                String name = field.key();
+                names.add(name.toLowerCase(Locale.ROOT));
+                if (field.path() == null || !field.path().equalsIgnoreCase(name)) {
+                    // Stored under a name no path reads directly; a declared name moved here is read through the remap.
                     anonymous.add(List.of(name.toLowerCase(Locale.ROOT)));
                 }
-                if (named && !fresh) {
-                    declared.put(List.of(name.toLowerCase(Locale.ROOT)), type.get(0).identifierText());
+                if (field.declaredName() != null && !field.declaredName().equals(name)) {
+                    declared.put(List.of(name.toLowerCase(Locale.ROOT)), field.declaredName());
+                }
+                if (field.path() != null && !field.path().equalsIgnoreCase(name)) {
+                    remap.put(field.path().toLowerCase(Locale.ROOT), name.toLowerCase(Locale.ROOT));
                 }
                 addTypeAnonymousFields(named ? type.subList(1, type.size()) : type,
                         List.of(name.toLowerCase(Locale.ROOT)), anonymous, declared);
@@ -13232,10 +13246,91 @@ final class SqlDialectTranslator {
                 if (!declared.isEmpty()) {
                     typedConstructorDeclaredNames.put(brace, Map.copyOf(declared));
                 }
+                if (!remap.isEmpty()) {
+                    typedConstructorPathRemap.put(brace, Map.copyOf(remap));
+                }
             }
             tokens.subList(i, close + 1).clear();
             tokens.addAll(i, literal);
         }
+    }
+
+    /** A field of a declared STRUCT level: its stored name, the path that reads it or null, its declared name. */
+    private record DeclaredField(String key, String path, String declaredName) {}
+
+    /**
+     * Whether a field name repeats at the STRUCT level whose first field starts at {@code start} in {@code type} (its
+     * closing angles split, as the type parsers read it), case insensitively.
+     */
+    private static boolean structLevelRepeats(List<Token> type, int start) {
+        Set<String> names = new HashSet<>();
+        int nesting = 0;
+        boolean itemStart = true;
+        for (int i = start; i < type.size(); i++) {
+            Token token = type.get(i);
+            if (token.kind == Kind.SPACE) {
+                continue;
+            }
+            if (nesting == 0 && token.isPunct(">")) {
+                break;
+            }
+            if (nesting == 0 && token.isPunct(",")) {
+                itemStart = true;
+                continue;
+            }
+            if (itemStart && nesting == 0 && (token.kind == Kind.IDENT || token.kind == Kind.QIDENT)) {
+                Token after = i + 1 < type.size() ? type.get(i + 1) : null;
+                boolean unnamed = after == null || after.isPunct(",") || after.isPunct(">") || after.isPunct("<")
+                        || after.isPunct("(");
+                if (!unnamed && !names.add(token.identifierText().toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+            itemStart = false;
+            if (token.isPunct("<") || token.isPunct("(")) {
+                nesting++;
+            } else if (token.isPunct(">") || token.isPunct(")")) {
+                nesting--;
+            }
+        }
+        return false;
+    }
+
+    /** The declared name of a STRUCT type item ({@code n INT64}), or null for an unnamed one ({@code INT64}). */
+    private static String declaredFieldName(List<Token> item) {
+        List<Token> significant = item.stream().filter(token -> token.kind != Kind.SPACE).toList();
+        boolean named = significant.size() >= 2
+                && (significant.get(0).kind == Kind.IDENT || significant.get(0).kind == Kind.QIDENT)
+                && !significant.get(1).isPunct("<") && !significant.get(1).isPunct("(");
+        return named ? significant.get(0).identifierText() : null;
+    }
+
+    /**
+     * BigQuery's names for the fields of one declared STRUCT level, from each field's declared name (null when
+     * unnamed): a field whose name is already taken, or at a level with a repeated name is itself a {@code _field_}
+     * name, is stored as {@code _field_<position>}, so {@code STRUCT<a INT64, a STRING, _field_2 BOOL>} stores
+     * {@code a}, {@code _field_2}, {@code _field_3}, and {@code STRUCT<a INT64, _field_3 INT64, a INT64>} stores
+     * {@code a}, {@code _field_2}, {@code _field_3}. A lone {@code _field_5} keeps its name (BigQuery outputs it as
+     * {@code _field_2}), so an outer query can still read it by the stored key. A path reads a field only by its
+     * declared name, the first field to declare it: the repeat and an unnamed field have none, and
+     * {@code s._field_2} reads the declared {@code _field_2}.
+     */
+    private static List<DeclaredField> declaredFieldNames(List<String> declaredNames) {
+        Set<String> keys = new HashSet<>();
+        Set<String> paths = new HashSet<>();
+        List<DeclaredField> fields = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        boolean repeats = declaredNames.stream().filter(Objects::nonNull)
+                .anyMatch(name -> !seen.add(name.toLowerCase(Locale.ROOT)));
+        for (int k = 0; k < declaredNames.size(); k++) {
+            String name = declaredNames.get(k);
+            String key = name != null && !(repeats && name.startsWith("_field_"))
+                    && !keys.contains(name.toLowerCase(Locale.ROOT)) ? name : "_field_" + (k + 1);
+            keys.add(key.toLowerCase(Locale.ROOT));
+            String path = name != null && paths.add(name.toLowerCase(Locale.ROOT)) ? name : null;
+            fields.add(new DeclaredField(key, path, name));
+        }
+        return fields;
     }
 
     /**
@@ -13272,23 +13367,23 @@ final class SqlDialectTranslator {
                 items.getLast().add(token);
             }
         }
-        Set<String> names = new HashSet<>();
+        List<DeclaredField> fields =
+                declaredFieldNames(items.stream().map(SqlDialectTranslator::declaredFieldName).toList());
         for (int k = 0; k < items.size(); k++) {
             List<Token> item = items.get(k);
-            boolean named = item.size() >= 2 && (item.get(0).kind == Kind.IDENT || item.get(0).kind == Kind.QIDENT)
-                    && !item.get(1).isPunct("<") && !item.get(1).isPunct("(");
-            boolean fresh = named && names.add(item.get(0).identifierText().toLowerCase(Locale.ROOT));
-            String name = fresh ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
+            DeclaredField field = fields.get(k);
+            String name = field.key().toLowerCase(Locale.ROOT);
             List<String> path = new ArrayList<>(prefix);
             path.add(name);
-            if (!fresh) {
+            if (field.path() == null || !field.path().equalsIgnoreCase(field.key())) {
                 anonymous.add(List.copyOf(path));
             }
-            if (named && !fresh) {
+            if (field.declaredName() != null && !field.declaredName().equals(field.key())) {
                 // A repeated name is _field_N, as positionalCast names it; the message writes it as declared.
-                declared.put(List.copyOf(path), item.get(0).identifierText());
+                declared.put(List.copyOf(path), field.declaredName());
             }
-            addTypeAnonymousFields(named ? item.subList(1, item.size()) : item, path, anonymous, declared);
+            addTypeAnonymousFields(field.declaredName() != null ? item.subList(1, item.size()) : item, path, anonymous,
+                    declared);
         }
     }
 
@@ -14996,7 +15091,9 @@ final class SqlDialectTranslator {
             Set<List<String>> anonymousFields = fields == null
                     ? Set.of()
                     : anonymousStructFields.getOrDefault(fields, Set.of());
-            List<Token> expression = fields == null || anonymousFields.contains(List.of(fieldKey))
+            Map<String, String> topRemap = fields == null ? Map.of() : structPathRemap.getOrDefault(fields, Map.of());
+            List<Token> expression = fields == null
+                    || anonymousFields.contains(List.of(fieldKey)) && !topRemap.containsKey(fieldKey)
                     ? null
                     : fields.get(fieldKey);
             if (fields != null && expression == null && orderBy) {
@@ -15006,8 +15103,26 @@ final class SqlDialectTranslator {
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
             }
+            if (expression != null && !orderBy) {
+                // HAVING reads a nested declared name moved by a repeat under the name it is stored as, too.
+                Map<String, List<Token>> nested = nestedStructFields(expression);
+                int nextDot = nextSignificant(field + 1, end);
+                int next = nextDot < 0 ? -1 : nextSignificant(nextDot + 1, end);
+                while (nested != null && next >= 0 && tokens.get(nextDot).isPunct(".")
+                        && (tokens.get(next).kind == Kind.IDENT || tokens.get(next).kind == Kind.QIDENT)) {
+                    String segment = tokens.get(next).identifierText().toLowerCase(Locale.ROOT);
+                    String stored = declaredFieldRenames.getOrDefault(nested, Map.of()).get(segment);
+                    if (stored != null) {
+                        tokens.set(next, new Token(Kind.IDENT, stored, stored));
+                    }
+                    nested = nestedStructFields(nested.get(segment));
+                    nextDot = nextSignificant(next + 1, end);
+                    next = nextDot < 0 ? -1 : nextSignificant(nextDot + 1, end);
+                }
+            }
             if (expression != null && orderBy) {
-                List<String> path = new ArrayList<>(List.of(fieldKey));
+                // The path is kept in stored names, which the anonymous fields and the described result use.
+                List<String> path = new ArrayList<>(List.of(topRemap.getOrDefault(fieldKey, fieldKey)));
                 Map<String, List<Token>> nested = nestedStructFields(expression);
                 List<Token> current = expression;
                 int last = field;
@@ -15017,7 +15132,9 @@ final class SqlDialectTranslator {
                         && (tokens.get(next).kind == Kind.IDENT || tokens.get(next).kind == Kind.QIDENT)) {
                     List<String> parents = List.copyOf(path);
                     String segment = tokens.get(next).identifierText().toLowerCase(Locale.ROOT);
-                    path.add(segment);
+                    String stored = nested == null ? null
+                            : declaredFieldRenames.getOrDefault(nested, Map.of()).get(segment);
+                    path.add(stored != null ? stored.toLowerCase(Locale.ROOT) : segment);
                     if (arrayValued(current)) {
                         // BigQuery reads no field through an ARRAY, not even one its element has.
                         String name = tokens.get(next).identifierText();
@@ -15029,7 +15146,8 @@ final class SqlDialectTranslator {
                         field = next;
                         break;
                     }
-                    if (anonymousFields.contains(path) || nested != null && !nested.containsKey(segment)) {
+                    if (anonymousFields.contains(path) && stored == null
+                            || nested != null && !nested.containsKey(segment)) {
                         // A field one level down is missing, or anonymous and no more reachable by its position than
                         // at the top; the nested STRUCT the alias was built from tells which.
                         String name = tokens.get(next).identifierText();
@@ -15061,6 +15179,10 @@ final class SqlDialectTranslator {
                                 written.getLast(), outermost, Set.copyOf(anonymousFields), List.copyOf(written),
                                 structDeclaredNames.getOrDefault(fields, Map.of()), false, true, null));
                         break;
+                    }
+                    if (stored != null) {
+                        // The path names a declared field stored under another name, which DuckDB reads.
+                        tokens.set(next, new Token(Kind.IDENT, stored, stored));
                     }
                     current = nested == null ? null : nested.get(segment);
                     nested = nestedStructFields(current);
@@ -15161,6 +15283,14 @@ final class SqlDialectTranslator {
                 return null;
             }
             fields = structFields(start, last);
+            Map<String, String> remap = typedConstructorPathRemap.get(tokens.get(start));
+            if (remap != null && !fields.isEmpty()) {
+                // A typed constructor nested in another value reads a declared name moved by a repeat, as the alias
+                // does.
+                Map<String, List<Token>> stored = new HashMap<>(fields);
+                remap.forEach((path, key) -> fields.put(path, stored.get(key)));
+                declaredFieldRenames.put(fields, remap);
+            }
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);
             if (open >= 0 && tokens.get(open).isPunct("<")) {
@@ -15225,15 +15355,25 @@ final class SqlDialectTranslator {
         }
         Map<String, List<Token>> fields = new HashMap<>();
         List<List<Token>> items = topLevelItems(angle + 1, close, true);
+        List<DeclaredField> declared =
+                declaredFieldNames(items.stream().map(SqlDialectTranslator::declaredFieldName).toList());
+        Map<String, String> renames = new HashMap<>();
         for (int k = 0; k < items.size(); k++) {
             List<Token> item = items.get(k);
-            boolean named = item.size() >= 2 && (item.get(0).kind == Kind.IDENT || item.get(0).kind == Kind.QIDENT)
-                    && !item.get(1).isPunct("<") && !item.get(1).isPunct("(");
-            String name = named ? item.get(0).identifierText().toLowerCase(Locale.ROOT) : "_field_" + (k + 1);
-            if (fields.containsKey(name)) {
-                name = "_field_" + (k + 1);
+            DeclaredField field = declared.get(k);
+            fields.put(field.key().toLowerCase(Locale.ROOT),
+                    field.declaredName() != null ? item.subList(1, item.size()) : item);
+        }
+        for (int k = 0; k < items.size(); k++) {
+            DeclaredField field = declared.get(k);
+            if (field.path() != null && !field.path().equalsIgnoreCase(field.key())) {
+                // The path names a declared field stored under another name; it reads that field.
+                fields.put(field.path().toLowerCase(Locale.ROOT), fields.get(field.key().toLowerCase(Locale.ROOT)));
+                renames.put(field.path().toLowerCase(Locale.ROOT), field.key());
             }
-            fields.put(name, named ? item.subList(1, item.size()) : item);
+        }
+        if (!renames.isEmpty()) {
+            declaredFieldRenames.put(fields, renames);
         }
         return fields;
     }
@@ -15396,6 +15536,16 @@ final class SqlDialectTranslator {
         if (tokens.get(open).isPunct("{")) {
             close = matchingBrace(open);
             fields = structFields(open, close);
+            Map<String, String> remap = typedConstructorPathRemap.get(tokens.get(open));
+            if (remap != null && !fields.isEmpty()) {
+                // A declared field stored under another name is read by its declared name, from the fields as stored,
+                // so one rename (_field_3 to _field_4) does not change what another (_field_2 to _field_3) reads.
+                Map<String, List<Token>> stored = new HashMap<>(fields);
+                for (Map.Entry<String, String> entry : remap.entrySet()) {
+                    fields.put(entry.getKey(), stored.get(entry.getValue()));
+                }
+                structPathRemap.put(fields, remap);
+            }
             Set<List<String>> typedAnonymous = typedConstructorAnonymousFields.get(tokens.get(open));
             if (typedAnonymous != null && !fields.isEmpty()) {
                 // A typed constructor's unnamed fields became _field_N keys of its literal; they stay anonymous.
@@ -19428,6 +19578,7 @@ final class SqlDialectTranslator {
             String variable = DuckTypes.quoteIdentifier("_floci_struct_cast_" + depth);
             List<String> fields = new ArrayList<>();
             Set<String> names = new HashSet<>();
+            boolean repeats = structLevelRepeats(type, pos[0]);
             int position = 0;
             while (pos[0] < type.size() && !type.get(pos[0]).isPunct(">")) {
                 if (position > 0) {
@@ -19438,10 +19589,12 @@ final class SqlDialectTranslator {
                 boolean unnamed = after == null || after.isPunct(",") || after.isPunct(">") || after.isPunct("<")
                         || after.isPunct("(");
                 String fieldName = unnamed ? "_field_" + position : type.get(pos[0]++).identifierText();
-                if (!unnamed && !names.add(fieldName.toLowerCase(Locale.ROOT))) {
-                    // A repeated declared name, STRUCT<a INT64, a STRING>, gives the later field BigQuery's _field_N.
+                if (!unnamed && (repeats && fieldName.startsWith("_field_")
+                        || !names.add(fieldName.toLowerCase(Locale.ROOT)))) {
+                    // A taken name, or a _field_ name at a level with a repeat, is BigQuery's _field_N.
                     fieldName = "_field_" + position;
                 }
+                names.add(fieldName.toLowerCase(Locale.ROOT));
                 String field = positionalCast(function, "struct_extract_at(" + variable + ", " + position + ")",
                         type, pos, depth + 1);
                 fields.add(DuckTypes.quoteIdentifier(fieldName) + " := " + field);
@@ -19480,6 +19633,7 @@ final class SqlDialectTranslator {
             StringBuilder fields = new StringBuilder("STRUCT(");
             boolean first = true;
             Set<String> names = new HashSet<>();
+            boolean repeats = structLevelRepeats(type, pos[0]);
             int position = 0;
             while (pos[0] < type.size() && !type.get(pos[0]).isPunct(">")) {
                 if (!first) {
@@ -19492,10 +19646,13 @@ final class SqlDialectTranslator {
                 boolean unnamed = after == null || after.isPunct(",") || after.isPunct(">") || after.isPunct("<")
                         || after.isPunct("(");
                 String fieldName = unnamed ? "_field_" + position : type.get(pos[0]++).identifierText();
-                if (!unnamed && !names.add(fieldName.toLowerCase(Locale.ROOT))) {
-                    // A repeated name is _field_N, as positionalCast and the typed rewrite name it.
+                if (!unnamed && (repeats && fieldName.startsWith("_field_")
+                        || !names.add(fieldName.toLowerCase(Locale.ROOT)))) {
+                    // A taken name, or a _field_ name at a level with a repeat, is _field_N, as positionalCast and the
+                    // typed rewrite name it.
                     fieldName = "_field_" + position;
                 }
+                names.add(fieldName.toLowerCase(Locale.ROOT));
                 fields.append(first ? "" : ", ").append(DuckTypes.quoteIdentifier(fieldName)).append(' ')
                         .append(parseTypeTokens(type, pos));
                 first = false;

@@ -39,6 +39,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -4169,6 +4170,123 @@ class BigQueryDuckIntegrationTest {
                 "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("5", "3"));
+    }
+
+    @Test
+    @Order(5)
+    void aDeclaredFieldNamedLikeARenamedRepeatKeepsItsPathLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(1, 'q', TRUE) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2", "_field_3")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(1, 'q', TRUE)) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        // s._field_2 reads the declared _field_2 (-x), not the repeat stored as _field_2 (x).
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a INT64, _field_2 INT64>>(STRUCT(x, x + 0, -x)) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        // Two declared names moved by a repeat each read their own value, and so does a typed constructor nested
+        // in an untyped one.
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64, _field_3 INT64>(x, x, -x, x) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT(STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS m) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT x, STRUCT<m STRUCT<a INT64, a INT64, _field_2 INT64>>(STRUCT(x, x + 0, -x)) AS s"
+                + " FROM UNNEST([1, 2]) x GROUP BY x HAVING s.m._field_2 < 0", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }", containsInAnyOrder("1", "2"));
+        // A field below a moved declared name is checked against that field, not the repeat stored under its name.
+        for (String[] c : new String[][] {{"_field_1", "_field_1"}, {"zz", "zz"}}) {
+            query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a INT64, _field_2 STRUCT<INT64>>>(STRUCT(x, x + 0,"
+                    + " STRUCT(-x))) AS s FROM UNNEST([1, 2]) x ORDER BY s.m._field_2." + c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Field name " + c[1] + " does not exist in STRUCT<INT64>"));
+        }
+        // An unnamed field stored as _field_1 stays unnamed; a declared _field_1 after it is read by its name.
+        query(Map.of("query", "SELECT STRUCT<INT64, _field_1 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_1", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT<INT64, _field_1 STRING>(x, 'q') AS s FROM UNNEST([1, 2]) x ORDER BY s.zz",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Field name zz does not exist in STRUCT<INT64, _field_1 STRING>"));
+        // At a level with a repeated name, a declared _field_ name is stored by its position and still read by its
+        // declared name, in a typed constructor, a CAST and a typed array literal.
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a INT64, _field_3 INT64, a INT64>(1, 2, 3) AS s", "a,_field_2,_field_3", "1,2,3"},
+                {"SELECT CAST(STRUCT(1, 2, 3) AS STRUCT<a INT64, _field_3 INT64, a INT64>) AS s", "a,_field_2,_field_3",
+                        "1,2,3"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of(c[1].split(","))))
+                    .body("rows[0].f[0].v.f.v", equalTo(List.of(c[2].split(","))));
+        }
+        for (String sql : new String[] {
+                "SELECT STRUCT<a INT64, _field_5 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x ORDER BY s._field_5",
+                "SELECT STRUCT<a INT64, _field_3 INT64, a INT64>(x, -x, x) AS s FROM UNNEST([1, 2]) x"
+                        + " ORDER BY s._field_3",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        }
+        for (String sql : new String[] {
+                "SELECT CAST(NULL AS STRUCT<a INT64, _field_3 INT64, a INT64>) AS s",
+                "SELECT ARRAY<STRUCT<a INT64, _field_3 INT64, a INT64>>[(1, 2, 3)] AS s",
+                "SELECT ARRAY<STRUCT<a INT64, _field_3 INT64, a INT64>>[] AS s",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2", "_field_3")));
+        }
+        // A lone declared _field_ name keeps its name, so an outer query reads it by the stored key, as BigQuery reads
+        // the declared name.
+        for (String sql : new String[] {
+                "SELECT t.s._field_5 AS v FROM (SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s) t",
+                "WITH w AS (SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s) SELECT s._field_5 AS v FROM w",
+                "SELECT x._field_5 AS v FROM UNNEST([STRUCT<a INT64, _field_5 INT64>(1, 2)]) x",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo("2"));
+        }
+        // BigQuery appends "; Did you mean _field_5?" to this message.
+        query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message",
+                        startsWith("Field name _field_2 does not exist in STRUCT<a INT64, _field_5 INT64>"));
+        // BigQuery appends "; Did you mean _field_2?" to this message.
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_3", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", startsWith("Field name _field_3 does not exist in STRUCT<a INT64, a INT64,"
+                        + " _field_2 INT64>"));
+        for (String sql : new String[] {
+                "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(x, 'q', TRUE) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.zz",
+                "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(x, 'q', TRUE)) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.zz",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message",
+                            equalTo("Field name zz does not exist in STRUCT<a INT64, a STRING, _field_2 BOOL>"));
+        }
     }
 
     @Test

@@ -1,5 +1,12 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import io.floci.gcp.services.bigquery.model.StoredTableData;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
@@ -124,7 +131,7 @@ class StorageFormatGoldenTest {
     void gkeOperationsWalReplaysCurrentAndRetiredTypes() throws IOException {
         Files.write(tempDir.resolve("gke.wal"), resource(WAL_GKE));
         WalStorage<String, StoredOperation> storage = new WalStorage<>(tempDir.resolve("gke-snapshot.json"),
-                tempDir.resolve("gke.wal"), OPERATION_MAP, 3_600_000);
+                tempDir.resolve("gke.wal"), OPERATION_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             assertEquals(Set.of(OP_CURRENT, OP_RETIRED), storage.keys());
@@ -147,27 +154,28 @@ class StorageFormatGoldenTest {
     void freshGkeOperationRecordMatchesTheFixtureBytes() throws IOException {
         byte[] fixture = resource(WAL_GKE);
         List<WalRecord> fixtureRecords = parseWal(fixture);
-        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_PUT),
+        assertEquals(List.of(WalFormat.OP_PUT, WalFormat.OP_PUT),
                 fixtureRecords.stream().map(WalRecord::op).toList());
         // A PUT is the op byte, then the key and the value, each after a 4-byte length.
         byte[] firstRecord = Arrays.copyOf(fixture, 1 + 8 + fixtureRecords.get(0).payload().length);
 
-        byte[] fresh = writeOperationRecord(tempDir);
-        assertEquals(List.of(WalStorage.OP_PUT), parseWal(fresh).stream().map(WalRecord::op).toList());
+        // A fresh log starts with floci-core's version 1 header; its PUT record keeps the 0.14.0 bytes.
+        byte[] fresh = records(writeOperationRecord(tempDir));
+        assertEquals(List.of(WalFormat.OP_PUT), parseWal(fresh).stream().map(WalRecord::op).toList());
         assertArrayEquals(firstRecord, fresh, "GKE operation WAL record differs from the 0.14.0 bytes");
     }
 
     @Test
     void walRecordsFixtureHasOnePutPerRecord() throws IOException {
         List<Byte> ops = parseWal(resource(WAL_RECORDS)).stream().map(WalRecord::op).toList();
-        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_PUT, WalStorage.OP_PUT), ops);
+        assertEquals(List.of(WalFormat.OP_PUT, WalFormat.OP_PUT, WalFormat.OP_PUT), ops);
     }
 
     @Test
     void walRecordsFixtureReplaysEveryStoredModel() throws IOException {
         Files.write(tempDir.resolve("fixtures.wal"), resource(WAL_RECORDS));
         WalStorage<String, Fixture> storage = new WalStorage<>(tempDir.resolve("fixtures-snapshot.json"),
-                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000);
+                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             assertPersistentState(storage);
@@ -178,14 +186,15 @@ class StorageFormatGoldenTest {
 
     @Test
     void freshWalRecordsMatchTheFixtureBytes() throws IOException {
-        assertArrayEquals(resource(WAL_RECORDS), writeWalRecords(tempDir),
+        // A fresh log starts with floci-core's version 1 header; its records keep the 0.14.0 bytes.
+        assertArrayEquals(resource(WAL_RECORDS), records(writeWalRecords(tempDir)),
                 "WAL records differ from the 0.14.0 bytes");
     }
 
     @Test
     void walFixtureHasTheExpectedRecordSequence() throws IOException {
         List<Byte> ops = parseWal(resource(WAL)).stream().map(WalRecord::op).toList();
-        assertEquals(List.of(WalStorage.OP_PUT, WalStorage.OP_DELETE, WalStorage.OP_PUT), ops);
+        assertEquals(List.of(WalFormat.OP_PUT, WalFormat.OP_DELETE, WalFormat.OP_PUT), ops);
     }
 
     @Test
@@ -193,7 +202,7 @@ class StorageFormatGoldenTest {
         Files.write(tempDir.resolve("fixtures-snapshot.json"), resource(SNAPSHOT));
         Files.write(tempDir.resolve("fixtures.wal"), resource(WAL));
         WalStorage<String, Fixture> storage = new WalStorage<>(tempDir.resolve("fixtures-snapshot.json"),
-                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000);
+                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             assertFinalState(storage);
@@ -206,7 +215,7 @@ class StorageFormatGoldenTest {
     void walSnapshotAloneHoldsTheCheckpointedState() throws IOException {
         Files.write(tempDir.resolve("fixtures-snapshot.json"), resource(SNAPSHOT));
         WalStorage<String, Fixture> storage = new WalStorage<>(tempDir.resolve("fixtures-snapshot.json"),
-                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000);
+                tempDir.resolve("fixtures.wal"), FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             assertEquals(Set.of(ALPHA, BETA), storage.keys());
@@ -257,7 +266,8 @@ class StorageFormatGoldenTest {
     void freshWalWritesMatchTheFixtureBytes() throws IOException {
         WrittenWal fresh = writeWal(tempDir);
         assertArrayEquals(lf(resource(SNAPSHOT)), lf(fresh.snapshot()), "snapshot differs from the 0.14.0 bytes");
-        assertArrayEquals(resource(WAL), fresh.log(), "WAL differs from the 0.14.0 bytes");
+        // A fresh log starts with floci-core's version 1 header; its records keep the 0.14.0 bytes.
+        assertArrayEquals(resource(WAL), records(fresh.log()), "WAL differs from the 0.14.0 bytes");
     }
 
     @Test
@@ -266,10 +276,11 @@ class StorageFormatGoldenTest {
         puts.put(ALPHA, alpha());
         puts.put(BETA, betaV2());
         puts.put(ORDERS, orders());
-        byte[] log = writeWalBatch(tempDir, StorageBatch.puts(puts));
+        byte[] log = records(writeWalBatch(tempDir, StorageBatch.puts(puts)));
 
-        // The batch keeps the caller's order, so the log is the 0.14.0 one written put by put in that order.
-        assertArrayEquals(resource(WAL_RECORDS), log, "WAL records written by apply differ from the 0.14.0 bytes");
+        // floci-core writes a batch as one batch record, so a reload sees all of it or none of it.
+        assertEquals(WalFormat.OP_BATCH, log[0]);
+        assertBatchReplays(StorageBatch.puts(puts), Set.of(ALPHA, BETA, ORDERS));
     }
 
     @Test
@@ -277,13 +288,11 @@ class StorageFormatGoldenTest {
         Map<String, Fixture> puts = new LinkedHashMap<>();
         puts.put(ORDERS, orders());
         puts.put(BETA, betaV2());
-        byte[] log = writeWalBatch(tempDir, StorageBatch.of(puts, List.of(ALPHA)));
+        byte[] log = records(writeWalBatch(tempDir, StorageBatch.of(puts, List.of(ALPHA))));
 
-        // The 0.14.0 log holds PUT orders, DELETE alpha, PUT beta: apply writes the DELETE first, then the
-        // PUTs in the caller's order, each byte for byte as 0.14.0 wrote it.
-        List<String> fixture = rawRecords(resource(WAL));
-        assertEquals(List.of(fixture.get(1), fixture.get(0), fixture.get(2)), rawRecords(log),
-                "WAL records written by apply differ from the 0.14.0 bytes");
+        // floci-core writes puts and deletes together as one mixed batch record, deletes applied first.
+        assertEquals(WalFormat.OP_MIXED_BATCH, log[0]);
+        assertBatchReplays(StorageBatch.of(puts, List.of(ALPHA)), Set.of(BETA, ORDERS));
     }
 
     @Test
@@ -316,7 +325,7 @@ class StorageFormatGoldenTest {
     static WrittenWal writeWal(Path dir) throws IOException {
         Path snapshot = dir.resolve("fixtures-snapshot.json");
         Path log = dir.resolve("fixtures.wal");
-        WalStorage<String, Fixture> storage = new WalStorage<>(snapshot, log, FIXTURE_MAP, 3_600_000);
+        WalStorage<String, Fixture> storage = new WalStorage<>(snapshot, log, FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             storage.put(ALPHA, alpha());
@@ -335,7 +344,7 @@ class StorageFormatGoldenTest {
     static byte[] writeWalRecords(Path dir) throws IOException {
         Path log = dir.resolve("records.wal");
         WalStorage<String, Fixture> storage = new WalStorage<>(dir.resolve("records-snapshot.json"), log,
-                FIXTURE_MAP, 3_600_000);
+                FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             storage.put(ALPHA, alpha());
@@ -352,7 +361,7 @@ class StorageFormatGoldenTest {
     static byte[] writeWalBatch(Path dir, StorageBatch<String, Fixture> batch) throws IOException {
         Path log = dir.resolve("batch.wal");
         WalStorage<String, Fixture> storage = new WalStorage<>(dir.resolve("batch-snapshot.json"), log,
-                FIXTURE_MAP, 3_600_000);
+                FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             storage.apply(batch);
@@ -367,7 +376,7 @@ class StorageFormatGoldenTest {
     static byte[] writeOperationRecord(Path dir) throws IOException {
         Path log = dir.resolve("operation.wal");
         WalStorage<String, StoredOperation> storage = new WalStorage<>(dir.resolve("operation-snapshot.json"), log,
-                OPERATION_MAP, 3_600_000);
+                OPERATION_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             storage.put(OP_CURRENT, currentOperation());
@@ -385,7 +394,7 @@ class StorageFormatGoldenTest {
     static byte[] writeRetiredOperationRecord(Path dir) throws IOException {
         Path log = dir.resolve("retired.wal");
         WalStorage<String, Map<String, Object>> storage = new WalStorage<>(dir.resolve("retired-snapshot.json"), log,
-                RAW_MAP, 3_600_000);
+                RAW_MAP, 3_600_000, WalDialect.PUT_DELETE);
         try {
             storage.load();
             Map<String, Object> op = new LinkedHashMap<>();
@@ -825,6 +834,41 @@ class StorageFormatGoldenTest {
         }
     }
 
+    /** The records of a version 1 log: the bytes after its header, which must be floci-core's. */
+    private static byte[] records(byte[] log) {
+        assertArrayEquals(WalFormat.header(), Arrays.copyOf(log, WalFormat.HEADER_LENGTH), "version 1 WAL header");
+        return Arrays.copyOfRange(log, WalFormat.HEADER_LENGTH, log.length);
+    }
+
+    /** Applies the batch over the snapshot-less store {@code ALPHA} lives in and checks a reload of the log. */
+    private void assertBatchReplays(StorageBatch<String, Fixture> batch, Set<String> keys) throws IOException {
+        Path dir = tempDir.resolve("replay");
+        Path snapshot = dir.resolve("replay-snapshot.json");
+        Path log = dir.resolve("replay.wal");
+        WalStorage<String, Fixture> writer = new WalStorage<>(snapshot, log, FIXTURE_MAP, 3_600_000,
+                WalDialect.PUT_DELETE);
+        try {
+            writer.load();
+            writer.put(ALPHA, alpha());
+            writer.apply(batch);
+            byte[] written = Files.readAllBytes(log);
+            WalStorage<String, Fixture> reader = new WalStorage<>(dir.resolve("copy-snapshot.json"),
+                    dir.resolve("copy.wal"), FIXTURE_MAP, 3_600_000, WalDialect.PUT_DELETE);
+            Files.write(dir.resolve("copy.wal"), written);
+            try {
+                reader.load();
+                assertEquals(keys, reader.keys());
+                for (String key : keys) {
+                    assertNotNull(reader.get(key).orElseThrow());
+                }
+            } finally {
+                reader.shutdown();
+            }
+        } finally {
+            writer.shutdown();
+        }
+    }
+
     // --- Fixture files. ---
 
     /** One WAL record; for a PUT, {@code payload} is the key bytes followed by the value bytes. */
@@ -835,14 +879,14 @@ class StorageFormatGoldenTest {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(log))) {
             while (in.available() > 0) {
                 byte op = in.readByte();
-                if (op == WalStorage.OP_PUT) {
+                if (op == WalFormat.OP_PUT) {
                     byte[] key = readFrame(in);
                     byte[] value = readFrame(in);
                     byte[] both = new byte[key.length + value.length];
                     System.arraycopy(key, 0, both, 0, key.length);
                     System.arraycopy(value, 0, both, key.length, value.length);
                     records.add(new WalRecord(op, both));
-                } else if (op == WalStorage.OP_DELETE) {
+                } else if (op == WalFormat.OP_DELETE) {
                     records.add(new WalRecord(op, readFrame(in)));
                 } else {
                     throw new IOException("Unknown WAL op byte " + op);
@@ -859,27 +903,6 @@ class StorageFormatGoldenTest {
             throw new EOFException("Truncated WAL record");
         }
         return bytes;
-    }
-
-    /** Each WAL record's exact bytes, op byte and length prefixes included, as hex. */
-    private static List<String> rawRecords(byte[] log) throws IOException {
-        List<String> records = new ArrayList<>();
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(log))) {
-            int start = 0;
-            while (in.available() > 0) {
-                byte op = in.readByte();
-                readFrame(in);
-                if (op == WalStorage.OP_PUT) {
-                    readFrame(in);
-                } else if (op != WalStorage.OP_DELETE) {
-                    throw new IOException("Unknown WAL op byte " + op);
-                }
-                int end = log.length - in.available();
-                records.add(HexFormat.of().formatHex(log, start, end));
-                start = end;
-            }
-        }
-        return records;
     }
 
     private static List<String> sorted(List<String> values) {

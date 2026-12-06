@@ -1,7 +1,7 @@
 package io.floci.gcp.services.clouddns;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.clouddns.model.ManagedZoneRecord;
 import io.floci.gcp.services.clouddns.model.RecordSet;
 import io.floci.gcp.testing.ThreadStates;

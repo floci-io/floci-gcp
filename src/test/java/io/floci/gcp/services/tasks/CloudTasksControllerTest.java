@@ -10,7 +10,7 @@ import com.google.cloud.tasks.v2.StackdriverLoggingConfig;
 import com.google.cloud.tasks.v2.UpdateQueueRequest;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;

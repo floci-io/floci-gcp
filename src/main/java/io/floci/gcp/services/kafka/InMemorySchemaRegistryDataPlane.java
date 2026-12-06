@@ -1,9 +1,9 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;

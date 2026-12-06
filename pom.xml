@@ -16,10 +16,21 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <floci-core.version>0.1.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- floci-core and the versions every Floci emulator builds against (Jackson 3, docker-java,
+                 BouncyCastle). Imported before the Quarkus BOM so its pins win over the platform's; floci-gcp's
+                 own pins below are declared directly, so they win over every imported BOM. -->
+            <dependency>
+                <groupId>io.floci</groupId>
+                <artifactId>floci-bom</artifactId>
+                <version>${floci-core.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>io.quarkus.platform</groupId>
                 <artifactId>quarkus-bom</artifactId>
@@ -67,6 +78,11 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- Shared Floci storage and Docker labels (a Quarkus extension) -->
+        <dependency>
+            <groupId>io.floci</groupId>
+            <artifactId>floci-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.ibm.icu</groupId>
             <artifactId>icu4j</artifactId>

@@ -8,7 +8,7 @@ import com.google.storage.v2.Object;
 import com.google.storage.v2.RewriteObjectRequest;
 import com.google.storage.v2.WriteObjectRequest;
 import com.google.storage.v2.WriteObjectSpec;
-import io.floci.gcp.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;

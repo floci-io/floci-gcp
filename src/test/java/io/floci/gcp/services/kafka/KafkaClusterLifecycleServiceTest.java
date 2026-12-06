@@ -1,11 +1,11 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.kafka.model.AclEntry;
 import io.floci.gcp.services.kafka.model.ClusterState;
 import io.floci.gcp.services.kafka.model.StoredAcl;

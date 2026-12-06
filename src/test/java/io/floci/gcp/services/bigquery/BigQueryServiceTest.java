@@ -1,7 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.bigquery.model.Dataset;
 import io.floci.gcp.services.bigquery.model.DatasetAccessEntry;
 import io.floci.gcp.services.bigquery.model.DatasetReference;

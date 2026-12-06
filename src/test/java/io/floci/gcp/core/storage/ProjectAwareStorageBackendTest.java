@@ -1,5 +1,6 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.RequestContext;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;

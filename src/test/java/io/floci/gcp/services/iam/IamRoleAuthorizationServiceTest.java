@@ -1,9 +1,9 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRegistry;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;

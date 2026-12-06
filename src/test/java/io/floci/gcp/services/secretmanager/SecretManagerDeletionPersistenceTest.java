@@ -2,11 +2,12 @@ package io.floci.gcp.services.secretmanager;
 
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.Policy;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.HybridStorage;
-import io.floci.gcp.core.storage.PersistentStorage;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.WalStorage;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.secretmanager.model.StoredSecret;
@@ -95,7 +96,7 @@ class SecretManagerDeletionPersistenceTest {
             case PERSISTENT -> new PersistentStorage<>(base.resolve(name + ".json"), type);
             case HYBRID -> new HybridStorage<>(base.resolve(name + ".json"), type, BACKGROUND_INTERVAL_MS);
             case WAL -> new WalStorage<>(base.resolve(name + ".json"), base.resolve(name + ".wal"), type,
-                    BACKGROUND_INTERVAL_MS);
+                    BACKGROUND_INTERVAL_MS, WalDialect.PUT_DELETE);
         };
     }
 
@@ -106,8 +107,8 @@ class SecretManagerDeletionPersistenceTest {
 
         private SecretManagerService service() {
             return new SecretManagerService(secrets, versions, deletions,
-                    IamServices.withStores(new io.floci.gcp.core.storage.InMemoryStorage<>(),
-                            new io.floci.gcp.core.storage.InMemoryStorage<>(), policies));
+                    IamServices.withStores(new io.floci.core.storage.InMemoryStorage<>(),
+                            new io.floci.core.storage.InMemoryStorage<>(), policies));
         }
 
         private void close() {

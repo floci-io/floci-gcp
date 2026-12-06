@@ -5,12 +5,13 @@ import com.google.logging.v2.ListSinksResponse;
 import com.google.logging.v2.LogExclusion;
 import com.google.logging.v2.LogSink;
 import com.google.protobuf.FieldMask;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProtoJson;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
+import io.floci.gcp.core.storage.StorageFactoryProducer;
 import io.floci.gcp.services.cloudlogging.model.StoredLogSink;
 import io.floci.gcp.testing.ThreadStates;
 import io.grpc.Status;
@@ -429,7 +430,7 @@ class CloudLoggingSinkServiceTest {
         when(config.storage().mode()).thenReturn(mode);
         when(config.storage().persistentPath()).thenReturn(tempDir.resolve(mode).toString());
         when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
-        return new StorageFactory(config);
+        return StorageFactoryProducer.newStorageFactory(config, null);
     }
 
     private static FieldMask mask(String... paths) {

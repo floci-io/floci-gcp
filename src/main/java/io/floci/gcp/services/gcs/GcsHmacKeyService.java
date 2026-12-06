@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.gcs.model.GcsHmacKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

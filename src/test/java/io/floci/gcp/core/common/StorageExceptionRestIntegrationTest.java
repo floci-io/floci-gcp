@@ -1,6 +1,6 @@
 package io.floci.gcp.core.common;
 
-import io.floci.gcp.core.storage.StorageException;
+import io.floci.core.storage.StorageException;
 import io.floci.gcp.services.gcs.GcsService;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;

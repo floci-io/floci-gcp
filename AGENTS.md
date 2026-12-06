@@ -63,7 +63,9 @@ floci-gcp follows a layered design:
 
 - `EmulatorConfig`: `@ConfigMapping(prefix = "floci-gcp")` SmallRye Config interface
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: from floci-core (`io.floci.core.storage`); floci-gcp keeps its side in
+  `core/storage/` (`EmulatorStorageSettings`, `ProjectKeys`, `ProjectAwareStorageBackend`)
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `GcpException` + `GcpExceptionMapper`
 - `GcpGrpcController`: shared gRPC error-mapping helper (static `grpcError`); not a base class
 - `ProjectContextFilter`: extracts GCP project ID from request path or headers
@@ -166,7 +168,7 @@ Supported storage modes:
 - `hybrid`
 - `wal`
 
-Source of truth: `StorageFactory` and `EmulatorConfig`. Update this list when you add or remove a mode.
+Source of truth: floci-core's `StorageFactory` and `EmulatorConfig`. Update this list when you add or remove a mode.
 
 Rules:
 

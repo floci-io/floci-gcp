@@ -1,9 +1,9 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;

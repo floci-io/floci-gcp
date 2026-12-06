@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.Test;

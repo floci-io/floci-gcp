@@ -1,5 +1,9 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
+import io.floci.core.storage.StorageSettings;
+import io.floci.core.storage.WalDialect;
 import io.floci.gcp.config.EmulatorConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +30,7 @@ import static org.mockito.Mockito.when;
 class StorageFactoryLockTest {
 
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
+    private static final String LOCK_FILE = ".floci-gcp.lock";
 
     @TempDir
     Path tempDir;
@@ -109,7 +114,7 @@ class StorageFactoryLockTest {
         first.createGlobal("gcs", "gcs-buckets.json", STRING_MAP);
         second.createGlobal("gcs", "gcs-buckets.json", STRING_MAP);
 
-        assertFalse(Files.exists(tempDir.resolve(DataDirectoryLock.LOCK_FILE)));
+        assertFalse(Files.exists(tempDir.resolve(LOCK_FILE)));
     }
 
     @Test
@@ -137,7 +142,7 @@ class StorageFactoryLockTest {
                     new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
             CompletableFuture<String> ready = CompletableFuture.supplyAsync(() -> {
                 try {
-                    return out.readLine();
+                    return markerLine(out);
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -145,7 +150,7 @@ class StorageFactoryLockTest {
             assertEquals("LOCKED", ready.get(30, TimeUnit.SECONDS));
 
             IllegalStateException e = assertThrows(IllegalStateException.class,
-                    () -> DataDirectoryLock.acquire(tempDir));
+                    () -> factory("persistent", tempDir).createGlobal("gcs", "gcs-buckets.json", STRING_MAP));
             assertTrue(e.getMessage().contains("another floci-gcp process"), e.getMessage());
         } finally {
             child.getOutputStream().close();
@@ -154,7 +159,19 @@ class StorageFactoryLockTest {
             }
         }
 
-        DataDirectoryLock.acquire(tempDir).close();
+        StorageFactory afterChild = factory("persistent", tempDir);
+        afterChild.createGlobal("gcs", "gcs-buckets.json", STRING_MAP);
+        afterChild.shutdownAll();
+    }
+
+    /** The child's first marker line, skipping the storage log lines it prints before it. */
+    private static String markerLine(BufferedReader out) throws IOException {
+        for (String line = out.readLine(); line != null; line = out.readLine()) {
+            if (line.equals("ACQUIRED") || line.equals("REFUSED") || line.equals("LOCKED")) {
+                return line;
+            }
+        }
+        return null;
     }
 
     private String runChild(Class<?> main) throws Exception {
@@ -168,7 +185,7 @@ class StorageFactoryLockTest {
                     new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
             CompletableFuture<String> line = CompletableFuture.supplyAsync(() -> {
                 try {
-                    return out.readLine();
+                    return markerLine(out);
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -194,16 +211,31 @@ class StorageFactoryLockTest {
         when(storage.persistentPath()).thenReturn(dir.toString());
         when(storage.wal()).thenReturn(wal);
         when(wal.compactionIntervalMs()).thenReturn(compactionIntervalMs);
-        return new StorageFactory(config);
+        return StorageFactoryProducer.newStorageFactory(config, null);
+    }
+
+    /** The factory a child process runs, without a mocked configuration. */
+    private static StorageFactory childFactory(Path dir) {
+        return new StorageFactory(new StorageSettings() {
+            @Override public String persistentPath() { return dir.toString(); }
+            @Override public String mode() { return "persistent"; }
+            @Override public long walCompactionIntervalMs() { return 60_000L; }
+            @Override public WalDialect walDialect() { return WalDialect.PUT_DELETE; }
+            @Override public String configPrefix() { return EmulatorStorageSettings.CONFIG_PREFIX; }
+        });
     }
 
     /** Child-process entry point: reports whether it could take the lock, then exits. */
     public static final class TryLock {
         public static void main(String[] args) {
-            try (DataDirectoryLock ignored = DataDirectoryLock.acquire(Path.of(args[0]))) {
+            StorageFactory factory = childFactory(Path.of(args[0]));
+            try {
+                factory.createGlobal("gcs", "gcs-buckets.json", STRING_MAP);
                 System.out.println("ACQUIRED");
             } catch (IllegalStateException e) {
                 System.out.println("REFUSED");
+            } finally {
+                factory.shutdownAll();
             }
         }
     }
@@ -211,12 +243,16 @@ class StorageFactoryLockTest {
     /** Child-process entry point: holds the lock until its stdin closes. */
     public static final class HoldLock {
         public static void main(String[] args) throws IOException {
-            try (DataDirectoryLock ignored = DataDirectoryLock.acquire(Path.of(args[0]))) {
+            StorageFactory factory = childFactory(Path.of(args[0]));
+            try {
+                factory.createGlobal("gcs", "gcs-buckets.json", STRING_MAP);
                 System.out.println("LOCKED");
                 System.out.flush();
                 while (System.in.read() != -1) {
                     // Wait for the parent to close stdin.
                 }
+            } finally {
+                factory.shutdownAll();
             }
         }
     }

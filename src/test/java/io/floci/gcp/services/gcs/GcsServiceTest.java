@@ -1,15 +1,16 @@
 package io.floci.gcp.services.gcs;
 
 import com.google.storage.v2.Bucket;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
-import io.floci.gcp.core.storage.HybridStorage;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.PersistentStorage;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageException;
-import io.floci.gcp.core.storage.WalStorage;
 import io.floci.gcp.services.eventarc.EventarcService;
 import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.floci.gcp.services.gcs.model.GcsContentRange;
@@ -1225,7 +1226,7 @@ class GcsServiceTest {
             case PERSISTENT -> new PersistentStorage<>(root.resolve(name + ".json"), type);
             case HYBRID -> new HybridStorage<>(root.resolve(name + ".json"), type, 60_000);
             case WAL -> new WalStorage<>(
-                    root.resolve(name + ".json"), root.resolve(name + ".wal"), type, 60_000);
+                    root.resolve(name + ".json"), root.resolve(name + ".wal"), type, 60_000, WalDialect.PUT_DELETE);
         };
     }
 

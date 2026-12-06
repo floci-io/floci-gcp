@@ -9,7 +9,7 @@ import com.google.cloud.scheduler.v1.OAuthToken;
 import com.google.cloud.scheduler.v1.OidcToken;
 import com.google.cloud.scheduler.v1.PubsubTarget;
 import com.google.protobuf.ByteString;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;

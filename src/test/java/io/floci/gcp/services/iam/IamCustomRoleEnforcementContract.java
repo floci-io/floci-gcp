@@ -9,7 +9,7 @@ import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.pubsub.v1.DeleteTopicRequest;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.PublisherGrpc;
-import io.floci.gcp.core.storage.StorageFactory;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.iam.model.StoredPolicy;

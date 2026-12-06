@@ -1,7 +1,7 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.StorageBackend;
 import io.floci.gcp.services.gcs.model.GcsMultipartUpload;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import jakarta.enterprise.context.ApplicationScoped;

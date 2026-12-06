@@ -1,5 +1,11 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,6 +52,14 @@ class StorageCheckpointTest {
         Path invalidParent = tempDir.resolve("not-a-directory-" + mode);
         Files.writeString(invalidParent, "file");
         StorageBackend<String, String> storage = open(mode, invalidParent.resolve("store"), STRING_MAP, 60_000);
+        if (mode == StorageMode.WAL) {
+            // floci-core's WAL write failures throw StorageException, which StorageExceptionMapper answers, and
+            // leave memory unchanged: the put that cannot reach the log fails, not a later checkpoint.
+            assertThrows(StorageException.class, () -> storage.put("key", "value"));
+            assertTrue(storage.get("key").isEmpty());
+            close(storage);
+            return;
+        }
         storage.put("key", "value");
 
         assertThrows(StorageException.class, storage::checkpoint);
@@ -81,7 +95,7 @@ class StorageCheckpointTest {
         return switch (mode) {
             case PERSISTENT -> new PersistentStorage<>(base.resolve("store.json"), type);
             case HYBRID -> new HybridStorage<>(base.resolve("store.json"), type, intervalMs);
-            case WAL -> new WalStorage<>(base.resolve("store.json"), base.resolve("store.wal"), type, intervalMs);
+            case WAL -> new WalStorage<>(base.resolve("store.json"), base.resolve("store.wal"), type, intervalMs, WalDialect.PUT_DELETE);
         };
     }
 

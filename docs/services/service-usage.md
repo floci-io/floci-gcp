@@ -130,7 +130,7 @@ Some requests act on a project they do not name, and are checked against that pr
 |---|---|
 | Cloud Storage requests that name a bucket (`/storage/v1/b/{bucket}/...`, `/{bucket}/{object}`, `projects/_/buckets/{bucket}` on gRPC) | The project that owns the bucket, whichever project the resource name carries. A copy or rewrite checks the source and the destination. |
 | BigQuery Storage `CreateReadSession` and `CreateWriteStream` | The project of the table (`read_session.table`, `parent`), as well as the session's `parent`. |
-| Cloud Storage writes resumed by `upload_id` (gRPC `WriteObject`, `BidiWriteObject`, `QueryWriteStatus`; resumable chunks on `/upload/storage/v1/b/{bucket}/o`, a retry of a finished upload included) | The project that owns the bucket the upload was started for, as well as the bucket in the path. |
+| Cloud Storage writes resumed by `upload_id` (gRPC `WriteObject`, `BidiWriteObject`, `QueryWriteStatus`, `CancelResumableWrite`; resumable chunks on `/upload/storage/v1/b/{bucket}/o`, a retry of a finished upload included) | The project that owns the bucket the upload was started for, as well as the bucket in the path. |
 | Cloud Storage `/batch/storage/v1` | Not checked itself; each request it carries is. |
 | Firestore requests that name documents (`BatchGetDocuments`, the writes of `Commit`, `Write` and `BatchWrite`, a `Listen` target) | The project of every document named, as well as the `database`'s. |
 | IAM `projects/-/serviceAccounts/{EMAIL_ADDRESS\|UNIQUE_ID}` | The project that owns the service account. |

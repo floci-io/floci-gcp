@@ -1,5 +1,7 @@
 package io.floci.gcp.services.gcs.model;
 
+import io.floci.gcp.core.common.GcpException;
+
 import java.util.Arrays;
 
 public final class GcsStreamingUpload {
@@ -13,6 +15,7 @@ public final class GcsStreamingUpload {
     private GcsObjectMeta finalizedObject;
     private long lastTouchedMillis = System.currentTimeMillis();
     private boolean evicted;
+    private boolean cancelled;
 
     public GcsStreamingUpload(GcsObjectMeta object, GcsObjectPreconditions preconditions,
             Long expectedSize, Integer expectedCrc32c, byte[] expectedMd5) {
@@ -67,6 +70,19 @@ public final class GcsStreamingUpload {
         return evicted;
     }
 
+    /**
+     * Marks this session dropped by {@code CancelResumableWrite}. Recorded on the session for the
+     * same reason as {@link #markEvicted()}: a writer that looked it up before the cancel must
+     * still fail once it takes this monitor.
+     */
+    public synchronized void markCancelled() {
+        cancelled = true;
+    }
+
+    public synchronized boolean isCancelled() {
+        return cancelled;
+    }
+
     public synchronized void touch() {
         lastTouchedMillis = System.currentTimeMillis();
     }
@@ -81,19 +97,23 @@ public final class GcsStreamingUpload {
 
     public synchronized void append(long offset, byte[] chunk) {
         if (evicted) {
-            throw io.floci.gcp.core.common.GcpException.notFound(
+            throw GcpException.notFound(
                     "Upload session has expired and is no longer available");
+        }
+        if (cancelled) {
+            throw GcpException.notFound(
+                    "Upload session has been cancelled and is no longer available");
         }
         lastTouchedMillis = System.currentTimeMillis();
         if (finalizedObject != null) {
             return;
         }
         if (offset < 0) {
-            throw io.floci.gcp.core.common.GcpException.outOfRange(
+            throw GcpException.outOfRange(
                     "Write offset must not be negative: " + offset);
         }
         if (offset > data.length) {
-            throw io.floci.gcp.core.common.GcpException.outOfRange(
+            throw GcpException.outOfRange(
                     "Write offset exceeds persisted size: " + offset);
         }
         int skip = (int) Math.min(data.length - offset, chunk.length);

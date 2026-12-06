@@ -5,6 +5,8 @@ import com.google.protobuf.Empty;
 import com.google.storage.v2.BidiWriteObjectRequest;
 import com.google.storage.v2.BidiWriteObjectResponse;
 import com.google.storage.v2.Bucket;
+import com.google.storage.v2.CancelResumableWriteRequest;
+import com.google.storage.v2.CancelResumableWriteResponse;
 import com.google.storage.v2.ChecksummedData;
 import com.google.storage.v2.ComposeObjectRequest;
 import com.google.storage.v2.ContentRange;
@@ -429,6 +431,17 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
                         .setPersistedDataChecksums(checksums(upload.data()));
             }
             return response.build();
+        });
+    }
+
+    @Override
+    public void cancelResumableWrite(CancelResumableWriteRequest request,
+            StreamObserver<CancelResumableWriteResponse> observer) {
+        unary(observer, () -> {
+            GcsStreamingUpload upload = service.getStreamingUpload(request.getUploadId());
+            requireWrite(upload.object().getBucket(), upload.object().getName());
+            service.cancelStreamingUpload(request.getUploadId());
+            return CancelResumableWriteResponse.getDefaultInstance();
         });
     }
 

@@ -2572,6 +2572,22 @@ public class GcsService {
         streamingUploads.remove(uploadId);
     }
 
+    // Held under the session's own monitor, the one append, finalizeStreamingUpload and the idle
+    // sweep take, so a cancel and a finalization cannot both win, and a writer that looked the
+    // session up before the cancel fails when it takes the monitor. A finalized session is dropped
+    // too and its object stays, as the storage testbench's CancelResumableWrite does.
+    public void cancelStreamingUpload(String uploadId) {
+        GcsStreamingUpload upload = getStreamingUpload(uploadId);
+        synchronized (upload) {
+            if (upload.isEvicted() || upload.isCancelled()) {
+                throw GcpException.notFound("Streaming upload not found: " + uploadId);
+            }
+            upload.markCancelled();
+            streamingUploads.remove(uploadId, upload);
+            LOG.debugf("cancelStreamingUpload uploadId=%s", uploadId);
+        }
+    }
+
     int streamingUploadCount() {
         return streamingUploads.size();
     }
@@ -2628,7 +2644,7 @@ public class GcsService {
     public GcsObjectMeta finalizeStreamingUpload(String uploadId, String baseUrl) {
         GcsStreamingUpload upload = getStreamingUpload(uploadId);
         synchronized (upload) {
-            if (upload.isEvicted()) {
+            if (upload.isEvicted() || upload.isCancelled()) {
                 throw GcpException.notFound("Streaming upload not found: " + uploadId);
             }
             if (upload.finalizedObject() != null) {

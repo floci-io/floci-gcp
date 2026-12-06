@@ -2479,6 +2479,14 @@ class GcsServiceTest {
         }
     }
 
+    private static GcsObjectMeta streamedObject(String bucket, String name) {
+        GcsObjectMeta object = new GcsObjectMeta();
+        object.setBucket(bucket);
+        object.setName(name);
+        object.setContentType("text/plain");
+        return object;
+    }
+
     // Parks the next armed read or delete of a bucket, so the caller is held inside the
     // locks it took around that store call while a competing operation is started.
     private static final class ArmableBlockingBucketStorage extends InMemoryStorage<String, GcsBucket> {
@@ -2612,6 +2620,116 @@ class GcsServiceTest {
         assertThrows(GcpException.class,
                 () -> stale.append(0, "lost".getBytes(StandardCharsets.UTF_8)));
         assertThrows(GcpException.class, () -> service.finalizeStreamingUpload(uploadId, BASE_URL));
+    }
+
+    @Test
+    void cancelledStreamingUploadAcceptsNoMoreWrites() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        GcsStreamingUpload stale = service.getStreamingUpload(uploadId);
+        stale.append(0, "test".getBytes(StandardCharsets.UTF_8));
+
+        service.cancelStreamingUpload(uploadId);
+
+        assertEquals(0, service.streamingUploadCount());
+        assertEquals(404, assertThrows(GcpException.class,
+                () -> service.getStreamingUpload(uploadId)).getHttpStatus());
+        assertEquals(404, assertThrows(GcpException.class,
+                () -> stale.append(4, "ok".getBytes(StandardCharsets.UTF_8))).getHttpStatus());
+        assertEquals(404, assertThrows(GcpException.class,
+                () -> service.finalizeStreamingUpload(uploadId, BASE_URL)).getHttpStatus());
+        assertThrows(GcpException.class,
+                () -> service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+    }
+
+    @Test
+    void cancellingAnUnknownStreamingUploadIsNotFound() {
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelStreamingUpload("does-not-exist"));
+
+        assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
+    void cancellingAStreamingUploadTwiceIsNotFound() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        service.cancelStreamingUpload(uploadId);
+
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelStreamingUpload(uploadId));
+
+        assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
+    void cancellingAnEvictedStreamingUploadIsNotFound() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        assertEquals(1, service.evictExpiredUploadSessions(Long.MAX_VALUE, 1));
+
+        GcpException exception = assertThrows(GcpException.class,
+                () -> service.cancelStreamingUpload(uploadId));
+
+        assertEquals(404, exception.getHttpStatus());
+    }
+
+    @Test
+    void cancellingAFinalizedStreamingUploadDropsTheSessionAndKeepsTheObject() {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        service.getStreamingUpload(uploadId).append(0, "done".getBytes(StandardCharsets.UTF_8));
+        service.finalizeStreamingUpload(uploadId, BASE_URL);
+
+        service.cancelStreamingUpload(uploadId);
+
+        assertEquals(0, service.streamingUploadCount());
+        assertArrayEquals("done".getBytes(StandardCharsets.UTF_8),
+                service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+    }
+
+    @Test
+    void streamingCancelWaitsForAFinalizationHoldingTheSessionAndKeepsTheObject() throws Exception {
+        CountDownLatch publishStarted = new CountDownLatch(1);
+        CountDownLatch allowPublish = new CountDownLatch(1);
+        ArmableBlockingPutStorage<String, GcsObjectMeta> metadataStore =
+                new ArmableBlockingPutStorage<>(publishStarted, allowPublish);
+        service = new GcsService(new InMemoryStorage<>(), metadataStore,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), "test-project");
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        service.getStreamingUpload(uploadId).append(0, "done".getBytes(StandardCharsets.UTF_8));
+        metadataStore.blockNextPut();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<GcsObjectMeta> finalization = executor.submit(
+                    () -> service.finalizeStreamingUpload(uploadId, BASE_URL));
+            assertTrue(publishStarted.await(5, TimeUnit.SECONDS));
+
+            AtomicReference<Thread> canceller = new AtomicReference<>();
+            Future<?> cancel = executor.submit(() -> {
+                canceller.set(Thread.currentThread());
+                service.cancelStreamingUpload(uploadId);
+            });
+            ThreadStates.awaitBlockedOrDone(canceller, cancel);
+            assertFalse(cancel.isDone());
+
+            allowPublish.countDown();
+            assertEquals("object", finalization.get(5, TimeUnit.SECONDS).getName());
+            cancel.get(5, TimeUnit.SECONDS);
+            assertEquals(0, service.streamingUploadCount());
+            assertArrayEquals("done".getBytes(StandardCharsets.UTF_8),
+                    service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+        } finally {
+            allowPublish.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test

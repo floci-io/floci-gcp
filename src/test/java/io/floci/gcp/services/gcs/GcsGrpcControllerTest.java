@@ -8,6 +8,8 @@ import com.google.protobuf.Timestamp;
 import com.google.storage.v2.BidiWriteObjectRequest;
 import com.google.storage.v2.BidiWriteObjectResponse;
 import com.google.storage.v2.Bucket;
+import com.google.storage.v2.CancelResumableWriteRequest;
+import com.google.storage.v2.CancelResumableWriteResponse;
 import com.google.storage.v2.ChecksummedData;
 import com.google.storage.v2.ComposeObjectRequest;
 import com.google.storage.v2.CreateBucketRequest;
@@ -33,6 +35,7 @@ import com.google.storage.v2.WriteObjectRequest;
 import com.google.storage.v2.WriteObjectResponse;
 import com.google.storage.v2.WriteObjectSpec;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.testing.ThreadStates;
@@ -579,6 +582,83 @@ class GcsGrpcControllerTest {
         RecordingObserver<QueryWriteStatusResponse> status = new RecordingObserver<>();
         controller.queryWriteStatus(QueryWriteStatusRequest.newBuilder().setUploadId(uploadId).build(), status);
         assertEquals("object", status.single().getResource().getName());
+    }
+
+    @Test
+    void cancelResumableWriteDropsTheSessionForLaterWritesAndStatusQueries() {
+        createBucket("cancel-bucket");
+        String uploadId = startResumableWrite("cancel-bucket", "object");
+        RecordingObserver<WriteObjectResponse> firstResponse = new RecordingObserver<>();
+        StreamObserver<WriteObjectRequest> firstStream = controller.writeObject(firstResponse);
+        firstStream.onNext(WriteObjectRequest.newBuilder().setUploadId(uploadId)
+                .setWriteOffset(0).setChecksummedData(data("partial".getBytes(StandardCharsets.UTF_8))).build());
+        firstStream.onCompleted();
+        assertNull(firstResponse.error);
+
+        RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+        controller.cancelResumableWrite(
+                CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build(), cancelled);
+
+        assertNull(cancelled.error);
+        assertEquals(CancelResumableWriteResponse.getDefaultInstance(), cancelled.single());
+
+        RecordingObserver<QueryWriteStatusResponse> status = new RecordingObserver<>();
+        controller.queryWriteStatus(QueryWriteStatusRequest.newBuilder().setUploadId(uploadId).build(), status);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(status.error).getCode());
+
+        RecordingObserver<WriteObjectResponse> lateResponse = new RecordingObserver<>();
+        StreamObserver<WriteObjectRequest> lateStream = controller.writeObject(lateResponse);
+        lateStream.onNext(WriteObjectRequest.newBuilder().setUploadId(uploadId)
+                .setWriteOffset(7).setChecksummedData(data(" data".getBytes(StandardCharsets.UTF_8)))
+                .setFinishWrite(true).build());
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(lateResponse.error).getCode());
+        assertThrows(GcpException.class, () -> service.getObjectData("cancel-bucket", "object"));
+    }
+
+    @Test
+    void cancelResumableWriteOfAnUnknownUploadIsNotFound() {
+        RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+        controller.cancelResumableWrite(
+                CancelResumableWriteRequest.newBuilder().setUploadId("does-not-exist").build(), cancelled);
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(cancelled.error).getCode());
+    }
+
+    @Test
+    void cancelResumableWriteTwiceIsNotFound() {
+        createBucket("cancel-twice-bucket");
+        String uploadId = startResumableWrite("cancel-twice-bucket", "object");
+        CancelResumableWriteRequest request = CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build();
+        RecordingObserver<CancelResumableWriteResponse> first = new RecordingObserver<>();
+        controller.cancelResumableWrite(request, first);
+        assertNull(first.error);
+
+        RecordingObserver<CancelResumableWriteResponse> second = new RecordingObserver<>();
+        controller.cancelResumableWrite(request, second);
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(second.error).getCode());
+    }
+
+    @Test
+    void cancelResumableWriteOfAFinishedUploadKeepsTheObject() {
+        createBucket("cancel-finished-bucket");
+        String uploadId = startResumableWrite("cancel-finished-bucket", "object");
+        RecordingObserver<WriteObjectResponse> written = new RecordingObserver<>();
+        StreamObserver<WriteObjectRequest> stream = controller.writeObject(written);
+        stream.onNext(WriteObjectRequest.newBuilder().setUploadId(uploadId).setWriteOffset(0)
+                .setChecksummedData(data("done".getBytes(StandardCharsets.UTF_8))).setFinishWrite(true).build());
+        assertNull(written.error);
+
+        RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+        controller.cancelResumableWrite(
+                CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build(), cancelled);
+
+        assertNull(cancelled.error);
+        assertArrayEquals("done".getBytes(StandardCharsets.UTF_8),
+                service.getObjectData("cancel-finished-bucket", "object"));
+        RecordingObserver<QueryWriteStatusResponse> status = new RecordingObserver<>();
+        controller.queryWriteStatus(QueryWriteStatusRequest.newBuilder().setUploadId(uploadId).build(), status);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(status.error).getCode());
     }
 
     @Test
@@ -1271,6 +1351,15 @@ class GcsGrpcControllerTest {
 
     private void createBucket(String name) {
         service.createBucket(name, "test-project", BASE_URL, Map.of());
+    }
+
+    private String startResumableWrite(String bucket, String name) {
+        RecordingObserver<StartResumableWriteResponse> started = new RecordingObserver<>();
+        controller.startResumableWrite(StartResumableWriteRequest.newBuilder()
+                .setWriteObjectSpec(WriteObjectSpec.newBuilder().setResource(object(bucket, name)))
+                .build(), started);
+        assertNull(started.error);
+        return started.single().getUploadId();
     }
 
     private static com.google.storage.v2.Object object(String bucket, String name) {

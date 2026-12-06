@@ -39,6 +39,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -3969,6 +3970,46 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT STRUCT(JSON_OBJECT('a', x) AS j) AS s FROM UNNEST([2, 1]) x"
                 + " ORDER BY JSON_VALUE(s.j.a)", "useLegacySql", false))
                 .then().statusCode(200);
+    }
+
+    @Test
+    @Order(5)
+    void aDeclaredFieldNamedLikeARenamedRepeatKeepsItsPathLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(1, 'q', TRUE) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2", "_field_3")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(1, 'q', TRUE)) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        // s._field_2 reads the declared _field_2 (-x), not the repeat stored as _field_2 (x).
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a INT64, _field_2 INT64>>(STRUCT(x, x + 0, -x)) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        // BigQuery appends "; Did you mean _field_2?" to this message.
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_3", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", startsWith("Field name _field_3 does not exist in STRUCT<a INT64, a INT64,"
+                        + " _field_2 INT64>"));
+        for (String sql : new String[] {
+                "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(x, 'q', TRUE) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.zz",
+                "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(x, 'q', TRUE)) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.zz",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message",
+                            equalTo("Field name zz does not exist in STRUCT<a INT64, a STRING, _field_2 BOOL>"));
+        }
     }
 
     @Test

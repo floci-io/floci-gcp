@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -2640,6 +2641,37 @@ class GcsServiceTest {
                 () -> stale.append(4, "ok".getBytes(StandardCharsets.UTF_8))).getHttpStatus());
         assertEquals(404, assertThrows(GcpException.class,
                 () -> service.finalizeStreamingUpload(uploadId, BASE_URL)).getHttpStatus());
+        assertThrows(GcpException.class,
+                () -> service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
+    }
+
+    @Test
+    void finalizationHoldingASessionLookedUpBeforeACancelIsNotFoundAndPublishesNothing() throws Exception {
+        service.createBucket("bucket", "p1", BASE_URL, Map.of());
+        String uploadId = service.startStreamingUpload(
+                streamedObject("bucket", "object"), GcsObjectPreconditions.NONE, null, null, null);
+        GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+        upload.append(0, "late".getBytes(StandardCharsets.UTF_8));
+
+        CompletableFuture<GcsObjectMeta> finalization = new CompletableFuture<>();
+        Thread finalizer = new Thread(() -> {
+            try {
+                finalization.complete(service.finalizeStreamingUpload(uploadId, BASE_URL));
+            } catch (Throwable t) {
+                finalization.completeExceptionally(t);
+            }
+        });
+        // Holding the session's monitor parks the finalization after its lookup, at the monitor it
+        // takes next. The cancel then runs here, where the monitor is already held, and wins.
+        synchronized (upload) {
+            finalizer.start();
+            assertEquals(Thread.State.BLOCKED, ThreadStates.awaitParkedOrDone(finalizer));
+            service.cancelStreamingUpload(uploadId);
+        }
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> finalization.get(5, TimeUnit.SECONDS));
+        assertEquals(404, assertInstanceOf(GcpException.class, failure.getCause()).getHttpStatus());
         assertThrows(GcpException.class,
                 () -> service.getObjectData("bucket", "object", GcsCustomerEncryption.none()));
     }

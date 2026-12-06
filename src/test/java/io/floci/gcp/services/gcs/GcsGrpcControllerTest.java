@@ -38,6 +38,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
+import io.floci.gcp.services.gcs.model.GcsStreamingUpload;
 import io.floci.gcp.testing.ThreadStates;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -652,6 +653,38 @@ class GcsGrpcControllerTest {
         assertNull(cancelled.error);
 
         stream.onCompleted();
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(response.error).getCode());
+        assertTrue(response.values.isEmpty());
+    }
+
+    @Test
+    void closingAWriteStreamWhileACancelLandsAfterItsLookupAnswersNotFound() throws Exception {
+        createBucket("cancel-race-bucket");
+        String uploadId = startResumableWrite("cancel-race-bucket", "object");
+        RecordingObserver<WriteObjectResponse> response = new RecordingObserver<>();
+        StreamObserver<WriteObjectRequest> stream = controller.writeObject(response);
+        stream.onNext(WriteObjectRequest.newBuilder().setUploadId(uploadId).setWriteOffset(0)
+                .setChecksummedData(data("partial".getBytes(StandardCharsets.UTF_8))).build());
+        assertNull(response.error);
+
+        closeWhileACancelLands(uploadId, stream::onCompleted);
+
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(response.error).getCode());
+        assertTrue(response.values.isEmpty());
+    }
+
+    @Test
+    void closingABidiWriteStreamWhileACancelLandsAfterItsLookupAnswersNotFound() throws Exception {
+        createBucket("cancel-race-bidi-bucket");
+        String uploadId = startResumableWrite("cancel-race-bidi-bucket", "object");
+        RecordingObserver<BidiWriteObjectResponse> response = new RecordingObserver<>();
+        StreamObserver<BidiWriteObjectRequest> stream = controller.bidiWriteObject(response);
+        stream.onNext(BidiWriteObjectRequest.newBuilder().setUploadId(uploadId).setWriteOffset(0)
+                .setChecksummedData(data("partial".getBytes(StandardCharsets.UTF_8))).build());
+        assertNull(response.error);
+
+        closeWhileACancelLands(uploadId, stream::onCompleted);
 
         assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(response.error).getCode());
         assertTrue(response.values.isEmpty());
@@ -1393,6 +1426,24 @@ class GcsGrpcControllerTest {
 
     private void createBucket(String name) {
         service.createBucket(name, "test-project", BASE_URL, Map.of());
+    }
+
+    // Holding the session's monitor parks the close after it has looked the session up, at the
+    // monitor it takes next. The cancel then runs here, where the monitor is already held, so the
+    // close finds a session that was cancelled after its lookup.
+    private void closeWhileACancelLands(String uploadId, Runnable close) throws InterruptedException {
+        GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+        Thread closer = new Thread(close);
+        synchronized (upload) {
+            closer.start();
+            assertEquals(Thread.State.BLOCKED, ThreadStates.awaitParkedOrDone(closer));
+            RecordingObserver<CancelResumableWriteResponse> cancelled = new RecordingObserver<>();
+            controller.cancelResumableWrite(
+                    CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build(), cancelled);
+            assertNull(cancelled.error);
+        }
+        closer.join(TimeUnit.SECONDS.toMillis(5));
+        assertFalse(closer.isAlive());
     }
 
     private String startResumableWrite(String bucket, String name) {

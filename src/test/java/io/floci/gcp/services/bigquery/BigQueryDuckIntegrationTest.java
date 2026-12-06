@@ -3973,6 +3973,33 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aLaterSetOperationBranchOverADerivedTableOrNestedSortTakesTheFirstBranchNamesLikeBigQuery() {
+        String first = "SELECT STRUCT(1 AS n) AS s UNION ALL ";
+        Map<String, List<String>> unordered = new LinkedHashMap<>();
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s)"
+                + " ORDER BY s.q DESC LIMIT 1)", List.of("1", "3"));
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s))",
+                List.of("1", "2", "3"));
+        unordered.put(first + "SELECT * FROM (SELECT STRUCT(2 AS q) AS s)", List.of("1", "2"));
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s) ORDER BY s.q LIMIT 1)", List.of("1", "2"));
+        unordered.put(first + "(SELECT STRUCT(2 AS q) AS s UNION ALL (SELECT STRUCT(3 AS w) AS s UNION ALL"
+                + " SELECT STRUCT(4 AS w) AS s ORDER BY s.w DESC LIMIT 1) ORDER BY s.q DESC LIMIT 1)",
+                List.of("1", "4"));
+        for (Map.Entry<String, List<String>> row : unordered.entrySet()) {
+            query(Map.of("query", row.getKey(), "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                    .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder(row.getValue().toArray()));
+        }
+        query(Map.of("query", first + "(SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s"
+                + " ORDER BY s.q DESC LIMIT 1) ORDER BY s.n", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+    }
+
+    @Test
+    @Order(5)
     void orderByAMissingStructAliasFieldNamesTheFieldLikeBigQuery() {
         for (String[] c : new String[][] {
                 {"SELECT STRUCT(x AS n) AS s FROM UNNEST([3, 1, 2]) x ORDER BY s.zz", "zz", "STRUCT<n INT64>"},

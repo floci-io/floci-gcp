@@ -4247,6 +4247,7 @@ final class SqlDialectTranslator {
         orderNanLikeBigQuery();
         wrapDuplicateOutputNames();
         String replacementStarExclusion = replacementStarExclusion();
+        rowLaterBranchDerivedStars();
         wrapSetOperationsOrderedByField();
         String rendered = render(0, tokens.size()).trim();
         if (replacementStarExclusion != null) {
@@ -13556,6 +13557,76 @@ final class SqlDialectTranslator {
     }
 
     /**
+     * A later branch of a set operation that reads every column of a derived query,
+     * {@code UNION ALL (SELECT * FROM (SELECT STRUCT(2 AS q) AS s ...) ORDER BY s.q LIMIT 1)}, takes the first
+     * branch's STRUCT field names by position in BigQuery, where DuckDB unions STRUCT columns by name. The columns
+     * are read from the derived query's first query, and each STRUCT one is rebuilt as an unnamed ROW, as
+     * {@link #branchRowProjection} does for a sorted branch: in place of the star in a bare branch, around a
+     * parenthesized one so that its own clauses still read the derived query's names. A column whose shape is not
+     * known here leaves the branch as it is.
+     */
+    private void rowLaterBranchDerivedStars() {
+        for (int select = tokens.size() - 1; select >= 0; select--) {
+            if (!tokens.get(select).isKeyword("SELECT")) {
+                continue;
+            }
+            boolean bare = followsSetOperatorQuantifier(select);
+            if (!bare && !(laterSetOperationBranch(select) && tokens.get(significantBefore(select)).isPunct("("))) {
+                continue;
+            }
+            List<int[]> items = selectItems(select);
+            if (items == null || items.size() != 1) {
+                continue;
+            }
+            List<Token> star = significant(items.getFirst()[0], items.getFirst()[1]);
+            if (star.size() != 1 || !star.getFirst().text.equals("*")) {
+                continue;
+            }
+            int from = nextSignificant(items.getFirst()[1], tokens.size());
+            int open = from < 0 ? -1 : nextSignificant(from + 1, tokens.size());
+            if (open < 0 || !tokens.get(from).isKeyword("FROM") || !tokens.get(open).isPunct("(")) {
+                continue;
+            }
+            int close = matchingParen(open);
+            int body = nextSignificant(open + 1, close);
+            if (body < 0 || !tokens.get(body).isKeyword("SELECT") || !singleDerivedSource(close)) {
+                continue;
+            }
+            String projection = branchRowProjection(body, close, parenthesisDepth(body));
+            if (projection == null || projection.isEmpty()) {
+                continue;
+            }
+            if (bare) {
+                tokens.subList(items.getFirst()[0], items.getFirst()[1]).clear();
+                tokens.add(items.getFirst()[0], Token.raw(" " + projection + " "));
+            } else {
+                int branchOpen = significantBefore(select);
+                tokens.add(matchingParen(branchOpen),
+                        Token.raw(") AS " + DuckTypes.quoteIdentifier("_floci_set_operation_branch")));
+                tokens.add(select, Token.raw("SELECT " + projection + " FROM ("));
+            }
+        }
+    }
+
+    /** Whether the derived table closing at {@code close}, with its alias, is the query's only FROM source. */
+    private boolean singleDerivedSource(int close) {
+        int next = nextSignificant(close + 1, tokens.size());
+        if (next >= 0 && tokens.get(next).isKeyword("AS")) {
+            next = nextSignificant(nextSignificant(next + 1, tokens.size()) + 1, tokens.size());
+        } else if (next >= 0 && (tokens.get(next).kind == Kind.IDENT || tokens.get(next).kind == Kind.QIDENT)
+                && !CLAUSE_END_KEYWORDS.contains(tokens.get(next).upper()) && !joinKeyword(tokens.get(next))) {
+            next = nextSignificant(next + 1, tokens.size());
+        }
+        return next < 0 || !tokens.get(next).isPunct(",") && !joinKeyword(tokens.get(next));
+    }
+
+    private static boolean joinKeyword(Token token) {
+        return token.isKeyword("JOIN") || token.isKeyword("CROSS") || token.isKeyword("LEFT")
+                || token.isKeyword("RIGHT") || token.isKeyword("FULL") || token.isKeyword("INNER")
+                || token.isKeyword("NATURAL") || token.isKeyword("LATERAL");
+    }
+
+    /**
      * Whether the parenthesized query whose scope starts at {@code start} is itself a branch of an enclosing set
      * operation. As a later branch its STRUCT fields take the first branch's names by position, which a
      * {@code SELECT *} wrapper would lose, so {@link #branchRowProjection} rebuilds them around the wrapper.
@@ -13862,7 +13933,10 @@ final class SqlDialectTranslator {
             }
             int depth = parenthesisDepth(order);
             int select = precedingSelect(order, depth);
-            if (select < 0 || followsSetOperator(select) || leavesDepth(select, order, depth)) {
+            // The ORDER BY of a set operation sorts its result, whose last branch may be parenthesized so that no
+            // SELECT follows the operator at this depth; wrapSetOperationsOrderedByField handles it.
+            if (select < 0 || followsSetOperator(select) || leavesDepth(select, order, depth)
+                    || setOperatorBetween(select, order, depth)) {
                 continue;
             }
             int quantifier = nextSignificant(select + 1, order);
@@ -14239,6 +14313,22 @@ final class SqlDialectTranslator {
         return before >= 0 && (tokens.get(before).isKeyword("UNION") || tokens.get(before).isKeyword("INTERSECT")
                 || tokens.get(before).isKeyword("EXCEPT") || tokens.get(before).isKeyword("ALL")
                 || tokens.get(before).isKeyword("DISTINCT"));
+    }
+
+    /** Whether a set operator ({@code UNION ALL}, {@code EXCEPT DISTINCT}, ...) sits at {@code depth} in between. */
+    private boolean setOperatorBetween(int from, int to, int depth) {
+        for (int i = from + 1; i < to; i++) {
+            Token token = tokens.get(i);
+            if (parenthesisDepth(i) == depth
+                    && (token.isKeyword("UNION") || token.isKeyword("INTERSECT") || token.isKeyword("EXCEPT"))) {
+                int quantifier = nextSignificant(i + 1, to);
+                if (quantifier >= 0
+                        && (tokens.get(quantifier).isKeyword("ALL") || tokens.get(quantifier).isKeyword("DISTINCT"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Whether the parenthesis depth drops below {@code depth} between {@code from} and {@code to}. */

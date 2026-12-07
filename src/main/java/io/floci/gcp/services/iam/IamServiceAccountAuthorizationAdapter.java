@@ -294,7 +294,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         String name = operation.resource();
         int keyMarker = name.indexOf("/keys/");
         String accountName = keyMarker >= 0 ? name.substring(0, keyMarker) : name;
-        String[] parts = accountName.split("/", 4);
+        String[] parts = canonicalAccount(accountName).split("/", 4);
         String project = parts[1];
         String email = parts[3];
         Map<String, String> labels = accountLabels(project, email);
@@ -315,10 +315,26 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 Map.of("name", resourceName, "type", SERVICE + type)));
     }
 
+    /**
+     * The account's {@code projects/{project}/serviceAccounts/{email}} name, from the {@code -} project, the
+     * account ID or the unique ID the caller used, so the entry is written to the account's own project. An
+     * account that cannot be resolved, such as one the call deleted, keeps the caller's name.
+     */
+    private String canonicalAccount(String accountName) {
+        String[] parts = accountName.split("/", 4);
+        try {
+            return iamService.get().canonicalServiceAccountName(parts[1], parts[3]);
+        } catch (RuntimeException e) {
+            return accountName;
+        }
+    }
+
     private Map<String, String> accountLabels(String project, String email) {
         Map<String, String> labels = new LinkedHashMap<>();
-        labels.put("email_id", email);
-        labels.put("project_id", project);
+        // An unresolved unique ID or "-" names no email or project; left empty, they keep the ones resolved
+        // before the call ran.
+        labels.put("email_id", email.contains("@") ? email : "");
+        labels.put("project_id", "-".equals(project) ? "" : project);
         labels.put("unique_id", iamService.get().findServiceAccount(email).map(StoredServiceAccount::getUniqueId)
                 .orElse(""));
         return labels;

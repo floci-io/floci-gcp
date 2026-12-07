@@ -488,7 +488,9 @@ Semantics follow the [log-based metrics overview](https://docs.cloud.google.com/
 
 floci-gcp writes Admin Activity audit entries, the log Google describes as "always written; you can't
 configure, exclude, or disable them" ([Cloud Audit Logs](https://docs.cloud.google.com/logging/docs/audit)),
-to `{parent}/logs/cloudaudit.googleapis.com%2Factivity`, in both IAM authorization modes. Each entry is
+to `{parent}/logs/cloudaudit.googleapis.com%2Factivity`, in both IAM authorization modes. A project named
+by its number, and a service account named under `projects/-` or by its unique ID, write to the project
+ID's log, with the project ID in `project_id`. Each entry is
 an `AuditLog` `protoPayload` (see [Entry semantics](#entry-semantics)), so it is listed, routed by sinks
 and counted by log-based metrics like any other entry.
 

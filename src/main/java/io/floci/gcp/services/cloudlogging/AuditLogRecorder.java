@@ -14,6 +14,8 @@ import com.google.rpc.Code;
 import com.google.rpc.Status;
 import com.google.rpc.context.AttributeContext;
 import com.google.type.Expr;
+import io.floci.gcp.core.common.ProjectRecord;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import io.floci.gcp.services.iam.IamPolicyWriteCapture;
 import io.floci.gcp.services.iam.IamPrincipal;
@@ -59,13 +61,15 @@ public class AuditLogRecorder {
     private final Instance<CloudLoggingService> logging;
     private final IamPrincipalResolver principals;
     private final ObjectMapper json;
+    private final ProjectRegistry projects;
 
     @Inject
     public AuditLogRecorder(Instance<CloudLoggingService> logging, IamPrincipalResolver principals,
-            ObjectMapper json) {
+            ObjectMapper json, ProjectRegistry projects) {
         this.logging = logging;
         this.principals = principals;
         this.json = json;
+        this.projects = projects;
     }
 
     /** What is known of an audited call before it runs. */
@@ -109,6 +113,10 @@ public class AuditLogRecorder {
                 labels.put(key, value);
             }
         }));
+        // A call that names its project by number writes under the project ID: "projects/PROJECT_ID/logs/
+        // cloudaudit.googleapis.com%2Factivity" (https://docs.cloud.google.com/logging/docs/audit).
+        String logParent = projects.canonicalProjectName(method.logParent());
+        labels.computeIfPresent("project_id", (key, value) -> projectId(value));
 
         AuditLog.Builder audit = AuditLog.newBuilder()
                 .setServiceName(method.serviceName())
@@ -145,7 +153,7 @@ public class AuditLogRecorder {
         }
 
         StoredLogEntry entry = new StoredLogEntry();
-        entry.setLogName(method.logParent() + "/logs/" + ACTIVITY_LOG_ID);
+        entry.setLogName(logParent + "/logs/" + ACTIVITY_LOG_ID);
         entry.setResourceType(method.resourceType());
         entry.setResourceLabels(labels);
         entry.setSeverity(code == Code.OK_VALUE ? "NOTICE" : "ERROR");
@@ -202,6 +210,11 @@ public class AuditLogRecorder {
             capture.arm();
         }
         return capture;
+    }
+
+    private String projectId(String idOrNumber) {
+        return ProjectRegistry.isNumber(idOrNumber)
+                ? projects.find(idOrNumber).map(ProjectRecord::getProjectId).orElse(idOrNumber) : idOrNumber;
     }
 
     private static AuthenticationInfo authentication(IamPrincipal principal) {

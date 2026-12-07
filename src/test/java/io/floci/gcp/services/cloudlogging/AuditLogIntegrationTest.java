@@ -11,6 +11,7 @@ import com.google.logging.v2.LogSink;
 import com.google.logging.v2.UpdateSinkRequest;
 import com.google.protobuf.FieldMask;
 import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -193,6 +194,87 @@ class AuditLogIntegrationTest {
         assertEquals(parent, rest.getString("request.parent"));
         assertEquals("rest-sink", rest.getString("request.sink.name"));
         assertEquals(true, rest.getBoolean("request.uniqueWriterIdentity"));
+    }
+
+    @Test
+    void aProjectPolicySetByProjectNumberIsWrittenUnderTheProjectId() {
+        String project = project();
+        setProjectPolicy("projects/" + project, "user:old@example.com");
+        setProjectPolicy("projects/" + ProjectNumbers.of(project), "user:new@example.com");
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(2, entries.size());
+        JsonPath byNumber = new JsonPath(toJson(entries.get(1)));
+        assertEquals("projects/" + project + "/logs/cloudaudit.googleapis.com%2Factivity", byNumber.getString("logName"));
+        assertEquals(Map.of("project_id", project), byNumber.getMap("resource.labels"));
+        assertEquals(List.of(
+                Map.of("action", "ADD", "role", "roles/viewer", "member", "user:new@example.com"),
+                Map.of("action", "REMOVE", "role", "roles/viewer", "member", "user:old@example.com")),
+                payload(entries.get(1)).getList("serviceData.policyDelta.bindingDeltas"));
+    }
+
+    @Test
+    void aSinkCreatedUnderTheProjectNumberIsWrittenUnderTheProjectId() {
+        String project = project();
+        setProjectPolicy("projects/" + project, "user:old@example.com");
+        String number = "projects/" + ProjectNumbers.of(project);
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("name", "by-number", "destination", "storage.googleapis.com/audit-" + project))
+                .when().post("/v2/" + number + "/sinks").then().statusCode(200);
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(List.of("SetIamPolicy", "google.logging.v2.ConfigServiceV2.CreateSink"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        JsonPath created = new JsonPath(toJson(entries.get(1)));
+        assertEquals("projects/" + project + "/logs/cloudaudit.googleapis.com%2Factivity", created.getString("logName"));
+        assertEquals(Map.of("project_id", project, "destination", "", "name", "by-number"),
+                created.getMap("resource.labels"));
+    }
+
+    @Test
+    void aServiceAccountPolicySetUnderTheWildcardProjectIsWrittenToTheAccountsProject() throws Exception {
+        String project = project();
+        String email = "holder@" + project + ".iam.gserviceaccount.com";
+        String uniqueId = given().contentType("application/json").body(Map.of("accountId", "holder"))
+                .when().post("/v1/projects/" + project + "/serviceAccounts").then().statusCode(200)
+                .extract().path("uniqueId");
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
+        try {
+            IAMPolicyGrpc.IAMPolicyBlockingStub iam = IAMPolicyGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
+            for (String account : List.of(email, uniqueId)) {
+                iam.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource("projects/-/serviceAccounts/" + account)
+                        .setPolicy(Policy.newBuilder().addBindings(Binding.newBuilder()
+                                .setRole("roles/iam.serviceAccountUser").addMembers("user:" + account + "@example.com")))
+                        .build());
+            }
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(List.of("google.iam.admin.v1.CreateServiceAccount", "google.iam.admin.v1.SetIAMPolicy",
+                "google.iam.admin.v1.SetIAMPolicy"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        for (Map<String, Object> entry : entries.subList(1, 3)) {
+            assertEquals(Map.of("email_id", email, "project_id", project, "unique_id", uniqueId),
+                    new JsonPath(toJson(entry)).getMap("resource.labels"));
+            assertEquals("projects/-/serviceAccounts/" + uniqueId, payload(entry).getString("resourceName"));
+        }
+        assertEquals(List.of(
+                Map.of("action", "ADD", "role", "roles/iam.serviceAccountUser",
+                        "member", "user:" + uniqueId + "@example.com"),
+                Map.of("action", "REMOVE", "role", "roles/iam.serviceAccountUser",
+                        "member", "user:" + email + "@example.com")),
+                payload(entries.get(2)).getList("serviceData.policyDelta.bindingDeltas"));
+    }
+
+    private static void setProjectPolicy(String resource, String member) {
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("policy", Map.of("bindings", List.of(
+                        Map.of("role", "roles/viewer", "members", List.of(member))))))
+                .when().post("/v1/" + resource + ":setIamPolicy").then().statusCode(200);
     }
 
     @Test

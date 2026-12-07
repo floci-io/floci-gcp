@@ -75,6 +75,11 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
     }
 
     @Override
+    public Set<String> auditedOperations() {
+        return Set.of("SetIamPolicy");
+    }
+
+    @Override
     public List<IamPermissionCheck> checks(IamOperation operation) {
         String permission = switch (operation.name()) {
             case "GetProject" -> "resourcemanager.projects.get";

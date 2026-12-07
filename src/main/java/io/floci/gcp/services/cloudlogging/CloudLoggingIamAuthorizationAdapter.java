@@ -39,6 +39,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
             "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
             "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
             "logging.logMetrics.update", "logging.logMetrics.delete");
+    private static final Set<String> AUDITED = Set.of("CreateSink", "UpdateSink", "DeleteSink");
 
     @Override
     public String serviceName() {
@@ -93,7 +94,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
      */
     @Override
     public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
-        if (!Set.of("CreateSink", "UpdateSink", "DeleteSink").contains(operation.name())
+        if (!AUDITED.contains(operation.name())
                 || !operation.resource().matches("projects/[^/]+/sinks/[^/]+")) {
             return Optional.empty();
         }
@@ -125,6 +126,11 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
         labels.put("name", parts[3]);
         return Optional.of(new AuditedMethod("logging.googleapis.com", "google.logging.v2.ConfigServiceV2."
                 + operation.name(), operation.resource(), parent, "logging_sink", labels, audited, null, null));
+    }
+
+    @Override
+    public Set<String> auditedOperations() {
+        return AUDITED;
     }
 
     @Override

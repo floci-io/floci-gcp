@@ -65,6 +65,9 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "getPoolIamPolicy", "setPoolIamPolicy", "testPoolIamPermissions",
             "createProvider", "getProvider", "listProviders", "patchProvider", "deleteProvider",
             "undeleteProvider", "getPoolOperation", "getProviderOperation");
+    private static final Set<String> AUDITED = Set.of("CreateServiceAccount", "DeleteServiceAccount",
+            "DisableServiceAccount", "EnableServiceAccount", "CreateServiceAccountKey", "DeleteServiceAccountKey",
+            "UpdateServiceAccount", "SetIamPolicy");
 
     private final Instance<IamService> iamService;
     private final ProjectRegistry projects;
@@ -313,6 +316,11 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         return Optional.of(new AuditedMethod(SERVICE, methodName, resourceName, "projects/" + project,
                 "service_account", labels, audited, "SetIAMPolicy".equals(method) ? accountName : null,
                 Map.of("name", resourceName, "type", SERVICE + type)));
+    }
+
+    @Override
+    public Set<String> auditedOperations() {
+        return AUDITED;
     }
 
     /**

@@ -57,6 +57,14 @@ public interface IamAuthorizationAdapter {
         return Optional.empty();
     }
 
+    /**
+     * The names of the operations {@link #auditedMethod} may describe. Transports check it before they
+     * read the request body, so a call that is not audited costs nothing more.
+     */
+    default Set<String> auditedOperations() {
+        return Set.of();
+    }
+
     /** Builds the service's permission-denied response for a failed check. */
     default GcpException permissionDenied(IamPermissionCheck check) {
         return GcpException.permissionDenied("Permission " + check.permission()

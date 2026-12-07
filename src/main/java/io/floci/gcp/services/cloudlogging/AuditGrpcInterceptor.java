@@ -102,6 +102,9 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
             IamOperation operation = request instanceof SetIamPolicyRequest policy
                     ? new IamOperation(method, policy.getResource())
                     : adapter.get().grpcOperation(method, request);
+            if (!adapter.get().auditedOperations().contains(operation.name())) {
+                return Optional.empty();
+            }
             JsonNode body = mapper.readTree(ProtoJson.print(request));
             return recorder.begin(adapter.get(), operation, new AuditRequest(method, body, Map.of(), true),
                     headers.get(AUTHORIZATION), callerIp(call), headers.get(USER_AGENT));

@@ -65,7 +65,13 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
             return;
         }
         Optional<IamAuthorizationAdapter> adapter = registry.rest(resourceInfo.getResourceClass());
-        if (adapter.isEmpty()) {
+        if (adapter.isEmpty() || adapter.get().auditedOperations().isEmpty()) {
+            return;
+        }
+        String resourceMethod = resourceInfo.getResourceMethod().getName();
+        Map<String, String> path = new LinkedHashMap<>();
+        context.getUriInfo().getPathParameters().forEach((key, values) -> path.put(key, values.getFirst()));
+        if (!mayBeAudited(adapter.get(), resourceMethod, path)) {
             return;
         }
         JsonNode body = mapper.createObjectNode();
@@ -78,15 +84,13 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
                 return;
             }
         }
-        Map<String, String> path = new LinkedHashMap<>();
-        context.getUriInfo().getPathParameters().forEach((key, values) -> path.put(key, values.getFirst()));
         Map<String, String> query = new LinkedHashMap<>();
         context.getUriInfo().getQueryParameters().forEach((key, values) -> query.put(key, values.getFirst()));
         IamOperation operation;
         try {
-            operation = adapter.get().restOperation(resourceInfo.getResourceMethod().getName(), path, body);
+            operation = adapter.get().restOperation(resourceMethod, path, body);
         } catch (RuntimeException e) {
-            LOG.debugf(e, "No audit mapping for %s", resourceInfo.getResourceMethod().getName());
+            LOG.debugf(e, "No audit mapping for %s", resourceMethod);
             return;
         }
         String callerIp = httpRequest == null || httpRequest.remoteAddress() == null
@@ -95,6 +99,20 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
                         context.getHeaderString(HttpHeaders.AUTHORIZATION), callerIp,
                         context.getHeaderString(HttpHeaders.USER_AGENT))
                 .ifPresent(call -> context.setProperty(PROPERTY, call));
+    }
+
+    /**
+     * Whether the call may be audited, from the operation its route names, before the body is read. A mapping
+     * that needs a field of the body to name its resource cannot say without it: the body is read, as for an
+     * audited call.
+     */
+    private boolean mayBeAudited(IamAuthorizationAdapter adapter, String resourceMethod, Map<String, String> path) {
+        try {
+            return adapter.auditedOperations().contains(
+                    adapter.restOperation(resourceMethod, path, mapper.createObjectNode()).name());
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     @Override

@@ -13,8 +13,8 @@ import java.util.Map;
  * entry names, its monitored resource, and the request as the entry shows it (with its {@code @type}).
  *
  * @param logParent the resource that owns the audit log, such as {@code projects/my-project}
- * @param policyResource the IAM policy a SetIamPolicy call changes, or null; its policy before and
- *        after the call gives the entry's {@code policyDelta} and {@code response}
+ * @param policyResource the IAM policy a SetIamPolicy call changes, or null; the policy its write
+ *        replaced and the policy it stored give the entry's {@code policyDelta} and {@code response}
  * @param resourceAttributes the {@code service}, {@code name} and {@code type} of each
  *        {@code authorizationInfo[].resourceAttributes}, or null to take them from the permission check
  */

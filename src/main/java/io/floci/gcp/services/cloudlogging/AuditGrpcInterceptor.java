@@ -3,12 +3,15 @@ package io.floci.gcp.services.cloudlogging;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.ProtoJson;
+import io.floci.gcp.services.iam.IamPolicyWriteCapture;
 import io.floci.gcp.services.iam.authorization.AuditRequest;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.grpc.ForwardingServerCall.SimpleForwardingServerCall;
 import io.grpc.ForwardingServerCallListener.SimpleForwardingServerCallListener;
+import io.grpc.Context;
+import io.grpc.Contexts;
 import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
@@ -71,16 +74,19 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
                 super.close(status, trailers);
             }
         };
-        ServerCall.Listener<ReqT> listener = next.startCall(recording, headers);
-        return new SimpleForwardingServerCallListener<>(listener) {
-            @Override
-            public void onMessage(ReqT message) {
-                if (message instanceof Message proto) {
-                    begin(service, method, proto, headers, call).ifPresent(audited::set);
+        Context context = Context.current().withValue(IamPolicyWriteCapture.GRPC, new IamPolicyWriteCapture());
+        return Contexts.interceptCall(context, recording, headers, (contextCall, contextHeaders) -> {
+            ServerCall.Listener<ReqT> listener = next.startCall(contextCall, contextHeaders);
+            return new SimpleForwardingServerCallListener<>(listener) {
+                @Override
+                public void onMessage(ReqT message) {
+                    if (message instanceof Message proto) {
+                        begin(service, method, proto, headers, call).ifPresent(audited::set);
+                    }
+                    super.onMessage(message);
                 }
-                super.onMessage(message);
-            }
-        };
+            };
+        });
     }
 
     private Optional<AuditLogRecorder.Call> begin(String service, String method, Message request, Metadata headers,

@@ -418,6 +418,9 @@ public class IamService {
             policy.setEtag(newEtag());
             policyStore.put(key, policy.copy());
             numberKeyedPolicy(resource).ifPresent(policyStore::delete);
+            // Read under the same lock as the write, so an audit entry describes this write and no other.
+            StoredPolicy before = current.orElseGet(IamService::emptyPolicy);
+            IamPolicyWriteCapture.current().ifPresent(capture -> capture.record(before, policy));
             return policy;
         }
     }

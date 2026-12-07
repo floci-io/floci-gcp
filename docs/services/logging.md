@@ -506,8 +506,9 @@ when IAM refused the call; IAM entries name the service account or key type in `
 without a `service`), `requestMetadata` (`callerIp`, `callerSuppliedUserAgent`,
 `requestAttributes.time`), and the RPC `request` with its `@type`. SetIamPolicy entries add
 `serviceData` (`google.iam.v1.logging.AuditData` with the `policyDelta` of added and removed grants) and
-the resulting policy as `response`. Severity is `NOTICE` on success and `ERROR` on failure. A call that
-IAM refuses in `enforce` mode is recorded with `PERMISSION_DENIED`.
+the resulting policy as `response`, both from the policy the call replaced and the one it stored, read
+with its write, so concurrent writers each record their own change. Severity is `NOTICE` on success and
+`ERROR` on failure. A call that IAM refuses in `enforce` mode is recorded with `PERMISSION_DENIED`.
 
 Method names and their log type follow the [IAM](https://docs.cloud.google.com/iam/docs/audit-logging),
 [Resource Manager](https://docs.cloud.google.com/resource-manager/docs/audit-logging) and

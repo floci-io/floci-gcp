@@ -15,9 +15,9 @@ import com.google.rpc.Status;
 import com.google.rpc.context.AttributeContext;
 import com.google.type.Expr;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
+import io.floci.gcp.services.iam.IamPolicyWriteCapture;
 import io.floci.gcp.services.iam.IamPrincipal;
 import io.floci.gcp.services.iam.IamPrincipalResolver;
-import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.authorization.AuditRequest;
 import io.floci.gcp.services.iam.authorization.AuditedMethod;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
@@ -57,15 +57,13 @@ public class AuditLogRecorder {
     private static final String SERVICE_ACCOUNT_MEMBER = "serviceAccount:";
 
     private final Instance<CloudLoggingService> logging;
-    private final Instance<IamService> iam;
     private final IamPrincipalResolver principals;
     private final ObjectMapper json;
 
     @Inject
-    public AuditLogRecorder(Instance<CloudLoggingService> logging, Instance<IamService> iam,
-            IamPrincipalResolver principals, ObjectMapper json) {
+    public AuditLogRecorder(Instance<CloudLoggingService> logging, IamPrincipalResolver principals,
+            ObjectMapper json) {
         this.logging = logging;
-        this.iam = iam;
         this.principals = principals;
         this.json = json;
     }
@@ -73,7 +71,7 @@ public class AuditLogRecorder {
     /** What is known of an audited call before it runs. */
     public record Call(IamAuthorizationAdapter adapter, IamOperation operation, AuditRequest request,
             AuditedMethod method, List<IamPermissionCheck> checks, IamPrincipal principal, String callerIp,
-            String userAgent, Instant time, StoredPolicy policyBefore) {
+            String userAgent, Instant time, IamPolicyWriteCapture policyWrite) {
     }
 
     /** The call's audit context, or empty when the call is not audited. Never fails the call. */
@@ -86,7 +84,7 @@ public class AuditLogRecorder {
                 return Optional.empty();
             }
             return Optional.of(new Call(adapter, operation, request, method.get(), checks(adapter, operation),
-                    principal(authorization), callerIp, userAgent, time, policy(method.get().policyResource())));
+                    principal(authorization), callerIp, userAgent, time, policyWrite(method.get().policyResource())));
         } catch (RuntimeException e) {
             LOG.debugf(e, "No audit entry for %s on %s", operation.name(), operation.resource());
             return Optional.empty();
@@ -138,13 +136,12 @@ public class AuditLogRecorder {
         if (method.request() != null) {
             audit.setRequest(Structs.toStruct(method.request()));
         }
-        if (code == Code.OK_VALUE && call.policyBefore() != null) {
-            StoredPolicy policyAfter = policy(method.policyResource());
-            if (policyAfter != null) {
+        if (code == Code.OK_VALUE && call.policyWrite() != null) {
+            call.policyWrite().write().ifPresent(write -> {
                 audit.setServiceData(Any.pack(AuditData.newBuilder()
-                        .setPolicyDelta(policyDelta(call.policyBefore(), policyAfter)).build()));
-                audit.setResponse(policyResponse(policyAfter));
-            }
+                        .setPolicyDelta(policyDelta(write.before(), write.after())).build()));
+                audit.setResponse(policyResponse(write.after()));
+            });
         }
 
         StoredLogEntry entry = new StoredLogEntry();
@@ -195,16 +192,16 @@ public class AuditLogRecorder {
         }
     }
 
-    private StoredPolicy policy(String resource) {
-        if (resource == null) {
+    /** The capture of a SetIamPolicy call's write, armed so the write fills it; null for other calls. */
+    private static IamPolicyWriteCapture policyWrite(String policyResource) {
+        if (policyResource == null) {
             return null;
         }
-        try {
-            return iam.get().getPolicy(resource);
-        } catch (RuntimeException e) {
-            LOG.debugf(e, "No IAM policy for the audit entry of %s", resource);
-            return null;
+        IamPolicyWriteCapture capture = IamPolicyWriteCapture.current().orElse(null);
+        if (capture != null) {
+            capture.arm();
         }
+        return capture;
     }
 
     private static AuthenticationInfo authentication(IamPrincipal principal) {

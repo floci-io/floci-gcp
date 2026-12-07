@@ -129,6 +129,17 @@ class FirebaseAuthIamEnforceIntegrationTest {
     }
 
     @Test
+    void projectWithSlashIsRejected() {
+        grant("roles/firebaseauth.admin", null);
+
+        for (String malformed : List.of(project + "%2Fother", "%2F" + project)) {
+            given().urlEncodingEnabled(false).header("Authorization", caller)
+                    .when().get(path(malformed) + "/accounts:batchGet")
+                    .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+        }
+    }
+
+    @Test
     void conditionThatDoesNotMatchGrantsNothing() {
         grant("roles/firebaseauth.admin", "resource.name == 'projects/other'");
         denied(batchGet(caller));

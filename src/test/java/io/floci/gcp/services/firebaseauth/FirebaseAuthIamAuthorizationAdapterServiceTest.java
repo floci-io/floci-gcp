@@ -79,8 +79,9 @@ class FirebaseAuthIamAuthorizationAdapterServiceTest {
         Set<String> all = Set.of("firebaseauth.users.create", "firebaseauth.users.createSession",
                 "firebaseauth.users.delete", "firebaseauth.users.get", "firebaseauth.users.update",
                 "firebaseauth.configs.getHashConfig");
-        for (String role : List.of("firebaseauth.admin", "firebase.admin", "firebase.developAdmin",
-                "identityplatform.admin", "identitytoolkit.admin", "owner", "editor")) {
+        for (String role : List.of("firebaseauth.admin", "firebaseauth.editor", "firebase.admin", "firebase.editor",
+                "firebase.developAdmin", "identityplatform.admin", "identitytoolkit.admin", "identitytoolkit.editor",
+                "owner", "editor")) {
             all.forEach(permission -> assertTrue(catalog.grants("roles/" + role, permission), role + permission));
         }
         for (String role : List.of("firebaseauth.viewer", "firebase.viewer", "firebase.developViewer",

@@ -256,7 +256,7 @@ for local condition semantics and unsupported targets.
   names `firebaseauth.configs.getHashConfig`.
 - The [official Auth emulator](https://github.com/firebase/firebase-tools/blob/8d41199f3ecc7d38daaa7363d5f98f0c6a52c0bf/src/emulator/auth/operations.ts#L2453-L2459)
   notes that production sets `passwordHash` to `UkVEQUNURUQ=` and removes `salt`, except when exporting users.
-- `gcloud iam roles describe` for the eleven predefined roles in the adapter and for the basic roles.
+- `gcloud iam roles describe` for the fourteen predefined roles in the adapter and for the basic roles.
 
 `FirebaseAuthIamAuthorizationAdapterServiceTest` inventories the handlers and role slices.
 `FirebaseAuthIamEnforcementTest` uses the official Identity Toolkit Java client with and without

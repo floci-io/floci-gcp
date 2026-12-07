@@ -1,6 +1,7 @@
 package io.floci.gcp.services.firebaseauth;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -26,7 +27,7 @@ public class FirebaseAuthIamAuthorizationAdapter implements IamAuthorizationAdap
     private static final String CREATE = "firebaseauth.users.create";
     private static final String CREATE_SESSION = "firebaseauth.users.createSession";
     private static final String DELETE = "firebaseauth.users.delete";
-    private static final String GET = "firebaseauth.users.get";
+    static final String GET = "firebaseauth.users.get";
     private static final String UPDATE = "firebaseauth.users.update";
 
     private static final Set<String> ADMIN = Set.of(CREATE, CREATE_SESSION, DELETE, GET, UPDATE, GET_HASH_CONFIG);
@@ -58,6 +59,9 @@ public class FirebaseAuthIamAuthorizationAdapter implements IamAuthorizationAdap
     @Override
     public IamOperation restOperation(String method, Map<String, String> path, JsonNode body) {
         String project = path.containsKey("project") ? path.get("project") : config.defaultProjectId();
+        if (project.isBlank() || project.contains("/")) {
+            throw GcpException.invalidArgument("Invalid project: " + project);
+        }
         return new IamOperation(method, "projects/" + project);
     }
 
@@ -94,6 +98,9 @@ public class FirebaseAuthIamAuthorizationAdapter implements IamAuthorizationAdap
         for (String service : List.of("firebaseauth", "firebase", "identityplatform", "identitytoolkit")) {
             roles.put("roles/" + service + ".admin", ADMIN);
             roles.put("roles/" + service + ".viewer", VIEWER);
+        }
+        for (String service : List.of("firebaseauth", "firebase", "identitytoolkit")) {
+            roles.put("roles/" + service + ".editor", ADMIN);
         }
         roles.put("roles/firebase.developAdmin", ADMIN);
         roles.put("roles/firebase.developViewer", VIEWER);

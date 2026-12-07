@@ -154,7 +154,8 @@ public class FirebaseAuthController {
                              @QueryParam("maxResults") @DefaultValue("0") int maxResults,
                              @QueryParam("nextPageToken") String nextPageToken) {
         requirePrivileged(authorization);
-        return json(service.batchGet(project, maxResults, nextPageToken, !canReadHashes(authorization, project)));
+        return json(service.batchGet(project, maxResults, nextPageToken,
+                evaluated(authorization) && !canReadHashes(authorization, project)));
     }
 
     @POST
@@ -224,10 +225,12 @@ public class FirebaseAuthController {
         return iam.applies(authorization, iamAdapter);
     }
 
+    /** Tests both permissions together, so that one version of the policy has to grant them. */
     private boolean canReadHashes(String authorization, String project) {
-        List<String> permission = List.of(FirebaseAuthIamAuthorizationAdapter.GET_HASH_CONFIG);
-        return iam.testPermissions(authorization, iamAdapter, IamResource.project("projects/" + project), permission)
-                .equals(permission);
+        List<String> permissions = List.of(FirebaseAuthIamAuthorizationAdapter.GET,
+                FirebaseAuthIamAuthorizationAdapter.GET_HASH_CONFIG);
+        return iam.testPermissions(authorization, iamAdapter, IamResource.project("projects/" + project), permissions)
+                .equals(permissions);
     }
 
     private String defaultProject() {

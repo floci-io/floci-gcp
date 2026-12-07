@@ -26,6 +26,12 @@ class ProjectNumberPathFilterTest {
                 ProjectNumberPathFilter.canonicalPath("/storage/v1/projects/123456789012/hmacKeys", KNOWN));
         assertEquals("/storage/v1/projects/my-project/serviceAccount",
                 ProjectNumberPathFilter.canonicalPath("/storage/v1/projects/123456789012/serviceAccount", KNOWN));
+        assertEquals("/dns/v1/projects/my-project/managedZones/z/rrsets",
+                ProjectNumberPathFilter.canonicalPath("/dns/v1/projects/123456789012/managedZones/z/rrsets", KNOWN));
+        assertEquals("/run/v2/projects/my-project/locations/l/services/s",
+                ProjectNumberPathFilter.canonicalPath("/run/v2/projects/123456789012/locations/l/services/s", KNOWN));
+        assertEquals("/upload/bigquery/v2/projects/my-project/jobs",
+                ProjectNumberPathFilter.canonicalPath("/upload/bigquery/v2/projects/123456789012/jobs", KNOWN));
         assertEquals("/compute/v1/projects/my-project/zones/z/instances",
                 ProjectNumberPathFilter.canonicalPath("/compute/v1/projects/123456789012/zones/z/instances", KNOWN));
         assertEquals("/upload/bigquery/v2/projects/my-project/jobs",
@@ -67,6 +73,9 @@ class ProjectNumberPathFilterTest {
         assertNull(ProjectNumberPathFilter.canonicalPath("/upload/v1/projects/123456789012/file", KNOWN));
         assertNull(ProjectNumberPathFilter.canonicalPath("/compute/v2/projects/123456789012/file", KNOWN));
         assertNull(ProjectNumberPathFilter.canonicalPath("/v100/projects/123456789012/file", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/run/v2/projects/123456789012/x", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/dns/v1/projects/123456789012/x", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/upload/bigquery/v2/projects/123456789012/x", KNOWN));
         assertNull(ProjectNumberPathFilter.canonicalPath("/v1alpha/projects/123456789012/file", KNOWN));
     }
 

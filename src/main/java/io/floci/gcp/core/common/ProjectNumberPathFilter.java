@@ -27,12 +27,14 @@ import java.util.stream.Collectors;
  * has is left as sent, and a project is never registered here.
  *
  * <p>Only the project right after the API prefix is read, as in {@link ProjectContextFilter}, and only
- * behind the prefixes floci serves project routes under: a served bare version ({@link #VERSIONS}), a
- * Floci internal route, one of {@link #PREFIXED_ROOTS} with its own version, or the two GCS JSON API
- * project routes ({@code /storage/v1/projects/{p}/hmacKeys}, {@code .../serviceAccount}). GCS XML
- * object routes ({@code /{bucket}/{object}}) take any path, so {@code /my-bucket/v1/projects/123/file}
- * names an object, not a project; each prefix read here is also claimed by a JSON API resource, which
- * JAX-RS selects over the XML route, so no XML object name is ever rewritten.
+ * where a JSON API resource claims the path: a served bare version ({@link #VERSIONS}), a Floci
+ * internal route, a root whose resource claims everything under its project ({@link #PREFIXED_ROOTS}),
+ * or the exact route shape of a root whose resources sit deeper ({@code /storage/v1} hmacKeys and
+ * serviceAccount, {@code /dns/v1} managedZones, {@code /run/v2} instances and services,
+ * {@code /upload/bigquery/v2} jobs). GCS XML object routes ({@code /{bucket}/{object}}) take any path,
+ * and {@code storage}, {@code dns}, {@code run} and {@code upload} are valid bucket names: an XML request
+ * whose path no JSON resource claims ({@code PUT /run/v2/projects/123/x}) reaches the XML route, so its
+ * object name must not be rewritten.
  *
  * <p>Service Usage ({@code /v1/projects/{p}/services...}, {@code /v1beta1/...}) is left as sent: it
  * resolves the number itself, and Service Usage names the consumer by project number
@@ -45,10 +47,9 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class ProjectNumberPathFilter implements ContainerRequestFilter {
 
-    /** Roots that carry {@code projects/{project}} after their own version, as their resources declare them. */
-    static final List<String> PREFIXED_ROOTS = List.of("/bigquery/v2", "/upload/bigquery/v2", "/compute/v1",
-            "/container/v1", "/dns/v1", "/run/v2", "/sql/v1beta4", "/emulator/v1",
-            "/identitytoolkit.googleapis.com/v1", "/securetoken.googleapis.com/v1");
+    /** Roots whose JSON resource claims every path under {@code projects/{project}}. */
+    static final List<String> PREFIXED_ROOTS = List.of("/bigquery/v2", "/compute/v1", "/container/v1",
+            "/sql/v1beta4", "/emulator/v1", "/identitytoolkit.googleapis.com/v1", "/securetoken.googleapis.com/v1");
 
     /** Bare versions floci serves project routes under; none is a valid bucket name except v1beta1/v1beta4, both claimed by JSON routes. */
     static final List<String> VERSIONS = List.of("/v1", "/v2", "/v3", "/v1beta1", "/v1beta4");
@@ -57,8 +58,12 @@ public class ProjectNumberPathFilter implements ContainerRequestFilter {
             + VERSIONS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + "|"
             + PREFIXED_ROOTS.stream().map(Pattern::quote).collect(Collectors.joining("|"))
             + ")/projects/)([^/:]+)(?=[/:]|$)");
-    private static final Pattern STORAGE_PROJECT = Pattern.compile(
-            "^(/storage/v1/projects/)([^/:]+)(?=/(?:hmacKeys|serviceAccount)(?:/|$))");
+    /** Roots whose JSON resources sit deeper than the project: only their declared route shapes are read. */
+    private static final List<Pattern> SCOPED_ROUTES = List.of(
+            Pattern.compile("^(/storage/v1/projects/)([^/:]+)(?=/(?:hmacKeys|serviceAccount)(?:/|$))"),
+            Pattern.compile("^(/dns/v1/projects/)([^/:]+)(?=/managedZones(?:/|$))"),
+            Pattern.compile("^(/run/v2/projects/)([^/:]+)(?=/locations/[^/]+/(?:instances|services)/[^/]+)"),
+            Pattern.compile("^(/upload/bigquery/v2/projects/)([^/:]+)(?=/jobs(?:/|$))"));
     private static final Pattern SERVICE_USAGE = Pattern.compile("^/v1(?:beta1)?/projects/[^/:]+/services(?:[/:]|$)");
 
     private final ProjectRegistry projects;
@@ -89,12 +94,9 @@ public class ProjectNumberPathFilter implements ContainerRequestFilter {
         if (rawPath == null || SERVICE_USAGE.matcher(rawPath).find()) {
             return null;
         }
-        Matcher m = PATH_PROJECT.matcher(rawPath);
-        if (!m.find()) {
-            m = STORAGE_PROJECT.matcher(rawPath);
-            if (!m.find()) {
-                return null;
-            }
+        Matcher m = match(rawPath);
+        if (m == null) {
+            return null;
         }
         String project = decode(m.group(2));
         if (!ProjectRegistry.isNumber(project)) {
@@ -103,6 +105,20 @@ public class ProjectNumberPathFilter implements ContainerRequestFilter {
         String prefix = m.group(1);
         String rest = rawPath.substring(m.end(2));
         return idOf.apply(project).map(id -> prefix + id + rest).orElse(null);
+    }
+
+    private static Matcher match(String rawPath) {
+        Matcher m = PATH_PROJECT.matcher(rawPath);
+        if (m.find()) {
+            return m;
+        }
+        for (Pattern route : SCOPED_ROUTES) {
+            m = route.matcher(rawPath);
+            if (m.find()) {
+                return m;
+            }
+        }
+        return null;
     }
 
     private static String decode(String segment) {

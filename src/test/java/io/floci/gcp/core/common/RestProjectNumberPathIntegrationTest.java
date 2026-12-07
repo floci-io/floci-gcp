@@ -76,4 +76,24 @@ class RestProjectNumberPathIntegrationTest {
                 .then().statusCode(200)
                 .body("items.name", hasItem(object));
     }
+
+    @Test
+    void anXmlObjectInABucketNamedLikeAnApiRootKeepsItsName() {
+        String number = ProjectNumbers.of("test-project");
+        Map<String, String> objects = Map.of(
+                "run", "v2/projects/" + number + "/x",
+                "dns", "v1/projects/" + number + "/x",
+                "upload", "bigquery/v2/projects/" + number + "/x");
+        objects.forEach((bucket, object) -> {
+            given().contentType("application/json").body(Map.of("name", bucket))
+                    .when().post("/storage/v1/b?project=test-project")
+                    .then().statusCode(200);
+            given().contentType("application/octet-stream").body(object.getBytes(StandardCharsets.UTF_8))
+                    .when().put("/" + bucket + "/" + object)
+                    .then().statusCode(200);
+            given().when().get("/storage/v1/b/" + bucket + "/o")
+                    .then().statusCode(200)
+                    .body("items.name", hasItem(object));
+        });
+    }
 }

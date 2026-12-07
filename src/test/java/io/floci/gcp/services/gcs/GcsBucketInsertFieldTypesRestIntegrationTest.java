@@ -9,6 +9,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
 class GcsBucketInsertFieldTypesRestIntegrationTest {
@@ -28,7 +29,11 @@ class GcsBucketInsertFieldTypesRestIntegrationTest {
             "cors                  | \"oops\"                            | cors                            | an array of objects",
             "cors                  | [5]                                 | cors                            | an array of objects",
             "versioning            | {\"enabled\":\"yes\"}               | versioning.enabled              | a boolean",
-            "retentionPolicy       | {\"retentionPeriod\":{}}            | retentionPolicy.retentionPeriod | an integer",
+            "retentionPolicy       | {\"retentionPeriod\":{}}            | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy       | {\"retentionPeriod\":\"0\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy       | {\"retentionPeriod\":-60} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy       | {\"retentionPeriod\":\"3155760000\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy       | {\"retentionPeriod\":\"9223372036854775807\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
             "cors                  | [{\"origin\":\"http://a.example\"}] | cors[0].origin                  | an array of strings",
             "cors                  | [{\"maxAgeSeconds\":[]}]            | cors[0].maxAgeSeconds           | an integer"})
     void aWrongTypedFieldIsRefusedAndNothingIsStored(String field, String value, String path, String expected) {
@@ -46,6 +51,28 @@ class GcsBucketInsertFieldTypesRestIntegrationTest {
         given().when().get("/storage/v1/b?project=" + PROJECT)
                 .then().statusCode(200)
                 .body("items.name.flatten()", not(hasItem(bucket)));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "\"1\"          | 1",
+            "\"3155759999\" | 3155759999",
+            "3155759999       | 3155759999"})
+    void aRetentionPeriodAtEitherEndOfItsRangeIsStoredAndObjectsCanStillBeWritten(String value, String stored) {
+        String bucket = "insert-retention-" + Integer.toHexString(value.hashCode());
+        given()
+                .contentType("application/json")
+                .body("{\"name\":\"" + bucket + "\",\"retentionPolicy\":{\"retentionPeriod\":" + value + "}}")
+                .when().post("/storage/v1/b?project=" + PROJECT)
+                .then().statusCode(200)
+                .body("retentionPolicy.retentionPeriod.toString()", equalTo(stored));
+
+        given()
+                .contentType("text/plain")
+                .body("hi")
+                .when().post("/upload/storage/v1/b/" + bucket + "/o?uploadType=media&name=o.txt")
+                .then().statusCode(200)
+                .body("retentionExpirationTime", notNullValue());
     }
 
     @Test

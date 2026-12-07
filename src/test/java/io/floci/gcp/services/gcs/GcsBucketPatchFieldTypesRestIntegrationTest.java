@@ -59,9 +59,13 @@ class GcsBucketPatchFieldTypesRestIntegrationTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
             "versioning      | {\"enabled\":\"yes\"}                     | versioning.enabled              | a boolean",
-            "retentionPolicy | {\"retentionPeriod\":{}}                    | retentionPolicy.retentionPeriod | an integer",
-            "retentionPolicy | {\"retentionPeriod\":\"soon\"}              | retentionPolicy.retentionPeriod | an integer",
-            "retentionPolicy | {\"retentionPeriod\":1.5}                   | retentionPolicy.retentionPeriod | an integer",
+            "retentionPolicy | {\"retentionPeriod\":{}}                    | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"soon\"}              | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":1.5}                   | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"0\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":-60} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"3155760000\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"9223372036854775807\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
             "cors            | [{\"origin\":\"http://a.example\"}]         | cors[0].origin                  | an array of strings",
             "cors            | [{},{\"method\":[\"GET\",5]}]                | cors[1].method                  | an array of strings",
             "cors            | [{\"responseHeader\":{}}]                   | cors[0].responseHeader          | an array of strings",
@@ -82,6 +86,22 @@ class GcsBucketPatchFieldTypesRestIntegrationTest {
                 .body("error.message", equalTo("Invalid value for field '" + path + "': expected " + expected));
 
         assertEquals(before, getBucket(bucket));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "\"1\"          | 1",
+            "\"3155759999\" | 3155759999",
+            "3155759999       | 3155759999"})
+    void aRetentionPeriodAtEitherEndOfItsRangeIsApplied(String value, String stored) {
+        String bucket = "patch-retention-" + Integer.toHexString(value.hashCode());
+        createBucket(bucket);
+        given()
+                .contentType("application/json")
+                .body("{\"retentionPolicy\":{\"retentionPeriod\":" + value + "}}")
+                .when().patch("/storage/v1/b/" + bucket)
+                .then().statusCode(200)
+                .body("retentionPolicy.retentionPeriod.toString()", equalTo(stored));
     }
 
     @Test

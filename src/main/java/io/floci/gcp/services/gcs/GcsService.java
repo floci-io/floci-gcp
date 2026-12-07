@@ -38,6 +38,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigInteger;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -525,7 +526,8 @@ public class GcsService {
                 for (String field : CORS_STRING_LIST_FIELDS) {
                     requireStringList(rule.get(field), prefix + field);
                 }
-                requireInteger(rule.get("maxAgeSeconds"), prefix + "maxAgeSeconds", Integer.MIN_VALUE, Integer.MAX_VALUE);
+                requireInteger(rule.get("maxAgeSeconds"), prefix + "maxAgeSeconds",
+                        Integer.MIN_VALUE, Integer.MAX_VALUE, "an integer");
             }
         }
         if (fields.get("versioning") instanceof Map<?, ?> versioning) {
@@ -535,9 +537,12 @@ public class GcsService {
             }
         }
         if (fields.get("retentionPolicy") instanceof Map<?, ?> retentionPolicy) {
-            // int64 is a string on the wire; a JSON number is accepted as well.
+            // int64 is a string on the wire; a JSON number is accepted as well. The buckets resource
+            // bounds it: "greater than 0 seconds and less than 3,155,760,000 seconds"
+            // (https://cloud.google.com/storage/docs/json_api/v1/buckets#resource).
             requireInteger(retentionPolicy.get("retentionPeriod"), "retentionPolicy.retentionPeriod",
-                    Long.MIN_VALUE, Long.MAX_VALUE);
+                    1, MAX_RETENTION_PERIOD_SECONDS - 1,
+                    "an integer greater than 0 and less than " + MAX_RETENTION_PERIOD_SECONDS);
         }
     }
 
@@ -552,9 +557,9 @@ public class GcsService {
 
     /**
      * Accepts a JSON integer or a decimal string, as the JSON API does for integer fields,
-     * between {@code min} and {@code max}.
+     * from {@code min} to {@code max} inclusive.
      */
-    private static void requireInteger(Object value, String field, long min, long max) {
+    private static void requireInteger(Object value, String field, long min, long max, String expected) {
         if (value == null) {
             return;
         }
@@ -562,18 +567,18 @@ public class GcsService {
         try {
             if (value instanceof Integer || value instanceof Long || value instanceof Short) {
                 parsed = ((Number) value).longValue();
-            } else if (value instanceof java.math.BigInteger big) {
+            } else if (value instanceof BigInteger big) {
                 parsed = big.longValueExact();
             } else if (value instanceof String text) {
                 parsed = Long.parseLong(text);
             } else {
-                throw invalidField(field, "an integer");
+                throw invalidField(field, expected);
             }
         } catch (NumberFormatException | ArithmeticException notAnInteger) {
-            throw invalidField(field, "an integer");
+            throw invalidField(field, expected);
         }
         if (parsed < min || parsed > max) {
-            throw invalidField(field, "an integer");
+            throw invalidField(field, expected);
         }
     }
 
@@ -1230,6 +1235,9 @@ public class GcsService {
             "retentionPolicy", "softDeletePolicy", "iamConfiguration");
 
     private static final List<String> CORS_STRING_LIST_FIELDS = List.of("origin", "method", "responseHeader");
+
+    /** The exclusive upper bound of a bucket retention period: 100 years of 365.25 days. */
+    private static final long MAX_RETENTION_PERIOD_SECONDS = 3_155_760_000L;
 
     // ── Soft delete ──────────────────────────────────────────────────────────
     //

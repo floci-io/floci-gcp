@@ -1814,6 +1814,7 @@ class PubSubServiceTest {
     }
 
     private final List<Long> pushArrivalsNanos = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> pushBodies = Collections.synchronizedList(new ArrayList<>());
     private final CountDownLatch firstPushArrived = new CountDownLatch(1);
     private final CountDownLatch releasePushHandlers = new CountDownLatch(1);
     private ExecutorService pushServerExecutor;
@@ -1824,11 +1825,11 @@ class PubSubServiceTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(pushServerExecutor);
         server.createContext("/hook", exchange -> {
+            pushBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             hits.incrementAndGet();
             pushArrivalsNanos.add(System.nanoTime());
             firstPushArrived.countDown();
             try {
-                exchange.getRequestBody().readAllBytes();
                 if (holdMs > 0) {
                     releasePushHandlers.await(holdMs, TimeUnit.MILLISECONDS);
                 }
@@ -2074,6 +2075,58 @@ class PubSubServiceTest {
             assertEquals(1, retryExecutor.delays.size(), "the first timeout was retried");
             ReceivedMessage dead = pullOne("projects/p1/subscriptions/dlq-sub");
             assertEquals("2", dead.getMessage().getAttributesMap().get("CloudPubSubDeadLetterSourceDeliveryCount"));
+        } finally {
+            stopPushServer(server);
+        }
+    }
+
+    @Test
+    void pushRequestTimeoutFollowsTheSubscriptionAckDeadline() {
+        service.shutdownExecutors();
+        service = newService(null);
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 45, null, false,
+                null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
+
+        StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
+
+        assertEquals(Duration.ofSeconds(45), service.pushRequestTimeout(subscription));
+    }
+
+    @Test
+    void pushBodyCarriesDeliveryAttemptWithDeadLetterPolicy() throws Exception {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/dlq");
+        HttpServer server = failingPushServer(new AtomicInteger(), 0);
+        try {
+            createPushSubscription(server, null, "projects/p1/topics/dlq", 3);
+
+            String messageId = publishAndGetId("m");
+            awaitPushSettled(messageId);
+
+            List<Integer> attempts = new ArrayList<>();
+            for (String body : List.copyOf(pushBodies)) {
+                attempts.add(JacksonConfig.jsonMapper().readTree(body).get("deliveryAttempt").asInt());
+            }
+            assertEquals(List.of(1, 2, 3), attempts);
+        } finally {
+            stopPushServer(server);
+        }
+    }
+
+    @Test
+    void pushBodyOmitsDeliveryAttemptWithoutDeadLetterPolicy() throws Exception {
+        service.createTopic("projects/p1/topics/t1");
+        HttpServer server = failingPushServer(new AtomicInteger(), 0);
+        try {
+            createPushSubscription(server, null, null, 0);
+
+            publishAndGetId("m");
+
+            assertTrue(firstPushArrived.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
+            JsonNode root = JacksonConfig.jsonMapper().readTree(pushBodies.get(0));
+            assertTrue(root.has("message"));
+            assertFalse(root.has("deliveryAttempt"));
         } finally {
             stopPushServer(server);
         }

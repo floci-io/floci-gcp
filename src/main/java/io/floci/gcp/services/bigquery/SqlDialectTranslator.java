@@ -4247,6 +4247,7 @@ final class SqlDialectTranslator {
         orderNanLikeBigQuery();
         wrapDuplicateOutputNames();
         String replacementStarExclusion = replacementStarExclusion();
+        rowLaterBranchDerivedStars();
         wrapSetOperationsOrderedByField();
         String rendered = render(0, tokens.size()).trim();
         if (replacementStarExclusion != null) {
@@ -13585,6 +13586,182 @@ final class SqlDialectTranslator {
     }
 
     /**
+     * A later branch of a set operation that reads every column of a derived query,
+     * {@code UNION ALL (SELECT * FROM (SELECT STRUCT(2 AS q) AS s ...) ORDER BY s.q LIMIT 1)}, takes the first
+     * branch's STRUCT field names by position in BigQuery, where DuckDB unions STRUCT columns by name. The columns
+     * are read from the derived query's first query, and each STRUCT one is rebuilt as an unnamed ROW, as
+     * {@link #branchRowProjection} does for a sorted branch: in place of the star in a bare branch, around a
+     * parenthesized one so that its own clauses still read the derived query's names. A column whose shape is not
+     * known here leaves the branch as it is.
+     */
+    private void rowLaterBranchDerivedStars() {
+        for (int select = tokens.size() - 1; select >= 0; select--) {
+            if (!tokens.get(select).isKeyword("SELECT")) {
+                continue;
+            }
+            boolean bare = followsSetOperatorQuantifier(select);
+            if (!bare && !(laterSetOperationBranch(select) && tokens.get(significantBefore(select)).isPunct("("))) {
+                continue;
+            }
+            List<int[]> items = selectItems(select);
+            if (items == null || items.size() != 1) {
+                continue;
+            }
+            List<Token> star = significant(items.getFirst()[0], items.getFirst()[1]);
+            if (star.size() != 1 || !star.getFirst().text.equals("*")) {
+                continue;
+            }
+            int from = nextSignificant(items.getFirst()[1], tokens.size());
+            int open = from < 0 ? -1 : nextSignificant(from + 1, tokens.size());
+            if (open < 0 || !tokens.get(from).isKeyword("FROM") || !tokens.get(open).isPunct("(")) {
+                continue;
+            }
+            int close = matchingParen(open);
+            int body = nextSignificant(open + 1, close);
+            if (body < 0 || !tokens.get(body).isKeyword("SELECT") || !singleDerivedSource(close)) {
+                continue;
+            }
+            String projection = branchRowProjection(body, close, parenthesisDepth(body));
+            if (projection == null || projection.isEmpty() || !derivedBranchesPositional(body, close)
+                    || !firstBranchHasStructs(bare ? select : significantBefore(select), body, close)) {
+                continue;
+            }
+            if (bare) {
+                tokens.subList(items.getFirst()[0], items.getFirst()[1]).clear();
+                tokens.add(items.getFirst()[0], Token.raw(" " + projection + " "));
+            } else {
+                int branchOpen = significantBefore(select);
+                tokens.add(matchingParen(branchOpen),
+                        Token.raw(") AS " + DuckTypes.quoteIdentifier("_floci_set_operation_branch")));
+                tokens.add(select, Token.raw("SELECT " + projection + " FROM ("));
+            }
+        }
+    }
+
+    /**
+     * Whether every later branch of the derived query starting at {@code body} writes its STRUCT columns as
+     * {@code STRUCT(...)} constructors, which a later branch renders by position. Any other STRUCT value (a column) is
+     * unioned by name, so the derived result's shape is not the first query's and the branch is left as it is.
+     */
+    private boolean derivedBranchesPositional(int body, int close) {
+        int depth = parenthesisDepth(body);
+        for (int i = body; i < close; i++) {
+            Token token = tokens.get(i);
+            if (parenthesisDepth(i) != depth
+                    || !(token.isKeyword("UNION") || token.isKeyword("INTERSECT") || token.isKeyword("EXCEPT"))) {
+                continue;
+            }
+            int branch = nextSignificant(nextSignificant(i + 1, close) + 1, close);
+            while (branch >= 0 && tokens.get(branch).isPunct("(")) {
+                branch = nextSignificant(branch + 1, close);
+            }
+            if (branch < 0 || !tokens.get(branch).isKeyword("SELECT")) {
+                return false;
+            }
+            List<int[]> items = selectItems(branch);
+            if (items == null) {
+                return false;
+            }
+            for (int[] item : items) {
+                int end = expressionEnd(item[0], item[1]);
+                ValueShape shape = valueShape(item[0], end, List.of());
+                int head = nextSignificant(item[0], end);
+                int open = head < 0 ? -1 : nextSignificant(head + 1, end);
+                boolean constructor = open >= 0 && tokens.get(head).isKeyword("STRUCT")
+                        && tokens.get(open).isPunct("(");
+                if (shape == null ? !isScalarLiteralItem(item[0], end) : shape.fields() != null && !constructor) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether the select item from {@code start} to {@code end} is one literal that is not a STRUCT. */
+    private boolean isScalarLiteralItem(int start, int end) {
+        int first = nextSignificant(start, end);
+        return first >= 0 && nextSignificant(first + 1, end) < 0 && (tokens.get(first).kind == Kind.NUMBER
+                || tokens.get(first).kind == Kind.STRING || tokens.get(first).isKeyword("NULL")
+                || tokens.get(first).isKeyword("TRUE") || tokens.get(first).isKeyword("FALSE"));
+    }
+
+    /**
+     * Whether the first query of the set operation that the later branch at {@code branch} belongs to has a known
+     * STRUCT at each column where the derived query at {@code body} has one: BigQuery names the result's fields after
+     * it, so with a {@code NULL} or an unknown value there the branch must keep its own names.
+     */
+    private boolean firstBranchHasStructs(int branch, int body, int close) {
+        int current = branch;
+        while (true) {
+            int quantifier = significantBefore(current);
+            int operator = quantifier < 0 ? -1 : significantBefore(quantifier);
+            int previousEnd = operator < 0 ? -1 : significantBefore(operator);
+            if (previousEnd < 0) {
+                return false;
+            }
+            int previous;
+            if (tokens.get(previousEnd).isPunct(")")) {
+                previous = -1;
+                for (int i = previousEnd - 1; i >= 0 && previous < 0; i--) {
+                    if (tokens.get(i).isPunct("(") && matchingParen(i) == previousEnd) {
+                        previous = i;
+                    }
+                }
+            } else {
+                previous = precedingSelect(operator, parenthesisDepth(operator));
+            }
+            if (previous < 0) {
+                return false;
+            }
+            if (!followsSetOperatorQuantifier(previous)) {
+                current = previous;
+                break;
+            }
+            current = previous;
+        }
+        int first = current;
+        while (first >= 0 && tokens.get(first).isPunct("(")) {
+            first = nextSignificant(first + 1, tokens.size());
+        }
+        if (first < 0 || !tokens.get(first).isKeyword("SELECT")) {
+            return false;
+        }
+        List<int[]> firstItems = selectItems(first);
+        List<int[]> derivedItems = selectItems(body);
+        if (firstItems == null || derivedItems == null || firstItems.size() != derivedItems.size()) {
+            return false;
+        }
+        for (int k = 0; k < derivedItems.size(); k++) {
+            int[] item = derivedItems.get(k);
+            ValueShape derived = valueShape(item[0], expressionEnd(item[0], item[1]), List.of());
+            int[] head = firstItems.get(k);
+            ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), List.of());
+            if (derived != null && derived.fields() != null && (firstShape == null || firstShape.fields() == null)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the derived table closing at {@code close}, with its alias, is the query's only FROM source. */
+    private boolean singleDerivedSource(int close) {
+        int next = nextSignificant(close + 1, tokens.size());
+        if (next >= 0 && tokens.get(next).isKeyword("AS")) {
+            next = nextSignificant(nextSignificant(next + 1, tokens.size()) + 1, tokens.size());
+        } else if (next >= 0 && (tokens.get(next).kind == Kind.IDENT || tokens.get(next).kind == Kind.QIDENT)
+                && !CLAUSE_END_KEYWORDS.contains(tokens.get(next).upper()) && !joinKeyword(tokens.get(next))) {
+            next = nextSignificant(next + 1, tokens.size());
+        }
+        return next < 0 || !tokens.get(next).isPunct(",") && !joinKeyword(tokens.get(next));
+    }
+
+    private static boolean joinKeyword(Token token) {
+        return token.isKeyword("JOIN") || token.isKeyword("CROSS") || token.isKeyword("LEFT")
+                || token.isKeyword("RIGHT") || token.isKeyword("FULL") || token.isKeyword("INNER")
+                || token.isKeyword("NATURAL") || token.isKeyword("LATERAL");
+    }
+
+    /**
      * Whether the parenthesized query whose scope starts at {@code start} is itself a branch of an enclosing set
      * operation. As a later branch its STRUCT fields take the first branch's names by position, which a
      * {@code SELECT *} wrapper would lose, so {@link #branchRowProjection} rebuilds them around the wrapper.
@@ -13891,7 +14068,10 @@ final class SqlDialectTranslator {
             }
             int depth = parenthesisDepth(order);
             int select = precedingSelect(order, depth);
-            if (select < 0 || followsSetOperator(select) || leavesDepth(select, order, depth)) {
+            // The ORDER BY of a set operation sorts its result, whose last branch may be parenthesized so that no
+            // SELECT follows the operator at this depth; wrapSetOperationsOrderedByField handles it.
+            if (select < 0 || followsSetOperator(select) || leavesDepth(select, order, depth)
+                    || setOperatorBetween(select, order, depth)) {
                 continue;
             }
             int quantifier = nextSignificant(select + 1, order);
@@ -14268,6 +14448,22 @@ final class SqlDialectTranslator {
         return before >= 0 && (tokens.get(before).isKeyword("UNION") || tokens.get(before).isKeyword("INTERSECT")
                 || tokens.get(before).isKeyword("EXCEPT") || tokens.get(before).isKeyword("ALL")
                 || tokens.get(before).isKeyword("DISTINCT"));
+    }
+
+    /** Whether a set operator ({@code UNION ALL}, {@code EXCEPT DISTINCT}, ...) sits at {@code depth} in between. */
+    private boolean setOperatorBetween(int from, int to, int depth) {
+        for (int i = from + 1; i < to; i++) {
+            Token token = tokens.get(i);
+            if (parenthesisDepth(i) == depth
+                    && (token.isKeyword("UNION") || token.isKeyword("INTERSECT") || token.isKeyword("EXCEPT"))) {
+                int quantifier = nextSignificant(i + 1, to);
+                if (quantifier >= 0
+                        && (tokens.get(quantifier).isKeyword("ALL") || tokens.get(quantifier).isKeyword("DISTINCT"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Whether the parenthesis depth drops below {@code depth} between {@code from} and {@code to}. */

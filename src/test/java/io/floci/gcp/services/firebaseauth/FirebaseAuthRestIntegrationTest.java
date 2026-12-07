@@ -703,6 +703,40 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void adminEndpointAcceptsImpersonatedAccessToken() {
+        String token = given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .body(Map.of("scope", List.of("https://www.googleapis.com/auth/cloud-platform")))
+                .when().post("/v1/projects/-/serviceAccounts/admin@test-project.iam.gserviceaccount.com:generateAccessToken")
+                .then().statusCode(200)
+                .extract().path("accessToken");
+
+        batchGetWithToken(token).statusCode(200);
+    }
+
+    @Test
+    void adminEndpointAcceptsServiceAccountKeyAccessToken() {
+        String token = given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+                .formParam("assertion", "header.payload.signature")
+                .when().post("/token")
+                .then().statusCode(200)
+                .extract().path("access_token");
+
+        batchGetWithToken(token).statusCode(200);
+    }
+
+    private static ValidatableResponse batchGetWithToken(String token) {
+        return given()
+                .urlEncodingEnabled(false)
+                .header("Authorization", "Bearer " + token)
+                .when().get(ADMIN + ":batchGet")
+                .then();
+    }
+
+    @Test
     void anonymousSignUpSetsAnonymousProvider() throws Exception {
         String idToken = given()
                 .urlEncodingEnabled(false)

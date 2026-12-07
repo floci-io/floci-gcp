@@ -25,6 +25,9 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
 | `POST` | `/securetoken.googleapis.com/v1/token` (refresh; JSON or form-urlencoded) |
 | `DELETE` | `/emulator/v1/projects/{project}/accounts` (test helper: delete all users) |
 
+Admin calls also accept access tokens issued by floci-gcp, such as those from IAM Credentials
+`generateAccessToken`, and tokens that start with `ya29.`.
+
 ## Tokens
 
 - ID tokens are **unsigned JWTs** (`alg: none`, empty signature) with the claims the

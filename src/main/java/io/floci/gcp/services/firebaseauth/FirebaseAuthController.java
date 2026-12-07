@@ -2,6 +2,7 @@ package io.floci.gcp.services.firebaseauth;
 
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.MediaTypes;
+import io.floci.gcp.services.credentials.CredentialTokenService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -182,7 +183,8 @@ public class FirebaseAuthController {
             return false;
         }
         String token = authorization.substring(7).trim();
-        if ("owner".equalsIgnoreCase(token) || token.startsWith("ya29.")) {
+        if ("owner".equalsIgnoreCase(token) || token.startsWith("ya29.")
+                || token.startsWith(CredentialTokenService.FLOCI_TOKEN_PREFIX)) {
             return true;
         }
         throw FirebaseAuthException.unauthenticated(

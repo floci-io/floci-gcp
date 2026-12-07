@@ -13484,7 +13484,8 @@ final class SqlDialectTranslator {
                 return false;
             }
             int before = significantBefore(open);
-            if (before >= 0 && (tokens.get(before).isKeyword("FROM") || tokens.get(before).isKeyword("JOIN"))) {
+            if (before >= 0 && (tokens.get(before).isKeyword("FROM") || tokens.get(before).isKeyword("JOIN")
+                    || tokens.get(before).isPunct(",") && fromClauseComma(before))) {
                 return true;
             }
             if (before < 0 || !tokens.get(before).isPunct("(") && !followsSetOperatorQuantifier(open)) {
@@ -13492,6 +13493,33 @@ final class SqlDialectTranslator {
             }
             start = open;
         }
+    }
+
+    /**
+     * Whether the comma at {@code comma} joins FROM sources ({@code FROM x, (SELECT AS STRUCT ...) t}): walking back at
+     * its depth reaches the FROM before a SELECT or a later clause, so a comma between select items does not count.
+     */
+    private boolean fromClauseComma(int comma) {
+        int depth = parenthesisDepth(comma);
+        for (int i = comma - 1; i >= 0; i--) {
+            int at = parenthesisDepth(i);
+            if (at < depth) {
+                return false;
+            }
+            if (at != depth) {
+                continue;
+            }
+            Token token = tokens.get(i);
+            if (isFromClause(i)) {
+                return true;
+            }
+            if (token.isKeyword("SELECT") || token.isKeyword("WHERE") || token.isKeyword("GROUP")
+                    || token.isKeyword("HAVING") || token.isKeyword("QUALIFY") || token.isKeyword("ORDER")
+                    || token.isKeyword("WINDOW") || token.isKeyword("LIMIT")) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /**

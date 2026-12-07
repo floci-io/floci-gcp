@@ -3,6 +3,7 @@ package io.floci.gcp.services.cloudlogging;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -40,16 +41,18 @@ public class CloudLoggingService {
     private final GrpcServerManager grpcServerManager;
     private final CloudLoggingSinkService sinkService;
     private final CloudLoggingMetricService metricService;
+    private final ProjectRegistry projects;
 
     @Inject
     public CloudLoggingService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, CloudLoggingSinkService sinkService,
-            CloudLoggingMetricService metricService) {
+            CloudLoggingMetricService metricService, ProjectRegistry projects) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.sinkService = sinkService;
         this.metricService = metricService;
+        this.projects = projects;
         this.entryStore = storageFactory.createGlobal("cloudlogging-entries", "cloudlogging-entries.json",
                 new TypeReference<Map<String, StoredLogEntry>>() {});
     }
@@ -61,6 +64,7 @@ public class CloudLoggingService {
         this.grpcServerManager = null;
         this.sinkService = null;
         this.metricService = null;
+        this.projects = null;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -137,16 +141,19 @@ public class CloudLoggingService {
      * Writes one {@code logging.googleapis.com/sink_error} entry per failed delivery, shaped as the documented
      * example (https://docs.cloud.google.com/logging/docs/export/troubleshoot): a {@code logging_sink} resource, the
      * {@code LoggingSinkConfigErrorV2} labels, severity ERROR and a text payload naming the error code. They are
-     * stored only, never routed again, so a failing sink cannot feed itself.
+     * stored only, never routed again, so a failing sink cannot feed itself. A sink created under a project number
+     * writes under the project's ID, as Logging names a project's logs {@code projects/[PROJECT_ID]/logs/[LOG_ID]}
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry).
      */
     private void recordSinkErrors(List<CloudLoggingSinkService.SinkError> errors) {
         for (CloudLoggingSinkService.SinkError error : errors) {
             if (!error.parent().startsWith("projects/")) {
                 continue;
             }
-            String project = error.parent().substring("projects/".length());
+            String parent = projects.canonicalProjectName(error.parent());
+            String project = parent.substring("projects/".length());
             StoredLogEntry entry = new StoredLogEntry();
-            entry.setLogName(error.parent() + "/logs/logging.googleapis.com%2Fsink_error");
+            entry.setLogName(parent + "/logs/logging.googleapis.com%2Fsink_error");
             entry.setResourceType("logging_sink");
             entry.setResourceLabels(Map.of("destination", error.destination(), "name", error.sinkId(),
                     "project_id", project));

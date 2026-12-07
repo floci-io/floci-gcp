@@ -4,6 +4,7 @@ import com.google.api.MonitoredResource;
 import com.google.logging.v2.LogEntry;
 import com.google.logging.v2.LoggingServiceV2Grpc;
 import com.google.logging.v2.WriteLogEntriesRequest;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -89,6 +90,34 @@ class CloudLoggingSinkErrorIntegrationTest {
                 .body(Map.of("resourceNames", List.of(parent), "filter", "logName=\"" + log + "\""))
                 .when().post("/v2/entries:list").then().statusCode(200).extract().jsonPath()
                 .getList("entries").size());
+    }
+
+    @Test
+    void aSinkCreatedUnderTheProjectNumberWritesItsEntryUnderTheProjectId() {
+        String id = "sink-error-" + UUID.randomUUID().toString().substring(0, 8);
+        String number = "projects/" + ProjectNumbers.of("test-project");
+        String log = "projects/test-project/logs/" + id;
+        String destination = "pubsub.googleapis.com/projects/test-project/topics/" + id;
+        createSink(number, id, destination, log);
+        try {
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body(Map.of("logName", log, "entries", List.of(Map.of("textPayload", "x"))))
+                    .when().post("/v2/entries:write").then().statusCode(200);
+
+            JsonPath listed = given().urlEncodingEnabled(false).contentType("application/json")
+                    .body(Map.of("resourceNames", List.of("projects/test-project"),
+                            "filter", "logName=\"projects/test-project/logs/logging.googleapis.com%2Fsink_error\""
+                                    + " AND labels.sink_id=\"" + id + "\""))
+                    .when().post("/v2/entries:list").then().statusCode(200).extract().jsonPath();
+            assertEquals(1, listed.getList("entries").size());
+            JsonPath entry = listed.setRootPath("entries[0]");
+            assertEquals("test-project", entry.getString("resource.labels.project_id"));
+            assertEquals("Cloud Logging sink configuration error in test-project, sink " + id + ": topic_not_found ()",
+                    entry.getString("textPayload"));
+        } finally {
+            given().urlEncodingEnabled(false).when().delete("/v2/" + number + "/sinks/" + id)
+                    .then().statusCode(200);
+        }
     }
 
     private static void createSink(String parent, String name, String destination, String log) {

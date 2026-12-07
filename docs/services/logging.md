@@ -375,8 +375,8 @@ Only entries received after the sink exists are published; nothing is backfilled
 created or re-enabled. A missing topic, a denied writer, or a disabled Pub/Sub service is logged,
 does not fail the accepted write, and does not affect other sinks. The failed entries are not
 retried. For a topic that does not exist, the emulator writes a `logging.googleapis.com/sink_error`
-entry in the sink's project, shaped as the
-[documented example](https://docs.cloud.google.com/logging/docs/export/troubleshoot): a `logging_sink`
+entry in the sink's project, named by its project ID even for a sink created under the project
+number, shaped as the [documented example](https://docs.cloud.google.com/logging/docs/export/troubleshoot): a `logging_sink`
 resource (`destination`, `name`, `project_id`), labels `activity_type_name` (`LoggingSinkConfigErrorV2`),
 `destination`, `error_code` (`topic_not_found`), `error_detail` and `sink_id`, severity `ERROR` and the
 text "Cloud Logging sink configuration error in {project}, sink {sink}: topic_not_found ()". One entry is

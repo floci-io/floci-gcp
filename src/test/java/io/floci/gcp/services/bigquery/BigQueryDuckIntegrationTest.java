@@ -3704,9 +3704,73 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL, b INT64>>[STRUCT(1 < 2, 5)] AS v", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("true", "5")));
-        // BigQuery: Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64>.
         query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(1, 2)] AS v", "useLegacySql", false))
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("error.message",
+                        equalTo("Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64>"));
+    }
+
+    @Test
+    @Order(5)
+    void aValueThatDoesNotCoerceToADeclaredStructFieldTypeIsRefusedLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT STRUCT<a FLOAT64>(1) AS s",
+                "SELECT STRUCT<a NUMERIC>(1) AS s",
+                "SELECT STRUCT<a NUMERIC>(1.5) AS s",
+                "SELECT STRUCT<a DATE>('2020-01-01') AS s",
+                "SELECT STRUCT<a STRING>(NULL) AS s",
+                "SELECT ARRAY<STRUCT<a DATE>>[STRUCT('2020-01-01')] AS v",
+                "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(1)] AS v",
+                "SELECT ARRAY<STRUCT<a STRING>>[STRUCT(NULL)] AS v",
+                "SELECT STRUCT<a BYTES>(b'abc') AS s",
+                "SELECT STRUCT<m STRUCT<a FLOAT64>>(STRUCT<b INT64>(1)) AS s",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false)).then().statusCode(200);
+        }
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a STRING>(1) AS s", "Struct field 1 has type INT64 which does not coerce to STRING"},
+                {"SELECT STRUCT<a INT64>('x') AS s", "Struct field 1 has type STRING which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(1.5) AS s", "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a BYTES>('x') AS s", "Struct field 1 has type STRING which does not coerce to BYTES"},
+                {"SELECT STRUCT<a BOOL>(1) AS s", "Struct field 1 has type INT64 which does not coerce to BOOL"},
+                {"SELECT STRUCT<a INT64>(TRUE) AS s", "Struct field 1 has type BOOL which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(CAST(1 AS FLOAT64)) AS s",
+                        "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64, b STRING>(1, 2) AS s",
+                        "Struct field 2 has type INT64 which does not coerce to STRING"},
+                {"SELECT STRUCT<m STRUCT<a STRING>>(STRUCT(1)) AS s",
+                        "Struct field 1 has type STRUCT<INT64> which does not coerce to STRUCT<a STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(1)] AS v",
+                        "Array element type STRUCT<INT64> does not coerce to STRUCT<a STRING>"},
+                {"SELECT ARRAY<STRUCT<a INT64>>[STRUCT(1.5)] AS v",
+                        "Array element type STRUCT<FLOAT64> does not coerce to STRUCT<a INT64>"},
+                {"SELECT ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(1, 'x'), STRUCT(2, 3)] AS v",
+                        "Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64, b STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(1 AS a)] AS v",
+                        "Array element type STRUCT<a INT64> does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<a STRING>(b'abc') AS s",
+                        "Struct field 1 has type BYTES which does not coerce to STRING"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(b'abc')] AS v",
+                        "Array element type STRUCT<BYTES> does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<m STRUCT<a STRING>>(STRUCT<a INT64>(1)) AS s",
+                        "Struct field 1 has type STRUCT<a INT64> which does not coerce to STRUCT<a STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[(1)] AS v",
+                        "Array element type INT64 does not coerce to STRUCT<a STRING>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(c[1]));
+        }
+        // A floating point literal is a FLOAT64 that coerces to NUMERIC, rounded as BigQuery rounds it.
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(9007199254740993.0)] AS v",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("9007199254740992"));
+        // A comparison at depth zero in an element is not a type angle (from avison9's review of #841).
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL>>[CASE WHEN 1 < 2 THEN STRUCT(true) ELSE STRUCT(false) END,"
+                + " STRUCT(false)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.collect { it.v.f[0].v }", equalTo(List.of("true", "false")));
     }
 
     @Test

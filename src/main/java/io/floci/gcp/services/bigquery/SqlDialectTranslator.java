@@ -4328,6 +4328,19 @@ final class SqlDialectTranslator {
      */
     private record OutermostOrderBy(int depth, int first, int closing, int order, int by) {}
 
+    /** How many parentheses wrap the whole statement, as in {@code ((SELECT ...))}. */
+    private int statementWrappingDepth() {
+        int depth = 0;
+        int first = nextSignificant(0, tokens.size());
+        int closing = previousSignificantBefore(tokens.size());
+        while (first >= 0 && closing > first && tokens.get(first).isPunct("(") && matchingParen(first) == closing) {
+            depth++;
+            first = nextSignificant(first + 1, closing);
+            closing = previousSignificantBefore(closing);
+        }
+        return depth;
+    }
+
     private OutermostOrderBy outermostOrderBy() {
         int depth = 0;
         int first = nextSignificant(0, tokens.size());
@@ -14779,6 +14792,8 @@ final class SqlDialectTranslator {
                                           boolean orderBy) {
         boolean[] nestedQuery = nestedQueryPositions(start, end);
         boolean[] inlined = inlinedFieldPositions(start, end);
+        // A statement wrapped in parentheses is still the outermost query, which the engine describes.
+        boolean outermost = parenthesisDepth(start) == statementWrappingDepth();
         for (int i = end - 1; i >= start; i--) {
             if (nestedQuery[i] || inlined[i] || renamedPaths.containsKey(tokens.get(i))) {
                 // A path an earlier pass put in place of a renamed alias already names its source column.
@@ -14806,7 +14821,7 @@ final class SqlDialectTranslator {
                     : fields.get(fieldKey);
             if (fields != null && expression == null && orderBy) {
                 missingStructFields.add(new MissingStructField(alias.identifierText(),
-                        tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields),
+                        tokens.get(field).identifierText(), outermost, Set.copyOf(anonymousFields),
                         List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
@@ -14827,7 +14842,7 @@ final class SqlDialectTranslator {
                         // BigQuery reads no field through an ARRAY, not even one its element has.
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
+                                outermost, Set.copyOf(anonymousFields), parents,
                                 structDeclaredNames.getOrDefault(fields, Map.of()), true, false));
                         String message = "Cannot access field " + name + " on a value with type ARRAY";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
@@ -14839,7 +14854,7 @@ final class SqlDialectTranslator {
                         // at the top; the nested STRUCT the alias was built from tells which.
                         String name = tokens.get(next).identifierText();
                         missingStructFields.add(new MissingStructField(alias.identifierText(), name,
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
+                                outermost, Set.copyOf(anonymousFields), parents,
                                 structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
                         String message = "Field name " + name + " does not exist in STRUCT";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
@@ -14863,7 +14878,7 @@ final class SqlDialectTranslator {
                             restNext = restDot < 0 ? -1 : nextSignificant(restDot + 1, end);
                         }
                         missingStructFields.add(new MissingStructField(alias.identifierText(), written.getLast(),
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), List.copyOf(written),
+                                outermost, Set.copyOf(anonymousFields), List.copyOf(written),
                                 structDeclaredNames.getOrDefault(fields, Map.of()), false, true));
                         break;
                     }

@@ -4054,6 +4054,17 @@ class BigQueryDuckIntegrationTest {
                         "Cannot access field zz on a value with type INT64"},
                 {"SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s FROM UNNEST([2, 1]) x"
                         + " ORDER BY s.m.zz", "Field name zz does not exist in STRUCT<a INT64>"},
+                // Parentheses around the whole statement leave it the outermost query.
+                {"(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)",
+                        "Cannot access field zz on a value with type INT64"},
+                {"((SELECT STRUCT(STRUCT(x + 1 AS a) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a.zz))",
+                        "Cannot access field zz on a value with type INT64"},
+                {"(SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.zz)", "Field name zz does not exist in STRUCT<a INT64>"},
+                // In a nested query the SAFE_CAST's declared fields still find zz missing, though its type is not
+                // described there.
+                {"SELECT * FROM (SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.zz)", "Field name zz does not exist in STRUCT"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)
@@ -4063,6 +4074,10 @@ class BigQueryDuckIntegrationTest {
                 + " ORDER BY s.m.a", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "2")));
+        query(Map.of("query", "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "3")));
         // A dotted read into JSON is valid, so the path is not refused as one through a scalar.
         query(Map.of("query", "SELECT STRUCT(JSON_OBJECT('a', x) AS j) AS s FROM UNNEST([2, 1]) x"
                 + " ORDER BY JSON_VALUE(s.j.a)", "useLegacySql", false))

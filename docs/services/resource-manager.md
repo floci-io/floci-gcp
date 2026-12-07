@@ -86,11 +86,10 @@ project number is stable, and `createTime` is a fixed per-project timestamp. You
 `POST /v1/projects` an ID that was only used implicitly; the create adopts it and keeps its
 project number.
 
-A project number resolves to the project it belongs to on Resource Manager. On REST requests to other services, the request's project context also maps the
-number to the ID, so services that scope storage by that context (BigQuery, Cloud SQL,
-Cloud Functions, Cloud Monitoring, GCS HMAC keys) see the same data under either form.
-Services that build keys from the resource name in the path still treat
-`projects/{number}` as a separate name. The default project's number always resolves. A number that
+A project number resolves to the project it belongs to on Resource Manager. On REST requests to
+other services, a known project's number in the path is replaced by its ID before the request is
+routed, and the request's project context maps it too, so every service sees the same data under
+either form and responses name the project by ID. The default project's number always resolves. A number that
 belongs to no known project returns `403 PERMISSION_DENIED` with `The caller does not have
 permission`, which is how GCP answers for a project you cannot see.
 

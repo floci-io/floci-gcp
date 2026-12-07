@@ -66,6 +66,16 @@ class SqlDialectTranslatorTest {
 
         assertNull(translate("(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)")
                 .missingStructFields().getFirst().nestedSql());
+
+        // A later set operation branch is rendered by position, so it is left undescribed; the first one is not.
+        String branch = "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)";
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL " + branch)
+                .missingStructFields().getFirst().nestedSql());
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL (" + branch + ")")
+                .missingStructFields().getFirst().nestedSql());
+        String first = translate(branch + " UNION ALL SELECT STRUCT(5 AS a) AS s")
+                .missingStructFields().getFirst().nestedSql();
+        assertTrue(first.endsWith("LIMIT 1"), first);
     }
 
     private static SqlDialectTranslator.Translation translate(String sql) {

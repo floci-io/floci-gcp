@@ -4138,10 +4138,25 @@ class BigQueryDuckIntegrationTest {
                 // A field read from a source column is checked against that column's type.
                 {"SELECT * FROM (SELECT STRUCT(t AS a) AS s FROM (SELECT STRUCT(x AS n) AS t FROM UNNEST([2, 1]) x)"
                         + " ORDER BY s.a.zz)", "Field name zz does not exist in STRUCT<n INT64>"},
+                // The first branch of a set operation keeps its field names, so it is described on its own.
+                {"(" + source + " ORDER BY s.a.zz LIMIT 1) UNION ALL SELECT STRUCT(5 AS a) AS s",
+                        "Cannot access field zz on a value with type INT64"},
+                // A later branch takes its field names from the first one and is not described on its own.
+                {"SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.qq LIMIT 1)",
+                        "Field name qq does not exist in STRUCT"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)
                     .body("error.message", equalTo(c[1]));
+        }
+        // A later set operation branch, and a correlated subquery, which reads the enclosing query's columns, are not
+        // described on their own, so a path past a scalar there keeps DuckDB's message.
+        for (String sql : List.of("SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.a.zz)",
+                "SELECT y, (SELECT AS STRUCT s FROM (SELECT STRUCT(x + y AS a) AS s FROM UNNEST([1]) x"
+                        + " ORDER BY s.a.zz) LIMIT 1) AS r FROM UNNEST([5]) y")) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", containsString("Binder Error: Cannot extract field 'zz'"));
         }
         query(Map.of("query", "SELECT * FROM (" + source + " ORDER BY s.a)", "useLegacySql", false))
                 .then().statusCode(200)
@@ -4150,6 +4165,10 @@ class BigQueryDuckIntegrationTest {
                 + " FROM UNNEST([2, 1]) x) ORDER BY s.a.n)", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "2")));
+        query(Map.of("query", "SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.a DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("5", "3"));
     }
 
     @Test

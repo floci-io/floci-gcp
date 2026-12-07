@@ -4356,7 +4356,8 @@ final class SqlDialectTranslator {
 
     /**
      * The nested query whose ORDER BY starts at {@code orderToken}, rendered without that ORDER BY and after the CTEs
-     * it may read, or null when the token is gone or no longer heads the ORDER BY of a parenthesized query.
+     * it may read, or null when the token is gone, no longer heads the ORDER BY of a parenthesized query, or heads
+     * that of a later set operation branch.
      */
     private String nestedQueryWithoutOrderBy(Token orderToken) {
         int order = -1;
@@ -4368,7 +4369,10 @@ final class SqlDialectTranslator {
         int by = order < 0 ? -1 : nextSignificant(order + 1, tokens.size());
         int open = order < 0 ? -1 : enclosingQueryParen(order);
         if (by < 0 || !tokens.get(by).isKeyword("BY") || open < 0
-                || parenthesisDepth(order) != parenthesisDepth(open) + 1) {
+                || parenthesisDepth(order) != parenthesisDepth(open) + 1
+                || laterSetOperationBranch(nextSignificant(open + 1, tokens.size()))) {
+            // A later set operation branch takes its field names from the first one, so its STRUCTs are rendered by
+            // position and it does not describe on its own as written.
             return null;
         }
         int close = matchingParen(open);

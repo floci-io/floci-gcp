@@ -37,6 +37,7 @@ import com.google.pubsub.v1.PublisherGrpc;
 import com.google.pubsub.v1.Topic;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
+import com.google.storage.v2.CancelResumableWriteRequest;
 import com.google.storage.v2.GetBucketRequest;
 import com.google.storage.v2.GetObjectRequest;
 import com.google.storage.v2.QueryWriteStatusRequest;
@@ -683,8 +684,18 @@ class ServiceUsageEnforcementIntegrationTest {
         assertEquals(Status.Code.PERMISSION_DENIED, written.getStatus().getCode());
         assertEquals("projects/" + project, errorInfo(written).getMetadataOrThrow("consumer"));
 
+        CancelResumableWriteRequest cancel = CancelResumableWriteRequest.newBuilder().setUploadId(uploadId).build();
+        StatusRuntimeException cancelled = assertThrows(StatusRuntimeException.class,
+                () -> storage.withDeadlineAfter(10, TimeUnit.SECONDS).cancelResumableWrite(cancel));
+        assertEquals(Status.Code.PERMISSION_DENIED, cancelled.getStatus().getCode());
+        assertEquals("projects/" + project, errorInfo(cancelled).getMetadataOrThrow("consumer"));
+
         enable(project, "storage.googleapis.com");
         assertEquals(0, storage.withDeadlineAfter(10, TimeUnit.SECONDS).queryWriteStatus(status).getPersistedSize());
+        storage.withDeadlineAfter(10, TimeUnit.SECONDS).cancelResumableWrite(cancel);
+        StatusRuntimeException gone = assertThrows(StatusRuntimeException.class,
+                () -> storage.withDeadlineAfter(10, TimeUnit.SECONDS).queryWriteStatus(status));
+        assertEquals(Status.Code.NOT_FOUND, gone.getStatus().getCode());
     }
 
     @Test

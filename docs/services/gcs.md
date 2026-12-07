@@ -351,7 +351,15 @@ not send. floci-gcp also sends `Vary: Origin` whenever it echoes the request's o
   `RewriteObject`; object system metadata (`cacheControl`, `contentDisposition`, `contentEncoding`,
   `contentLanguage`, `customTime`, `storageClass`) round-trips with the REST path
 - Data path: `ReadObject`, `WriteObject`, `BidiWriteObject`
-- Resumable writes: `StartResumableWrite`, `QueryWriteStatus`
+- Resumable writes: `StartResumableWrite`, `QueryWriteStatus`, `CancelResumableWrite`
+
+`CancelResumableWrite` drops the session and answers an empty response. Later
+`WriteObject`, `BidiWriteObject` or `QueryWriteStatus` calls on that `upload_id`, and
+a cancel of an unknown or already cancelled `upload_id`, answer `NOT_FOUND`. Unlike a
+`DELETE` on a JSON API session URI, a cancel of a finished upload succeeds: the session
+is dropped and the object stays. This follows Google's
+[storage testbench](https://github.com/googleapis/storage-testbench) and has not been
+checked against live GCS.
 
 Bucket responses use `projects/{projectNumber}`, matching the REST bucket's
 `projectNumber`. The number is derived from the project ID and is the same one
@@ -364,8 +372,8 @@ older emulator versions, which did not record it, are assigned to
 `floci-gcp.default-project-id` and report that project's number.
 
 The v2 MVP does not implement IAM policy RPCs, retention locking,
-move, restore, resumable cancellation, bidi reads, appendable objects, write
-handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
+move, restore, bidi reads, appendable objects, write handles, or redirection.
+Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 
 **Bucket management (REST JSON):**
 

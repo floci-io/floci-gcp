@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudLoggingSinkErrorIntegrationTest {
@@ -118,6 +119,31 @@ class CloudLoggingSinkErrorIntegrationTest {
             given().urlEncodingEnabled(false).when().delete("/v2/" + number + "/sinks/" + id)
                     .then().statusCode(200);
         }
+    }
+
+    @Test
+    void aSinkErrorEntryIsNotRoutedAgain() {
+        String project = "sink-error-" + UUID.randomUUID().toString().substring(0, 8);
+        String parent = "projects/" + project;
+        String errorLog = parent + "/logs/logging.googleapis.com%2Fsink_error";
+        String topic = parent + "/topics/errors";
+        String subscription = parent + "/subscriptions/errors";
+        pubsub.createTopic(topic);
+        pubsub.createSubscription(subscription, topic, 10);
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("name", "catch-all", "destination", "pubsub.googleapis.com/" + parent + "/topics/absent"))
+                .when().post("/v2/" + parent + "/sinks?uniqueWriterIdentity=true").then().statusCode(200);
+        createSink(parent, "errors", "pubsub.googleapis.com/" + topic, errorLog);
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("logName", parent + "/logs/app", "entries", List.of(Map.of("textPayload", "x"))))
+                .when().post("/v2/entries:write").then().statusCode(200);
+
+        assertEquals(1, given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("resourceNames", List.of(parent), "filter", "logName=\"" + errorLog + "\""))
+                .when().post("/v2/entries:list").then().statusCode(200).extract().jsonPath()
+                .getList("entries").size());
+        assertTrue(pubsub.pull(subscription, 10).isEmpty());
     }
 
     private static void createSink(String parent, String name, String destination, String log) {

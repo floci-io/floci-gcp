@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -126,6 +127,56 @@ class BigQueryLogRowsServiceTest {
         nulls.put("optional", null);
         onlyNulls.setJsonPayload(nulls);
         assertFalse(BigQueryLogRows.row(onlyNulls).containsKey("jsonPayload"));
+    }
+
+    @Test
+    void auditPayloadsUseTheShortenedAuditLogNamesAndKeepTheirFieldNames() {
+        StoredLogEntry entry = entry("cloudaudit.googleapis.com%2Factivity", "2026-11-17T10:00:00Z");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("@type", "type.googleapis.com/google.cloud.audit.AuditLog");
+        payload.put("methodName", "SetIamPolicy");
+        payload.put("authenticationInfo", Map.of("principalEmail", "user@example.com"));
+        payload.put("requestMetadata", Map.of("requestAttributes", Map.of("headers", Map.of("X-Forwarded-For", "a"))));
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("@type", "type.googleapis.com/google.iam.v1.SetIamPolicyRequest");
+        request.put("resource", "projects/p");
+        payload.put("request", request);
+        payload.put("response", Map.of("etag", "BwX"));
+        payload.put("metadata", Map.of("Reason", "x"));
+        payload.put("serviceData", Map.of("@type", "type.googleapis.com/google.iam.v1.logging.AuditData",
+                "policyDelta", Map.of("bindingDeltas", List.of(Map.of("action", "ADD")))));
+        entry.setProtoPayload(payload);
+        entry.setOperation(Map.of("id", "op", "first", true));
+
+        Map<String, Object> row = BigQueryLogRows.row(entry);
+
+        assertEquals("cloudaudit_googleapis_com_activity_20261117", BigQueryLogRows.tableId(entry, false));
+        assertFalse(row.containsKey("protoPayload"));
+        assertEquals(Map.of("id", "op", "first", true), row.get("operation"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> audit = (Map<String, Object>) row.get("protopayload_auditlog");
+        assertEquals(List.of("methodName", "authenticationInfo", "requestMetadata", "requestJson", "responseJson",
+                "metadataJson", "servicedata_v1_iam"), List.copyOf(audit.keySet()));
+        assertEquals(Map.of("principalEmail", "user@example.com"), audit.get("authenticationInfo"));
+        assertEquals(Map.of("requestAttributes", Map.of("headers", Map.of("X_Forwarded_For", "a"))),
+                audit.get("requestMetadata"));
+        assertEquals("{\"@type\":\"type.googleapis.com/google.iam.v1.SetIamPolicyRequest\",\"resource\":\"projects/p\"}",
+                audit.get("requestJson"));
+        assertEquals("{\"Reason\":\"x\"}", audit.get("metadataJson"));
+        assertEquals(Map.of("policyDelta", Map.of("bindingDeltas", List.of(Map.of("action", "ADD")))),
+                audit.get("servicedata_v1_iam"));
+    }
+
+    @Test
+    void serviceDataTypesAreShortenedAsTheAuditLogsTableSays() {
+        assertEquals("servicedata_v1_bigquery",
+                BigQueryLogRows.serviceDataColumn("type.googleapis.com/google.cloud.bigquery.logging.v1.AuditData"));
+        assertEquals("servicedata_v1_iam_admin",
+                BigQueryLogRows.serviceDataColumn("type.googleapis.com/google.iam.admin.v1.AuditData"));
+        assertEquals("servicedata_v1_appengine",
+                BigQueryLogRows.serviceDataColumn("type.googleapis.com/google.appengine.v1.AuditData"));
+        assertEquals("servicedata_google_example_v1_auditdata",
+                BigQueryLogRows.serviceDataColumn("type.googleapis.com/google.example.v1.AuditData"));
     }
 
     private static Optional<List<Map<String, Object>>> schema(StoredLogEntry entry) {

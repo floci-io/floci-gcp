@@ -1,7 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
 import com.google.cloud.audit.AuditLog;
-import com.google.logging.v2.LogEntryOperation;
 import com.google.protobuf.Any;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
@@ -16,9 +15,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Map;
 
 /**
- * Converts {@code LogEntry.proto_payload} and {@code LogEntry.operation} between their protobuf form and the
- * proto3 JSON objects stored on {@link io.floci.gcp.services.cloudlogging.model.StoredLogEntry}, so gRPC and
- * REST ingestion store the same value and every reader (list, filters, exports) sees one shape.
+ * Converts {@code LogEntry.proto_payload} and the LogEntry message fields ({@code operation}, {@code http_request},
+ * {@code source_location}) between their protobuf form and the proto3 JSON objects stored on
+ * {@link io.floci.gcp.services.cloudlogging.model.StoredLogEntry}, so gRPC and REST ingestion store the same value
+ * and every reader (list, filters, exports) sees one shape.
  *
  * <p>The LogEntry reference lists the supported payload types, "user-defined types are not supported":
  * {@code google.cloud.audit.AuditLog} and {@code google.appengine.logging.v1.RequestLog}. Only AuditLog is
@@ -64,7 +64,16 @@ final class ProtoPayloads {
      * whose contents carry no declared types.
      */
     static FieldDescriptor auditLogField(String[] path) {
-        Descriptor message = AuditLog.getDescriptor();
+        return field(AuditLog.getDescriptor(), path);
+    }
+
+    /**
+     * The field of {@code root} a filter path names, as {@link #auditLogField} does for AuditLog; for the LogEntry
+     * fields {@code httpRequest} ({@code google.logging.type.HttpRequest}) and {@code sourceLocation}
+     * ({@code google.logging.v2.LogEntrySourceLocation}).
+     */
+    static FieldDescriptor field(Descriptor root, String[] path) {
+        Descriptor message = root;
         FieldDescriptor field = null;
         for (int index = 0; index < path.length; index++) {
             if (message == null || message.getFile().getPackage().equals("google.protobuf")) {
@@ -94,23 +103,27 @@ final class ProtoPayloads {
         return null;
     }
 
-    static Map<String, Object> operationFromProto(LogEntryOperation operation) {
-        return ProtoJson.printAsMap(operation);
+    /** The stored form of a LogEntry message field ({@code operation}, {@code httpRequest}, {@code sourceLocation}). */
+    static Map<String, Object> fromMessage(Message message) {
+        return ProtoJson.printAsMap(message);
     }
 
-    /** The stored form of a REST {@code operation}, or null when the entry has none. */
-    static Map<String, Object> operationFromJson(Object operation) {
-        if (operation == null) {
+    /**
+     * The stored form of a REST LogEntry message field, or null when the entry has none; a value that does not parse
+     * as the field's message fails the write with INVALID_ARGUMENT.
+     */
+    static Map<String, Object> fromJson(String field, Object value, Message.Builder builder) {
+        if (value == null) {
             return null;
         }
-        if (!(operation instanceof Map<?, ?>)) {
-            throw GcpException.invalidArgument("Invalid protobuf JSON: operation must be an object");
+        if (!(value instanceof Map<?, ?>)) {
+            throw GcpException.invalidArgument("Invalid protobuf JSON: " + field + " must be an object");
         }
-        return ProtoJson.printAsMap(parse(operation, LogEntryOperation.newBuilder()));
+        return ProtoJson.printAsMap(parse(value, builder));
     }
 
-    static LogEntryOperation operationToProto(Map<String, Object> stored) {
-        return parse(stored, LogEntryOperation.newBuilder());
+    static <T extends Message> T toMessage(Map<String, Object> stored, Message.Builder builder) {
+        return parse(stored, builder);
     }
 
     @SuppressWarnings("unchecked")

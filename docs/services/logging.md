@@ -117,11 +117,11 @@ the API endpoint / transport channel and disabling credentials:
 `ListLogEntries` evaluates the same subset of the
 [Logging query language](https://docs.cloud.google.com/logging/docs/view/logging-query-language) as sinks,
 exclusions and log-based metrics, described in [Routing filters](#routing-filters-and-hierarchy), including
-`protoPayload.<path>` and `operation.<path>`. An empty filter matches all entries in the requested
-`resourceNames`. A filter that uses anything outside that subset (regular expressions, `sample()`, other
-functions, global searches, `httpRequest`) fails with `INVALID_ARGUMENT` instead of being ignored, so a list
-never returns more than its filter asks for. Unlike Logging, which is case-insensitive apart from its logical
-operators and regular expressions, field names are case-sensitive.
+`protoPayload.<path>`, `operation.<path>`, `httpRequest.<field>` and `sourceLocation.<field>`. An empty filter
+matches all entries in the requested `resourceNames`. A filter that uses anything outside that subset (regular
+expressions, `sample()`, other functions, global searches) fails with `INVALID_ARGUMENT` instead of being
+ignored, so a list never returns more than its filter asks for. Unlike Logging, which is case-insensitive apart
+from its logical operators and regular expressions, field names are case-sensitive.
 
 ## Entry semantics
 
@@ -139,6 +139,14 @@ operators and regular expressions, field names are case-sensitive.
   the emulator does not know, such as BigQuery's `AuditData`, also fails the write with `INVALID_ARGUMENT`.
 - `operation` (`id`, `producer`, `first`, `last`) is kept and read back, as audit entries of long-running
   operations use it.
+- `httpRequest` (the [`HttpRequest`](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest)
+  fields: `requestMethod`, `requestUrl`, `requestSize`, `status`, `responseSize`, `userAgent`, `remoteIp`,
+  `serverIp`, `referer`, `latency`, `cacheLookup`, `cacheHit`, `cacheValidatedWithOriginServer`,
+  `cacheFillBytes`, `protocol`) and `sourceLocation` (`file`, `line`, `function`) are kept and read back over
+  both transports and in exports, in their proto3 JSON form over REST: `requestSize`, `responseSize`,
+  `cacheFillBytes` and `line` are strings, `status` a number, `latency` a duration such as `"1.500s"`. A REST
+  value that does not parse as its message (a `status` that is not a number, a `latency` that is not a duration)
+  fails the write with `INVALID_ARGUMENT`.
 - A REST entry that sets more than one of `textPayload`, `jsonPayload` and `protoPayload` fails the whole write
   with `400 INVALID_ARGUMENT`, as Cloud Logging does, and no entry is written. A `null` member counts as unset,
   an empty one as set. Over gRPC the protobuf parser keeps the last member on the wire.
@@ -245,8 +253,10 @@ Routing and `ListLogEntries` use a strict subset:
   `OR` binds more tightly than `AND`.
 - `logName`, `severity`, `resource.type`, `resource.labels.<key>`, `labels.<key>`, `textPayload`,
   `jsonPayload.<path>`, `protoPayload.<path>` (such as `protoPayload.methodName` or
-  `protoPayload.authenticationInfo.principalEmail`), `operation.<path>`, `timestamp`, `receiveTimestamp`,
-  `insertId`, `trace`, and `spanId`.
+  `protoPayload.authenticationInfo.principalEmail`), `operation.<path>`, `httpRequest.<field>` (such as
+  `httpRequest.status` or `httpRequest.requestMethod`), `sourceLocation.<field>`, `timestamp`,
+  `receiveTimestamp`, `insertId`, `trace`, and `spanId`. `httpRequest` and `sourceLocation` are followed by one
+  field of their type; any other path is rejected.
 - `log_id("LOG_ID")`: entries whose log ID, URL-decoded, is the argument. As in Logging, the argument is
   not URL-encoded: `log_id("cloudaudit.googleapis.com/activity")` matches and
   `log_id("cloudaudit.googleapis.com%2Factivity")` matches nothing.
@@ -260,7 +270,12 @@ Routing and `ListLogEntries` use a strict subset:
   operand that is not a whole number in the field's range does not match; `Timestamp` fields compare as
   instants; enums match their name case-insensitively and order by number. Containment against these
   fields does not match. Fields inside a `Struct` or an `Any` (`request`, `response`, `serviceData`)
-  compare as JSON values.
+  compare as JSON values. `httpRequest` and `sourceLocation` fields compare by their type in the same way, and
+  `httpRequest.latency` as a duration: an operand such as `"1s"`, `"250ms"` or `"3.5s"` (units `ns`, `us`,
+  `ms`, `s`, `m`, `h`) compares by length, and one that is not a duration does not match. As in Logging, these
+  fields are defaulted: an entry that does not set one compares as its default value (`0`, `""`, `false`,
+  `0s`), so `httpRequest.status<300` also matches entries without `httpRequest`; `httpRequest.status:*` and
+  `httpRequest:*` match only entries that set them.
   Quoted label keys and JSON path components are supported, as are JSON arrays. JSON presence
   distinguishes explicit nulls from missing keys. Missing scalar strings use `LogEntry` defaults;
   missing map/JSON fields fail comparisons. Severity presence (`severity:*`) is unsupported because
@@ -419,9 +434,9 @@ DuckDB sidecar they add a network round trip to the write.
 
 Deviations: real BigQuery sinks stream in small batches with some latency, shorten audit log
 payload names, store `protoPayload` and `httpRequest`, and email project owners on schema
-mismatches. The emulator inserts synchronously, does not store `protoPayload`, `operation` or `httpRequest`, and
-represents `labels` and `resource.labels` as `RECORD` columns keyed by label name (the saved
-documentation does not state their shape). Semantics follow
+mismatches. The emulator inserts synchronously, does not store `protoPayload`, `operation`, `httpRequest` or
+`sourceLocation`, and represents `labels` and `resource.labels` as `RECORD` columns keyed by label name (the
+saved documentation does not state their shape). Semantics follow
 [BigQuery routing](https://docs.cloud.google.com/logging/docs/export/bigquery).
 
 ## Log-based metrics
@@ -486,7 +501,6 @@ Semantics follow the [log-based metrics overview](https://docs.cloud.google.com/
 
 ## Not Yet Supported
 
-`TailLogEntries` (streaming), `protoPayload` types other than AuditLog, `httpRequest`/`sourceLocation`/`split`
-fields, monitored-resource-descriptor catalog, log-based metric backfill,
-log buckets and other `ConfigServiceV2` methods, advanced filter operators, and retention/dedup
-semantics.
+`TailLogEntries` (streaming), `protoPayload` types other than AuditLog, the `split` field,
+monitored-resource-descriptor catalog, log-based metric backfill, log buckets and other `ConfigServiceV2`
+methods, advanced filter operators, and retention/dedup semantics.

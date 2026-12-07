@@ -147,7 +147,7 @@ class CloudLoggingServiceTest {
     void listFiltersRejectWhatTheyCannotEvaluate() {
         write(text(LOG, "INFO", "x"));
         for (String filter : List.of("textPayload=~\"x.*\"", "sample(insertId, 0.5)", "severity=ERROR OR",
-                "httpRequest.status=500", "log_name=\"" + LOG + "\"", "severity=bogus", "timestamp>=\"yesterday\"")) {
+                "split.index=1", "log_name=\"" + LOG + "\"", "severity=bogus", "timestamp>=\"yesterday\"")) {
             GcpException error = assertThrows(GcpException.class, () -> list(filter), filter);
             assertEquals("INVALID_ARGUMENT", error.getGcpStatus(), filter);
         }

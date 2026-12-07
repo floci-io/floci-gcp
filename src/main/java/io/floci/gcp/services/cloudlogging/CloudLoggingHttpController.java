@@ -1,5 +1,8 @@
 package io.floci.gcp.services.cloudlogging;
 
+import com.google.logging.type.HttpRequest;
+import com.google.logging.v2.LogEntryOperation;
+import com.google.logging.v2.LogEntrySourceLocation;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
@@ -159,7 +162,10 @@ public class CloudLoggingHttpController {
             e.setJsonPayload(m.get("jsonPayload"));
         }
         e.setProtoPayload(ProtoPayloads.fromJson(m.get("protoPayload")));
-        e.setOperation(ProtoPayloads.operationFromJson(m.get("operation")));
+        e.setOperation(ProtoPayloads.fromJson("operation", m.get("operation"), LogEntryOperation.newBuilder()));
+        e.setHttpRequest(ProtoPayloads.fromJson("httpRequest", m.get("httpRequest"), HttpRequest.newBuilder()));
+        e.setSourceLocation(ProtoPayloads.fromJson("sourceLocation", m.get("sourceLocation"),
+                LogEntrySourceLocation.newBuilder()));
         if (m.get("resource") instanceof Map<?, ?> r) {
             e.setResourceType((String) ((Map<String, Object>) r).get("type"));
             if (((Map<String, Object>) r).get("labels") instanceof Map<?, ?> l) {
@@ -192,6 +198,12 @@ public class CloudLoggingHttpController {
         }
         if (e.getOperation() != null) {
             json.put("operation", e.getOperation());
+        }
+        if (e.getHttpRequest() != null) {
+            json.put("httpRequest", e.getHttpRequest());
+        }
+        if (e.getSourceLocation() != null) {
+            json.put("sourceLocation", e.getSourceLocation());
         }
         Map<String, Object> resource = new LinkedHashMap<>();
         resource.put("type", e.getResourceType());

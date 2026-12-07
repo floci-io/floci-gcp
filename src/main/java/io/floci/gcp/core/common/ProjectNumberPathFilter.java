@@ -10,11 +10,14 @@ import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.ext.Provider;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Rewrites the {@code projects/{number}} segment of a REST path to the project ID when the number
@@ -23,9 +26,13 @@ import java.util.regex.Pattern;
  * form. It is the REST counterpart of {@link ProjectNumberGrpcInterceptor}. A number no known project
  * has is left as sent, and a project is never registered here.
  *
- * <p>Only the project right after the API prefix is read, as in {@link ProjectContextFilter}. The
- * path must also start with a known API root: GCS XML object routes ({@code /{bucket}/{object}})
- * take any path, so {@code /my-bucket/v1/projects/123/file} names an object, not a project.
+ * <p>Only the project right after the API prefix is read, as in {@link ProjectContextFilter}, and only
+ * behind the prefixes floci serves project routes under: a served bare version ({@link #VERSIONS}), a
+ * Floci internal route, one of {@link #PREFIXED_ROOTS} with its own version, or the two GCS JSON API
+ * project routes ({@code /storage/v1/projects/{p}/hmacKeys}, {@code .../serviceAccount}). GCS XML
+ * object routes ({@code /{bucket}/{object}}) take any path, so {@code /my-bucket/v1/projects/123/file}
+ * names an object, not a project; each prefix read here is also claimed by a JSON API resource, which
+ * JAX-RS selects over the XML route, so no XML object name is ever rewritten.
  *
  * <p>Service Usage ({@code /v1/projects/{p}/services...}, {@code /v1beta1/...}) is left as sent: it
  * resolves the number itself, and Service Usage names the consumer by project number
@@ -38,15 +45,21 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ProjectNumberPathFilter implements ContainerRequestFilter {
 
-    private static final Pattern PATH_NUMBER = Pattern.compile(
-            "^((?:/_floci(?:-gcp)?/[^/]+|(?:/[^/]+){0,2}/v\\d+[a-z0-9]*)/projects/)(\\d+)(?=[/:]|$)");
-    private static final Pattern VERSION = Pattern.compile("v\\d+[a-z0-9]*");
-    private static final Pattern SERVICE_USAGE = Pattern.compile("^/v1(?:beta1)?/projects/\\d+/services(?:[/:]|$)");
+    /** Roots that carry {@code projects/{project}} after their own version, as their resources declare them. */
+    static final List<String> PREFIXED_ROOTS = List.of("/bigquery/v2", "/upload/bigquery/v2", "/compute/v1",
+            "/container/v1", "/dns/v1", "/run/v2", "/sql/v1beta4", "/emulator/v1",
+            "/identitytoolkit.googleapis.com/v1", "/securetoken.googleapis.com/v1");
 
-    /** First path segments of the REST APIs that carry {@code projects/{project}} after a version. */
-    static final Set<String> API_ROOTS = Set.of("_floci", "_floci-gcp", "storage", "upload", "download",
-            "batch", "bigquery", "compute", "container", "dns", "run", "sql",
-            "identitytoolkit.googleapis.com", "securetoken.googleapis.com", "emulator");
+    /** Bare versions floci serves project routes under; none is a valid bucket name except v1beta1/v1beta4, both claimed by JSON routes. */
+    static final List<String> VERSIONS = List.of("/v1", "/v2", "/v3", "/v1beta1", "/v1beta4");
+
+    private static final Pattern PATH_PROJECT = Pattern.compile("^((?:/_floci(?:-gcp)?/[^/]+|"
+            + VERSIONS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + "|"
+            + PREFIXED_ROOTS.stream().map(Pattern::quote).collect(Collectors.joining("|"))
+            + ")/projects/)([^/:]+)(?=[/:]|$)");
+    private static final Pattern STORAGE_PROJECT = Pattern.compile(
+            "^(/storage/v1/projects/)([^/:]+)(?=/(?:hmacKeys|serviceAccount)(?:/|$))");
+    private static final Pattern SERVICE_USAGE = Pattern.compile("^/v1(?:beta1)?/projects/[^/:]+/services(?:[/:]|$)");
 
     private final ProjectRegistry projects;
 
@@ -69,24 +82,34 @@ public class ProjectNumberPathFilter implements ContainerRequestFilter {
 
     /**
      * The path with its project number replaced by the ID {@code idOf} gives, or null when the path
-     * names no project by number after a known API root, or the number belongs to no known project.
+     * names no project by number behind a project route prefix, or the number belongs to no known
+     * project. The segment is decoded first, so {@code %31%32...} reads as the digits it encodes.
      */
     static String canonicalPath(String rawPath, Function<String, Optional<String>> idOf) {
-        if (rawPath == null || !startsWithApiRoot(rawPath) || SERVICE_USAGE.matcher(rawPath).find()) {
+        if (rawPath == null || SERVICE_USAGE.matcher(rawPath).find()) {
             return null;
         }
-        Matcher m = PATH_NUMBER.matcher(rawPath);
+        Matcher m = PATH_PROJECT.matcher(rawPath);
         if (!m.find()) {
+            m = STORAGE_PROJECT.matcher(rawPath);
+            if (!m.find()) {
+                return null;
+            }
+        }
+        String project = decode(m.group(2));
+        if (!ProjectRegistry.isNumber(project)) {
             return null;
         }
-        return idOf.apply(m.group(2))
-                .map(id -> m.group(1) + id + rawPath.substring(m.end(2)))
-                .orElse(null);
+        String prefix = m.group(1);
+        String rest = rawPath.substring(m.end(2));
+        return idOf.apply(project).map(id -> prefix + id + rest).orElse(null);
     }
 
-    private static boolean startsWithApiRoot(String rawPath) {
-        int end = rawPath.indexOf('/', 1);
-        String first = end < 0 ? rawPath.substring(1) : rawPath.substring(1, end);
-        return VERSION.matcher(first).matches() || API_ROOTS.contains(first);
+    private static String decode(String segment) {
+        try {
+            return URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return segment;
+        }
     }
 }

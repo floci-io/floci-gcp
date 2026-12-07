@@ -24,6 +24,10 @@ class ProjectNumberPathFilterTest {
                 ProjectNumberPathFilter.canonicalPath("/v3/projects/123456789012/timeSeries", KNOWN));
         assertEquals("/storage/v1/projects/my-project/hmacKeys",
                 ProjectNumberPathFilter.canonicalPath("/storage/v1/projects/123456789012/hmacKeys", KNOWN));
+        assertEquals("/storage/v1/projects/my-project/serviceAccount",
+                ProjectNumberPathFilter.canonicalPath("/storage/v1/projects/123456789012/serviceAccount", KNOWN));
+        assertEquals("/compute/v1/projects/my-project/zones/z/instances",
+                ProjectNumberPathFilter.canonicalPath("/compute/v1/projects/123456789012/zones/z/instances", KNOWN));
         assertEquals("/upload/bigquery/v2/projects/my-project/jobs",
                 ProjectNumberPathFilter.canonicalPath("/upload/bigquery/v2/projects/123456789012/jobs", KNOWN));
         assertEquals("/_floci/bigquery/projects/my-project/x",
@@ -59,6 +63,17 @@ class ProjectNumberPathFilterTest {
         assertNull(ProjectNumberPathFilter.canonicalPath("/my-bucket/v1/projects/123456789012/file", KNOWN));
         assertNull(ProjectNumberPathFilter.canonicalPath("/projects/123456789012/file", KNOWN));
         assertNull(ProjectNumberPathFilter.canonicalPath("/my-bucket/storage/v1/projects/123456789012", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/storage/v1/projects/123456789012/file", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/upload/v1/projects/123456789012/file", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/compute/v2/projects/123456789012/file", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/v100/projects/123456789012/file", KNOWN));
+        assertNull(ProjectNumberPathFilter.canonicalPath("/v1alpha/projects/123456789012/file", KNOWN));
+    }
+
+    @Test
+    void aPercentEncodedNumberIsReadAsItsDigits() {
+        assertEquals("/v1/projects/my-project/secrets/s",
+                ProjectNumberPathFilter.canonicalPath("/v1/projects/%31%32%33456789012/secrets/s", KNOWN));
     }
 
     @Test

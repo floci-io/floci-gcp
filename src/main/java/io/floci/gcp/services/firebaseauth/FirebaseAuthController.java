@@ -149,6 +149,15 @@ public class FirebaseAuthController {
     }
 
     @POST
+    @Path("/projects/{project}/accounts:batchCreate")
+    public Response batchCreate(@HeaderParam("Authorization") String authorization,
+                                @PathParam("project") String project,
+                                Map<String, Object> body) {
+        requirePrivileged(authorization);
+        return json(service.batchCreate(project, safe(body)));
+    }
+
+    @POST
     @Path("/projects/{project}/accounts:batchDelete")
     public Response batchDelete(@HeaderParam("Authorization") String authorization,
                                 @PathParam("project") String project,

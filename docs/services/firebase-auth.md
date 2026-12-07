@@ -19,7 +19,7 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
 | Method | Path |
 |---|---|
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:signUp` \| `:signInWithPassword` \| `:signInWithCustomToken` \| `:lookup` \| `:update` \| `:delete` (client, `?key=` any non-empty API key) |
-| `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts[:lookup\|:update\|:delete\|:batchDelete]` (admin, `Authorization: Bearer owner`) |
+| `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts[:lookup\|:update\|:delete\|:batchCreate\|:batchDelete]` (admin, `Authorization: Bearer owner`) |
 | `GET` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts:batchGet` (admin listUsers) |
 | `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}:createSessionCookie` (admin, `Authorization: Bearer owner`) |
 | `POST` | `/securetoken.googleapis.com/v1/token` (refresh; JSON or form-urlencoded) |
@@ -97,11 +97,13 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
 - Client API-key calls resolve to the emulator's **default project**
   (`floci-gcp.default-project-id`), mirroring the official emulator's single-project model.
 - Phase 1 covers email/password, anonymous, and custom-token flows plus the admin user CRUD
-  surface (create/lookup/update/delete/batchGet/batchDelete). Not yet implemented: OOB codes
+  surface (create/lookup/update/delete/batchCreate/batchGet/batchDelete). Not yet implemented: OOB codes
   (email verification / password reset), email-link, IdP, phone, MFA, passkeys, tenants
   (including the tenant-scoped `projects/{p}/tenants/{t}:createSessionCookie`), and the
   legacy v3 `relyingparty` paths: these return 404 (the official emulator returns 501 for
   unimplemented operations).
 - Passwords are stored in the emulator's literal `fakeHash:salt=...:password=...` format.
   This is a development fixture, not a security boundary, and is identical to the official emulator.
+- `accounts:batchCreate` stores `passwordHash` and `salt` as sent. Password sign-in with an imported
+  hash works only for the `fakeHash` format, as in the official emulator.
 - `securetoken` responses report `project_id` as the project number, the same number Resource Manager reports for the default project (the Firebase emulator hardcodes `"12345"`).

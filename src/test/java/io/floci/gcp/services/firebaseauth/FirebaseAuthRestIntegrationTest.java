@@ -3,12 +3,14 @@ package io.floci.gcp.services.firebaseauth;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -285,6 +287,274 @@ class FirebaseAuthRestIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("$", not(org.hamcrest.Matchers.hasKey("users")));
+    }
+
+    @Test
+    void batchCreateKeepsUploadedHashAndSalt() {
+        String base = accountsOf("fb-import-hash");
+        String passwordHash = "T8cY66FE7V0ejwZqdYH6OgQO8ZiMwqQ2XW-wgUUDf3LNfNPz1Uu6vlwak8GzSd295SmtuQV54qDdidSKYLx7Cg==";
+        String salt = "nteWfb8brZ0NIA==";
+
+        batchCreate(base, Map.of(
+                "hashAlgorithm", "SCRYPT",
+                "signerKey", "c2lnbmVyLWtleQ==",
+                "saltSeparator", "Bw==",
+                "rounds", 8,
+                "memoryCost", 14,
+                "users", List.of(Map.of(
+                        "localId", "scrypt-user",
+                        "email", "Scrypt@Example.com",
+                        "emailVerified", true,
+                        "displayName", "Scrypt User",
+                        "passwordHash", passwordHash,
+                        "salt", salt,
+                        "customAttributes", "{\"role\":\"admin\"}",
+                        "createdAt", 1500000000000L,
+                        "lastLoginAt", "1600000000000"))))
+                .statusCode(200)
+                .body("kind", equalTo("identitytoolkit#UploadAccountResponse"))
+                .body("error", hasSize(0));
+
+        given()
+                .urlEncodingEnabled(false)
+                .header("Authorization", "Bearer owner")
+                .when().get(base + ":batchGet")
+                .then()
+                .statusCode(200)
+                .body("users", hasSize(1))
+                .body("users[0].localId", equalTo("scrypt-user"))
+                .body("users[0].email", equalTo("scrypt@example.com"))
+                .body("users[0].emailVerified", equalTo(true))
+                .body("users[0].disabled", equalTo(false))
+                .body("users[0].displayName", equalTo("Scrypt User"))
+                .body("users[0].passwordHash", equalTo(passwordHash))
+                .body("users[0].salt", equalTo(salt))
+                .body("users[0].passwordUpdatedAt", notNullValue())
+                .body("users[0].validSince", notNullValue())
+                .body("users[0].customAttributes", equalTo("{\"role\":\"admin\"}"))
+                .body("users[0].createdAt", equalTo("1500000000000"))
+                .body("users[0].lastLoginAt", equalTo("1600000000000"))
+                .body("users[0].providerUserInfo", hasSize(1))
+                .body("users[0].providerUserInfo[0].providerId", equalTo("password"))
+                .body("users[0].providerUserInfo[0].rawId", equalTo("scrypt@example.com"));
+    }
+
+    @Test
+    void batchCreateAccountsSignInWithFakeHashAndRawPassword() {
+        batchCreate(ADMIN, Map.of("users", List.of(
+                Map.of("localId", "import-fake-hash", "email", "import-fake-hash@example.com",
+                        "salt", "beach", "passwordHash", "fakeHash:salt=beach:password=hawaii"),
+                Map.of("localId", "import-raw", "email", "import-raw@example.com",
+                        "rawPassword", "notasecret"),
+                Map.of("localId", "import-real-hash", "email", "import-real-hash@example.com",
+                        "salt", "c2FsdA==", "passwordHash", "aGFzaA=="))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        signInWithPassword("import-fake-hash@example.com", "hawaii")
+                .statusCode(200)
+                .body("localId", equalTo("import-fake-hash"));
+        signInWithPassword("import-raw@example.com", "notasecret")
+                .statusCode(200)
+                .body("localId", equalTo("import-raw"));
+        signInWithPassword("import-real-hash@example.com", "whatever")
+                .statusCode(400)
+                .body("error.message", equalTo("INVALID_PASSWORD"));
+    }
+
+    @Test
+    void batchCreateImportsFederatedAndPhoneProviders() {
+        String base = accountsOf("fb-import-providers");
+        batchCreate(base, Map.of("users", List.of(Map.of(
+                "localId", "federated",
+                "email", "federated@example.com",
+                "phoneNumber", "+15555550100",
+                "providerUserInfo", List.of(
+                        Map.of("providerId", "google.com", "rawId", "0123456",
+                                "displayName", "Foo", "email", "foo@example.com"),
+                        Map.of("providerId", "password", "rawId", "ignored@example.com"))))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        lookup(base, "federated")
+                .body("users[0].providerUserInfo", hasSize(2))
+                .body("users[0].providerUserInfo[0].providerId", equalTo("google.com"))
+                .body("users[0].providerUserInfo[0].rawId", equalTo("0123456"))
+                .body("users[0].providerUserInfo[0].displayName", equalTo("Foo"))
+                .body("users[0].providerUserInfo[1].providerId", equalTo("phone"))
+                .body("users[0].providerUserInfo[1].rawId", equalTo("+15555550100"))
+                .body("users[0].providerUserInfo[1].phoneNumber", equalTo("+15555550100"));
+
+        batchCreate(base, Map.of("users", List.of(Map.of(
+                "localId", "other",
+                "providerUserInfo", List.of(Map.of("providerId", "google.com", "rawId", "0123456"))))))
+                .statusCode(200)
+                .body("error", hasSize(1))
+                .body("error[0].index", equalTo(0))
+                .body("error[0].message", equalTo("raw id exists in other account in database"));
+    }
+
+    @Test
+    void batchCreateReportsInvalidEntriesAndImportsTheRest() {
+        String base = accountsOf("fb-import-errors");
+        String tooLarge = "{\"a\":\"" + "x".repeat(1000) + "\"}";
+        batchCreate(base, Map.of("users", List.of(
+                Map.of("email", "foo@example.com"),
+                Map.of("localId", "valid", "email", "valid@example.com"),
+                Map.of("localId", "bad-email", "email", "not#an$email"),
+                Map.of("localId", "bad-phone", "phoneNumber", "not#a$phone%number"),
+                Map.of("localId", "bad-claims", "customAttributes", "not#a$json%object"),
+                Map.of("localId", "reserved-claim", "customAttributes", "{\"sub\":\"123\"}"),
+                Map.of("localId", "large-claims", "customAttributes", tooLarge),
+                Map.of("localId", "no-raw-id", "providerUserInfo", List.of(Map.of("providerId", "google.com"))),
+                Map.of("localId", "federated-id", "providerUserInfo", List.of(Map.of("federatedId", "foo-bar"))),
+                Map.of("localId", "tenant", "tenantId", "some-tenant"),
+                Map.of("localId", "duplicate-email", "email", "VALID@example.com"),
+                Map.of("localId", "mfa", "email", "mfa@example.com", "emailVerified", true,
+                        "mfaInfo", List.of(Map.of("phoneInfo", "+15555550100"))),
+                Map.of("localId", "empty-mfa", "mfaInfo", List.of()))))
+                .statusCode(200)
+                .body("error.index", equalTo(List.of(0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)))
+                .body("error.message", equalTo(List.of(
+                        "localId is missing",
+                        "email is invalid",
+                        "phone number format is invalid",
+                        "Invalid custom claims provided.",
+                        "Custom claims provided include a reserved claim.",
+                        "Custom claims provided are too large.",
+                        "federatedId or (providerId & rawId) is required",
+                        "((Parsing federatedId is not implemented in Auth Emulator; "
+                                + "please specify providerId AND rawId as a workaround.))",
+                        "Tenant id in userInfo does not match the tenant id in request.",
+                        "((Auth Emulator does not support importing duplicate email: VALID@example.com))",
+                        "Second factor not supported.")));
+
+        given()
+                .urlEncodingEnabled(false)
+                .header("Authorization", "Bearer owner")
+                .when().get(base + ":batchGet")
+                .then()
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("empty-mfa", "valid")));
+    }
+
+    @Test
+    void batchCreateOverwritesExistingAccountsOnlyWhenAllowed() {
+        String base = accountsOf("fb-import-overwrite");
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "same", "email", "old@example.com",
+                "displayName", "Old", "rawPassword", "notasecret"))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        Map<String, Object> replacement = Map.of("localId", "same", "displayName", "New",
+                "phoneNumber", "+15555550101");
+        batchCreate(base, Map.of("users", List.of(replacement)))
+                .statusCode(200)
+                .body("error[0].index", equalTo(0))
+                .body("error[0].message",
+                        equalTo("localId belongs to an existing account - can not overwrite."));
+        lookup(base, "same").body("users[0].displayName", equalTo("Old"));
+
+        batchCreate(base, Map.of("allowOverwrite", true, "users", List.of(replacement)))
+                .statusCode(200)
+                .body("error", hasSize(0));
+        lookup(base, "same")
+                .body("users[0].displayName", equalTo("New"))
+                .body("users[0].email", nullValue())
+                .body("users[0].passwordHash", nullValue())
+                .body("users[0].salt", nullValue())
+                .body("users[0].providerUserInfo.providerId", equalTo(List.of("phone")));
+    }
+
+    @Test
+    void batchCreateSanityCheckRejectsDuplicates() {
+        String base = accountsOf("fb-import-sanity");
+        batchCreate(base, Map.of("sanityCheck", true, "users", List.of(
+                Map.of("localId", "a", "email", "dup@example.com"),
+                Map.of("localId", "b", "email", "dup@example.com"))))
+                .statusCode(400)
+                .body("error.message", equalTo("DUPLICATE_EMAIL : dup@example.com"));
+
+        List<Map<String, String>> sameProvider = List.of(Map.of("providerId", "google.com", "rawId", "dup"));
+        batchCreate(base, Map.of("sanityCheck", true, "users", List.of(
+                Map.of("localId", "a", "providerUserInfo", sameProvider),
+                Map.of("localId", "b", "providerUserInfo", sameProvider))))
+                .statusCode(400)
+                .body("error.message", equalTo("DUPLICATE_RAW_ID : Provider id(google.com), Raw id(dup)"));
+
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a"), Map.of("localId", "a"))))
+                .statusCode(400)
+                .body("error.message", equalTo("DUPLICATE_LOCAL_ID : a"));
+
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a", "email", "dup@example.com"))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+        batchCreate(base, Map.of("sanityCheck", true, "users", List.of(
+                Map.of("localId", "b", "email", "dup@example.com"))))
+                .statusCode(200)
+                .body("error[0].message", equalTo("email exists in other account in database"));
+    }
+
+    @Test
+    void batchCreateRejectsBadRequests() {
+        String base = accountsOf("fb-import-bad");
+        batchCreate(base, Map.of())
+                .statusCode(400)
+                .body("error.message", equalTo("MISSING_USER_ACCOUNT"));
+        batchCreate(base, Map.of("users", List.of()))
+                .statusCode(400)
+                .body("error.message", equalTo("MISSING_USER_ACCOUNT"));
+        batchCreate(base, Map.of("users", "not-a-list"))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        batchCreate(base, Collections.singletonMap("users", Collections.singletonList(null)))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .queryParam("key", "fake-api-key")
+                .body(Map.of("users", List.of(Map.of("localId", "a"))))
+                .when().post(base + ":batchCreate")
+                .then()
+                .statusCode(401)
+                .body("error.status", equalTo("UNAUTHENTICATED"));
+    }
+
+    private static String accountsOf(String project) {
+        return "/identitytoolkit.googleapis.com/v1/projects/" + project + "/accounts";
+    }
+
+    private static ValidatableResponse batchCreate(String accounts, Map<String, Object> body) {
+        return given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .header("Authorization", "Bearer owner")
+                .body(body)
+                .when().post(accounts + ":batchCreate")
+                .then();
+    }
+
+    private static ValidatableResponse lookup(String accounts, String localId) {
+        return given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .header("Authorization", "Bearer owner")
+                .body(Map.of("localId", List.of(localId)))
+                .when().post(accounts + ":lookup")
+                .then()
+                .statusCode(200);
+    }
+
+    private static ValidatableResponse signInWithPassword(String email, String password) {
+        return given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .queryParam("key", "fake-api-key")
+                .body(Map.of("email", email, "password", password))
+                .when().post(CLIENT + ":signInWithPassword")
+                .then();
     }
 
     @Test

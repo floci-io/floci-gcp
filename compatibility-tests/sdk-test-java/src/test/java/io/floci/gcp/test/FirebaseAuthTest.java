@@ -4,11 +4,18 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.auth.ExportedUserRecord;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseAuthException;
 import com.google.firebase.auth.FirebaseToken;
+import com.google.firebase.auth.ImportUserRecord;
 import com.google.firebase.auth.SessionCookieOptions;
+import com.google.firebase.auth.UserImportOptions;
+import com.google.firebase.auth.UserImportResult;
+import com.google.firebase.auth.UserInfo;
+import com.google.firebase.auth.UserProvider;
 import com.google.firebase.auth.UserRecord;
+import com.google.firebase.auth.hash.Scrypt;
 import com.google.firebase.internal.EmulatorCredentials;
 import com.google.firebase.internal.FirebaseProcessEnvironment;
 import org.junit.jupiter.api.AfterAll;
@@ -22,7 +29,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -167,5 +177,55 @@ class FirebaseAuthTest {
 
         assertThatThrownBy(() -> auth.getUser(UID))
                 .isInstanceOf(FirebaseAuthException.class);
+    }
+
+    @Test
+    @Order(8)
+    void importUsersKeepsPasswordHashAndSalt() throws Exception {
+        String uid = UID + "-import";
+        byte[] passwordHash = new byte[64];
+        Arrays.fill(passwordHash, (byte) 0xfb);
+        byte[] passwordSalt = "import-salt".getBytes(StandardCharsets.UTF_8);
+        ImportUserRecord user = ImportUserRecord.builder()
+                .setUid(uid)
+                .setEmail(uid.toLowerCase() + "@example.com")
+                .setPasswordHash(passwordHash)
+                .setPasswordSalt(passwordSalt)
+                .putCustomClaim("role", "imported")
+                .addUserProvider(UserProvider.builder()
+                        .setProviderId("google.com")
+                        .setUid(uid + "-google")
+                        .build())
+                .build();
+        UserImportOptions scrypt = UserImportOptions.withHash(Scrypt.builder()
+                .setKey("signer-key".getBytes(StandardCharsets.UTF_8))
+                .setSaltSeparator(new byte[] {7})
+                .setRounds(8)
+                .setMemoryCost(14)
+                .build());
+        try {
+            UserImportResult imported = auth.importUsers(List.of(user), scrypt);
+            assertThat(imported.getSuccessCount()).isEqualTo(1);
+            assertThat(imported.getErrors()).isEmpty();
+
+            ExportedUserRecord exported = null;
+            for (ExportedUserRecord candidate : auth.listUsers(null).iterateAll()) {
+                if (uid.equals(candidate.getUid())) {
+                    exported = candidate;
+                }
+            }
+            assertThat(exported).isNotNull();
+            assertThat(Base64.getUrlDecoder().decode(exported.getPasswordHash())).isEqualTo(passwordHash);
+            assertThat(Base64.getUrlDecoder().decode(exported.getPasswordSalt())).isEqualTo(passwordSalt);
+            assertThat(exported.getCustomClaims()).containsEntry("role", "imported");
+            assertThat(exported.getProviderData()).extracting(UserInfo::getProviderId)
+                    .containsExactly("google.com", "password");
+
+            UserImportResult repeated = auth.importUsers(List.of(user), scrypt);
+            assertThat(repeated.getFailureCount()).isEqualTo(1);
+            assertThat(repeated.getErrors().get(0).getIndex()).isZero();
+        } finally {
+            auth.deleteUser(uid);
+        }
     }
 }

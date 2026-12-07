@@ -56,6 +56,34 @@ class GcsBucketPatchFieldTypesRestIntegrationTest {
         given().when().get("/storage/v1/b?project=" + PROJECT).then().statusCode(200);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "versioning      | {\"enabled\":\"yes\"}                     | versioning.enabled              | a boolean",
+            "retentionPolicy | {\"retentionPeriod\":{}}                    | retentionPolicy.retentionPeriod | an integer",
+            "retentionPolicy | {\"retentionPeriod\":\"soon\"}              | retentionPolicy.retentionPeriod | an integer",
+            "retentionPolicy | {\"retentionPeriod\":1.5}                   | retentionPolicy.retentionPeriod | an integer",
+            "cors            | [{\"origin\":\"http://a.example\"}]         | cors[0].origin                  | an array of strings",
+            "cors            | [{},{\"method\":[\"GET\",5]}]                | cors[1].method                  | an array of strings",
+            "cors            | [{\"responseHeader\":{}}]                   | cors[0].responseHeader          | an array of strings",
+            "cors            | [{\"maxAgeSeconds\":\"an hour\"}]           | cors[0].maxAgeSeconds           | an integer",
+            "cors            | [{\"maxAgeSeconds\":4294967296}]            | cors[0].maxAgeSeconds           | an integer"})
+    void aWrongTypedNestedFieldIsRefusedAndLeavesTheBucketAsItWas(String field, String value, String path,
+            String expected) {
+        String bucket = "patch-nested-" + Integer.toHexString((field + value).hashCode());
+        createBucket(bucket);
+        Map<String, Object> before = getBucket(bucket);
+
+        given()
+                .contentType("application/json")
+                .body("{\"labels\":{\"k\":\"new\"},\"" + field + "\":" + value + "}")
+                .when().patch("/storage/v1/b/" + bucket)
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("invalid"))
+                .body("error.message", equalTo("Invalid value for field '" + path + "': expected " + expected));
+
+        assertEquals(before, getBucket(bucket));
+    }
+
     @Test
     void aWrongTypedFieldOnAMissingBucketIsStillNotFound() {
         given()

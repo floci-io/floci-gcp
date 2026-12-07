@@ -368,11 +368,11 @@ public class FirebaseAuthService {
                 user.setCustomAttributes(serialized);
             }
             String phoneNumber = str(body.get("phoneNumber"));
-            if (phoneNumber != null) {
+            if (phoneNumber != null && !phoneNumber.equals(user.getPhoneNumber())) {
                 check(phoneNumber.startsWith("+"), "INVALID_PHONE_NUMBER : Invalid format.");
-                StoredUser byPhone = findByPhoneNumber(project, phoneNumber);
-                check(byPhone == null || byPhone.getLocalId().equals(user.getLocalId()), "PHONE_NUMBER_EXISTS");
+                check(findByPhoneNumber(project, phoneNumber) == null, "PHONE_NUMBER_EXISTS");
                 user.setPhoneNumber(phoneNumber);
+                upsertProvider(user, ProviderUserInfo.phone(phoneNumber));
             }
             if (body.get("validSince") != null) {
                 user.setValidSince(str(body.get("validSince")));
@@ -945,10 +945,15 @@ public class FirebaseAuthService {
         if (user.getEmail() == null) {
             return;
         }
+        upsertProvider(user,
+                ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
+    }
+
+    private static void upsertProvider(StoredUser user, ProviderUserInfo info) {
         List<ProviderUserInfo> providers = new ArrayList<>(
                 user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
-        providers.removeIf(p -> "password".equals(p.getProviderId()));
-        providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
+        providers.removeIf(p -> info.getProviderId().equals(p.getProviderId()));
+        providers.add(info);
         user.setProviderUserInfo(providers);
     }
 

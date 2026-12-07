@@ -395,6 +395,44 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void updatingAnImportedPhoneNumberReplacesThePhoneProvider() throws Exception {
+        batchCreate(ADMIN, Map.of("users", List.of(Map.of("localId", "import-phone",
+                "email", "import-phone@example.com", "rawPassword", "notasecret",
+                "phoneNumber", "+15555550110"))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        updatePhoneNumber(ADMIN, "import-phone", "+15555550111").statusCode(200);
+
+        lookup(ADMIN, "import-phone")
+                .body("users[0].phoneNumber", equalTo("+15555550111"))
+                .body("users[0].providerUserInfo.providerId", equalTo(List.of("password", "phone")))
+                .body("users[0].providerUserInfo[1].rawId", equalTo("+15555550111"))
+                .body("users[0].providerUserInfo[1].phoneNumber", equalTo("+15555550111"));
+        String idToken = signInWithPassword("import-phone@example.com", "notasecret")
+                .statusCode(200)
+                .extract().path("idToken");
+        Map<?, ?> firebase = (Map<?, ?>) decodeSegment(idToken, 1).get("firebase");
+        assertEquals(List.of("+15555550111"), ((Map<?, ?>) firebase.get("identities")).get("phone"));
+    }
+
+    @Test
+    void importedAccountsMaySharePhoneNumberAndResendTheirOwn() {
+        String base = accountsOf("fb-import-shared-phone");
+        batchCreate(base, Map.of("users", List.of(
+                Map.of("localId", "a", "phoneNumber", "+15555550120"),
+                Map.of("localId", "b", "phoneNumber", "+15555550120"),
+                Map.of("localId", "c", "phoneNumber", "+15555550121"))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        updatePhoneNumber(base, "b", "+15555550120").statusCode(200);
+        updatePhoneNumber(base, "c", "+15555550120")
+                .statusCode(400)
+                .body("error.message", equalTo("PHONE_NUMBER_EXISTS"));
+    }
+
+    @Test
     void batchCreateReportsInvalidEntriesAndImportsTheRest() {
         String base = accountsOf("fb-import-errors");
         String tooLarge = "{\"a\":\"" + "x".repeat(1000) + "\"}";
@@ -545,6 +583,16 @@ class FirebaseAuthRestIntegrationTest {
                 .when().post(accounts + ":lookup")
                 .then()
                 .statusCode(200);
+    }
+
+    private static ValidatableResponse updatePhoneNumber(String accounts, String localId, String phoneNumber) {
+        return given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .header("Authorization", "Bearer owner")
+                .body(Map.of("localId", localId, "phoneNumber", phoneNumber))
+                .when().post(accounts + ":update")
+                .then();
     }
 
     private static ValidatableResponse signInWithPassword(String email, String password) {

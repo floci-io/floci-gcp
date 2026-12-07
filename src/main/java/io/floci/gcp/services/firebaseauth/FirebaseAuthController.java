@@ -3,6 +3,8 @@ package io.floci.gcp.services.firebaseauth;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.credentials.CredentialTokenService;
+import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -17,6 +19,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -32,11 +35,16 @@ public class FirebaseAuthController {
 
     private final FirebaseAuthService service;
     private final EmulatorConfig config;
+    private final IamAuthorizationService iam;
+    private final FirebaseAuthIamAuthorizationAdapter iamAdapter;
 
     @Inject
-    public FirebaseAuthController(FirebaseAuthService service, EmulatorConfig config) {
+    public FirebaseAuthController(FirebaseAuthService service, EmulatorConfig config, IamAuthorizationService iam,
+                                  FirebaseAuthIamAuthorizationAdapter iamAdapter) {
         this.service = service;
         this.config = config;
+        this.iam = iam;
+        this.iamAdapter = iamAdapter;
     }
 
     // ── client endpoints (project inferred from API key → default project) ────
@@ -78,7 +86,7 @@ public class FirebaseAuthController {
                            @HeaderParam("x-goog-api-key") String apiKeyHeader,
                            Map<String, Object> body) {
         boolean privileged = requireClientOrPrivileged(authorization, apiKey, apiKeyHeader);
-        return json(service.lookup(defaultProject(), safe(body), privileged));
+        return json(service.lookup(defaultProject(), safe(body), privileged, evaluated(authorization)));
     }
 
     @POST
@@ -88,7 +96,7 @@ public class FirebaseAuthController {
                            @HeaderParam("x-goog-api-key") String apiKeyHeader,
                            Map<String, Object> body) {
         boolean privileged = requireClientOrPrivileged(authorization, apiKey, apiKeyHeader);
-        return json(service.update(defaultProject(), safe(body), privileged));
+        return json(service.update(defaultProject(), safe(body), privileged, evaluated(authorization)));
     }
 
     @POST
@@ -118,7 +126,7 @@ public class FirebaseAuthController {
                                 @PathParam("project") String project,
                                 Map<String, Object> body) {
         requirePrivileged(authorization);
-        return json(service.lookup(project, safe(body), true));
+        return json(service.lookup(project, safe(body), true, evaluated(authorization)));
     }
 
     @POST
@@ -127,7 +135,7 @@ public class FirebaseAuthController {
                                 @PathParam("project") String project,
                                 Map<String, Object> body) {
         requirePrivileged(authorization);
-        return json(service.update(project, safe(body), true));
+        return json(service.update(project, safe(body), true, evaluated(authorization)));
     }
 
     @POST
@@ -146,7 +154,7 @@ public class FirebaseAuthController {
                              @QueryParam("maxResults") @DefaultValue("0") int maxResults,
                              @QueryParam("nextPageToken") String nextPageToken) {
         requirePrivileged(authorization);
-        return json(service.batchGet(project, maxResults, nextPageToken));
+        return json(service.batchGet(project, maxResults, nextPageToken, !canReadHashes(authorization, project)));
     }
 
     @POST
@@ -210,6 +218,16 @@ public class FirebaseAuthController {
             throw FirebaseAuthException.permissionDenied("The request is missing a valid API key.");
         }
         return false;
+    }
+
+    private boolean evaluated(String authorization) {
+        return iam.applies(authorization, iamAdapter);
+    }
+
+    private boolean canReadHashes(String authorization, String project) {
+        List<String> permission = List.of(FirebaseAuthIamAuthorizationAdapter.GET_HASH_CONFIG);
+        return iam.testPermissions(authorization, iamAdapter, IamResource.project("projects/" + project), permission)
+                .equals(permission);
     }
 
     private String defaultProject() {

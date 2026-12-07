@@ -2,6 +2,7 @@ package io.floci.gcp.services.firebaseauth;
 
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
@@ -713,6 +714,21 @@ class FirebaseAuthRestIntegrationTest {
                 .extract().path("accessToken");
 
         batchGetWithToken(token).statusCode(200);
+    }
+
+    @Test
+    void hashesAreNotRedactedWhenIamIsNotEnforced() {
+        String accounts = accountsOf("iam-not-enforced");
+        batchCreate(accounts, Map.of("hashAlgorithm", "SCRYPT", "users", List.of(
+                Map.of("localId", "imported", "passwordHash", "aGFzaA==", "salt", "c2FsdA==")))).statusCode(200);
+
+        given()
+                .urlEncodingEnabled(false)
+                .header("Authorization", "Bearer " + CredentialTokenService.IMPERSONATED_TOKEN_PREFIX + "any")
+                .when().get(accounts + ":batchGet")
+                .then().statusCode(200)
+                .body("users[0].passwordHash", equalTo("aGFzaA=="))
+                .body("users[0].salt", equalTo("c2FsdA=="));
     }
 
     @Test

@@ -421,8 +421,12 @@ public class PubSubService {
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
         }
-        if (updateMask.getPathsList().contains("push_config")) {
-            requireServiceAccountEmail(PushOidcToken.of(subProto.getPushConfig()));
+        PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
+                subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
+                PushOidcToken.of(subProto.getPushConfig()));
+        if (pushConfigChange != null) {
+            stored.setPushEndpoint(pushConfigChange.endpoint());
+            setPushOidcToken(stored, pushConfigChange.token());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -440,10 +444,6 @@ public class PubSubService {
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "push_config" -> {
-                    stored.setPushEndpoint(subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null);
-                    setPushOidcToken(stored, PushOidcToken.of(subProto.getPushConfig()));
-                }
                 case "expiration_policy" -> stored.setExpirationPolicy(subProto.hasExpirationPolicy()
                         ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
@@ -505,7 +505,7 @@ public class PubSubService {
             throw filterNotMutable(stored.getName());
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
-                pushEndpoint, pushOidcToken);
+                blankToNull(pushEndpoint), pushOidcToken);
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -588,8 +588,8 @@ public class PubSubService {
     }
 
     /**
-     * The push endpoint and OIDC token a REST update leaves on the subscription. A child mask such as
-     * {@code push_config.oidc_token.audience} changes only that field and keeps the rest as stored.
+     * The push endpoint and OIDC token an update leaves: a child mask changes only that field, an unmappable path is
+     * INVALID_ARGUMENT (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
      */
     private record PushConfigChange(String endpoint, PushOidcToken token) {
         private static final String ROOT = "push_config";
@@ -615,9 +615,9 @@ public class PubSubService {
             }
             if (paths.contains(ROOT)) {
                 requireServiceAccountEmail(token);
-                return new PushConfigChange(blankToNull(endpoint), token);
+                return new PushConfigChange(endpoint, token);
             }
-            String newEndpoint = paths.contains(ENDPOINT) ? blankToNull(endpoint) : stored.getPushEndpoint();
+            String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
             String email = stored.getPushOidcServiceAccountEmail();
             String audience = stored.getPushOidcAudience();
             if (paths.contains(TOKEN)) {

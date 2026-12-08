@@ -950,6 +950,10 @@ public class BigQueryService {
     /** {@code pinned}, when not null, holds the table metadata a source check resolved for the engine to stage. */
     private StoredJob runQuery(String projectId, String dataProjectId, QueryOptions options, StoredJob job,
                                JobLocation jobLocation, Map<String, Optional<Table>> pinned) {
+        if (jobLocation.explicit()) {
+            // An explicit location settles the destination check without running the query.
+            admitDestinationDataset(projectId, options, jobLocation);
+        }
         BigQuerySqlEngine.Result result = inProject(projectId, dataProjectId, () -> engine.execute(
                 request(dataProjectId, projectId, options.sql(), options, options.dryRun()),
                 tables(dataProjectId, jobLocation, pinned)));
@@ -7213,11 +7217,13 @@ public class BigQueryService {
     private static final class JobLocation {
 
         private final String projectId;
+        private final boolean explicit;
         private String location;
 
         JobLocation(String projectId, String requested) {
             this.projectId = projectId;
             this.location = requested != null && !requested.isBlank() ? requested : null;
+            this.explicit = location != null;
         }
 
         void admit(Dataset dataset) {
@@ -7247,6 +7253,11 @@ public class BigQueryService {
         boolean contains(Dataset dataset) {
             String datasetLocation = dataset.getLocation() != null ? dataset.getLocation() : "US";
             return location == null || location.equalsIgnoreCase(datasetLocation);
+        }
+
+        /** True when the request named the location, not when a dataset or region supplied it. */
+        boolean explicit() {
+            return explicit;
         }
 
         String resolved() {

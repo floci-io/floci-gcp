@@ -393,6 +393,19 @@ class GcsResumableSessionRestIntegrationTest {
                 .then().statusCode(404);
 
         given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes oops")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put(otherPath)
+                .then().statusCode(400);
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes oops")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put("/upload/storage/v1/b/" + OTHER_BUCKET + "/o?uploadType=resumable&upload_id=no-such-upload")
+                .then().statusCode(400);
+
+        given()
                 .header("Content-Range", "bytes */6")
                 .when().put(sessionPath(uploadId))
                 .then().statusCode(308)

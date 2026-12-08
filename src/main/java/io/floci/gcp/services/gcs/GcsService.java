@@ -2805,7 +2805,7 @@ public class GcsService {
         CompletedResumableUpload completed = upload == null ? completedResumableUploads.get(uploadId) : null;
         String sessionBucket = upload != null ? upload.bucket() : completed != null ? completed.bucket() : null;
         if (sessionBucket != null && !sessionBucket.equals(bucket)) {
-            LOG.warnf("resumable upload uploadId=%s belongs to bucket %s, not %s", uploadId, sessionBucket, bucket);
+            LOG.debugf("resumable upload request names bucket %s, not the session's bucket", bucket);
             throw GcpException.notFound("Resumable upload not found: " + uploadId);
         }
     }

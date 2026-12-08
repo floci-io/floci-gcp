@@ -245,7 +245,10 @@ against it.
 Clients send every request to the session URL exactly as `Location` returned it, so the
 path always names the session's bucket. GCS does not document a session URL edited to name
 another bucket; floci-gcp answers it like an unknown session, and Service Usage checks the
-project that owns the bucket in the path, as on every other JSON API route.
+project that owns the bucket in the path, as on every other JSON API route. With Service
+Usage enforcement on and Storage disabled for that project, the request answers `403` before
+the session is looked up. A malformed `Content-Range` answers `400` before the session is
+looked up, so it does not tell a session on another bucket apart from an unknown one.
 
 The offset gap is the one session error GCS does not serve as JSON. Its body is the bare
 message as `text/plain`, and the Java SDK sniffs that content type to tell a client-side

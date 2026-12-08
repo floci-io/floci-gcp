@@ -118,11 +118,11 @@ public class GcsUploadController {
 
     private Response resumableChunk(String bucket, String uploadId, HttpHeaders headers, UriInfo uriInfo,
             byte[] body) {
-        service.requireResumableUploadBucket(bucket, uploadId);
         String contentRange = headers.getHeaderString("Content-Range");
         GcsContentRange range = contentRange != null && !contentRange.isBlank()
                 ? parseContentRange(contentRange, body.length)
                 : null;
+        service.requireResumableUploadBucket(bucket, uploadId);
         ResumableChunkOutcome outcome = service.applyResumableChunk(
                 uploadId, range, body, requestBaseUrl(headers, uriInfo));
         if (outcome.completed() != null) {

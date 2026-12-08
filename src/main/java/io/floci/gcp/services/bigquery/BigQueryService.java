@@ -911,6 +911,11 @@ public class BigQueryService {
             return job;
         }
 
+        if (jobLocation.explicit()) {
+            // An explicit location settles the destination check before the query reads any table or waits
+            // for writeLock.
+            admitDestinationDataset(projectId, options, jobLocation);
+        }
         SqlDialectTranslator.TableRef truncated = truncatedDestination(options);
         if (truncated != null) {
             // The job replaces its destination with what the query read. When the query reads the destination
@@ -7213,11 +7218,13 @@ public class BigQueryService {
     private static final class JobLocation {
 
         private final String projectId;
+        private final boolean explicit;
         private String location;
 
         JobLocation(String projectId, String requested) {
             this.projectId = projectId;
             this.location = requested != null && !requested.isBlank() ? requested : null;
+            this.explicit = location != null;
         }
 
         void admit(Dataset dataset) {
@@ -7247,6 +7254,11 @@ public class BigQueryService {
         boolean contains(Dataset dataset) {
             String datasetLocation = dataset.getLocation() != null ? dataset.getLocation() : "US";
             return location == null || location.equalsIgnoreCase(datasetLocation);
+        }
+
+        /** True when the request named the location, not when a dataset or region supplied it. */
+        boolean explicit() {
+            return explicit;
         }
 
         String resolved() {

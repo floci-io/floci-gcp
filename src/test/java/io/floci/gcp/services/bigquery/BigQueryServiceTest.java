@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -3476,6 +3477,49 @@ class BigQueryServiceTest {
         assertEquals("EU", service.query(PROJECT, null, null,
                 intoDestination("SELECT * FROM eu_ds.t1", "eu_ds", false)).getLocation());
         assertEquals(1, service.listTableData(PROJECT, "eu_ds", "out").rows().size());
+    }
+
+    @Test
+    void anExplicitJobLocationRejectsAMismatchedDestinationBeforeTheQueryRuns() {
+        BigQuerySqlEngine engine = mock(BigQuerySqlEngine.class);
+        when(engine.execute(any(), any())).thenReturn(new BigQuerySqlEngine.Result(
+                new TableSchema(List.of(field("value", "INTEGER", null))), List.of(Map.of("value", 1L)), "SELECT", 0));
+        BigQueryService mocked = new BigQueryService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), engine);
+        Dataset eu = newDataset("eu_ds");
+        eu.setLocation("EU");
+        mocked.createDataset(PROJECT, eu);
+
+        assertNotInLocation(assertThrows(GcpException.class, () -> mocked.query(PROJECT, "US", null,
+                intoDestination("SELECT 1 AS value", "eu_ds", false))), "eu_ds", "US");
+        assertNotInLocation(assertThrows(GcpException.class, () -> mocked.query(PROJECT, "US", null,
+                intoDestination("SELECT 1 AS value", "eu_ds", true))), "eu_ds", "US");
+        StoredJob failed = mocked.insertQuery(PROJECT, "US", null,
+                intoDestination("SELECT 1 AS value", "eu_ds", false));
+        assertEquals("notFound", failed.getErrorReason());
+        assertEquals("Not found: Dataset p1:eu_ds was not found in location US", failed.getErrorMessage());
+        verify(engine, never()).execute(any(), any());
+
+        StoredJob matching = mocked.query(PROJECT, "EU", null, intoDestination("SELECT 1 AS value", "eu_ds", false));
+        assertFalse(matching.failed(), matching.getErrorMessage());
+        assertEquals("EU", matching.getLocation());
+        verify(engine, times(1)).execute(any(), any());
+    }
+
+    @Test
+    void anExplicitJobLocationRejectsASelfReadingDestinationWithoutWaitingForWrites() throws Exception {
+        seedEuDataset();
+        service.createTable(PROJECT, "eu_ds", newTable("eu_ds", "out"));
+        java.lang.reflect.Field field = BigQueryService.class.getDeclaredField("writeLock");
+        field.setAccessible(true);
+        Object writeLock = field.get(service);
+
+        java.util.concurrent.CompletableFuture<Throwable> outcome;
+        synchronized (writeLock) {
+            outcome = java.util.concurrent.CompletableFuture.supplyAsync(() -> assertThrows(GcpException.class,
+                    () -> service.query(PROJECT, "US", null, intoDestination("SELECT * FROM eu_ds.out", "eu_ds", false))));
+            assertNotInLocation((GcpException) outcome.get(10, java.util.concurrent.TimeUnit.SECONDS), "eu_ds", "US");
+        }
     }
 
     private static Map<String, Object> euLoadConfig(String table) {

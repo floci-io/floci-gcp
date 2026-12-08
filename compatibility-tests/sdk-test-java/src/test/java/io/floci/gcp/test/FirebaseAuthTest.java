@@ -35,10 +35,12 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * firebase-admin SDK against floci-gcp via FIREBASE_AUTH_EMULATOR_HOST. Client-mode
@@ -177,6 +179,37 @@ class FirebaseAuthTest {
 
         assertThatThrownBy(() -> auth.getUser(UID))
                 .isInstanceOf(FirebaseAuthException.class);
+    }
+
+    @Test
+    void providerDataFollowsEmailAndPhoneNumber() throws Exception {
+        String uid = UID + "-providers";
+        String oldEmail = uid.toLowerCase() + "-old@example.com";
+        String newEmail = uid.toLowerCase() + "-new@example.com";
+        String phoneNumber = "+1555" + (1_000_000 + new Random().nextInt(9_000_000));
+        auth.createUser(new UserRecord.CreateRequest()
+                .setUid(uid)
+                .setEmail(oldEmail)
+                .setPassword("secret123")
+                .setPhoneNumber(phoneNumber));
+        try {
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid)
+                    .containsExactlyInAnyOrder(tuple("password", oldEmail), tuple("phone", phoneNumber));
+
+            auth.updateUser(new UserRecord.UpdateRequest(uid).setEmail(newEmail).setDisplayName("New Name"));
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid, UserInfo::getDisplayName)
+                    .containsExactlyInAnyOrder(
+                            tuple("password", newEmail, "New Name"), tuple("phone", phoneNumber, null));
+
+            auth.updateUser(new UserRecord.UpdateRequest(uid).setPhoneNumber(null));
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId)
+                    .containsExactly("password");
+        } finally {
+            auth.deleteUser(uid);
+        }
     }
 
     @Test

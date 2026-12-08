@@ -175,7 +175,6 @@ public class FirebaseAuthService {
         }
         if (password != null) {
             setPassword(user, password);
-            upsertPasswordProvider(user);
         }
         putUser(project, user);
         LOG.debugf("firebaseauth signUp project=%s localId=%s provider=%s", project, user.getLocalId(), provider);
@@ -341,7 +340,6 @@ public class FirebaseAuthService {
             check(password.length() >= PASSWORD_MIN_LENGTH,
                     "WEAK_PASSWORD : Password should be at least 6 characters");
             setPassword(user, password);
-            upsertPasswordProvider(user);
             signInProvider = "password";
             revokesTokens = true;
         }
@@ -376,7 +374,6 @@ public class FirebaseAuthService {
                 check(phoneNumber.startsWith("+"), "INVALID_PHONE_NUMBER : Invalid format.");
                 check(findByPhoneNumber(project, phoneNumber) == null, "PHONE_NUMBER_EXISTS");
                 user.setPhoneNumber(phoneNumber);
-                upsertProvider(user, ProviderUserInfo.phone(phoneNumber));
             }
             if (body.get("validSince") != null) {
                 user.setValidSince(str(body.get("validSince")));
@@ -425,7 +422,7 @@ public class FirebaseAuthService {
         if (user.getEmailVerified() != null) {
             response.put("emailVerified", user.getEmailVerified());
         }
-        if (user.getProviderUserInfo() != null && !user.getProviderUserInfo().isEmpty()) {
+        if (user.getProviderUserInfo() != null) {
             response.put("providerUserInfo", user.getProviderUserInfo());
         }
         if (user.getPasswordHash() != null) {
@@ -578,13 +575,7 @@ public class FirebaseAuthService {
         check(request.allowOverwrite() || !accounts.containsKey(upload.localId()),
                 "localId belongs to an existing account - can not overwrite.");
 
-        if (user.getEmail() != null && user.getPasswordHash() != null) {
-            providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
-        }
-        if (user.getPhoneNumber() != null) {
-            providers.add(ProviderUserInfo.phone(user.getPhoneNumber()));
-        }
-        user.setProviderUserInfo(providers.isEmpty() ? null : providers);
+        user.setProviderUserInfo(providers);
         return user;
     }
 
@@ -904,6 +895,7 @@ public class FirebaseAuthService {
     }
 
     private void putUser(String project, StoredUser user) {
+        syncPasswordAndPhoneProviders(user);
         try {
             userStore.put(userKey(project, user.getLocalId()), MAPPER.writeValueAsString(user));
         } catch (Exception e) {
@@ -955,20 +947,17 @@ public class FirebaseAuthService {
         user.setValidSince(String.valueOf(Instant.now().getEpochSecond()));
     }
 
-    private void upsertPasswordProvider(StoredUser user) {
-        if (user.getEmail() == null) {
-            return;
-        }
-        upsertProvider(user,
-                ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
-    }
-
-    private static void upsertProvider(StoredUser user, ProviderUserInfo info) {
+    private static void syncPasswordAndPhoneProviders(StoredUser user) {
         List<ProviderUserInfo> providers = new ArrayList<>(
                 user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
-        providers.removeIf(p -> info.getProviderId().equals(p.getProviderId()));
-        providers.add(info);
-        user.setProviderUserInfo(providers);
+        providers.removeIf(p -> "password".equals(p.getProviderId()) || "phone".equals(p.getProviderId()));
+        if (user.getEmail() != null && user.getPasswordHash() != null) {
+            providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
+        }
+        if (user.getPhoneNumber() != null) {
+            providers.add(ProviderUserInfo.phone(user.getPhoneNumber()));
+        }
+        user.setProviderUserInfo(providers.isEmpty() ? null : providers);
     }
 
     private static String randomSalt() {

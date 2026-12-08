@@ -434,6 +434,79 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void adminCreateAddsPasswordAndPhoneProviders() throws Exception {
+        create(ADMIN, Map.of("localId", "create-phone", "email", "create-phone@example.com",
+                "password", "secret123", "displayName", "Phone User", "phoneNumber", "+15555550130"));
+
+        lookup(ADMIN, "create-phone")
+                .body("users[0].providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "password", "rawId", "create-phone@example.com",
+                                "federatedId", "create-phone@example.com", "email", "create-phone@example.com",
+                                "displayName", "Phone User"),
+                        Map.of("providerId", "phone", "rawId", "+15555550130",
+                                "phoneNumber", "+15555550130"))));
+        String idToken = signInWithPassword("create-phone@example.com", "secret123")
+                .statusCode(200)
+                .extract().path("idToken");
+        Map<?, ?> firebase = (Map<?, ?>) decodeSegment(idToken, 1).get("firebase");
+        assertEquals(List.of("+15555550130"), ((Map<?, ?>) firebase.get("identities")).get("phone"));
+    }
+
+    @Test
+    void updateKeepsThePasswordProviderInStepWithTheAccount() {
+        String base = accountsOf("fb-update-providers");
+        create(base, Map.of("localId", "a", "email", "old@example.com", "password", "secret123"));
+
+        update(base, Map.of("localId", "a", "email", "new@example.com",
+                "displayName", "New Name", "photoUrl", "https://example.com/new.png"))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(Map.of(
+                        "providerId", "password", "rawId", "new@example.com",
+                        "federatedId", "new@example.com", "email", "new@example.com",
+                        "displayName", "New Name", "photoUrl", "https://example.com/new.png"))));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("DISPLAY_NAME", "PHOTO_URL")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(Map.of(
+                        "providerId", "password", "rawId", "new@example.com",
+                        "federatedId", "new@example.com", "email", "new@example.com"))));
+
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("EMAIL")))
+                .statusCode(200)
+                .body("providerUserInfo", nullValue());
+        update(base, Map.of("localId", "a", "email", "again@example.com"))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("again@example.com")));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("PASSWORD")))
+                .statusCode(200)
+                .body("providerUserInfo", nullValue());
+        lookup(base, "a")
+                .body("users[0].email", equalTo("again@example.com"))
+                .body("users[0]", not(org.hamcrest.Matchers.hasKey("providerUserInfo")));
+    }
+
+    @Test
+    void updateKeepsFederatedProvidersUntilTheyAreDeleted() {
+        String base = accountsOf("fb-update-federated");
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-1",
+                "email", "google@example.com", "displayName", "Google Name");
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a", "email", "old@example.com",
+                "rawPassword", "secret123", "providerUserInfo", List.of(google)))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        update(base, Map.of("localId", "a", "email", "new@example.com", "displayName", "New Name"))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("raw-1", "new@example.com")))
+                .body("providerUserInfo[0]", equalTo(google));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("PASSWORD")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(google)));
+        update(base, Map.of("localId", "a", "deleteProvider", List.of("google.com"))).statusCode(200);
+        lookup(base, "a")
+                .body("users[0]", not(org.hamcrest.Matchers.hasKey("providerUserInfo")));
+    }
+
+    @Test
     void batchCreateReportsInvalidEntriesAndImportsTheRest() {
         String base = accountsOf("fb-import-errors");
         String tooLarge = "{\"a\":\"" + "x".repeat(1000) + "\"}";
@@ -587,13 +660,28 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     private static ValidatableResponse updatePhoneNumber(String accounts, String localId, String phoneNumber) {
+        return update(accounts, Map.of("localId", localId, "phoneNumber", phoneNumber));
+    }
+
+    private static ValidatableResponse update(String accounts, Map<String, Object> body) {
         return given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .header("Authorization", "Bearer owner")
-                .body(Map.of("localId", localId, "phoneNumber", phoneNumber))
+                .body(body)
                 .when().post(accounts + ":update")
                 .then();
+    }
+
+    private static void create(String accounts, Map<String, Object> body) {
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .header("Authorization", "Bearer owner")
+                .body(body)
+                .when().post(accounts)
+                .then()
+                .statusCode(200);
     }
 
     private static ValidatableResponse signInWithPassword(String email, String password) {

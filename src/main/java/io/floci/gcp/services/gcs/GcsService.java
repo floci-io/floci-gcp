@@ -2796,7 +2796,21 @@ public class GcsService {
         }
     }
 
-    public CompletedResumableUpload completedResumableUpload(String uploadId) {
+    // A session belongs to the bucket it was started for, so a session URI rewritten to name
+    // another bucket is answered like an unknown session. The bucket never changes for an
+    // upload id, and a finished session is recorded before the active one is dropped, so
+    // reading the active map first needs no lock.
+    public void requireResumableUploadBucket(String bucket, String uploadId) {
+        ResumableUpload upload = resumableUploads.get(uploadId);
+        CompletedResumableUpload completed = upload == null ? completedResumableUploads.get(uploadId) : null;
+        String sessionBucket = upload != null ? upload.bucket() : completed != null ? completed.bucket() : null;
+        if (sessionBucket != null && !sessionBucket.equals(bucket)) {
+            LOG.debugf("resumable upload request names bucket %s, not the session's bucket", bucket);
+            throw GcpException.notFound("Resumable upload not found: " + uploadId);
+        }
+    }
+
+    CompletedResumableUpload completedResumableUpload(String uploadId) {
         return completedResumableUploads.get(uploadId);
     }
 

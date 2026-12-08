@@ -41,7 +41,12 @@ For REST requests floci-gcp resolves the project in this order:
 
 On REST requests, a project number in any of these positions resolves to the ID of the
 project it belongs to. Projects named in a request are registered on first use and then
-show up in the [Resource Manager](../services/resource-manager.md) API.
+show up in the [Resource Manager](../services/resource-manager.md) API. A known project's number
+in the path (`/v1/projects/{number}/secrets/s`) is replaced by its ID before the request is
+routed, so `projects/{number}/...` and `projects/{id}/...` address the same data and responses
+return the ID form, as on gRPC. A number that belongs to no known project is passed on unchanged.
+Service Usage is the exception: it resolves the number itself and keeps it in the names it returns,
+as Service Usage names the consumer by project number.
 
 gRPC requests resolve the project in this order: the request message's own target
 (`projects/{project}/topics/{topic}`, or a `project_id` field), then the `x-goog-request-params`
@@ -177,14 +182,13 @@ evaluated. These settings make it stricter. All are off by default.
 ## Known Gaps
 
 - No organizations or folders: every project stands alone, and there are no organization policies.
-- On REST, services that store by the resource name in the path keep the project as the request
-  names it, so `projects/{number}/...` and `projects/{id}/...` address different data there. A
-  number maps to the ID for the request project, for Service Usage enablement, and for project
-  IAM policies. Cloud Storage bucket listing accepts a number directly.
+- On REST, only the project in the path is mapped. A project number inside a request body (for
+  example a log entry's `logName`, or a resource name in a JSON field) is kept as sent. Cloud
+  Storage bucket listing accepts a number in the `project` query parameter directly.
 - Over gRPC, a name in a nested field that the API's protos do not annotate as a resource name is
   kept as the request names it. Firestore is the exception: its document names are mapped
   wherever they appear.
-- A gRPC response names the project by ID even when the request used its number. Real Secret
+- A response names the project by ID even when the request used its number. Real Secret
   Manager returns the project number in resource names whichever form the request used.
 - Only the first message of a gRPC stream is mapped; later messages of the same stream (upload
   chunks, appended rows, acknowledgements) are passed on as sent.

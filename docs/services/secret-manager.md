@@ -50,8 +50,9 @@ Version 3 bindings can condition grants on `resource.service`, `resource.type`,
 Create checks the parent project, so its `resource.name` is
 `projects/{project}`. Version checks use the full version name.
 
-Regional `projects/*/locations/*` paths, v1beta1, and rotation methods are
-not implemented. Organization and folder policies are not evaluated.
+Regional `projects/*/locations/*` secret paths answer `UNIMPLEMENTED` before
+the Secret Manager permission check. v1beta1 and rotation methods are not
+implemented. Organization and folder policies are not evaluated.
 
 ## Quick Start
 
@@ -238,8 +239,10 @@ emulator resources.
 ## Limitations
 
 - Regional secrets (`projects/{project}/locations/{location}/secrets/...`) are not
-  supported. gRPC calls that use a regional parent or name return `UNIMPLEMENTED`,
-  and the REST API only serves the global `/v1/projects/{project}/secrets/...` paths.
+  supported. Calls that use a regional parent or name return `UNIMPLEMENTED` over
+  gRPC and HTTP 501 with status `UNIMPLEMENTED` over REST
+  (`/v1/projects/{project}/locations/{location}/secrets/...`), including when IAM
+  enforcement is on.
 - gRPC parents and names must match `projects/{project}`,
   `projects/{project}/secrets/{secret}` or
   `projects/{project}/secrets/{secret}/versions/{version}`; anything else returns

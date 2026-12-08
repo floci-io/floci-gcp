@@ -19,16 +19,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The subset of the Logging query language that sinks, exclusions, log-based metrics and ListLogEntries evaluate.
@@ -36,12 +35,8 @@ import java.util.function.Predicate;
  * ListLogEntries with INVALID_ARGUMENT, so no filter silently matches more than it says.
  */
 final class SinkLogEntryFilter {
-    /** A date and time with an offset written without its colon, such as {@code -0400}. */
-    private static final DateTimeFormatter BASIC_OFFSET_TIMESTAMP = new DateTimeFormatterBuilder()
-            .parseCaseInsensitive()
-            .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
-            .appendOffset("+HHMM", "Z")
-            .toFormatter(Locale.ROOT);
+    /** A trailing offset written without its colon, such as {@code -0400}. */
+    private static final Pattern BASIC_OFFSET = Pattern.compile("([+-][0-9]{2})([0-9]{2})$");
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
     private static final JsonMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -447,7 +442,11 @@ final class SinkLogEntryFilter {
         try {
             return Instant.parse(value);
         } catch (DateTimeException notExtended) {
-            return OffsetDateTime.parse(value, BASIC_OFFSET_TIMESTAMP).toInstant();
+            Matcher offset = BASIC_OFFSET.matcher(value);
+            if (!offset.find()) {
+                throw notExtended;
+            }
+            return Instant.parse(value.substring(0, offset.start()) + offset.group(1) + ":" + offset.group(2));
         }
     }
 

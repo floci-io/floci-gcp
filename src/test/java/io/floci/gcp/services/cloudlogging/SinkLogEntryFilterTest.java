@@ -236,8 +236,17 @@ class SinkLogEntryFilterTest {
         }
         assertTrue(SinkLogEntryFilter.parse(field + ">=\"2026-10-20T03:59:59.999999-0000\"").test(entry));
         assertFalse(SinkLogEntryFilter.parse(field + "<\"2026-10-20T00:00:00-0400\"").test(entry));
+        StoredLogEntry leapSecond = entry();
+        leapSecond.setTimestamp("2016-12-31T23:59:59Z");
+        leapSecond.setReceiveTimestamp("2016-12-31T23:59:59Z");
+        for (String operator : List.of("=", "<", ">")) {
+            assertEquals(SinkLogEntryFilter.parse(field + operator + "\"2016-12-31T23:59:60+00:00\"").test(leapSecond),
+                    SinkLogEntryFilter.parse(field + operator + "\"2016-12-31T23:59:60+0000\"").test(leapSecond),
+                    operator);
+        }
         for (String invalid : List.of("2026-10-20T04:00:00+000", "2026-10-20T04:00:00+00:0",
-                "2026-10-20T04:00:00+2400", "2026-10-20T04:00:00+0000junk")) {
+                "2026-10-20T04:00:00+2400", "2026-10-20T04:00:00+0000junk", "2026-02-30T12:00:00+0000",
+                "2026-13-01T00:00:00+0000", "2026-10-20T04:00+0000", "2026-10-20T04:00Z")) {
             GcpException error = assertThrows(GcpException.class,
                     () -> SinkLogEntryFilter.parse(field + "=\"" + invalid + "\""), invalid);
             assertEquals("INVALID_ARGUMENT", error.getGcpStatus(), invalid);

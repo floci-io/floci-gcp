@@ -547,6 +547,92 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void updateLinksFederatedProviders() {
+        String base = accountsOf("fb-link");
+        create(base, Map.of("localId", "a", "email", "a@example.com", "password", "secret123"));
+        Map<String, Object> password = Map.of("providerId", "password", "rawId", "a@example.com",
+                "federatedId", "a@example.com", "email", "a@example.com");
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-google",
+                "federatedId", "raw-google", "email", "google@example.com", "displayName", "Google Name");
+        Map<String, Object> oidc = Map.of("providerId", "oidc.test", "rawId", "raw-oidc", "federatedId", "raw-oidc");
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo", Map.of(
+                "providerId", "google.com", "rawId", "raw-google",
+                "email", "google@example.com", "displayName", "Google Name")))
+                .statusCode(200)
+                .body("email", equalTo("a@example.com"))
+                .body("providerUserInfo", equalTo(List.of(google, password)));
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "oidc.test", "rawId", "raw-oidc")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(google, oidc, password)));
+        lookup(base, Map.of("federatedUserId", List.of(Map.of("providerId", "google.com", "rawId", "raw-google"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("a")))
+                .body("users[0].providerUserInfo", equalTo(List.of(google, oidc, password)));
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-google")))
+                .statusCode(200);
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-google-2")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-google-2", "federatedId", "raw-google-2"),
+                        oidc, password)));
+        update(base, Map.of("localId", "a", "deleteProvider", List.of("google.com")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(oidc, password)));
+    }
+
+    @Test
+    void updateRejectsInvalidProviderLinks() {
+        String base = accountsOf("fb-link-errors");
+        create(base, Map.of("localId", "owner"));
+        create(base, Map.of("localId", "other"));
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-1");
+        update(base, Map.of("localId", "owner", "linkProviderUserInfo", google)).statusCode(200);
+
+        Map<Object, String> errors = Map.of(
+                google, "FEDERATED_USER_ID_ALREADY_LINKED",
+                Map.of("rawId", "raw-2"), "MISSING_PROVIDER_ID",
+                Map.of("providerId", "google.com"), "MISSING_RAW_ID",
+                Map.of("providerId", "password", "rawId", "x"), "INVALID_PROVIDER_ID",
+                Map.of("providerId", "phone", "rawId", "+15555550140"), "INVALID_PROVIDER_ID",
+                Map.of(), "MISSING_PROVIDER_ID",
+                "", "Invalid JSON payload received.",
+                List.of(), "Invalid JSON payload received.");
+        errors.forEach((link, message) -> update(base,
+                Map.of("localId", "other", "displayName", "Changed", "linkProviderUserInfo", link))
+                .statusCode(400)
+                .body("error.message", equalTo(message)));
+
+        lookup(base, "other")
+                .body("users[0].displayName", nullValue())
+                .body("users[0].providerUserInfo", nullValue());
+    }
+
+    @Test
+    void clientUpdateCannotLinkProviders() {
+        Map<String, Object> signUp = signUpClient("client-link@example.com");
+
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .queryParam("key", "fake-api-key")
+                .body(Map.of("idToken", signUp.get("idToken"),
+                        "linkProviderUserInfo", Map.of("providerId", "google.com", "rawId", "raw-client")))
+                .when().post(CLIENT + ":update")
+                .then()
+                .statusCode(400)
+                .body("error.message", equalTo(
+                        "UNEXPECTED_PARAMETER : link_provider_user_info is not allowed with ID token."));
+
+        lookup(ADMIN, (String) signUp.get("localId"))
+                .body("users[0].providerUserInfo.providerId", equalTo(List.of("password")));
+    }
+
+    @Test
     void batchCreateReportsInvalidEntriesAndImportsTheRest() {
         String base = accountsOf("fb-import-errors");
         String tooLarge = "{\"a\":\"" + "x".repeat(1000) + "\"}";

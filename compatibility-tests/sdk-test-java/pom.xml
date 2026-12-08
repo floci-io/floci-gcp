@@ -75,6 +75,11 @@
             <version>v2-rev20260911-2.0.0</version>
         </dependency>
         <dependency>
+            <groupId>com.google.apis</groupId>
+            <artifactId>google-api-services-identitytoolkit</artifactId>
+            <version>v1-rev20261026-2.9.3</version>
+        </dependency>
+        <dependency>
             <groupId>com.google.cloud</groupId>
             <artifactId>google-cloud-compute</artifactId>
             <version>1.106.0</version>

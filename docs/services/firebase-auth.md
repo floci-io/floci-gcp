@@ -52,6 +52,30 @@ Admin calls also accept access tokens issued by floci-gcp, such as those from IA
   There is no verification endpoint as the Admin SDKs verify session cookies locally, and
   `checkRevoked` goes through `accounts:lookup`.
 
+## IAM enforcement
+
+With `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`, requests with a service-account or
+federated token issued by floci-gcp need these permissions on the project:
+
+| Method | Permission |
+|---|---|
+| `accounts` (create), `accounts:signUp`, `accounts:batchCreate` | `firebaseauth.users.create` |
+| `accounts:lookup`, `accounts:batchGet` | `firebaseauth.users.get` |
+| `accounts:update` | `firebaseauth.users.update` |
+| `accounts:delete`, `accounts:batchDelete` | `firebaseauth.users.delete` |
+| `:createSessionCookie` | `firebaseauth.users.createSession` |
+
+For these callers, password hashes are redacted as in production. `passwordHash` is `UkVEQUNURUQ=`
+(base64 of `REDACTED`) and `salt` is left out.
+
+- `accounts:batchGet` redacts unless the caller also has `firebaseauth.configs.getHashConfig`.
+  `roles/firebaseauth.admin` has it. `roles/firebaseauth.viewer` and
+  `roles/firebase.sdkAdminServiceAgent` do not.
+- `accounts:lookup` and `accounts:update` always redact.
+
+`Bearer owner`, which the Admin SDKs send when `FIREBASE_AUTH_EMULATOR_HOST` is set, is not evaluated
+and reads the stored hashes. See [IAM](iam.md#opt-in-enforcement).
+
 ## Quick Start
 
 === "Java (firebase-admin)"

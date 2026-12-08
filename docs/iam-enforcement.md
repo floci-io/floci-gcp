@@ -8,7 +8,7 @@ An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
 secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Logging project and organization
-sink management, IAM service-account/key management and direct access-token
+sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
 through every adapter except in GCS bucket policies; see [Custom roles](services/iam.md#custom-roles). IAM policy methods also
@@ -245,6 +245,22 @@ assertions, observed Pub/Sub delivery after permitted/denied runs, JSON null
 normalization, domain-scoped project names, and disabled-mode controls. The compatibility workflow includes it
 in the isolated enforcing native run. See the [Scheduler inventory](services/scheduler.md#iam-enforcement)
 for local condition semantics and unsupported targets.
+
+### Firebase Auth evidence
+
+- [Identity Platform access control](https://docs.cloud.google.com/identity-platform/docs/access-control)
+  lists the permission for each method.
+- The [batchGet reference](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/projects.accounts/batchGet)
+  says the password hash and salt need additional permissions and are redacted without them.
+  [Firebase](https://firebase.google.com/docs/auth/admin/manage-users#password_hashes_of_listed_users)
+  names `firebaseauth.configs.getHashConfig`.
+- The [official Auth emulator](https://github.com/firebase/firebase-tools/blob/8d41199f3ecc7d38daaa7363d5f98f0c6a52c0bf/src/emulator/auth/operations.ts#L2453-L2459)
+  notes that production sets `passwordHash` to `UkVEQUNURUQ=` and removes `salt`, except when exporting users.
+- `gcloud iam roles describe` for the fourteen predefined roles in the adapter and for the basic roles.
+
+`FirebaseAuthIamAuthorizationAdapterServiceTest` inventories the handlers and role slices.
+`FirebaseAuthIamEnforcementTest` uses the official Identity Toolkit Java client with and without
+enforcement. The exact production body of a denied request has not been checked.
 
 ### Cloud Logging sink evidence
 

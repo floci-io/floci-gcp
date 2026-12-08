@@ -54,6 +54,8 @@ public class FirebaseAuthService {
 
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int PASSWORD_MIN_LENGTH = 6;
+    /** Base64 of {@code REDACTED}. */
+    private static final String REDACTED_PASSWORD_HASH = "UkVEQUNURUQ=";
     private static final long TOKEN_EXPIRES_IN_SECONDS = 3600;
     private static final long SESSION_COOKIE_MIN_VALID_DURATION = 5 * 60;
     private static final long SESSION_COOKIE_MAX_VALID_DURATION = 14 * 24 * 60 * 60;
@@ -271,7 +273,8 @@ public class FirebaseAuthService {
 
     // ── lookup ────────────────────────────────────────────────────────────────
 
-    public Map<String, Object> lookup(String project, Map<String, Object> body, boolean privileged) {
+    public Map<String, Object> lookup(String project, Map<String, Object> body, boolean privileged,
+            boolean redactPasswords) {
         List<StoredUser> users = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         if (privileged) {
@@ -293,14 +296,15 @@ public class FirebaseAuthService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "identitytoolkit#GetAccountInfoResponse");
         if (!users.isEmpty()) {
-            response.put("users", users);
+            response.put("users", redactPasswords ? redact(users) : users);
         }
         return response;
     }
 
     // ── update (setAccountInfo) ───────────────────────────────────────────────
 
-    public Map<String, Object> update(String project, Map<String, Object> body, boolean privileged) {
+    public Map<String, Object> update(String project, Map<String, Object> body, boolean privileged,
+            boolean redactPasswords) {
         String idToken = str(body.get("idToken"));
         StoredUser user;
         String signInProvider = null;
@@ -425,7 +429,7 @@ public class FirebaseAuthService {
             response.put("providerUserInfo", user.getProviderUserInfo());
         }
         if (user.getPasswordHash() != null) {
-            response.put("passwordHash", user.getPasswordHash());
+            response.put("passwordHash", redactPasswords ? REDACTED_PASSWORD_HASH : user.getPasswordHash());
         }
         if (revokesTokens && signInProvider != null) {
             response.putAll(issueTokens(project, user, signInProvider, Map.of()));
@@ -628,7 +632,8 @@ public class FirebaseAuthService {
 
     // ── batchGet / batchDelete ────────────────────────────────────────────────
 
-    public Map<String, Object> batchGet(String project, int maxResults, String nextPageToken) {
+    public Map<String, Object> batchGet(String project, int maxResults, String nextPageToken,
+            boolean redactPasswords) {
         int effectiveMax = maxResults <= 0 ? 20 : Math.min(maxResults, 1000);
         List<StoredUser> all = listUsers(project).stream()
                 .filter(u -> nextPageToken == null || nextPageToken.isEmpty()
@@ -639,12 +644,21 @@ public class FirebaseAuthService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "identitytoolkit#DownloadAccountResponse");
         if (!page.isEmpty()) {
-            response.put("users", page);
+            response.put("users", redactPasswords ? redact(page) : page);
         }
         if (page.size() >= effectiveMax) {
             response.put("nextPageToken", page.get(page.size() - 1).getLocalId());
         }
         return response;
+    }
+
+    private static List<StoredUser> redact(List<StoredUser> users) {
+        return users.stream().map(user -> {
+            StoredUser redacted = MAPPER.convertValue(user, StoredUser.class);
+            redacted.setPasswordHash(user.getPasswordHash() == null ? null : REDACTED_PASSWORD_HASH);
+            redacted.setSalt(null);
+            return redacted;
+        }).toList();
     }
 
     public Map<String, Object> batchDelete(String project, Map<String, Object> body) {

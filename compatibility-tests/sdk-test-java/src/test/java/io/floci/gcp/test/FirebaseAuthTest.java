@@ -244,9 +244,8 @@ class FirebaseAuthTest {
                         .setUid(googleUid)
                         .build())
                 .build();
+        assertThat(auth.importUsers(List.of(user)).getErrors()).isEmpty();
         try {
-            assertThat(auth.importUsers(List.of(user)).getErrors()).isEmpty();
-
             assertThat(auth.getUserByProviderUid("google.com", googleUid).getUid()).isEqualTo(uid);
 
             ProviderIdentifier unknown = new ProviderIdentifier("google.com", googleUid + "-unknown");

@@ -3494,7 +3494,7 @@ class BigQueryServiceTest {
                 "max_time_travel_hours=1e999999999", "default_rounding_mode='ROUND_HALF_UP'",
                 "default_table_expiration_days=-0.0000000001", "default_partition_expiration_days=-0.0000000001",
                 "default_table_expiration_days=1e999999999", "default_partition_expiration_days=1e999999999",
-                "default_table_expiration_days=0.00000000001")) {
+                "default_table_expiration_days=0.00000000001", "default_table_expiration_days=1e-999999999")) {
             assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,
                     "CREATE SCHEMA refused OPTIONS(" + option + ")", null), option);
             assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,

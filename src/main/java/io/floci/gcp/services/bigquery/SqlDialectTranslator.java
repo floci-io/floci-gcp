@@ -2928,7 +2928,6 @@ final class SqlDialectTranslator {
         }
     }
 
-    /** A numeric literal, optionally signed; null for anything else. */
     /** A malformed number the lexer still emits, such as {@code 1e}, fails the query instead of escaping it. */
     private static BigDecimal schemaNumber(String name, List<Token> value, String expectedType) {
         BigDecimal number;
@@ -2944,6 +2943,7 @@ final class SqlDialectTranslator {
         return number;
     }
 
+    /** A numeric literal, optionally signed; null for anything else. */
     private static BigDecimal numericOption(List<Token> value) {
         if (value.size() == 1 && value.getFirst().kind == Kind.NUMBER) {
             return new BigDecimal(value.getFirst().text);

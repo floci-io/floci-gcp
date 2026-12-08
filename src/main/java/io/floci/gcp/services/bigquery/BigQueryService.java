@@ -5257,8 +5257,9 @@ public class BigQueryService {
 
     /**
      * Range-checked before the value is expanded, so an exponent such as {@code 1e999999999} is refused
-     * without building its digits. A positive fraction of a millisecond rounds up, so it meets the
-     * one-hour minimum check instead of passing as 0, which means no expiration.
+     * without building its digits. A positive fraction of a millisecond counts as 1, so it meets the
+     * one-hour minimum check instead of passing as 0, which means no expiration; it is compared rather
+     * than rounded, since rounding {@code 1e-999999999} would build a power of ten that size.
      */
     private static String daysToMillis(String name, BigDecimal days) {
         if (days.signum() < 0) {
@@ -5267,7 +5268,11 @@ public class BigQueryService {
         if (days.compareTo(MAX_EXPIRATION_DAYS) > 0) {
             throw QueryEngine.invalidQuery("Option " + name + " is too large");
         }
-        return days.multiply(MILLIS_PER_DAY).setScale(0, RoundingMode.CEILING).toPlainString();
+        BigDecimal millis = days.multiply(MILLIS_PER_DAY);
+        if (millis.signum() > 0 && millis.compareTo(BigDecimal.ONE) < 0) {
+            return "1";
+        }
+        return millis.setScale(0, RoundingMode.CEILING).toPlainString();
     }
 
     /** The largest day count whose milliseconds still fit in an int64. */

@@ -38,6 +38,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigInteger;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -262,6 +263,12 @@ public class GcsService {
         // whether something with that name happens to exist.
         GcsBucketNames.validate(name);
         validateCustomPlacement(body);
+        if (body != null) {
+            // Refuse a wrong type before anything is stored: a value the bucket cannot hold would
+            // otherwise be persisted and break every later read of the bucket.
+            requireFieldType(body, "location", String.class, "a string");
+            requireBucketFieldTypes(body);
+        }
         Map<String, String> labels = body == null ? null : patchLabels(null, body.get("labels"));
         synchronized (bucketLock(name)) {
             if (bucketStore.get(name).isPresent()) {
@@ -499,20 +506,84 @@ public class GcsService {
         }
     }
 
-    private static void requireBucketFieldTypes(Map<String, Object> patch) {
+    /**
+     * Refuses a bucket field whose JSON type does not match the Bucket schema of the storage
+     * discovery document, for the fields that are stored as sent and read back with a cast.
+     */
+    private static void requireBucketFieldTypes(Map<String, Object> fields) {
         for (String field : PATCHED_BUCKET_OBJECT_FIELDS) {
-            requireFieldType(patch, field, Map.class, "an object");
+            requireFieldType(fields, field, Map.class, "an object");
         }
-        requireFieldType(patch, "storageClass", String.class, "a string");
-        requireFieldType(patch, "defaultEventBasedHold", Boolean.class, "a boolean");
-        requireFieldType(patch, "cors", List.class, "an array of objects");
-        if (patch.get("cors") instanceof List<?> rules) {
-            for (Object rule : rules) {
-                if (!(rule instanceof Map<?, ?>)) {
+        requireFieldType(fields, "storageClass", String.class, "a string");
+        requireFieldType(fields, "defaultEventBasedHold", Boolean.class, "a boolean");
+        requireFieldType(fields, "cors", List.class, "an array of objects");
+        if (fields.get("cors") instanceof List<?> rules) {
+            for (int i = 0; i < rules.size(); i++) {
+                if (!(rules.get(i) instanceof Map<?, ?> rule)) {
                     throw GcpException.invalidArgument("Invalid value for field 'cors': expected an array of objects");
                 }
+                String prefix = "cors[" + i + "].";
+                for (String field : CORS_STRING_LIST_FIELDS) {
+                    requireStringList(rule.get(field), prefix + field);
+                }
+                requireInteger(rule.get("maxAgeSeconds"), prefix + "maxAgeSeconds",
+                        Integer.MIN_VALUE, Integer.MAX_VALUE, "an integer");
             }
         }
+        if (fields.get("versioning") instanceof Map<?, ?> versioning) {
+            Object enabled = versioning.get("enabled");
+            if (enabled != null && !(enabled instanceof Boolean)) {
+                throw invalidField("versioning.enabled", "a boolean");
+            }
+        }
+        if (fields.get("retentionPolicy") instanceof Map<?, ?> retentionPolicy) {
+            // int64 is a string on the wire; a JSON number is accepted as well. The buckets resource
+            // bounds it: "greater than 0 seconds and less than 3,155,760,000 seconds"
+            // (https://cloud.google.com/storage/docs/json_api/v1/buckets#resource).
+            requireInteger(retentionPolicy.get("retentionPeriod"), "retentionPolicy.retentionPeriod",
+                    1, MAX_RETENTION_PERIOD_SECONDS - 1,
+                    "an integer greater than 0 and less than " + MAX_RETENTION_PERIOD_SECONDS);
+        }
+    }
+
+    private static void requireStringList(Object value, String field) {
+        if (value == null) {
+            return;
+        }
+        if (!(value instanceof List<?> items) || !items.stream().allMatch(String.class::isInstance)) {
+            throw invalidField(field, "an array of strings");
+        }
+    }
+
+    /**
+     * Accepts a JSON integer or a decimal string, as the JSON API does for integer fields,
+     * from {@code min} to {@code max} inclusive.
+     */
+    private static void requireInteger(Object value, String field, long min, long max, String expected) {
+        if (value == null) {
+            return;
+        }
+        long parsed;
+        try {
+            if (value instanceof Integer || value instanceof Long || value instanceof Short) {
+                parsed = ((Number) value).longValue();
+            } else if (value instanceof BigInteger big) {
+                parsed = big.longValueExact();
+            } else if (value instanceof String text) {
+                parsed = Long.parseLong(text);
+            } else {
+                throw invalidField(field, expected);
+            }
+        } catch (NumberFormatException | ArithmeticException notAnInteger) {
+            throw invalidField(field, expected);
+        }
+        if (parsed < min || parsed > max) {
+            throw invalidField(field, expected);
+        }
+    }
+
+    private static GcpException invalidField(String field, String expected) {
+        return GcpException.invalidArgument("Invalid value for field '" + field + "': expected " + expected);
     }
 
     private Map<String, Object> updateIamConfiguration(Map<String, Object> current,
@@ -1162,6 +1233,11 @@ public class GcsService {
 
     private static final List<String> PATCHED_BUCKET_OBJECT_FIELDS = List.of("versioning", "lifecycle",
             "retentionPolicy", "softDeletePolicy", "iamConfiguration");
+
+    private static final List<String> CORS_STRING_LIST_FIELDS = List.of("origin", "method", "responseHeader");
+
+    /** The exclusive upper bound of a bucket retention period: 100 years of 365.25 days. */
+    private static final long MAX_RETENTION_PERIOD_SECONDS = 3_155_760_000L;
 
     // ── Soft delete ──────────────────────────────────────────────────────────
     //

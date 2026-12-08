@@ -54,8 +54,9 @@ other version. Only `projects/{project}` parents are served, not folders or orga
 Every method resolves `{project}` through the [project registry](resource-manager.md). A
 project number that belongs to no known project, such as the `00000000000` the Google
 provider probes before it creates a project with a billing account, returns `403
-PERMISSION_DENIED`, as GCP answers for a project the caller cannot see. In
-[strict mode](resource-manager.md#strict-mode) an unknown project ID does too.
+PERMISSION_DENIED` with the message `Project '00000000000' not found or permission denied.`
+and the legacy reason `forbidden`, the text the provider's probe compares. In
+[strict mode](resource-manager.md#strict-mode) an unknown project ID is denied too.
 
 ## Service identities
 

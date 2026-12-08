@@ -298,16 +298,31 @@ public class ServiceUsageService implements ServiceStateProvider {
      */
     private void requireProject(String project) {
         if (projectRegistry != null) {
-            projectRegistry.require(project);
+            registeredProject(project);
         }
     }
 
     /** {@link #requireProject}, returning the project's number. */
     private String requireProjectNumber(String project) {
         if (projectRegistry != null) {
-            return projectRegistry.require(project).getProjectNumber();
+            return registeredProject(project).getProjectNumber();
         }
         return ProjectRegistry.isNumber(project) ? project : ProjectNumbers.of(project);
+    }
+
+    /**
+     * Service Usage names the project in its denial, which the Terraform provider's project probe
+     * compares verbatim: {@code Error 403: Project '00000000000' not found or permission denied., forbidden}.
+     */
+    private ProjectRecord registeredProject(String project) {
+        try {
+            return projectRegistry.require(project);
+        } catch (GcpException e) {
+            if (e.getHttpStatus() != 403) {
+                throw e;
+            }
+            throw GcpException.permissionDenied("Project '" + project + "' not found or permission denied.");
+        }
     }
 
     private static String serviceAgentDomain(String serviceId) {

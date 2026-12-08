@@ -151,7 +151,9 @@ class ServiceUsageRestIntegrationTest {
                 .then()
                 .statusCode(403)
                 .body("error.code", equalTo(403))
-                .body("error.status", equalTo("PERMISSION_DENIED"));
+                .body("error.status", equalTo("PERMISSION_DENIED"))
+                .body("error.message", equalTo("Project '" + UNKNOWN_PROJECT_NUMBER + "' not found or permission denied."))
+                .body("error.errors[0].reason", equalTo("forbidden"));
     }
 
     @Test

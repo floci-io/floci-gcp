@@ -69,11 +69,19 @@ final class SqlDialectTranslator {
      * {@code parents}, which BigQuery refuses as {@code Cannot access field ... on a value with type ARRAY<...>}.
      * {@code unchecked} marks a path the translator cannot check, because it passes a field whose own fields it does
      * not know (a scalar, a column); {@code parents} then holds the whole path as written, and the engine checks it
-     * against the described result, refusing it only when it does not hold.
+     * against the described result, refusing it only when it does not hold. {@code nestedSql} is the nested query the
+     * field belongs to, rendered without its ORDER BY (and after the CTEs it may read), for the engine to describe in
+     * place of the result; null for the outermost query, or a nested one the translator could not render alone.
      */
     record MissingStructField(String alias, String field, boolean outermost, Set<List<String>> anonymousFields,
                               List<String> parents, Map<List<String>, String> declaredNames, boolean throughArray,
-                              boolean unchecked) {}
+                              boolean unchecked, String nestedSql) {
+
+        MissingStructField withNestedSql(String sql) {
+            return new MissingStructField(alias, field, outermost, anonymousFields, parents, declaredNames,
+                    throughArray, unchecked, sql);
+        }
+    }
 
     /**
      * The dotted paths, such as {@code s.zz}, left in the outermost query's ORDER BY once the translator has
@@ -229,6 +237,8 @@ final class SqlDialectTranslator {
     private int generatedAnyValueName;
     private boolean needsUnicodeCaseFold;
     private final List<MissingStructField> missingStructFields = new ArrayList<>();
+    /** The ORDER keyword of the nested query each {@link #missingStructFields} entry belongs to, or null. */
+    private final List<Token> missingStructFieldOrders = new ArrayList<>();
     /**
      * The first token of each column path put in place of a renamed select alias in ORDER BY, with the alias and the
      * number of names the path holds, so {@link #orderByFieldPaths} still reports the path from the alias.
@@ -3232,7 +3242,7 @@ final class SqlDialectTranslator {
             out.append(" RETURNING merge_action");
         }
         return new Translation(out.toString().trim(), tables, informationSchema, needsUnicodeCaseFold,
-                List.of(), List.copyOf(missingStructFields), null, null);
+                List.of(), renderedMissingStructFields(), null, null);
     }
 
     /**
@@ -4255,7 +4265,7 @@ final class SqlDialectTranslator {
                     + ") AS \"_floci_star_replace\"";
         }
         return new Translation(rendered, tables, informationSchema, needsUnicodeCaseFold,
-                duplicateOutputNames, List.copyOf(missingStructFields), orderByFieldPaths(replacementStarExclusion),
+                duplicateOutputNames, renderedMissingStructFields(), orderByFieldPaths(replacementStarExclusion),
                 orderByTypes(replacementStarExclusion));
     }
 
@@ -4327,6 +4337,90 @@ final class SqlDialectTranslator {
      * wrapping parenthesis that closes it, or null without such an ORDER BY.
      */
     private record OutermostOrderBy(int depth, int first, int closing, int order, int by) {}
+
+    private void recordMissingStructField(Token nestedOrder, MissingStructField missing) {
+        missingStructFields.add(missing);
+        missingStructFieldOrders.add(nestedOrder);
+    }
+
+    /** The recorded fields, each nested one with the query it belongs to rendered for the engine to describe. */
+    private List<MissingStructField> renderedMissingStructFields() {
+        List<MissingStructField> rendered = new ArrayList<>();
+        for (int k = 0; k < missingStructFields.size(); k++) {
+            Token order = missingStructFieldOrders.get(k);
+            String sql = order == null ? null : nestedQueryWithoutOrderBy(order);
+            rendered.add(sql == null ? missingStructFields.get(k) : missingStructFields.get(k).withNestedSql(sql));
+        }
+        return List.copyOf(rendered);
+    }
+
+    /**
+     * The nested query whose ORDER BY starts at {@code orderToken}, rendered without that ORDER BY and after the CTEs
+     * it may read, or null when the token is gone, no longer heads the ORDER BY of a parenthesized query, or heads
+     * that of a later set operation branch.
+     */
+    private String nestedQueryWithoutOrderBy(Token orderToken) {
+        int order = -1;
+        for (int i = 0; i < tokens.size() && order < 0; i++) {
+            if (tokens.get(i) == orderToken) {
+                order = i;
+            }
+        }
+        int by = order < 0 ? -1 : nextSignificant(order + 1, tokens.size());
+        int open = order < 0 ? -1 : enclosingQueryParen(order);
+        if (by < 0 || !tokens.get(by).isKeyword("BY") || open < 0
+                || parenthesisDepth(order) != parenthesisDepth(open) + 1
+                || laterSetOperationBranch(nextSignificant(open + 1, tokens.size()))) {
+            // A later set operation branch takes its field names from the first one, so its STRUCTs are rendered by
+            // position and it does not describe on its own as written.
+            return null;
+        }
+        int close = matchingParen(open);
+        int end = clauseEnd(by + 1, parenthesisDepth(order));
+        String query = render(open + 1, order) + render(end, Math.max(end, close));
+        return (leadingCtes(open) + query).trim();
+    }
+
+    /**
+     * The statement's own WITH clause as far as the query opening at {@code open} can read it: all of it for a query
+     * in the statement's body, the CTEs before the one it is part of otherwise, and empty without a WITH.
+     */
+    private String leadingCtes(int open) {
+        int depth = statementWrappingDepth();
+        int with = nextSignificant(0, tokens.size());
+        while (with >= 0 && tokens.get(with).isPunct("(") && parenthesisDepth(with) < depth) {
+            with = nextSignificant(with + 1, tokens.size());
+        }
+        if (with < 0 || !tokens.get(with).isKeyword("WITH") || with > open) {
+            return "";
+        }
+        int comma = -1;
+        for (int i = with + 1; i < tokens.size(); i++) {
+            if (parenthesisDepth(i) != depth) {
+                continue;
+            }
+            if (tokens.get(i).isKeyword("SELECT")) {
+                return i < open ? render(with, i) : comma < 0 ? "" : render(with, comma) + " ";
+            }
+            if (tokens.get(i).isPunct(",") && i < open) {
+                comma = i;
+            }
+        }
+        return "";
+    }
+
+    /** How many parentheses wrap the whole statement, as in {@code ((SELECT ...))}. */
+    private int statementWrappingDepth() {
+        int depth = 0;
+        int first = nextSignificant(0, tokens.size());
+        int closing = previousSignificantBefore(tokens.size());
+        while (first >= 0 && closing > first && tokens.get(first).isPunct("(") && matchingParen(first) == closing) {
+            depth++;
+            first = nextSignificant(first + 1, closing);
+            closing = previousSignificantBefore(closing);
+        }
+        return depth;
+    }
 
     private OutermostOrderBy outermostOrderBy() {
         int depth = 0;
@@ -14779,6 +14873,12 @@ final class SqlDialectTranslator {
                                           boolean orderBy) {
         boolean[] nestedQuery = nestedQueryPositions(start, end);
         boolean[] inlined = inlinedFieldPositions(start, end);
+        // A statement wrapped in parentheses is still the outermost query, which the engine describes.
+        boolean outermost = parenthesisDepth(start) == statementWrappingDepth();
+        int by = previousSignificantBefore(start);
+        int order = by < 0 ? -1 : previousSignificantBefore(by);
+        Token nestedOrder = orderBy && !outermost && order >= 0 && tokens.get(by).isKeyword("BY")
+                && tokens.get(order).isKeyword("ORDER") ? tokens.get(order) : null;
         for (int i = end - 1; i >= start; i--) {
             if (nestedQuery[i] || inlined[i] || renamedPaths.containsKey(tokens.get(i))) {
                 // A path an earlier pass put in place of a renamed alias already names its source column.
@@ -14805,9 +14905,9 @@ final class SqlDialectTranslator {
                     ? null
                     : fields.get(fieldKey);
             if (fields != null && expression == null && orderBy) {
-                missingStructFields.add(new MissingStructField(alias.identifierText(),
-                        tokens.get(field).identifierText(), parenthesisDepth(start) == 0, Set.copyOf(anonymousFields),
-                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
+                recordMissingStructField(nestedOrder, new MissingStructField(alias.identifierText(),
+                        tokens.get(field).identifierText(), outermost, Set.copyOf(anonymousFields),
+                        List.of(), structDeclaredNames.getOrDefault(fields, Map.of()), false, false, null));
                 String message = "Field name " + tokens.get(field).identifierText() + " does not exist in STRUCT";
                 expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
             }
@@ -14826,9 +14926,9 @@ final class SqlDialectTranslator {
                     if (arrayValued(current)) {
                         // BigQuery reads no field through an ARRAY, not even one its element has.
                         String name = tokens.get(next).identifierText();
-                        missingStructFields.add(new MissingStructField(alias.identifierText(), name,
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
-                                structDeclaredNames.getOrDefault(fields, Map.of()), true, false));
+                        recordMissingStructField(nestedOrder, new MissingStructField(alias.identifierText(), name,
+                                outermost, Set.copyOf(anonymousFields), parents,
+                                structDeclaredNames.getOrDefault(fields, Map.of()), true, false, null));
                         String message = "Cannot access field " + name + " on a value with type ARRAY";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
@@ -14838,9 +14938,9 @@ final class SqlDialectTranslator {
                         // A field one level down is missing, or anonymous and no more reachable by its position than
                         // at the top; the nested STRUCT the alias was built from tells which.
                         String name = tokens.get(next).identifierText();
-                        missingStructFields.add(new MissingStructField(alias.identifierText(), name,
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), parents,
-                                structDeclaredNames.getOrDefault(fields, Map.of()), false, false));
+                        recordMissingStructField(nestedOrder, new MissingStructField(alias.identifierText(), name,
+                                outermost, Set.copyOf(anonymousFields), parents,
+                                structDeclaredNames.getOrDefault(fields, Map.of()), false, false, null));
                         String message = "Field name " + name + " does not exist in STRUCT";
                         expression = List.of(Token.raw("error('" + message.replace("'", "''") + "')"));
                         field = next;
@@ -14862,9 +14962,9 @@ final class SqlDialectTranslator {
                             restDot = nextSignificant(rest + 1, end);
                             restNext = restDot < 0 ? -1 : nextSignificant(restDot + 1, end);
                         }
-                        missingStructFields.add(new MissingStructField(alias.identifierText(), written.getLast(),
-                                parenthesisDepth(start) == 0, Set.copyOf(anonymousFields), List.copyOf(written),
-                                structDeclaredNames.getOrDefault(fields, Map.of()), false, true));
+                        recordMissingStructField(nestedOrder, new MissingStructField(alias.identifierText(),
+                                written.getLast(), outermost, Set.copyOf(anonymousFields), List.copyOf(written),
+                                structDeclaredNames.getOrDefault(fields, Map.of()), false, true, null));
                         break;
                     }
                     current = nested == null ? null : nested.get(segment);

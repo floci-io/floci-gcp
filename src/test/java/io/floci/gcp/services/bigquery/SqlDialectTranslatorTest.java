@@ -45,6 +45,39 @@ class SqlDialectTranslatorTest {
         assertFalse(translated.contains(").*"), translated);
     }
 
+    @Test
+    void aMissingStructFieldInANestedOrderByCarriesItsQueryWithoutTheOrderBy() {
+        SqlDialectTranslator.MissingStructField nested = translate("SELECT * FROM (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)").missingStructFields().getFirst();
+        assertFalse(nested.outermost());
+        assertTrue(nested.nestedSql().startsWith("SELECT "), nested.nestedSql());
+        assertFalse(nested.nestedSql().contains("ORDER BY"), nested.nestedSql());
+        assertTrue(nested.nestedSql().endsWith("LIMIT 1"), nested.nestedSql());
+
+        // The query a CTE reads from comes with the CTEs before it, and one in the body with all of them.
+        String inCte = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x), t AS (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM u ORDER BY s.a.zz) SELECT * FROM t").missingStructFields().getFirst().nestedSql();
+        assertTrue(inCte.startsWith("WITH u AS ("), inCte);
+        assertFalse(inCte.contains(" t AS ("), inCte);
+        String inBody = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x) SELECT * FROM (SELECT STRUCT(x + 1 AS a)"
+                + " AS s FROM u ORDER BY s.a.zz)").missingStructFields().getFirst().nestedSql();
+        assertTrue(inBody.startsWith("WITH u AS ("), inBody);
+        assertFalse(inBody.contains("ORDER BY"), inBody);
+
+        assertNull(translate("(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)")
+                .missingStructFields().getFirst().nestedSql());
+
+        // A later set operation branch is rendered by position, so it is left undescribed; the first one is not.
+        String branch = "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)";
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL " + branch)
+                .missingStructFields().getFirst().nestedSql());
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL (" + branch + ")")
+                .missingStructFields().getFirst().nestedSql());
+        String first = translate(branch + " UNION ALL SELECT STRUCT(5 AS a) AS s")
+                .missingStructFields().getFirst().nestedSql();
+        assertTrue(first.endsWith("LIMIT 1"), first);
+    }
+
     private static SqlDialectTranslator.Translation translate(String sql) {
         return SqlDialectTranslator.translate(sql, "test-project", null,
                 SqlDialectTranslator.QueryParameters.none());

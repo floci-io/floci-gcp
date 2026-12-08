@@ -128,9 +128,10 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     /**
      * BigQuery fails {@code ORDER BY s.zz}, where the STRUCT select alias {@code s} has no field {@code zz}, while
      * it analyzes the query: {@code Field name zz does not exist in STRUCT<n INT64>}. The struct's type comes from
-     * describing the query, so this fails before a row is read, and an empty input fails too. When the reference
-     * belongs to a nested query, or the alias is not a STRUCT column of the result, the type is left out: a result
-     * column of the same name may be another struct.
+     * describing the query, so this fails before a row is read, and an empty input fails too. A reference in a nested
+     * query is read against that query, described on its own. When it cannot be (a correlated subquery), or the alias
+     * is not a STRUCT column there, the type is left out, and a path past a field the translator could not see into
+     * is left to DuckDB.
      */
     private void rejectMissingStructFields(SqlDialectTranslator.ScriptTranslation translation, String sql,
                                            String setup, String flociEndpoint) {
@@ -143,10 +144,14 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         String describedSql = orderBy != null ? orderBy.sqlWithoutOrderBy() : sql;
         List<Column> described = recorded.stream().anyMatch(SqlDialectTranslator.MissingStructField::outermost)
                 ? columns(describeRows(describedSql, setup, flociEndpoint)) : List.of();
+        Map<String, List<Column>> nested = new HashMap<>();
         // The translator rewrites from the end of the query, so the first reference is recorded last.
         for (int k = recorded.size() - 1; k >= 0; k--) {
             SqlDialectTranslator.MissingStructField missing = recorded.get(k);
-            List<Column> columns = missing.outermost() ? described : List.of();
+            List<Column> columns = missing.outermost() ? described
+                    : missing.nestedSql() == null ? List.of()
+                    : nested.computeIfAbsent(missing.nestedSql(),
+                            nestedSql -> describeNestedQuery(nestedSql, setup, flociEndpoint));
             if (missing.unchecked()) {
                 String error = uncheckedPathError(columns, missing);
                 if (error != null) {
@@ -177,6 +182,19 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                         + " on a value with type " + type);
             }
             throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+        }
+    }
+
+    /**
+     * The columns of a nested query, described on its own, or none when it cannot be: a correlated subquery reads the
+     * enclosing query's columns, so DuckDB's own error is left to the query.
+     */
+    private List<Column> describeNestedQuery(String nestedSql, String setup, String flociEndpoint) {
+        try {
+            return columns(describeRows(nestedSql, setup, flociEndpoint));
+        } catch (GcpException e) {
+            LOG.debugf("Could not describe the nested query on its own: %s", e.getMessage());
+            return List.of();
         }
     }
 

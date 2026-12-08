@@ -134,6 +134,6 @@ and reads the stored hashes. See [IAM](iam.md#opt-in-enforcement).
 - `accounts:batchCreate` stores `passwordHash` and `salt` as sent. Password sign-in with an imported
   hash works only for the `fakeHash` format, as in the official emulator.
 - `accounts:update` refuses some `linkProviderUserInfo` requests that the official emulator accepts, as
-  production does: a provider ID that belongs to another account, the `password` provider, and calls with
-  an ID token. The `phone` provider is also refused.
+  production does: a `providerId` and `rawId` pair that is linked to another account, the `password`
+  provider, and calls with an ID token. The `phone` provider is also refused.
 - `securetoken` responses report `project_id` as the project number, the same number Resource Manager reports for the default project (the Firebase emulator hardcodes `"12345"`).

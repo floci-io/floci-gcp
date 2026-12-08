@@ -557,7 +557,7 @@ class FirebaseAuthRestIntegrationTest {
         Map<String, Object> oidc = Map.of("providerId", "oidc.test", "rawId", "raw-oidc", "federatedId", "raw-oidc");
 
         update(base, Map.of("localId", "a", "linkProviderUserInfo", Map.of(
-                "providerId", "google.com", "rawId", "raw-google",
+                "providerId", "google.com", "rawId", "raw-google", "federatedId", "ignored",
                 "email", "google@example.com", "displayName", "Google Name")))
                 .statusCode(200)
                 .body("email", equalTo("a@example.com"))
@@ -583,6 +583,31 @@ class FirebaseAuthRestIntegrationTest {
         update(base, Map.of("localId", "a", "deleteProvider", List.of("google.com")))
                 .statusCode(200)
                 .body("providerUserInfo", equalTo(List.of(oidc, password)));
+    }
+
+    @Test
+    void accountsKeepOneEntryPerProvider() {
+        String base = accountsOf("fb-one-entry");
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a", "providerUserInfo", List.of(
+                Map.of("providerId", "google.com", "rawId", "raw-1"),
+                Map.of("providerId", "facebook.com", "rawId", "raw-1"),
+                Map.of("providerId", "google.com", "rawId", "raw-2"))))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+        lookup(base, "a")
+                .body("users[0].providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-2"),
+                        Map.of("providerId", "facebook.com", "rawId", "raw-1"))));
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-3")))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("raw-3", "raw-1")));
+        lookup(base, Map.of("federatedUserId", List.of(
+                Map.of("providerId", "google.com", "rawId", "raw-1"),
+                Map.of("providerId", "google.com", "rawId", "raw-2"))))
+                .statusCode(200)
+                .body("users", nullValue());
     }
 
     @Test

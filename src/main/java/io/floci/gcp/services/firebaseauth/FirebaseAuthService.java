@@ -476,19 +476,21 @@ public class FirebaseAuthService {
         check(!isPasswordOrPhone(link), "INVALID_PROVIDER_ID");
         StoredUser owner = findByProvider(project, link);
         check(owner == null || owner.getLocalId().equals(user.getLocalId()), "FEDERATED_USER_ID_ALREADY_LINKED");
-        if (!hasText(link.getFederatedId())) {
-            link.setFederatedId(link.getRawId());
-        }
+        link.setFederatedId(link.getRawId());
 
         List<ProviderUserInfo> providers = new ArrayList<>(
                 user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
-        int index = providers.stream().map(ProviderUserInfo::getProviderId).toList().indexOf(link.getProviderId());
-        if (index < 0) {
-            providers.add(link);
-        } else {
-            providers.set(index, link);
-        }
+        addOrReplaceProvider(providers, link);
         user.setProviderUserInfo(providers);
+    }
+
+    private static void addOrReplaceProvider(List<ProviderUserInfo> providers, ProviderUserInfo info) {
+        int index = providers.stream().map(ProviderUserInfo::getProviderId).toList().indexOf(info.getProviderId());
+        if (index < 0) {
+            providers.add(info);
+        } else {
+            providers.set(index, info);
+        }
     }
 
     // ── delete ────────────────────────────────────────────────────────────────
@@ -652,7 +654,7 @@ public class FirebaseAuthService {
             check(accounts.values().stream().noneMatch(other -> hasProvider(other, info)
                             && !other.getLocalId().equals(upload.localId())),
                     "raw id exists in other account in database");
-            providers.add(info);
+            addOrReplaceProvider(providers, info);
         }
         return providers;
     }

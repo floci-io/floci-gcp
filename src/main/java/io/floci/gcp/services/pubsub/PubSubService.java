@@ -34,6 +34,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -740,21 +741,20 @@ public class PubSubService {
     }
 
     // HTTP/1.1 like GCP's push: the JDK default offers an h2c upgrade, and servers such as uvicorn drop that body.
+    // No connect timeout: each request's timeout, the ack deadline, covers connecting too.
     private static HttpClient newPushHttpClient() {
         return HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(10))
                 .build();
     }
 
-    // ackDeadlineSeconds "is also used to set the request timeout for the call to the push endpoint":
-    // https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
+    // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
+    // endpoint": https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
     Duration pushRequestTimeout(StoredSubscription subscription) {
         if (pushRequestTimeoutOverride != null) {
             return pushRequestTimeoutOverride;
         }
-        int deadline = subscription.getAckDeadlineSeconds();
-        return Duration.ofSeconds(deadline > 0 ? deadline : 10);
+        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(), 10, MAX_ACK_DEADLINE_SECONDS));
     }
 
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
@@ -795,8 +795,9 @@ public class PubSubService {
             }
             HttpRequest request = requestBuilder.build();
 
-            HttpResponse<Void> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+            // Only the status counts, and the request timeout stops at the headers, so a stalled body is not awaited.
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            response.body().close();
 
             if (Set.of(102, 200, 201, 202, 204).contains(response.statusCode())) {
                 pushSettled(subscription.getName(), message);

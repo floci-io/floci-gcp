@@ -2094,6 +2094,49 @@ class PubSubServiceTest {
     }
 
     @Test
+    void pushRequestTimeoutStaysWithinTheAckDeadlineRange() {
+        service.shutdownExecutors();
+        service = newService(null);
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 3600, null, false,
+                null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
+
+        StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
+
+        assertEquals(Duration.ofSeconds(600), service.pushRequestTimeout(subscription));
+    }
+
+    @Test
+    void pushSettlesOnTheStatusWithoutWaitingForAStalledBody() throws Exception {
+        service.createTopic("projects/p1/topics/t1");
+        pushServerExecutor = Executors.newCachedThreadPool();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(pushServerExecutor);
+        server.createContext("/hook", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(200, 10);
+            exchange.getResponseBody().flush();
+            try {
+                releasePushHandlers.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                // The test is over.
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            createPushSubscription(server, null, null, 0);
+
+            String messageId = publishAndGetId("m");
+
+            awaitPushSettled(messageId);
+        } finally {
+            stopPushServer(server);
+        }
+    }
+
+    @Test
     void pushBodyCarriesDeliveryAttemptWithDeadLetterPolicy() throws Exception {
         service.createTopic("projects/p1/topics/t1");
         service.createTopic("projects/p1/topics/dlq");

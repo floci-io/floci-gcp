@@ -3822,6 +3822,83 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aLaterSetOperationBranchReadingAStructColumnMatchesItByPositionLikeBigQuery() {
+        String first = "SELECT STRUCT(1 AS q) AS s UNION ALL ";
+        for (String later : new String[] {
+                "SELECT t.s FROM (SELECT STRUCT(2 AS w) AS s) AS t",
+                "SELECT s FROM (SELECT STRUCT(2 AS w) AS s)",
+        }) {
+            query(Map.of("query", first + later, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                    .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        }
+        query(Map.of("query", "WITH c AS (SELECT STRUCT(2 AS w) AS s) " + first + "SELECT s FROM c",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        query(Map.of("query", "SELECT STRUCT(1 AS q, STRUCT(2 AS r) AS m) AS s UNION ALL SELECT t.s"
+                + " FROM (SELECT STRUCT(3 AS w, STRUCT(4 AS z) AS y) AS s) AS t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q", "m")))
+                .body("rows.collect { it.f[0].v.f[1].v.f[0].v }", containsInAnyOrder("2", "4"));
+        // A parenthesized branch keeps its own ORDER BY on the source's names.
+        query(Map.of("query", first + "(SELECT t.s FROM (SELECT STRUCT(2 AS w) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS w) AS s) t ORDER BY t.s.w DESC LIMIT 1)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "3"));
+        // With a NULL first query, the later branch's STRUCT supplies the names.
+        query(Map.of("query", "SELECT NULL AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(2 AS q) AS s) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")));
+        // A NULL first query ending with an unaliased source still takes the later branch's names.
+        query(Map.of("query", "SELECT NULL AS s FROM (SELECT STRUCT(1 AS q) AS s) UNION ALL SELECT t.s"
+                + " FROM (SELECT STRUCT(2 AS w) AS s) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("w")));
+        // The CTE a reference reads is the innermost one of its name.
+        query(Map.of("query", "WITH c AS (SELECT STRUCT(1 AS q, 2 AS r) AS s) SELECT * FROM (WITH c AS"
+                + " (SELECT STRUCT(3 AS q) AS s) SELECT STRUCT(4 AS q) AS s UNION ALL SELECT c.s FROM c)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("4", "3"));
+        // A parenthesized branch is not rebuilt where the first query has no STRUCT for a column.
+        query(Map.of("query", "SELECT u.z FROM (SELECT STRUCT(1 AS q) AS s, NULL AS u UNION ALL (SELECT t.s, (t.u) AS u"
+                + " FROM (SELECT STRUCT(2 AS q) AS s, STRUCT(3 AS z) AS u) AS t)) AS result", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }", containsInAnyOrder(null, "3"));
+        // A derived union whose later branch names its own fields (a CASE) is not rebuilt, so no value is lost: each
+        // row keeps its value in whichever field holds it.
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(2 AS q) AS s"
+                + " UNION ALL SELECT CASE WHEN TRUE THEN STRUCT(3 AS w) END AS s) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f.v.find { v -> v != null } }", containsInAnyOrder("1", "2", "3"));
+        // A rebuilt branch inside a scalar subquery does not make the enclosing item a rebuilt column.
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT (SELECT STRUCT(9 AS z) AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(3 AS w) AS s) t"
+                + " LIMIT 1) AS s)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f.v.any { v -> v != null } }", equalTo(List.of(true, true, true)));
+        // A SELECT * branch joined to another source has more columns than the first query (#878).
+        for (String join : new String[] {"CROSS JOIN UNNEST([1]) u", ", UNNEST([1]) u"}) {
+            query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT * FROM (SELECT STRUCT(2 AS q) AS s) "
+                    + join, "useLegacySql", false))
+                    .then().statusCode(400);
+        }
+        // A later branch reading every column of such a set operation keeps every value (#878).
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT t.s FROM (SELECT STRUCT(3 AS w) AS s) t)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2", "3"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

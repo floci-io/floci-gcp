@@ -34,6 +34,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -112,7 +113,6 @@ public class PubSubService {
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
     // It is taken before a subscription's lease lock, never inside it.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
-    private static final Duration PUSH_REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
     private final ServiceRegistry serviceRegistry;
@@ -125,7 +125,8 @@ public class PubSubService {
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
     private final Clock clock;
-    private final Duration pushRequestTimeout;
+    // Null outside tests: a push then waits the subscription's ack deadline.
+    private final Duration pushRequestTimeoutOverride;
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
@@ -145,7 +146,7 @@ public class PubSubService {
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = Clock.systemUTC();
-        this.pushRequestTimeout = PUSH_REQUEST_TIMEOUT;
+        this.pushRequestTimeoutOverride = null;
         this.topicStore = storageFactory.createGlobal("pubsub-topics", "pubsub-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subStore = storageFactory.createGlobal("pubsub-subs", "pubsub-subs.json",
@@ -166,8 +167,7 @@ public class PubSubService {
             StorageBackend<String, StoredSnapshot> snapshotStore,
             IamService iamService,
             Clock clock) {
-        this(topicStore, subStore, snapshotStore, iamService, clock, Executors.newScheduledThreadPool(1),
-                PUSH_REQUEST_TIMEOUT);
+        this(topicStore, subStore, snapshotStore, iamService, clock, Executors.newScheduledThreadPool(1), null);
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -176,8 +176,9 @@ public class PubSubService {
             IamService iamService,
             Clock clock,
             ScheduledExecutorService pushRetryExecutor,
-            Duration pushRequestTimeout) {
-        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeout, null);
+            Duration pushRequestTimeoutOverride) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                null);
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -186,7 +187,7 @@ public class PubSubService {
             IamService iamService,
             Clock clock,
             ScheduledExecutorService pushRetryExecutor,
-            Duration pushRequestTimeout,
+            Duration pushRequestTimeoutOverride,
             IamCredentialsService iamCredentialsService) {
         this.topicStore = topicStore;
         this.subStore = subStore;
@@ -198,7 +199,7 @@ public class PubSubService {
         this.pushRetryExecutor = pushRetryExecutor;
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = clock;
-        this.pushRequestTimeout = pushRequestTimeout;
+        this.pushRequestTimeoutOverride = pushRequestTimeoutOverride;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
@@ -740,11 +741,20 @@ public class PubSubService {
     }
 
     // HTTP/1.1 like GCP's push: the JDK default offers an h2c upgrade, and servers such as uvicorn drop that body.
+    // No connect timeout: each request's timeout, the ack deadline, covers connecting too.
     private static HttpClient newPushHttpClient() {
         return HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(10))
                 .build();
+    }
+
+    // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
+    // endpoint": https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
+    Duration pushRequestTimeout(StoredSubscription subscription) {
+        if (pushRequestTimeoutOverride != null) {
+            return pushRequestTimeoutOverride;
+        }
+        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(), 10, MAX_ACK_DEADLINE_SECONDS));
     }
 
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
@@ -761,6 +771,11 @@ public class PubSubService {
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
+        // Sent only with a dead-letter policy, like pull's delivery_attempt:
+        // https://cloud.google.com/pubsub/docs/dead-letter-topics#track-delivery-attempts
+        if (subscription.getDeadLetterTopic() != null) {
+            envelope.put("deliveryAttempt", attempt);
+        }
         envelope.put("message", messageBody);
         envelope.put("subscription", subscription.getName());
 
@@ -769,7 +784,7 @@ public class PubSubService {
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getPushEndpoint()))
-                    .timeout(pushRequestTimeout)
+                    .timeout(pushRequestTimeout(subscription))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body));
             if (subscription.getPushOidcServiceAccountEmail() != null) {
@@ -780,8 +795,9 @@ public class PubSubService {
             }
             HttpRequest request = requestBuilder.build();
 
-            HttpResponse<Void> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+            // Only the status counts, and the request timeout stops at the headers, so a stalled body is not awaited.
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            response.body().close();
 
             if (Set.of(102, 200, 201, 202, 204).contains(response.statusCode())) {
                 pushSettled(subscription.getName(), message);

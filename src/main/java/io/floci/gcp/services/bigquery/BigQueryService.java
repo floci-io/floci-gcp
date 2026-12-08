@@ -911,6 +911,11 @@ public class BigQueryService {
             return job;
         }
 
+        if (jobLocation.explicit()) {
+            // An explicit location settles the destination check before the query reads any table or waits
+            // for writeLock.
+            admitDestinationDataset(projectId, options, jobLocation);
+        }
         SqlDialectTranslator.TableRef truncated = truncatedDestination(options);
         if (truncated != null) {
             // The job replaces its destination with what the query read. When the query reads the destination
@@ -950,10 +955,6 @@ public class BigQueryService {
     /** {@code pinned}, when not null, holds the table metadata a source check resolved for the engine to stage. */
     private StoredJob runQuery(String projectId, String dataProjectId, QueryOptions options, StoredJob job,
                                JobLocation jobLocation, Map<String, Optional<Table>> pinned) {
-        if (jobLocation.explicit()) {
-            // An explicit location settles the destination check without running the query.
-            admitDestinationDataset(projectId, options, jobLocation);
-        }
         BigQuerySqlEngine.Result result = inProject(projectId, dataProjectId, () -> engine.execute(
                 request(dataProjectId, projectId, options.sql(), options, options.dryRun()),
                 tables(dataProjectId, jobLocation, pinned)));

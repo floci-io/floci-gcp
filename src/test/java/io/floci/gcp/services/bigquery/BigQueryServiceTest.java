@@ -3506,6 +3506,22 @@ class BigQueryServiceTest {
         verify(engine, times(1)).execute(any(), any());
     }
 
+    @Test
+    void anExplicitJobLocationRejectsASelfReadingDestinationWithoutWaitingForWrites() throws Exception {
+        seedEuDataset();
+        service.createTable(PROJECT, "eu_ds", newTable("eu_ds", "out"));
+        java.lang.reflect.Field field = BigQueryService.class.getDeclaredField("writeLock");
+        field.setAccessible(true);
+        Object writeLock = field.get(service);
+
+        java.util.concurrent.CompletableFuture<Throwable> outcome;
+        synchronized (writeLock) {
+            outcome = java.util.concurrent.CompletableFuture.supplyAsync(() -> assertThrows(GcpException.class,
+                    () -> service.query(PROJECT, "US", null, intoDestination("SELECT * FROM eu_ds.out", "eu_ds", false))));
+            assertNotInLocation((GcpException) outcome.get(10, java.util.concurrent.TimeUnit.SECONDS), "eu_ds", "US");
+        }
+    }
+
     private static Map<String, Object> euLoadConfig(String table) {
         Map<String, Object> config = loadConfig(table, "schema", PEOPLE_SCHEMA);
         config.put("destinationTable", Map.of("datasetId", "eu_ds", "tableId", table));

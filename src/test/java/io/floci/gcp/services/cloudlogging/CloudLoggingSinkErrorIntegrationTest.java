@@ -131,7 +131,8 @@ class CloudLoggingSinkErrorIntegrationTest {
         pubsub.createTopic(topic);
         pubsub.createSubscription(subscription, topic, 10);
         given().urlEncodingEnabled(false).contentType("application/json")
-                .body(Map.of("name", "catch-all", "destination", "pubsub.googleapis.com/" + parent + "/topics/absent"))
+                .body(Map.of("name", "catch-all", "destination", "pubsub.googleapis.com/" + parent + "/topics/absent",
+                        "filter", "NOT logName:\"cloudaudit.googleapis.com\""))
                 .when().post("/v2/" + parent + "/sinks?uniqueWriterIdentity=true").then().statusCode(200);
         createSink(parent, "errors", "pubsub.googleapis.com/" + topic, errorLog);
 

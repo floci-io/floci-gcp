@@ -217,6 +217,33 @@ class SinkLogEntryFilterTest {
         assertTrue(SinkLogEntryFilter.parse(filter).test(entry));
     }
 
+    /**
+     * The query language documents {@code Z} and {@code +hh:mm} offsets, and the Python client's
+     * {@code list_entries()} writes its default time filter with {@code %z}, as {@code +0000}. Each names the same
+     * instant.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"timestamp", "receiveTimestamp"})
+    void timestampOffsetsAreReadWithOrWithoutTheirColon(String field) {
+        StoredLogEntry entry = entry();
+        entry.setTimestamp("2026-10-20T04:00:00Z");
+        entry.setReceiveTimestamp("2026-10-20T04:00:00Z");
+        for (String operand : List.of("2026-10-20T04:00:00Z", "2026-10-20T04:00:00.000000+0000",
+                "2026-10-20T04:00:00+00:00", "2026-10-20T00:00:00-0400", "2026-10-20T00:00:00-04:00",
+                "2026-10-20T09:30:00.000+0530", "2026-10-20t04:00:00z")) {
+            assertTrue(SinkLogEntryFilter.parse(field + "=\"" + operand + "\"").test(entry), operand);
+            assertFalse(SinkLogEntryFilter.parse(field + ">\"" + operand + "\"").test(entry), operand);
+        }
+        assertTrue(SinkLogEntryFilter.parse(field + ">=\"2026-10-20T03:59:59.999999-0000\"").test(entry));
+        assertFalse(SinkLogEntryFilter.parse(field + "<\"2026-10-20T00:00:00-0400\"").test(entry));
+        for (String invalid : List.of("2026-10-20T04:00:00+000", "2026-10-20T04:00:00+00:0",
+                "2026-10-20T04:00:00+2400", "2026-10-20T04:00:00+0000junk")) {
+            GcpException error = assertThrows(GcpException.class,
+                    () -> SinkLogEntryFilter.parse(field + "=\"" + invalid + "\""), invalid);
+            assertEquals("INVALID_ARGUMENT", error.getGcpStatus(), invalid);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"timestamp", "receiveTimestamp"})
     void dateOnlyTimestampComparisonsUseUtcMidnight(String field) {

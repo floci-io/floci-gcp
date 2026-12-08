@@ -19,7 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +36,12 @@ import java.util.function.Predicate;
  * ListLogEntries with INVALID_ARGUMENT, so no filter silently matches more than it says.
  */
 final class SinkLogEntryFilter {
+    /** A date and time with an offset written without its colon, such as {@code -0400}. */
+    private static final DateTimeFormatter BASIC_OFFSET_TIMESTAMP = new DateTimeFormatterBuilder()
+            .parseCaseInsensitive()
+            .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            .appendOffset("+HHMM", "Z")
+            .toFormatter(Locale.ROOT);
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
     private static final JsonMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -427,11 +436,19 @@ final class SinkLogEntryFilter {
         }
     }
 
+    /**
+     * A filter's timestamp operand: a date, read as UTC midnight, or an RFC 3339 timestamp. The offset may also be
+     * written without its colon ({@code +0000}), which is what the Python client sends by default.
+     */
     private static Instant timestamp(String value) {
         if (value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
             return LocalDate.parse(value).atStartOfDay(ZoneOffset.UTC).toInstant();
         }
-        return Instant.parse(value);
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeException notExtended) {
+            return OffsetDateTime.parse(value, BASIC_OFFSET_TIMESTAMP).toInstant();
+        }
     }
 
     private static int severity(String value) {

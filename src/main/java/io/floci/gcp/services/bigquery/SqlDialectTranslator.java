@@ -12581,6 +12581,14 @@ final class SqlDialectTranslator {
                 List<Token> split = splitClosingAngles(type);
                 List<Token> elementType = split.subList(2, split.size() - 1);
                 List<List<Token>> elements = typedArrayElements(openBracket, closeBracket);
+                VisibleType declaredElement = declaredType(elementType);
+                for (List<Token> element : elements) {
+                    VisibleType valueType = visibleType(element);
+                    if (declaredElement != null && valueType != null && !coerces(valueType, declaredElement)) {
+                        throw invalidQuery("Array element type " + valueType.text() + " does not coerce to "
+                                + declaredElement.text());
+                    }
+                }
                 List<Token> list = new ArrayList<>(new Lexer("[").tokenize());
                 for (int k = 0; k < elements.size(); k++) {
                     if (k > 0) {
@@ -12665,6 +12673,275 @@ final class SqlDialectTranslator {
     }
 
     /**
+     * The type of a value as BigQuery's coercion check reads it, where the value shows it: a literal, a typed literal,
+     * a CAST to a simple type, a typed constructor, or a STRUCT or row tuple built from those. {@code name} is a
+     * scalar type, or null for a STRUCT, whose {@code fields} and {@code names} (null for an unnamed field) it holds
+     * instead. A literal also coerces to the types its text can be read as.
+     */
+    private record VisibleType(String name, boolean literal, boolean isNull, List<VisibleType> fields,
+                               List<String> names) {
+        String text() {
+            if (fields == null) {
+                return isNull ? "INT64" : name;
+            }
+            StringBuilder text = new StringBuilder("STRUCT<");
+            for (int k = 0; k < fields.size(); k++) {
+                if (k > 0) {
+                    text.append(", ");
+                }
+                if (names.get(k) != null) {
+                    text.append(names.get(k)).append(' ');
+                }
+                text.append(fields.get(k).text());
+            }
+            return text.append('>').toString();
+        }
+    }
+
+    /** The declared type of each typed constructor rewritten to a literal, keyed by the literal's opening brace. */
+    private final Map<Token, VisibleType> typedConstructorTypes = new IdentityHashMap<>();
+
+    private static final Map<String, String> COERCION_TYPE_NAMES = Map.ofEntries(
+            Map.entry("INT64", "INT64"), Map.entry("INT", "INT64"), Map.entry("INTEGER", "INT64"),
+            Map.entry("BIGINT", "INT64"), Map.entry("SMALLINT", "INT64"), Map.entry("TINYINT", "INT64"),
+            Map.entry("BYTEINT", "INT64"), Map.entry("FLOAT64", "FLOAT64"), Map.entry("NUMERIC", "NUMERIC"),
+            Map.entry("DECIMAL", "NUMERIC"), Map.entry("BIGNUMERIC", "BIGNUMERIC"),
+            Map.entry("BIGDECIMAL", "BIGNUMERIC"),
+            Map.entry("BOOL", "BOOL"), Map.entry("BOOLEAN", "BOOL"), Map.entry("STRING", "STRING"),
+            Map.entry("BYTES", "BYTES"), Map.entry("DATE", "DATE"), Map.entry("DATETIME", "DATETIME"),
+            Map.entry("TIME", "TIME"), Map.entry("TIMESTAMP", "TIMESTAMP"));
+
+    /** BigQuery's implicit coercions between the types {@link #COERCION_TYPE_NAMES} names. */
+    private static final Map<String, Set<String>> IMPLICIT_COERCIONS = Map.of(
+            "INT64", Set.of("NUMERIC", "BIGNUMERIC", "FLOAT64"),
+            "NUMERIC", Set.of("BIGNUMERIC", "FLOAT64"),
+            "BIGNUMERIC", Set.of("FLOAT64"),
+            "DATE", Set.of("DATETIME"));
+
+    /** Whether a value of type {@code from} coerces implicitly to {@code to}, field by field for a STRUCT. */
+    private static boolean coerces(VisibleType from, VisibleType to) {
+        if (from.isNull()) {
+            return true;
+        }
+        if ((from.fields() == null) != (to.fields() == null)) {
+            return false;
+        }
+        if (from.fields() != null) {
+            if (from.fields().size() != to.fields().size()) {
+                return false;
+            }
+            for (int k = 0; k < from.fields().size(); k++) {
+                if (!coerces(from.fields().get(k), to.fields().get(k))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (from.name().equals(to.name())
+                || IMPLICIT_COERCIONS.getOrDefault(from.name(), Set.of()).contains(to.name())) {
+            return true;
+        }
+        // A string literal reads as a date or time, a floating point literal as a NUMERIC.
+        return from.literal() && ("STRING".equals(from.name())
+                && Set.of("DATE", "DATETIME", "TIME", "TIMESTAMP").contains(to.name())
+                || "FLOAT64".equals(from.name()) && Set.of("NUMERIC", "BIGNUMERIC").contains(to.name()));
+    }
+
+    /** A declared {@code STRUCT<...>} item without its field name: {@code n INT64} is {@code INT64}. */
+    private static List<Token> structItemType(List<Token> item) {
+        List<Token> significant = item.stream().filter(token -> token.kind != Kind.SPACE).toList();
+        boolean named = significant.size() >= 2
+                && (significant.get(0).kind == Kind.IDENT || significant.get(0).kind == Kind.QIDENT)
+                && !significant.get(1).isPunct("<") && !significant.get(1).isPunct("(");
+        return named ? significant.subList(1, significant.size()) : significant;
+    }
+
+    /**
+     * A declared type as {@link #coerces} reads it: a simple scalar type, or a STRUCT of them at any depth; null for
+     * any other type (an ARRAY, a parameterized type), which is not checked.
+     */
+    private static VisibleType declaredType(List<Token> type) {
+        List<Token> tokens = splitClosingAngles(type.stream().filter(token -> token.kind != Kind.SPACE).toList());
+        if (tokens.size() == 1) {
+            String name = COERCION_TYPE_NAMES.get(tokens.getFirst().upper());
+            return name == null ? null : new VisibleType(name, false, false, null, null);
+        }
+        if (tokens.size() < 3 || !tokens.getFirst().isKeyword("STRUCT") || !tokens.get(1).isPunct("<")
+                || !tokens.getLast().isPunct(">")) {
+            return null;
+        }
+        List<VisibleType> fields = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (List<Token> item : splitTopLevel(tokens.subList(2, tokens.size() - 1))) {
+            List<Token> fieldType = structItemType(item);
+            VisibleType field = declaredType(fieldType);
+            if (field == null) {
+                return null;
+            }
+            fields.add(field);
+            names.add(fieldType.size() < item.size() ? item.getFirst().identifierText() : null);
+        }
+        return fields.isEmpty() ? null : new VisibleType(null, false, false, fields, names);
+    }
+
+    /** The type of a value where it shows it ({@link VisibleType}), or null when it does not. */
+    private VisibleType visibleType(List<Token> value) {
+        List<Token> tokens = value.stream().filter(token -> token.kind != Kind.SPACE).toList();
+        while (tokens.size() >= 2 && tokens.getFirst().isPunct("(") && closingIndex(tokens, 0) == tokens.size() - 1) {
+            List<Token> inner = tokens.subList(1, tokens.size() - 1);
+            List<List<Token>> items = splitTopLevel(inner);
+            if (items.size() > 1) {
+                return structType(items.stream().map(item -> List.of(item, List.<Token>of())).toList());
+            }
+            tokens = inner;
+        }
+        if (tokens.isEmpty()) {
+            return null;
+        }
+        if (tokens.getFirst().isPunct("{") && typedConstructorTypes.containsKey(tokens.getFirst())
+                && closingIndex(tokens, 0) == tokens.size() - 1) {
+            // A typed constructor an earlier step of the rewrite wrote as a literal keeps its declared type.
+            return typedConstructorTypes.get(tokens.getFirst());
+        }
+        Token first = tokens.getFirst();
+        if (tokens.size() == 2 && first.isPunct("-") && tokens.get(1).kind == Kind.NUMBER) {
+            first = tokens.get(1);
+            tokens = tokens.subList(1, 2);
+        }
+        if (tokens.size() == 1) {
+            if (first.isKeyword("NULL")) {
+                return new VisibleType(null, true, true, null, null);
+            }
+            if (first.kind == Kind.NUMBER) {
+                boolean floating = !first.text.toLowerCase(Locale.ROOT).startsWith("0x")
+                        && first.text.matches(".*[.eE].*");
+                return new VisibleType(floating ? "FLOAT64" : "INT64", true, false, null, null);
+            }
+            if (first.kind == Kind.STRING) {
+                return new VisibleType("STRING", true, false, null, null);
+            }
+            if (first.kind == Kind.BYTES) {
+                return new VisibleType("BYTES", true, false, null, null);
+            }
+            if (first.isKeyword("TRUE") || first.isKeyword("FALSE")) {
+                return new VisibleType("BOOL", true, false, null, null);
+            }
+            return null;
+        }
+        if (tokens.size() == 2 && tokens.get(1).kind == Kind.STRING
+                && Set.of("DATE", "DATETIME", "TIME", "TIMESTAMP", "NUMERIC", "BIGNUMERIC").contains(first.upper())) {
+            return new VisibleType(COERCION_TYPE_NAMES.get(first.upper()), false, false, null, null);
+        }
+        boolean call = tokens.size() >= 3 && tokens.get(1).isPunct("(") && closingIndex(tokens, 1) == tokens.size() - 1;
+        if (call && (first.isKeyword("CAST") || first.isKeyword("SAFE_CAST"))) {
+            int as = -1;
+            int depth = 0;
+            for (int i = 2; i < tokens.size() - 1; i++) {
+                Token token = tokens.get(i);
+                if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                    depth++;
+                } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                    depth--;
+                } else if (depth == 0 && token.isKeyword("AS")) {
+                    as = i;
+                }
+            }
+            if (as < 0 || as != tokens.size() - 3) {
+                return null;
+            }
+            String name = COERCION_TYPE_NAMES.get(tokens.get(as + 1).upper());
+            return name == null ? null : new VisibleType(name, false, false, null, null);
+        }
+        if (call && first.isKeyword("STRUCT")) {
+            List<List<List<Token>>> fields = new ArrayList<>();
+            for (List<Token> argument : splitTopLevel(tokens.subList(2, tokens.size() - 1))) {
+                int as = argument.size() >= 3 && argument.get(argument.size() - 2).isKeyword("AS")
+                        ? argument.size() - 2 : -1;
+                fields.add(as < 0 ? List.of(argument, List.<Token>of())
+                        : List.of(argument.subList(0, as), argument.subList(as + 1, argument.size())));
+            }
+            return structType(fields);
+        }
+        if (first.isKeyword("STRUCT") && tokens.get(1).isPunct("<")) {
+            int angles = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                Token token = tokens.get(i);
+                if (token.isPunct("<")) {
+                    angles++;
+                } else if (token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                    angles -= token.text.length();
+                    if (angles <= 0) {
+                        boolean constructor = i + 1 < tokens.size() && tokens.get(i + 1).isPunct("(")
+                                && closingIndex(tokens, i + 1) == tokens.size() - 1;
+                        return constructor ? declaredType(tokens.subList(0, i + 1)) : null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** A STRUCT of {@code fields}, each its value and its name (empty if unnamed); null if any is unknown. */
+    private VisibleType structType(List<List<List<Token>>> fields) {
+        List<VisibleType> types = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (List<List<Token>> field : fields) {
+            VisibleType type = visibleType(field.get(0));
+            if (type == null || field.get(1).size() > 1) {
+                return null;
+            }
+            types.add(type);
+            names.add(field.get(1).isEmpty() ? null : field.get(1).getFirst().identifierText());
+        }
+        return types.isEmpty() ? null : new VisibleType(null, false, false, types, names);
+    }
+
+    /** The index of the bracket closing the one at {@code open} in {@code tokens}, or -1. */
+    private static int closingIndex(List<Token> tokens, int open) {
+        int depth = 0;
+        for (int i = open; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                depth++;
+            } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** {@code tokens} split on the commas outside brackets and type angles ({@code STRUCT<a INT64, b INT64>}). */
+    private static List<List<Token>> splitTopLevel(List<Token> tokens) {
+        List<List<Token>> items = new ArrayList<>(List.of(new ArrayList<>()));
+        int depth = 0;
+        int angles = 0;
+        for (int i = 0; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            Token previous = i > 0 ? tokens.get(i - 1) : null;
+            if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                depth++;
+            } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                depth--;
+            } else if (token.isPunct("<") && (angles > 0 || previous != null && (previous.isKeyword("STRUCT")
+                    || previous.isKeyword("ARRAY") || previous.isKeyword("RANGE")))) {
+                angles++;
+            } else if (angles > 0 && token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                angles = Math.max(0, angles - token.text.length());
+            } else if (depth == 0 && angles == 0 && token.isPunct(",")) {
+                items.add(new ArrayList<>());
+                continue;
+            }
+            if (token.kind != Kind.SPACE) {
+                items.getLast().add(token);
+            }
+        }
+        return items;
+    }
+
+    /**
      * Rewrites a typed struct constructor, {@code STRUCT<n INT64, m STRING>(x, 'a')}, to a DuckDB struct literal
      * with each value cast to its declared type, {@code {'n': CAST(x AS BIGINT), 'm': CAST('a' AS VARCHAR)}}. A
      * type written without a name gets BigQuery's {@code _field_1}, {@code _field_2}, ... The literal form is one
@@ -12707,6 +12984,14 @@ final class SqlDialectTranslator {
                 throw invalidQuery("STRUCT type has " + types.size() + " fields but constructor call has "
                         + values.size() + " fields");
             }
+            for (int k = 0; k < types.size(); k++) {
+                VisibleType fieldType = declaredType(structItemType(types.get(k)));
+                VisibleType valueType = visibleType(values.get(k));
+                if (fieldType != null && valueType != null && !coerces(valueType, fieldType)) {
+                    throw invalidQuery("Struct field " + (k + 1) + " has type " + valueType.text()
+                            + " which does not coerce to " + fieldType.text());
+                }
+            }
             Set<String> names = new HashSet<>();
             List<Token> literal = new ArrayList<>(new Lexer("{").tokenize());
             Set<List<String>> anonymous = new HashSet<>();
@@ -12747,6 +13032,11 @@ final class SqlDialectTranslator {
                 literal.addAll(new Lexer(")").tokenize());
             }
             literal.addAll(new Lexer("}").tokenize());
+            VisibleType constructorType = declaredType(tokens.subList(i, closeAngle + 1));
+            if (constructorType != null) {
+                Token openBrace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
+                typedConstructorTypes.put(openBrace, constructorType);
+            }
             if (!anonymous.isEmpty()) {
                 Token brace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
                 typedConstructorAnonymousFields.put(brace, Set.copyOf(anonymous));

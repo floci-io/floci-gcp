@@ -1649,7 +1649,7 @@ class SqlDialectTranslatorTest {
                 && literal.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), literal);
         for (String visible : List.of("([10, 20, 30])[1]", "((SPLIT(s)))[1]", "ARRAY_AGG(x) OVER (ORDER BY x)[0]", "SPLIT(s)[1]", "ARRAY(SELECT 1)[0]", "GENERATE_ARRAY(1, 5)[0]",
                 "ARRAY_AGG(x ORDER BY x)[1]", "ARRAY_CONCAT_AGG(a)[0]", "ARRAY<INT64>[1, 2, 3][1]",
-                "ARRAY<STRUCT<n INT64>>[(1)][0]", "ARRAY<INT64>[][0]",
+                "ARRAY<STRUCT<n INT64>>[STRUCT(1)][0]", "ARRAY<INT64>[][0]",
                 "CAST([1, 2, 3] AS ARRAY<INT64>)[1]", "SAFE_CAST([1, 2] AS ARRAY<INT64>)[0]",
                 "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]",
                 "JSON_QUERY_ARRAY(j)[0]", "JSON_EXTRACT_ARRAY(j, '$.a')[0]")) {

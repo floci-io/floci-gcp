@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1200,5 +1201,63 @@ class BigQueryRestIntegrationTest {
                 .then().statusCode(200)
                 .body("status.errorResult", nullValue())
                 .body("jobReference.location", equalTo("EU"));
+    }
+
+    @Test
+    @Order(25)
+    void createSchemaReadsItsOptions() {
+        given().contentType("application/json")
+                .body(Map.of("useLegacySql", false, "query", "CREATE SCHEMA opt_eu OPTIONS(location='EU',"
+                        + " default_table_expiration_days=3.75, description='events', labels=[('team', 'data')])"))
+                .when().post(BASE + "/queries")
+                .then().statusCode(200)
+                .body("jobReference.location", equalTo("EU"));
+        given().when().get(BASE + "/datasets/opt_eu")
+                .then().statusCode(200)
+                .body("location", equalTo("EU"))
+                .body("defaultTableExpirationMs", equalTo("324000000"))
+                .body("description", equalTo("events"))
+                .body("labels.team", equalTo("data"));
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_match OPTIONS(location='eu')", "useLegacySql": false,
+                         "location": "EU"}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(200);
+        given().when().get(BASE + "/datasets/opt_match").then().statusCode(200).body("location", equalTo("eu"));
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_differ OPTIONS(location='EU')", "useLegacySql": false,
+                         "location": "US"}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("invalidQuery"));
+        given().contentType("application/json")
+                .body("""
+                        {"jobReference": {"location": "US"},
+                         "configuration": {"query": {"query": "CREATE SCHEMA opt_differ OPTIONS(location='EU')",
+                           "useLegacySql": false}}}
+                        """)
+                .when().post(BASE + "/jobs")
+                .then().statusCode(200)
+                .body("status.state", equalTo("DONE"))
+                .body("status.errorResult.reason", equalTo("invalidQuery"));
+        given().when().get(BASE + "/datasets/opt_differ").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_none", "useLegacySql": false}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(200)
+                .body("jobReference.location", equalTo("US"));
+        given().when().get(BASE + "/datasets/opt_none")
+                .then().statusCode(200)
+                .body("location", equalTo("US"))
+                .body("$", not(hasKey("defaultTableExpirationMs")));
     }
 }

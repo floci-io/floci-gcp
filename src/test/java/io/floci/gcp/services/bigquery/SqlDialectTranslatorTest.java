@@ -1193,6 +1193,30 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void createSchemaReadsDefaultCollateAndOptions() {
+        Map<String, Object> options = SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA IF NOT EXISTS d DEFAULT COLLATE 'und:ci' OPTIONS(location='us',"
+                        + " default_table_expiration_days=3.75, is_primary=TRUE)", "p", "p", "ds").options();
+        assertEquals("und:ci", options.get("default_collate"));
+        assertEquals("us", options.get("location"));
+        assertEquals(new BigDecimal("3.75"), options.get("default_table_expiration_days"));
+        assertFalse(options.containsKey("is_primary"));
+        assertNull(SqlDialectTranslator.parseStatement("CREATE SCHEMA d", "p", "p", "ds").options());
+
+        assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d GARBAGE", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(location=1)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(default_table_expiration_days=1e)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(max_time_travel_hours=1e)", "p", "p", "ds"));
+        assertEquals("'location' is specified more than once in schema OPTIONS", assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d OPTIONS(location='us', location='eu')",
+                        "p", "p", "ds")).getMessage());
+    }
+
+    @Test
     void subqueryInFromIsNotATable() {
         SqlDialectTranslator.Translation t = translate("SELECT x FROM (SELECT id AS x FROM ds.t) AS sub");
         assertEquals("SELECT x FROM (SELECT id AS x FROM \"ds\".\"t\") AS sub", t.sql());

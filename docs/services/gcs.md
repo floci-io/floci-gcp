@@ -236,10 +236,16 @@ Session behavior matches GCS:
 | `DELETE` on an unfinished session | `499`, and the session is cancelled without creating the object |
 | Any request after cancellation | `404` |
 | Unknown or expired `upload_id` | `404` |
+| Chunk, status query or `DELETE` on a path naming another bucket than the session's | `404`, and the session is left untouched |
 
 A `DELETE` on a session that has already completed answers `404` and leaves the object in
 place. How GCS answers that case is not documented, so this behavior is not verified
 against it.
+
+Clients send every request to the session URL exactly as `Location` returned it, so the
+path always names the session's bucket. GCS does not document a session URL edited to name
+another bucket; floci-gcp answers it like an unknown session, and Service Usage checks the
+project that owns the bucket in the path, as on every other JSON API route.
 
 The offset gap is the one session error GCS does not serve as JSON. Its body is the bare
 message as `text/plain`, and the Java SDK sniffs that content type to tell a client-side

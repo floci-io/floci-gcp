@@ -699,10 +699,11 @@ class ServiceUsageEnforcementIntegrationTest {
     }
 
     @Test
-    void resumableChunkChecksTheOwnerOfTheUploadsBucket() {
+    void resumableChunkIsGatedOnThePathBucketsProject() {
         String project = "su-enforce-chunk";
+        String otherProject = "su-enforce-chunk-other";
         createBucket(project, "su-enforce-chunk-bucket");
-        createBucket("su-enforce-chunk-other", "su-enforce-chunk-other-bucket");
+        createBucket(otherProject, "su-enforce-chunk-other-bucket");
         String session = given().urlEncodingEnabled(false).contentType("application/json").body("{}")
                 .when().post("/upload/storage/v1/b/su-enforce-chunk-bucket/o?uploadType=resumable&name=c.txt")
                 .then().statusCode(200)
@@ -712,20 +713,33 @@ class ServiceUsageEnforcementIntegrationTest {
         disable(project, "storage.googleapis.com");
         given().urlEncodingEnabled(false).contentType("text/plain").body("x")
                 .when().put("/upload/storage/v1/b/su-enforce-chunk-other-bucket/o?upload_id=" + uploadId)
+                .then().statusCode(404);
+        given().urlEncodingEnabled(false).header("Content-Length", "0")
+                .when().delete("/upload/storage/v1/b/su-enforce-chunk-other-bucket/o?upload_id=" + uploadId)
+                .then().statusCode(404);
+        given().urlEncodingEnabled(false).contentType("text/plain").body("x")
+                .when().put("/upload/storage/v1/b/su-enforce-chunk-bucket/o?upload_id=" + uploadId)
                 .then().statusCode(403)
                 .body("error.details[0].metadata.consumer", equalTo("projects/" + project));
 
         enable(project, "storage.googleapis.com");
-        given().urlEncodingEnabled(false).contentType("text/plain").body("x")
-                .when().put("/upload/storage/v1/b/su-enforce-chunk-other-bucket/o?upload_id=" + uploadId)
-                .then().statusCode(200)
-                .body("bucket", equalTo("su-enforce-chunk-bucket"));
-
-        disable(project, "storage.googleapis.com");
+        disable(otherProject, "storage.googleapis.com");
         given().urlEncodingEnabled(false).contentType("text/plain").body("x")
                 .when().put("/upload/storage/v1/b/su-enforce-chunk-other-bucket/o?upload_id=" + uploadId)
                 .then().statusCode(403)
+                .body("error.details[0].metadata.consumer", equalTo("projects/" + otherProject));
+        given().urlEncodingEnabled(false).contentType("text/plain").body("x")
+                .when().put("/upload/storage/v1/b/su-enforce-chunk-bucket/o?upload_id=" + uploadId)
+                .then().statusCode(200)
+                .body("bucket", equalTo("su-enforce-chunk-bucket"))
+                .body("size", equalTo("1"));
+
+        disable(project, "storage.googleapis.com");
+        given().urlEncodingEnabled(false).contentType("text/plain").body("x")
+                .when().put("/upload/storage/v1/b/su-enforce-chunk-bucket/o?upload_id=" + uploadId)
+                .then().statusCode(403)
                 .body("error.details[0].metadata.consumer", equalTo("projects/" + project));
+        enable(otherProject, "storage.googleapis.com");
     }
 
     @Test

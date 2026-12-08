@@ -77,7 +77,7 @@ public class GcsUploadController {
             @jakarta.ws.rs.core.Context UriInfo uriInfo,
             byte[] body) {
         if (uploadId != null && !uploadId.isBlank()) {
-            return resumableChunk(uploadId, headers, uriInfo, body);
+            return resumableChunk(bucket, uploadId, headers, uriInfo, body);
         }
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
@@ -103,19 +103,22 @@ public class GcsUploadController {
         if (uploadId == null || uploadId.isBlank()) {
             throw GcpException.invalidArgument("missing upload_id query parameter");
         }
-        return resumableChunk(uploadId, headers, uriInfo, body);
+        return resumableChunk(bucket, uploadId, headers, uriInfo, body);
     }
 
     @DELETE
-    public Response cancelResumable(@QueryParam("upload_id") String uploadId) {
+    public Response cancelResumable(@PathParam("bucket") String bucket, @QueryParam("upload_id") String uploadId) {
         if (uploadId == null || uploadId.isBlank()) {
             throw GcpException.invalidArgument("missing upload_id query parameter");
         }
+        service.requireResumableUploadBucket(bucket, uploadId);
         service.cancelResumableUpload(uploadId);
         return Response.status(RESUMABLE_UPLOAD_CANCELLED).build();
     }
 
-    private Response resumableChunk(String uploadId, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+    private Response resumableChunk(String bucket, String uploadId, HttpHeaders headers, UriInfo uriInfo,
+            byte[] body) {
+        service.requireResumableUploadBucket(bucket, uploadId);
         String contentRange = headers.getHeaderString("Content-Range");
         GcsContentRange range = contentRange != null && !contentRange.isBlank()
                 ? parseContentRange(contentRange, body.length)

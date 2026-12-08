@@ -3438,10 +3438,111 @@ class BigQueryServiceTest {
         assertEquals("US", service.query(PROJECT, null, null, "CREATE SCHEMA in_default", null).getLocation());
         assertEquals("US", service.getDataset(PROJECT, "in_default").getLocation());
 
-        service.query(PROJECT, null, null, "CREATE SCHEMA with_options OPTIONS(location='EU')", null);
-        assertEquals("US", service.getDataset(PROJECT, "with_options").getLocation());
         assertEquals("SKIP", service.query(PROJECT, "US", null, "CREATE SCHEMA IF NOT EXISTS in_eu", null)
                 .getDdlOperationPerformed());
+    }
+
+    @Test
+    void createSchemaOptionsLocationPicksTheDatasetLocation() {
+        assertEquals("EU", service.query(PROJECT, null, null,
+                "CREATE SCHEMA with_options OPTIONS(location='EU')", null).getLocation());
+        assertEquals("EU", service.getDataset(PROJECT, "with_options").getLocation());
+
+        assertEquals("CREATE", service.query(PROJECT, "eu", null,
+                "CREATE SCHEMA matching OPTIONS(location='EU')", null).getDdlOperationPerformed());
+        assertEquals("EU", service.getDataset(PROJECT, "matching").getLocation());
+
+        GcpException e = assertThrows(GcpException.class, () -> service.query(PROJECT, "US", null,
+                "CREATE SCHEMA differing OPTIONS(location='EU')", null));
+        assertEquals("invalidQuery", e.getReason());
+        assertThrows(GcpException.class, () -> service.getDataset(PROJECT, "differing"));
+        assertThrows(GcpException.class, () -> service.query(PROJECT, "US", null,
+                "CREATE SCHEMA IF NOT EXISTS with_options OPTIONS(location='EU')", null));
+    }
+
+    @Test
+    void createSchemaOptionsPopulateTheDataset() {
+        service.query(PROJECT, null, null, "CREATE SCHEMA opts OPTIONS(description='d', friendly_name='f',"
+                + " labels=[('team', 'data')], default_table_expiration_days=3.75,"
+                + " default_partition_expiration_days=1, max_time_travel_hours=48, is_case_insensitive=TRUE,"
+                + " storage_billing_model='PHYSICAL', default_rounding_mode='ROUND_HALF_EVEN',"
+                + " default_kms_key_name='projects/p/locations/us/keyRings/r/cryptoKeys/k', tags=[('k', 'v')])",
+                null);
+        Dataset dataset = service.getDataset(PROJECT, "opts");
+        assertEquals("d", dataset.getDescription());
+        assertEquals("f", dataset.getFriendlyName());
+        assertEquals(Map.of("team", "data"), dataset.getLabels());
+        assertEquals("324000000", dataset.getExtra().get("defaultTableExpirationMs"));
+        assertEquals("86400000", dataset.getExtra().get("defaultPartitionExpirationMs"));
+        assertEquals("48", dataset.getExtra().get("maxTimeTravelHours"));
+        assertEquals(Boolean.TRUE, dataset.getExtra().get("isCaseInsensitive"));
+        assertEquals("PHYSICAL", dataset.getExtra().get("storageBillingModel"));
+        assertEquals("ROUND_HALF_EVEN", dataset.getExtra().get("defaultRoundingMode"));
+        assertEquals(Map.of("kmsKeyName", "projects/p/locations/us/keyRings/r/cryptoKeys/k"),
+                dataset.getExtra().get("defaultEncryptionConfiguration"));
+
+        assertEquals("Unknown option: expiration_timestamp", assertThrows(GcpException.class,
+                () -> service.query(PROJECT, null, null,
+                        "CREATE SCHEMA bad OPTIONS(expiration_timestamp=TIMESTAMP '2030-01-01')", null))
+                .getMessage());
+        assertThrows(GcpException.class, () -> service.getDataset(PROJECT, "bad"));
+    }
+
+    @Test
+    void createSchemaOptionsRefuseValuesTheDdlReferenceRules() {
+        for (String option : List.of("max_time_travel_hours=49", "max_time_travel_hours=192",
+                "max_time_travel_hours=1e999999999", "default_rounding_mode='ROUND_HALF_UP'",
+                "default_table_expiration_days=-0.0000000001", "default_partition_expiration_days=-0.0000000001",
+                "default_table_expiration_days=1e999999999", "default_partition_expiration_days=1e999999999",
+                "default_table_expiration_days=0.00000000001")) {
+            assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,
+                    "CREATE SCHEMA refused OPTIONS(" + option + ")", null), option);
+            assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,
+                    new BigQueryService.QueryOptions("CREATE SCHEMA refused OPTIONS(" + option + ")", null,
+                            List.of(), null, true, false)), option);
+            assertThrows(GcpException.class, () -> service.getDataset(PROJECT, "refused"), option);
+        }
+        service.query(PROJECT, null, null, "CREATE SCHEMA accepted OPTIONS(max_time_travel_hours=72,"
+                + " default_rounding_mode='ROUND_HALF_AWAY_FROM_ZERO', default_table_expiration_days=0.5)", null);
+        Dataset accepted = service.getDataset(PROJECT, "accepted");
+        assertEquals("72", accepted.getExtra().get("maxTimeTravelHours"));
+        assertEquals("ROUND_HALF_AWAY_FROM_ZERO", accepted.getExtra().get("defaultRoundingMode"));
+        assertEquals("43200000", accepted.getExtra().get("defaultTableExpirationMs"));
+    }
+
+    @Test
+    void createSchemaWithABlankLocationOptionRunsInTheDefaultLocation() {
+        assertEquals("US", service.query(PROJECT, null, null,
+                "CREATE SCHEMA blank_location OPTIONS(location=' ')", null).getLocation());
+        assertEquals("US", service.getDataset(PROJECT, "blank_location").getLocation());
+    }
+
+    @Test
+    void aScriptKeepsTheLocationItsFirstCreateSchemaInferred() {
+        assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,
+                "CREATE SCHEMA script_us OPTIONS(location='US'); CREATE SCHEMA script_eu OPTIONS(location='EU')",
+                null));
+        assertThrows(GcpException.class, () -> service.getDataset(PROJECT, "script_eu"));
+    }
+
+    @Test
+    void createSchemaIfNotExistsOnADatasetElsewhereSkipsItsLocationOption() {
+        service.query(PROJECT, null, null, "CREATE SCHEMA in_eu OPTIONS(location='EU')", null);
+        assertEquals("SKIP", service.query(PROJECT, null, null,
+                "CREATE SCHEMA IF NOT EXISTS in_eu OPTIONS(location='US')", null).getDdlOperationPerformed());
+    }
+
+    @Test
+    void createSchemaIfNotExistsDryRunSkipsTheOptionsLikeTheRun() {
+        service.query(PROJECT, null, null, "CREATE SCHEMA present", null);
+        String sql = "CREATE SCHEMA IF NOT EXISTS present OPTIONS(max_time_travel_hours=10)";
+
+        assertEquals("SKIP", service.query(PROJECT, null, null, sql, null).getDdlOperationPerformed());
+        service.query(PROJECT, null, null, new BigQueryService.QueryOptions(sql, null, List.of(), null, true, false));
+
+        assertThrows(GcpException.class, () -> service.query(PROJECT, null, null,
+                new BigQueryService.QueryOptions("CREATE SCHEMA IF NOT EXISTS absent"
+                        + " OPTIONS(max_time_travel_hours=10)", null, List.of(), null, true, false)));
     }
 
     private static BigQueryService.QueryOptions intoDestination(String sql, String dataset, boolean dryRun) {

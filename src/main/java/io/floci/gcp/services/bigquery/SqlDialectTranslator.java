@@ -2567,7 +2567,7 @@ final class SqlDialectTranslator {
         switch (object) {
             case "SCHEMA" -> {
                 return new Statement(StatementKind.CREATE_SCHEMA, "CREATE_SCHEMA", null, datasetOf(path.segments()),
-                        orReplace, ifNotExists, false, false, false, null, null, null, null, null);
+                        orReplace, ifNotExists, false, false, false, null, null, schemaOptions(path.end()));
             }
             case "TABLE" -> {
                 TableRef target = resolveTable(path.segments());
@@ -2706,7 +2706,43 @@ final class SqlDialectTranslator {
             "tags", "privacy_policy");
 
     /** Which statement reads an option list: only CREATE TABLE and CREATE TABLE AS SELECT take the extras. */
-    private enum OptionContext { CREATE_TABLE, ALTER, COPY }
+    private enum OptionContext { CREATE_TABLE, ALTER, COPY, SCHEMA }
+
+    /**
+     * The CREATE SCHEMA {@code schema_option_list}. These are stored on the dataset; {@code failover_reservation},
+     * {@code is_primary}, {@code primary_replica} and {@code tags} are accepted and ignored, like the table options
+     * CREATE TABLE does not store.
+     */
+    private static final Set<String> SCHEMA_OPTIONS = Set.of("default_kms_key_name",
+            "default_partition_expiration_days", "default_rounding_mode", "default_table_expiration_days",
+            "description", "friendly_name", "is_case_insensitive", "labels", "location", "max_time_travel_hours",
+            "storage_billing_model");
+
+    private static final Set<String> IGNORED_SCHEMA_OPTIONS = Set.of("failover_reservation", "is_primary",
+            "primary_replica", "tags");
+
+    /** {@code [DEFAULT COLLATE collate_specification] [OPTIONS (schema_option_list)]} after the dataset name. */
+    private Map<String, Object> schemaOptions(int from) {
+        int next = nextSignificant(from, tokens.size());
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (next >= 0 && tokens.get(next).isKeyword("DEFAULT")) {
+            int collate = nextSignificant(next + 1, tokens.size());
+            int spec = collate < 0 ? -1 : nextSignificant(collate + 1, tokens.size());
+            if (collate < 0 || !tokens.get(collate).isKeyword("COLLATE") || spec < 0
+                    || tokens.get(spec).kind != Kind.STRING) {
+                throw invalidQuery("Syntax error: Expected DEFAULT COLLATE followed by a string literal");
+            }
+            options.put("default_collate", tokens.get(spec).value);
+            next = nextSignificant(spec + 1, tokens.size());
+        }
+        if (next >= 0) {
+            if (!tokens.get(next).isKeyword("OPTIONS")) {
+                throw invalidQuery("Syntax error: Unexpected \"" + tokens.get(next).text + "\"");
+            }
+            options.putAll(tableOptions(next, OptionContext.SCHEMA));
+        }
+        return options.isEmpty() ? null : options;
+    }
 
     /** {@code ALTER {TABLE|VIEW} [IF EXISTS] name SET OPTIONS (name = value, ...)}. */
     private Statement classifyAlter(List<Integer> sig) {
@@ -2773,7 +2809,8 @@ final class SqlDialectTranslator {
         Set<String> seen = new HashSet<>();
         for (String name : optionNames) {
             if (!seen.add(name)) {
-                throw invalidQuery("'" + name + "' is specified more than once in table OPTIONS");
+                throw invalidQuery("'" + name + "' is specified more than once in "
+                        + (context == OptionContext.SCHEMA ? "schema" : "table") + " OPTIONS");
             }
         }
         return values;
@@ -2787,6 +2824,10 @@ final class SqlDialectTranslator {
         String name = item.get(0).text.toLowerCase(Locale.ROOT);
         List<Token> value = item.subList(2, item.size());
         boolean nullValue = value.size() == 1 && value.getFirst().isKeyword("NULL");
+        if (context == OptionContext.SCHEMA) {
+            readSchemaOption(name, value, nullValue, values, positionalBefore);
+            return;
+        }
         if (UNSUPPORTED_TABLE_OPTIONS.contains(name)) {
             if (context != OptionContext.CREATE_TABLE || !BIGQUERY_TABLE_OPTIONS.contains(name)) {
                 throw invalidQuery("Option " + name + " is not supported by the floci BigQuery emulator yet.");
@@ -2812,6 +2853,45 @@ final class SqlDialectTranslator {
                             ? timestampOption(value)
                             : optionExpression(name, value, positionalBefore));
             default -> throw new IllegalStateException("Unhandled ALTER TABLE option: " + name);
+        }
+    }
+
+    private static void readSchemaOption(String name, List<Token> value, boolean nullValue,
+                                         Map<String, Object> values, int positionalBefore) {
+        if (IGNORED_SCHEMA_OPTIONS.contains(name)) {
+            return;
+        }
+        if (!SCHEMA_OPTIONS.contains(name)) {
+            throw invalidQuery("Unknown option: " + name);
+        }
+        if (nullValue) {
+            return;
+        }
+        switch (name) {
+            case "description", "friendly_name" -> values.put(name, isLiteral(value) ? stringOption(name, value)
+                    : optionExpression(name, value, positionalBefore));
+            case "labels" -> values.put(name, labelsOption(value));
+            case "location", "default_kms_key_name", "default_rounding_mode", "storage_billing_model" ->
+                    values.put(name, stringOption(name, value));
+            case "default_table_expiration_days", "default_partition_expiration_days" -> {
+                values.put(name, schemaNumber(name, value, "FLOAT64"));
+            }
+            case "max_time_travel_hours" -> {
+                BigDecimal hours = schemaNumber(name, value, "INT64");
+                if (hours.scale() > 0) {
+                    throw invalidQuery("Option " + name + " value has type " + literalType(value)
+                            + " which cannot be coerced to expected type INT64");
+                }
+                values.put(name, hours);
+            }
+            case "is_case_insensitive" -> {
+                if (value.size() != 1 || !(value.getFirst().isKeyword("TRUE") || value.getFirst().isKeyword("FALSE"))) {
+                    throw invalidQuery("Option " + name + " value has type " + literalType(value)
+                            + " which cannot be coerced to expected type BOOL");
+                }
+                values.put(name, value.getFirst().isKeyword("TRUE"));
+            }
+            default -> throw new IllegalStateException("Unhandled CREATE SCHEMA option: " + name);
         }
     }
 
@@ -2849,6 +2929,21 @@ final class SqlDialectTranslator {
     }
 
     /** A numeric literal, optionally signed; null for anything else. */
+    /** A malformed number the lexer still emits, such as {@code 1e}, fails the query instead of escaping it. */
+    private static BigDecimal schemaNumber(String name, List<Token> value, String expectedType) {
+        BigDecimal number;
+        try {
+            number = numericOption(value);
+        } catch (NumberFormatException e) {
+            throw invalidQuery("Syntax error: Invalid number literal in option " + name);
+        }
+        if (number == null) {
+            throw invalidQuery("Option " + name + " value has type " + literalType(value)
+                    + " which cannot be coerced to expected type " + expectedType);
+        }
+        return number;
+    }
+
     private static BigDecimal numericOption(List<Token> value) {
         if (value.size() == 1 && value.getFirst().kind == Kind.NUMBER) {
             return new BigDecimal(value.getFirst().text);

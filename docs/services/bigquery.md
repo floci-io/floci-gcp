@@ -615,7 +615,8 @@ Not supported: `AVRO`, `ORC` and `DATASTORE_BACKUP` sources, Hive partitioning,
 | `CREATE [OR REPLACE] [MATERIALIZED] VIEW [IF NOT EXISTS] v AS SELECT ...` | |
 | `DROP TABLE / VIEW / MATERIALIZED VIEW [IF EXISTS]` | Dropping a view with `DROP TABLE` (or the reverse) is rejected |
 | `ALTER TABLE / VIEW [IF EXISTS] t SET OPTIONS(...)` | Sets `description`, `friendly_name`, `labels` and `expiration_timestamp`, or clears one with `NULL`. `expiration_timestamp` accepts a timestamp literal or a timestamp-valued SQL expression, evaluated by the configured SQL engine. Only the listed options change, and `labels` replaces the old labels. Any other option fails with `Unknown option`. Altering a view with `ALTER TABLE` (or the reverse) is rejected, and `IF EXISTS` skips a missing or expired table |
-| `CREATE SCHEMA [IF NOT EXISTS] d`, `DROP SCHEMA [IF EXISTS] d [CASCADE \| RESTRICT]` | Datasets; a non-empty dataset needs `CASCADE`. `CASCADE`/`RESTRICT` are rejected on `DROP TABLE`/`VIEW` |
+| `CREATE SCHEMA [IF NOT EXISTS] d [DEFAULT COLLATE '...'] [OPTIONS(...)]` | Creates a dataset. `location` picks the dataset's location (see [Job locations](#job-locations)); `description`, `friendly_name`, `labels`, `default_table_expiration_days`, `default_partition_expiration_days`, `max_time_travel_hours`, `is_case_insensitive`, `storage_billing_model`, `default_rounding_mode`, `default_kms_key_name` and `DEFAULT COLLATE` are stored on the dataset as `datasets.insert` stores them. Values the DDL reference rules out fail the job: `max_time_travel_hours` other than a multiple of 24 from 48 to 168, a `default_rounding_mode` other than `ROUND_HALF_AWAY_FROM_ZERO` or `ROUND_HALF_EVEN`, and a negative or out-of-range expiration. `failover_reservation`, `is_primary`, `primary_replica` and `tags` are accepted and ignored. Any other option fails with `Unknown option` |
+| `DROP SCHEMA [IF EXISTS] d [CASCADE \| RESTRICT]` | A non-empty dataset needs `CASCADE`. `CASCADE`/`RESTRICT` are rejected on `DROP TABLE`/`VIEW` |
 
 DDL jobs report `statistics.query.statementType`, `ddlOperationPerformed` (`CREATE`, `REPLACE`,
 `ALTER`, `SKIP`, `DROP`) and `ddlTargetTable` / `ddlTargetDataset`. DML and DDL results have no rows, so
@@ -662,9 +663,11 @@ A job runs in one location, and every dataset it reads or writes must live there
     - Copy jobs: the source datasets. A destination in another location is a cross-region copy.
 - A dataset that does not exist has nothing to compare, so the statement's own error applies, or
   its `IF EXISTS` skip.
-- `CREATE SCHEMA` is not compared with anything: it creates the dataset in the job's location. It
-  ignores `OPTIONS`, including `location`. `IF NOT EXISTS` skips an existing dataset in any
-  location.
+- `CREATE SCHEMA` creates the dataset in the job's location, or in its `OPTIONS(location=...)`
+  when given (a blank `location` counts as not given). With that option a job without a
+  location yet runs there; a job whose location is explicit, or was already inferred by an
+  earlier statement of the script, fails with reason `invalidQuery` when it differs and creates
+  nothing. `IF NOT EXISTS` skips an existing dataset in any location, without reading its options.
 - A job that fails in `jobs.insert` is recorded in the location it had resolved to, so the
   failed job is found there.
 - A dataset-qualified INFORMATION_SCHEMA view (`eu_ds.INFORMATION_SCHEMA.TABLES`) is checked like a

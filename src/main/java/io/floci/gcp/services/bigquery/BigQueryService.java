@@ -986,7 +986,8 @@ public class BigQueryService {
     /**
      * "The location of every dataset involved in the request, including those read from and those
      * written to, must match the location of the job as inferred or specified." A missing dataset
-     * keeps the statement's own error, and CREATE SCHEMA creates its dataset where the job runs.
+     * keeps the statement's own error. CREATE SCHEMA creates its dataset where the job runs, or in its
+     * {@code location} option.
      */
     private void admitWrittenDataset(SqlDialectTranslator.Statement statement, JobLocation jobLocation) {
         String datasetId = null;
@@ -995,8 +996,12 @@ public class BigQueryService {
         } else if (statement.kind() == SqlDialectTranslator.StatementKind.DROP_SCHEMA) {
             datasetId = statement.datasetTarget();
         }
-        if (datasetId != null) {
-            datasetStore.get(datasetId).ifPresent(jobLocation::admit);
+        Optional<Dataset> existing = datasetId != null ? datasetStore.get(datasetId) : Optional.empty();
+        existing.ifPresent(jobLocation::admit);
+        if (existing.isEmpty() && statement.kind() == SqlDialectTranslator.StatementKind.CREATE_SCHEMA
+                && statement.options() != null && statement.options().get("location") instanceof String location
+                && !location.isBlank()) {
+            jobLocation.createIn(location);
         }
     }
 
@@ -1126,10 +1131,18 @@ public class BigQueryService {
                 }
             }
             case CREATE_SCHEMA -> {
-                if (datasetStore.get(statement.datasetTarget()).isPresent() && !statement.ifNotExists()) {
+                boolean exists = datasetStore.get(statement.datasetTarget()).isPresent();
+                if (exists && !statement.ifNotExists()) {
                     throw GcpException.alreadyExists(
                             "Already Exists: Dataset " + projectId + ":" + statement.datasetTarget())
                             .withReason("duplicate");
+                }
+                // IF NOT EXISTS on an existing dataset skips before the options are read, as the run does.
+                if (!exists && statement.options() != null) {
+                    Dataset candidate = new Dataset();
+                    applySchemaOptions(candidate, evaluateOptions(projectId, jobProjectId, statement.options(),
+                            options, jobLocation));
+                    BigQueryMetadata.validateDataset(candidate.getExtra());
                 }
             }
             case DROP_SCHEMA -> {
@@ -5191,6 +5204,88 @@ public class BigQueryService {
                 options.rangePartitioning(), options.defaultProjectId(), options.scriptIncompatibleOptions());
     }
 
+    /** The CREATE SCHEMA options, as the Dataset fields datasets.insert takes. */
+    private static void applySchemaOptions(Dataset dataset, Map<String, Object> options) {
+        if (options.get("location") instanceof String location && !location.isBlank()) {
+            dataset.setLocation(location);
+        }
+        if (options.get("description") instanceof String description) {
+            dataset.setDescription(description);
+        }
+        if (options.get("friendly_name") instanceof String friendlyName) {
+            dataset.setFriendlyName(friendlyName);
+        }
+        if (options.get("labels") instanceof Map<?, ?> given && !given.isEmpty()) {
+            Map<String, String> labels = new LinkedHashMap<>();
+            given.forEach((key, value) -> labels.put(String.valueOf(key), String.valueOf(value)));
+            dataset.setLabels(labels);
+        }
+        if (options.get("default_table_expiration_days") instanceof BigDecimal days) {
+            dataset.setExtra("defaultTableExpirationMs", daysToMillis("default_table_expiration_days", days));
+        }
+        if (options.get("default_partition_expiration_days") instanceof BigDecimal days) {
+            dataset.setExtra("defaultPartitionExpirationMs", daysToMillis("default_partition_expiration_days", days));
+        }
+        if (options.get("max_time_travel_hours") instanceof BigDecimal hours) {
+            dataset.setExtra("maxTimeTravelHours", timeTravelHours(hours));
+        }
+        if (options.get("is_case_insensitive") instanceof Boolean caseInsensitive) {
+            dataset.setExtra("isCaseInsensitive", caseInsensitive);
+        }
+        if (options.get("storage_billing_model") instanceof String billingModel) {
+            dataset.setExtra("storageBillingModel", billingModel);
+        }
+        if (options.get("default_rounding_mode") instanceof String roundingMode) {
+            if (!SCHEMA_ROUNDING_MODES.contains(roundingMode)) {
+                throw QueryEngine.invalidQuery("Invalid value for default_rounding_mode: " + roundingMode
+                        + "; supported values are ROUND_HALF_AWAY_FROM_ZERO and ROUND_HALF_EVEN");
+            }
+            dataset.setExtra("defaultRoundingMode", roundingMode);
+        }
+        if (options.get("default_kms_key_name") instanceof String kmsKeyName) {
+            dataset.setExtra("defaultEncryptionConfiguration", Map.of("kmsKeyName", kmsKeyName));
+        }
+        if (options.get("default_collate") instanceof String collation) {
+            dataset.setExtra("defaultCollation", collation);
+        }
+    }
+
+    /** The DDL reference lists only these two for default_rounding_mode. */
+    private static final Set<String> SCHEMA_ROUNDING_MODES = Set.of("ROUND_HALF_AWAY_FROM_ZERO", "ROUND_HALF_EVEN");
+
+    private static final BigDecimal MILLIS_PER_DAY = BigDecimal.valueOf(86_400_000L);
+
+    /**
+     * Range-checked before the value is expanded, so an exponent such as {@code 1e999999999} is refused
+     * without building its digits. A positive fraction of a millisecond rounds up, so it meets the
+     * one-hour minimum check instead of passing as 0, which means no expiration.
+     */
+    private static String daysToMillis(String name, BigDecimal days) {
+        if (days.signum() < 0) {
+            throw QueryEngine.invalidQuery("Option " + name + " must not be negative");
+        }
+        if (days.compareTo(MAX_EXPIRATION_DAYS) > 0) {
+            throw QueryEngine.invalidQuery("Option " + name + " is too large");
+        }
+        return days.multiply(MILLIS_PER_DAY).setScale(0, RoundingMode.CEILING).toPlainString();
+    }
+
+    /** The largest day count whose milliseconds still fit in an int64. */
+    private static final BigDecimal MAX_EXPIRATION_DAYS =
+            BigDecimal.valueOf(Long.MAX_VALUE).divide(MILLIS_PER_DAY, 0, RoundingMode.FLOOR);
+
+    /**
+     * "The max_time_travel_hours value must be an integer expressed in multiples of 24 (48, 72, 96, 120, 144, 168)
+     * between 48 (2 days) and 168 (7 days)."
+     */
+    private static String timeTravelHours(BigDecimal hours) {
+        if (hours.compareTo(BigDecimal.valueOf(48)) < 0 || hours.compareTo(BigDecimal.valueOf(168)) > 0
+                || hours.remainder(BigDecimal.valueOf(24)).signum() != 0) {
+            throw QueryEngine.invalidQuery("Option max_time_travel_hours must be a multiple of 24 between 48 and 168");
+        }
+        return hours.toBigIntegerExact().toString();
+    }
+
     @SuppressWarnings("unchecked")
     private static void applyTableOptions(Table table, Map<String, Object> options) {
         if (options.containsKey("description")) {
@@ -5327,7 +5422,11 @@ public class BigQueryService {
                     }
                     Dataset dataset = new Dataset();
                     dataset.setDatasetReference(new DatasetReference(projectId, datasetId));
-                    dataset.setLocation(job.getLocation());
+                    dataset.setLocation(jobLocation.resolved());
+                    if (statement.options() != null) {
+                        applySchemaOptions(dataset, evaluateOptions(projectId, jobProjectId, statement.options(),
+                                options, jobLocation));
+                    }
                     createDataset(projectId, dataset);
                     job.setDdlOperationPerformed("CREATE");
                 }
@@ -7225,6 +7324,22 @@ public class BigQueryService {
             this.projectId = projectId;
             this.location = requested != null && !requested.isBlank() ? requested : null;
             this.explicit = location != null;
+        }
+
+        /**
+         * CREATE SCHEMA with {@code OPTIONS(location=...)}: "If you specify this option and also explicitly set the
+         * location for the query job, the two values must match; otherwise the query fails." A job with no
+         * location yet runs where the dataset is created; one whose location an earlier statement already
+         * inferred keeps it, as {@link #admit} does for every dataset the job touches.
+         */
+        void createIn(String datasetLocation) {
+            if (location != null && !location.equalsIgnoreCase(datasetLocation)) {
+                throw QueryEngine.invalidQuery("Location " + datasetLocation + " in the CREATE SCHEMA OPTIONS does"
+                        + " not match the job location " + location);
+            }
+            if (location == null) {
+                location = datasetLocation;
+            }
         }
 
         void admit(Dataset dataset) {

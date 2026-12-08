@@ -396,6 +396,46 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void lookupFindsAccountsByFederatedUserId() {
+        String base = accountsOf("fb-lookup-federated");
+        batchCreate(base, Map.of("users", List.of(
+                Map.of("localId", "google-user", "providerUserInfo",
+                        List.of(Map.of("providerId", "google.com", "rawId", "raw-1"))),
+                Map.of("localId", "facebook-user", "providerUserInfo",
+                        List.of(Map.of("providerId", "facebook.com", "rawId", "raw-1"))))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        lookup(base, Map.of("federatedUserId", List.of(Map.of("providerId", "google.com", "rawId", "raw-1"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("google-user")));
+        lookup(base, Map.of(
+                "localId", List.of("google-user"),
+                "federatedUserId", List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-1"),
+                        Map.of("providerId", "facebook.com", "rawId", "raw-1"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("google-user", "facebook-user")));
+        lookup(base, Map.of("federatedUserId", List.of(
+                Map.of("providerId", "google.com", "rawId", "unknown"),
+                Map.of("providerId", "google.com"),
+                Map.of("rawId", "raw-1"))))
+                .statusCode(200)
+                .body("$", equalTo(Map.of("kind", "identitytoolkit#GetAccountInfoResponse")));
+    }
+
+    @Test
+    void lookupRejectsMalformedFederatedUserId() {
+        String base = accountsOf("fb-lookup-federated-bad");
+        lookup(base, Map.of("federatedUserId", List.of("raw-1")))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        lookup(base, Map.of("federatedUserId", Collections.singletonList(null)))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
     void updatingAnImportedPhoneNumberReplacesThePhoneProvider() throws Exception {
         batchCreate(ADMIN, Map.of("users", List.of(Map.of("localId", "import-phone",
                 "email", "import-phone@example.com", "rawPassword", "notasecret",
@@ -576,14 +616,17 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     private static ValidatableResponse lookup(String accounts, String localId) {
+        return lookup(accounts, Map.of("localId", List.of(localId))).statusCode(200);
+    }
+
+    private static ValidatableResponse lookup(String accounts, Map<String, Object> body) {
         return given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .header("Authorization", "Bearer owner")
-                .body(Map.of("localId", List.of(localId)))
+                .body(body)
                 .when().post(accounts + ":lookup")
-                .then()
-                .statusCode(200);
+                .then();
     }
 
     private static ValidatableResponse updatePhoneNumber(String accounts, String localId, String phoneNumber) {

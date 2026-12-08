@@ -287,6 +287,11 @@ public class FirebaseAuthService {
             for (String phone : strList(body.get("phoneNumber"))) {
                 addUser(users, seen, findByPhoneNumber(project, phone));
             }
+            for (ProviderUserInfo federatedUserId : parseFederatedUserIds(body.get("federatedUserId"))) {
+                if (hasText(federatedUserId.getProviderId()) && hasText(federatedUserId.getRawId())) {
+                    addUser(users, seen, findByProvider(project, federatedUserId));
+                }
+            }
         } else {
             String idToken = str(body.get("idToken"));
             check(idToken != null, "MISSING_ID_TOKEN");
@@ -299,6 +304,23 @@ public class FirebaseAuthService {
             response.put("users", redactPasswords ? redact(users) : users);
         }
         return response;
+    }
+
+    private static List<ProviderUserInfo> parseFederatedUserIds(Object value) {
+        if (value == null) {
+            return List.of();
+        }
+        List<ProviderUserInfo> federatedUserIds;
+        try {
+            federatedUserIds = MAPPER.convertValue(value, new TypeReference<List<ProviderUserInfo>>() {});
+        } catch (JacksonException e) {
+            LOG.debugf(e, "firebaseauth lookup federatedUserId is malformed");
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        if (federatedUserIds.stream().anyMatch(Objects::isNull)) {
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        return federatedUserIds;
     }
 
     // ── update (setAccountInfo) ───────────────────────────────────────────────
@@ -921,6 +943,13 @@ public class FirebaseAuthService {
     private StoredUser findByPhoneNumber(String project, String phoneNumber) {
         return listUsers(project).stream()
                 .filter(u -> phoneNumber.equals(u.getPhoneNumber()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private StoredUser findByProvider(String project, ProviderUserInfo wanted) {
+        return listUsers(project).stream()
+                .filter(u -> hasProvider(u, wanted))
                 .findFirst()
                 .orElse(null);
     }

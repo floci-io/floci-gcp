@@ -4,11 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.auth.AuthErrorCode;
 import com.google.firebase.auth.ExportedUserRecord;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseAuthException;
 import com.google.firebase.auth.FirebaseToken;
+import com.google.firebase.auth.GetUsersResult;
 import com.google.firebase.auth.ImportUserRecord;
+import com.google.firebase.auth.ProviderIdentifier;
 import com.google.firebase.auth.SessionCookieOptions;
 import com.google.firebase.auth.UserImportOptions;
 import com.google.firebase.auth.UserImportResult;
@@ -224,6 +227,35 @@ class FirebaseAuthTest {
             UserImportResult repeated = auth.importUsers(List.of(user), scrypt);
             assertThat(repeated.getFailureCount()).isEqualTo(1);
             assertThat(repeated.getErrors().get(0).getIndex()).isZero();
+        } finally {
+            auth.deleteUser(uid);
+        }
+    }
+
+    @Test
+    @Order(9)
+    void getUsersByProviderUid() throws Exception {
+        String uid = UID + "-provider";
+        String googleUid = uid + "-google";
+        ImportUserRecord user = ImportUserRecord.builder()
+                .setUid(uid)
+                .addUserProvider(UserProvider.builder()
+                        .setProviderId("google.com")
+                        .setUid(googleUid)
+                        .build())
+                .build();
+        assertThat(auth.importUsers(List.of(user)).getErrors()).isEmpty();
+        try {
+            assertThat(auth.getUserByProviderUid("google.com", googleUid).getUid()).isEqualTo(uid);
+
+            ProviderIdentifier unknown = new ProviderIdentifier("google.com", googleUid + "-unknown");
+            GetUsersResult result = auth.getUsers(List.of(new ProviderIdentifier("google.com", googleUid), unknown));
+            assertThat(result.getUsers()).extracting(UserRecord::getUid).containsExactly(uid);
+            assertThat(result.getNotFound()).containsExactly(unknown);
+
+            assertThatThrownBy(() -> auth.getUserByProviderUid("google.com", googleUid + "-unknown"))
+                    .isInstanceOfSatisfying(FirebaseAuthException.class, e ->
+                            assertThat(e.getAuthErrorCode()).isEqualTo(AuthErrorCode.USER_NOT_FOUND));
         } finally {
             auth.deleteUser(uid);
         }

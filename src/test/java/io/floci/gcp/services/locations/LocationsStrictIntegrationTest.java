@@ -2,7 +2,6 @@ package io.floci.gcp.services.locations;
 
 import com.google.cloud.tasks.v2.Queue;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.cloudfunctions.CloudFunctionsService;
@@ -14,6 +13,7 @@ import io.floci.gcp.services.gke.GkeService;
 import io.floci.gcp.services.scheduler.SchedulerService;
 import io.floci.gcp.services.scheduler.model.StoredJob;
 import io.floci.gcp.services.tasks.CloudTasksService;
+import io.floci.gcp.testing.StrictLocationsProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
-@TestProfile(LocationsStrictIntegrationTest.StrictLocationsProfile.class)
+@TestProfile(StrictLocationsProfile.class)
 class LocationsStrictIntegrationTest {
 
     @Inject CloudFunctionsService functions;
@@ -134,12 +134,5 @@ class LocationsStrictIntegrationTest {
                 .then().statusCode(200);
         given().when().get("/container/v1/projects/loc-strict/locations/us-central1-z/clusters")
                 .then().statusCode(400);
-    }
-
-    public static class StrictLocationsProfile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-gcp.locations.strict", "true");
-        }
     }
 }

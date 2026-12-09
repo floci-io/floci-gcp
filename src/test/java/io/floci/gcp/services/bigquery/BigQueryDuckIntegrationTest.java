@@ -3745,6 +3745,11 @@ class BigQueryDuckIntegrationTest {
                 "SELECT ARRAY<STRUCT<a STRING>>[STRUCT(NULL)] AS v",
                 "SELECT STRUCT<a BYTES>(b'abc') AS s",
                 "SELECT STRUCT<m STRUCT<a FLOAT64>>(STRUCT<b INT64>(1)) AS s",
+                "SELECT STRUCT<a BIGNUMERIC>(1.5) AS s",
+                "SELECT ARRAY<STRUCT<a BIGNUMERIC>>[STRUCT(1.5)] AS v",
+                "SELECT STRUCT<a DATETIME>(DATE '2020-01-01') AS s",
+                "SELECT ARRAY<STRUCT<a DATE>>[STRUCT(DATE '2020-01-01')] AS v",
+                "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(-1.5)] AS v",
         }) {
             query(Map.of("query", sql, "useLegacySql", false)).then().statusCode(200);
         }
@@ -3775,6 +3780,13 @@ class BigQueryDuckIntegrationTest {
                         "Array element type STRUCT<BYTES> does not coerce to STRUCT<a STRING>"},
                 {"SELECT STRUCT<m STRUCT<a STRING>>(STRUCT<a INT64>(1)) AS s",
                         "Struct field 1 has type STRUCT<a INT64> which does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<a INT64>(-1.5) AS s", "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(NUMERIC '1') AS s",
+                        "Struct field 1 has type NUMERIC which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(CAST('1' AS STRING(10))) AS s",
+                        "Struct field 1 has type STRING which does not coerce to INT64"},
+                {"SELECT ARRAY<STRUCT<a INT64, b STRING>>[(1, 2)] AS v",
+                        "Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64, b STRING>"},
                 {"SELECT ARRAY<STRUCT<a STRING>>[(1)] AS v",
                         "Array element type INT64 does not coerce to STRUCT<a STRING>"},
         }) {
@@ -3787,6 +3799,17 @@ class BigQueryDuckIntegrationTest {
                 "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v[0].v.f[0].v", equalTo("9007199254740992"));
+        // BigQuery refuses a parameterized cast target, once the value has coerced to its field.
+        for (String sql : new String[] {
+                "SELECT CAST('1' AS STRING(10)) AS v",
+                "SELECT SAFE_CAST('1' AS STRING(10)) AS v",
+                "SELECT CAST(1.5 AS NUMERIC(5, 2)) AS v",
+                "SELECT STRUCT<a STRING>(CAST(1 AS STRING(10))) AS s",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Parameterized types are not allowed in CAST expressions."));
+        }
         // A comparison at depth zero in an element is not a type angle (from avison9's review of #841).
         query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL>>[CASE WHEN 1 < 2 THEN STRUCT(true) ELSE STRUCT(false) END,"
                 + " STRUCT(false)] AS v", "useLegacySql", false))

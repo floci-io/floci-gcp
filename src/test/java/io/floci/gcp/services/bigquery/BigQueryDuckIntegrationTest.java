@@ -3435,6 +3435,26 @@ class BigQueryDuckIntegrationTest {
                 + " 4 AS b) t ORDER BY t.a", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.collect { it.f[0].v }", equalTo(List.of("2", "4")));
+        // A comma-joined source is a value table too, as after JOIN; a scalar subquery between select items is not.
+        String source = "(SELECT AS STRUCT 1 AS a, 'y' AS b) t";
+        query(Map.of("query", "SELECT x, t.a, t.b FROM UNNEST([10]) x, " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("10", "1", "y")));
+        query(Map.of("query", "SELECT * FROM UNNEST([10]) x, " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("x", "a", "b")))
+                .body("rows[0].f.v", equalTo(List.of("10", "1", "y")));
+        query(Map.of("query", "SELECT x, t.a FROM UNNEST([10]) x JOIN " + source + " ON TRUE", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("10", "1")));
+        query(Map.of("query", "SELECT t FROM UNNEST([10]) x CROSS JOIN " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "y")));
+        query(Map.of("query", "SELECT 1 AS k, (SELECT AS STRUCT 1 AS a, 'y' AS b) AS t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("k", "t")))
+                .body("rows[0].f[1].v.f.v", equalTo(List.of("1", "y")));
     }
 
     @Test

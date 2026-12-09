@@ -366,6 +366,15 @@ public final class TestFixtures {
         return SecretManagerServiceClient.create(settings);
     }
 
+    /** A Secret Manager client on the HttpJson transport, which speaks the REST API instead of gRPC. */
+    public static SecretManagerServiceClient secretManagerHttpJsonClient() throws IOException {
+        SecretManagerServiceSettings settings = SecretManagerServiceSettings.newHttpJsonBuilder()
+                .setEndpoint(endpoint())
+                .setCredentialsProvider(NoCredentialsProvider.create())
+                .build();
+        return SecretManagerServiceClient.create(settings);
+    }
+
     /**
      * Creates a Cloud Tasks client pointing at the emulator.
      * No standard emulator env var exists; configure explicitly via gRPC channel.

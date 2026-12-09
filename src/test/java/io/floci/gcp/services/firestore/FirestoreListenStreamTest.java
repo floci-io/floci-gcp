@@ -167,6 +167,23 @@ class FirestoreListenStreamTest {
     }
 
     @Test
+    void aDocumentsTargetOutsideTheRequestsDatabaseIsRejected() {
+        assertRejected(documentsTarget(3, "projects/p1/databases/other/documents/col/a"));
+        assertRejected(documentsTarget(4, "projects/p2/databases/(default)/documents/col/a"));
+        assertRejected(documentsTarget(5, PARENT + "/col/a", "projects/p2/databases/(default)/documents/col/b"));
+    }
+
+    @Test
+    void aDocumentsTargetInANamedDatabaseIsAcceptedWhenItIsTheRequestsDatabase() {
+        String named = "projects/p1/databases/other";
+        Recorder recorder = new Recorder();
+        controller.listen(recorder).onNext(ListenRequest.newBuilder().setDatabase(named)
+                .setAddTarget(documentsTarget(2, named + "/documents/col/a")).build());
+        assertNull(recorder.error);
+        assertFalse(recorder.messages().isEmpty());
+    }
+
+    @Test
     void aDocumentsTargetReportsAMissingDocumentAsDeletedAndThenItsCreation() {
         put("col/b", 6);
         Recorder recorder = listen(Target.newBuilder().setTargetId(2)
@@ -409,6 +426,12 @@ class FirestoreListenStreamTest {
         controller.listen(recorder).onNext(addTarget(target));
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(recorder.error).getCode());
         assertEquals(List.of(), recorder.messages());
+    }
+
+    private static Target documentsTarget(int targetId, String... documents) {
+        return Target.newBuilder().setTargetId(targetId)
+                .setDocuments(Target.DocumentsTarget.newBuilder().addAllDocuments(List.of(documents)))
+                .build();
     }
 
     private static ListenRequest addTarget(Target target) {

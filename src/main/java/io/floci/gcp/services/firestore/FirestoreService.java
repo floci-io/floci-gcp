@@ -417,6 +417,25 @@ public class FirestoreService {
 
     // ── Reads ──────────────────────────────────────────────────────────────────
 
+    /**
+     * Rejects a document that is not a child of the request's {@code database}: firestore.proto
+     * says of {@code BatchGetDocumentsRequest.documents} and {@code Target.DocumentsTarget.documents}
+     * that "the request will fail if any of the document is not a child resource of the given
+     * database". Both names are compared after project numbers are mapped to project IDs.
+     */
+    public void requireInDatabase(String database, List<String> documents) {
+        if (database.isEmpty()) {
+            return;
+        }
+        String prefix = canonicalName.apply(database) + "/documents/";
+        for (String document : documents) {
+            if (!canonicalName.apply(document).startsWith(prefix)) {
+                throw GcpException.invalidArgument(
+                        "Document \"" + document + "\" is not a child resource of database \"" + database + "\"");
+            }
+        }
+    }
+
     public Optional<StoredDocument> getDocument(String name) {
         LOG.debugf("getDocument name=%s", name);
         return documentStore.get(canonicalName.apply(name));

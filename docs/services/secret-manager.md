@@ -236,8 +236,24 @@ emulator resources.
 - `SetIamPolicy`
 - `TestIamPermissions`
 
+## Secret metadata
+
+`CreateSecret` keeps a secret's `labels`, `annotations` and expiration, and every read returns them. The
+expiration may be sent as `expireTime` or as `ttl`, which is input only and sets `expireTime` from the time of the
+request; it must be at least a minute away, and a request that sends both is refused. Label keys and values must
+be lowercase, as Google requires, and annotation keys must match `[a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*`.
+
+`UpdateSecret` requires `update_mask` (`updateMask` over REST, in either `expire_time` or `expireTime` spelling) and
+applies only the fields it names: `labels`, `annotations`, and `ttl` or `expire_time`. A named field the request
+leaves out is cleared. `create_time` is output only and ignored. Changing `replication` is refused, as Google
+refuses it. A mask that is empty, names an unknown path, a map key (`labels.team`) or `*` answers
+`INVALID_ARGUMENT`, and so does a path for a field the emulator does not store (`topics`, `rotation`,
+`version_aliases`, `version_destroy_ttl`, `customer_managed_encryption`, `tags`). A refused update changes nothing.
+
 ## Limitations
 
+- A secret is not deleted when its `expireTime` passes; the expiration is stored and returned only.
+- Secrets carry no `etag` or `state`, which Google returns.
 - Regional secrets (`projects/{project}/locations/{location}/secrets/...`) are not
   supported. Calls that use a regional parent or name return `UNIMPLEMENTED` over
   gRPC and HTTP 501 with status `UNIMPLEMENTED` over REST

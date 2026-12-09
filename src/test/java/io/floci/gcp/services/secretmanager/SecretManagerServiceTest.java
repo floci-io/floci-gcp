@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -516,7 +517,8 @@ class SecretManagerServiceTest {
             assertTrue(deletions.awaitCheckpoint());
             List<Future<?>> blocked = List.of(
                     executor.submit(() -> tested.getSecret(resource)),
-                    executor.submit(() -> tested.updateSecret(resource)),
+                    executor.submit(() -> tested.updateSecret(resource, List.of("labels"),
+                            new SecretFields(null, Map.of("k", "v"), null, null, null))),
                     executor.submit(() -> tested.addSecretVersion(resource, new byte[]{2}, null)),
                     executor.submit(() -> tested.getSecretVersion(version)),
                     executor.submit(() -> tested.listSecretVersions(resource)),

@@ -12,6 +12,8 @@ public class StoredSecret {
     private String createTime;
     private String replicationType;
     private Map<String, String> labels;
+    private Map<String, String> annotations;
+    private String expireTime;
 
     public StoredSecret() {}
 
@@ -32,4 +34,10 @@ public class StoredSecret {
 
     public Map<String, String> getLabels() { return labels; }
     public void setLabels(Map<String, String> labels) { this.labels = labels; }
+
+    public Map<String, String> getAnnotations() { return annotations; }
+    public void setAnnotations(Map<String, String> annotations) { this.annotations = annotations; }
+
+    public String getExpireTime() { return expireTime; }
+    public void setExpireTime(String expireTime) { this.expireTime = expireTime; }
 }

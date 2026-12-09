@@ -28,6 +28,7 @@ import com.google.iam.v1.TestIamPermissionsResponse;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.GcpResourceNames;
@@ -37,6 +38,7 @@ import io.floci.gcp.services.secretmanager.model.StoredSecretVersion;
 import io.grpc.stub.StreamObserver;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -59,7 +61,8 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
         try {
             String project = parentProject(request.getParent());
             String replicationType = request.getSecret().getReplication().hasUserManaged() ? "user_managed" : "automatic";
-            StoredSecret stored = service.createSecret(project, request.getSecretId(), replicationType);
+            StoredSecret stored = service.createSecret(project, request.getSecretId(),
+                    secretFields(request.getSecret(), replicationType));
             responseObserver.onNext(toProto(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -108,7 +111,11 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
     public void updateSecret(UpdateSecretRequest request, StreamObserver<Secret> responseObserver) {
         LOG.debugf("updateSecret name=%s", request.getSecret().getName());
         try {
-            StoredSecret stored = service.updateSecret(secretName(request.getSecret().getName()));
+            Secret secret = request.getSecret();
+            String replicationType = !secret.hasReplication() ? null
+                    : secret.getReplication().hasUserManaged() ? "user_managed" : "automatic";
+            StoredSecret stored = service.updateSecret(secretName(secret.getName()),
+                    request.getUpdateMask().getPathsList(), secretFields(secret, replicationType));
             responseObserver.onNext(toProto(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -286,6 +293,13 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
 
     // ── Helpers ────────────────────────────────────────────────────────────────
 
+    private static SecretFields secretFields(Secret secret, String replicationType) {
+        return new SecretFields(replicationType, secret.getLabelsMap(), secret.getAnnotationsMap(),
+                secret.hasExpireTime() ? Instant.ofEpochSecond(secret.getExpireTime().getSeconds(),
+                        secret.getExpireTime().getNanos()) : null,
+                secret.hasTtl() ? Duration.ofNanos(Durations.toNanos(secret.getTtl())) : null);
+    }
+
     private static Secret toProto(StoredSecret stored) {
         Secret.Builder builder = Secret.newBuilder()
                 .setName(stored.getName())
@@ -298,6 +312,15 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
             builder.setReplication(Replication.newBuilder()
                     .setAutomatic(Replication.Automatic.getDefaultInstance())
                     .build());
+        }
+        if (stored.getLabels() != null) {
+            builder.putAllLabels(stored.getLabels());
+        }
+        if (stored.getAnnotations() != null) {
+            builder.putAllAnnotations(stored.getAnnotations());
+        }
+        if (stored.getExpireTime() != null) {
+            builder.setExpireTime(toTimestamp(stored.getExpireTime()));
         }
         return builder.build();
     }

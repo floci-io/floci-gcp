@@ -25,17 +25,33 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class SecretManagerService {
 
     private static final Logger LOG = Logger.getLogger(SecretManagerService.class);
+    private static final Pattern LABEL_KEY = Pattern.compile("[\\p{Ll}\\p{Lo}][\\p{Ll}\\p{Lo}\\p{N}_-]{0,62}");
+    private static final Pattern LABEL_VALUE = Pattern.compile("[\\p{Ll}\\p{Lo}\\p{N}_-]{0,63}");
+    private static final Pattern ANNOTATION_KEY = Pattern.compile("[a-z0-9A-Z]+([_\\.\\-]*[a-z0-9A-Z]+)*");
+    private static final Duration MINIMUM_EXPIRATION = Duration.ofMinutes(1);
+    /** The update mask paths floci-gcp applies; {@code create_time} is output only, and ignored as Google does. */
+    private static final Set<String> UPDATABLE_PATHS = Set.of(
+            "labels", "annotations", "ttl", "expire_time", "replication", "create_time");
+    /** Secret fields Google updates that floci-gcp does not store, refused rather than silently dropped. */
+    private static final Set<String> UNSTORED_PATHS = Set.of("topics", "rotation", "version_aliases",
+            "version_destroy_ttl", "customer_managed_encryption", "tags", "etag");
     private static final int SECRET_LOCK_STRIPES = 256;
     private final Object[] secretLocks = createSecretLocks();
 
@@ -111,10 +127,17 @@ public class SecretManagerService {
     // ── Secrets ────────────────────────────────────────────────────────────────
 
     public StoredSecret createSecret(String project, String secretId, String replicationType) {
+        return createSecret(project, secretId, new SecretFields(replicationType, null, null, null, null));
+    }
+
+    public StoredSecret createSecret(String project, String secretId, SecretFields fields) {
         String name = "projects/" + project + "/secrets/" + secretId;
         LOG.infof("createSecret name=%s", name);
         synchronized (secretLock(name)) {
             return authorized("CreateSecret", "projects/" + project, name, () -> {
+                Map<String, String> labels = labels(fields.labels());
+                Map<String, String> annotations = annotations(fields.annotations());
+                String expireTime = expireTime(fields);
                 try {
                     resumePendingDeletion(name);
                 } catch (StorageException e) {
@@ -123,7 +146,10 @@ public class SecretManagerService {
                 if (secretStore.get(name).isPresent()) {
                     throw GcpException.alreadyExists("Secret already exists: " + name);
                 }
-                StoredSecret secret = new StoredSecret(name, Instant.now().toString(), replicationType);
+                StoredSecret secret = new StoredSecret(name, Instant.now().toString(), fields.replicationType());
+                secret.setLabels(labels);
+                secret.setAnnotations(annotations);
+                secret.setExpireTime(expireTime);
                 secretStore.put(name, secret);
                 return secret;
             });
@@ -152,11 +178,101 @@ public class SecretManagerService {
                 () -> secretStore.scan(k -> k.startsWith(prefix) && pendingDeletionStore.get(k).isEmpty()));
     }
 
-    public StoredSecret updateSecret(String name) {
-        LOG.debugf("updateSecret name=%s", name);
+    /**
+     * Applies the fields {@code updateMask} names, as Secret Manager does: each named field takes the request's value,
+     * and one the request leaves out is cleared. {@code ttl} and {@code expire_time} both set the expiration. A mask
+     * that is empty or names anything else is refused, and a refused update changes nothing.
+     */
+    public StoredSecret updateSecret(String name, List<String> updateMask, SecretFields fields) {
+        LOG.debugf("updateSecret name=%s mask=%s", name, updateMask);
         synchronized (secretLock(name)) {
-            return authorized("UpdateSecret", name, () -> requireSecretExists(name));
+            return authorized("UpdateSecret", name, () -> {
+                if (updateMask.isEmpty()) {
+                    throw GcpException.invalidArgument("Field [update_mask] is required.");
+                }
+                for (String path : updateMask) {
+                    if (!UPDATABLE_PATHS.contains(path)) {
+                        throw UNSTORED_PATHS.contains(path)
+                                ? GcpException.invalidArgument("Updating " + path
+                                        + " is not supported by the floci Secret Manager emulator.")
+                                : GcpException.invalidArgument("Request contains an invalid argument.");
+                    }
+                }
+                StoredSecret secret = requireSecretExists(name);
+                Map<String, String> labels = updateMask.contains("labels")
+                        ? labels(fields.labels()) : secret.getLabels();
+                Map<String, String> annotations = updateMask.contains("annotations")
+                        ? annotations(fields.annotations()) : secret.getAnnotations();
+                String expireTime = updateMask.contains("ttl") || updateMask.contains("expire_time")
+                        ? expireTime(fields) : secret.getExpireTime();
+                if (updateMask.contains("replication")
+                        && !Objects.equals(fields.replicationType(), secret.getReplicationType())) {
+                    throw GcpException.invalidArgument("Existing secret has "
+                            + ("user_managed".equals(secret.getReplicationType()) ? "user-managed" : "automatic")
+                            + " replication, but requested secret does not. Updating secret replication is not "
+                            + "supported.");
+                }
+                secret.setLabels(labels);
+                secret.setAnnotations(annotations);
+                secret.setExpireTime(expireTime);
+                secretStore.put(name, secret);
+                return secret;
+            });
         }
+    }
+
+    /** The labels to store: null for none, else a copy, once every key and value is valid. */
+    private static Map<String, String> labels(Map<String, String> labels) {
+        if (labels == null || labels.isEmpty()) {
+            return null;
+        }
+        for (Map.Entry<String, String> label : labels.entrySet()) {
+            if (!LABEL_KEY.matcher(label.getKey()).matches()) {
+                throw GcpException.invalidArgument("Invalid field \"labels\"; key \"" + label.getKey()
+                        + "\" does not conform to regular expression \"" + LABEL_KEY.pattern() + "\"");
+            }
+            if (!LABEL_VALUE.matcher(label.getValue()).matches()) {
+                throw GcpException.invalidArgument("Invalid field \"labels." + label.getKey() + "\"; value \""
+                        + label.getValue() + "\" does not conform to regular expression \"" + LABEL_VALUE.pattern()
+                        + "\"");
+            }
+        }
+        return new LinkedHashMap<>(labels);
+    }
+
+    /** The annotations to store: null for none, else a copy, once every key is valid. */
+    private static Map<String, String> annotations(Map<String, String> annotations) {
+        if (annotations == null || annotations.isEmpty()) {
+            return null;
+        }
+        for (String key : annotations.keySet()) {
+            if (!ANNOTATION_KEY.matcher(key).matches() || key.length() >= 64
+                    || key.getBytes(StandardCharsets.UTF_8).length >= 128) {
+                throw GcpException.invalidArgument("[" + key + "] must follow pattern " + ANNOTATION_KEY.pattern()
+                        + "), be less than 64 characters, and must have a UTF encoding of less than 128 bytes");
+            }
+        }
+        return new LinkedHashMap<>(annotations);
+    }
+
+    /**
+     * The expiration to store, from either member of the {@code expiration} oneof: {@code ttl} counts from now. It
+     * must be at least a minute away.
+     */
+    private static String expireTime(SecretFields fields) {
+        if (fields.expireTime() != null && fields.ttl() != null) {
+            throw GcpException.invalidArgument(
+                    "Invalid value at 'secret' (oneof), oneof field 'expiration' is already set. Cannot set 'expireTime'");
+        }
+        Instant now = Instant.now();
+        Instant expireTime = fields.ttl() != null ? now.plus(fields.ttl()) : fields.expireTime();
+        if (expireTime == null) {
+            return null;
+        }
+        if (expireTime.isBefore(now.plus(MINIMUM_EXPIRATION))) {
+            throw GcpException.invalidArgument("Expiration time must be at least [1m] in the future.");
+        }
+        return expireTime.toString();
     }
 
     public void deleteSecret(String name) {

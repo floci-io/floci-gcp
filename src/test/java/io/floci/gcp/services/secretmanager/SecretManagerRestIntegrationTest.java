@@ -6,11 +6,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @QuarkusTest
 class SecretManagerRestIntegrationTest {
@@ -253,6 +259,154 @@ class SecretManagerRestIntegrationTest {
         String secretId = "base64-" + UUID.randomUUID();
         given().contentType("application/json")
                 .body("{\"replication\":{\"automatic\":{}}}")
+                .queryParam("secretId", secretId)
+                .when().post("/v1/projects/" + project + "/secrets")
+                .then().statusCode(200);
+        return "/v1/projects/" + project + "/secrets/" + secretId;
+    }
+
+    @Test
+    void createKeepsLabelsAnnotationsAndAnExpiryFromTtl() {
+        String base = "/v1/projects/secret-metadata-rest-it/secrets";
+        Instant before = Instant.now();
+        given().contentType("application/json")
+                .body("""
+                        {"replication":{"automatic":{}},"labels":{"team":"a","empty":""},
+                         "annotations":{"note":"x","Mixed.Case-key_1":"y"},"ttl":"3600s"}
+                        """)
+                .queryParam("secretId", "with-metadata")
+                .when().post(base)
+                .then().statusCode(200)
+                .body("labels.team", equalTo("a"))
+                .body("labels.empty", equalTo(""))
+                .body("annotations.note", equalTo("x"))
+                .body("annotations.'Mixed.Case-key_1'", equalTo("y"))
+                .body("$", not(hasKey("ttl")));
+        Instant after = Instant.now();
+
+        Response read = given().when().get(base + "/with-metadata").then().statusCode(200)
+                .body("labels.team", equalTo("a"))
+                .body("annotations.note", equalTo("x"))
+                .extract().response();
+        Instant expireTime = Instant.parse(read.path("expireTime"));
+        assertFalse(expireTime.isBefore(before.plusSeconds(3600)), expireTime.toString());
+        assertFalse(expireTime.isAfter(after.plusSeconds(3600)), expireTime.toString());
+
+        given().contentType("application/json")
+                .body("{\"replication\":{\"automatic\":{}},\"expireTime\":\"2099-01-01T00:00:00Z\"}")
+                .queryParam("secretId", "with-expire-time")
+                .when().post(base)
+                .then().statusCode(200)
+                .body("expireTime", equalTo("2099-01-01T00:00:00Z"));
+        given().when().get(base).then().statusCode(200)
+                .body("secrets.find { it.name.endsWith('/with-metadata') }.labels.team", equalTo("a"))
+                .body("secrets.find { it.name.endsWith('/with-expire-time') }.expireTime",
+                        equalTo("2099-01-01T00:00:00Z"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"labels\":{\"Team\":\"a\"}}",
+            "{\"labels\":{\"team\":\"A\"}}",
+            "{\"annotations\":{\"example.com/key\":\"y\"}}",
+            "{\"annotations\":{\"bad key!\":\"y\"}}",
+            "{\"ttl\":\"3600s\",\"expireTime\":\"2099-01-01T00:00:00Z\"}",
+            "{\"expireTime\":\"2020-01-01T00:00:00Z\"}",
+            "{\"ttl\":\"0s\"}",
+            "{\"ttl\":\"1h\"}",
+            "{\"labels\":[\"team\"]}"})
+    void anInvalidCreateIsRefusedAndStoresNothing(String fields) {
+        String base = "/v1/projects/secret-metadata-invalid-it/secrets";
+        String body = "{\"replication\":{\"automatic\":{}}," + fields.substring(1);
+        given().contentType("application/json").body(body)
+                .queryParam("secretId", "refused")
+                .when().post(base)
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        given().when().get(base + "/refused").then().statusCode(404);
+    }
+
+    @Test
+    void patchAppliesTheFieldsItsMaskNamesAndClearsOneTheBodyLeavesOut() {
+        String secret = createSecret("secret-patch-rest-it", "patched", """
+                {"replication":{"automatic":{}},"labels":{"team":"a"},"annotations":{"note":"x"},"ttl":"3600s"}
+                """);
+
+        given().contentType("application/json").body("{\"labels\":{\"team\":\"b\"}}")
+                .when().patch(secret + "?updateMask=labels")
+                .then().statusCode(200)
+                .body("labels", equalTo(Map.of("team", "b")))
+                .body("annotations.note", equalTo("x"))
+                .body("expireTime", notNullValue());
+
+        given().contentType("application/json").body("{\"annotations\":{\"other\":\"v\"},\"labels\":{\"x\":\"y\"}}")
+                .when().patch(secret + "?updateMask=annotations")
+                .then().statusCode(200)
+                .body("annotations", equalTo(Map.of("other", "v")))
+                .body("labels", equalTo(Map.of("team", "b")));
+
+        given().contentType("application/json").body("{\"expireTime\":\"2099-01-01T00:00:00Z\"}")
+                .when().patch(secret + "?updateMask=expireTime")
+                .then().statusCode(200)
+                .body("expireTime", equalTo("2099-01-01T00:00:00Z"));
+        given().contentType("application/json").body("{\"expireTime\":\"2098-01-01T00:00:00Z\"}")
+                .when().patch(secret + "?updateMask=expire_time")
+                .then().statusCode(200)
+                .body("expireTime", equalTo("2098-01-01T00:00:00Z"));
+        Instant before = Instant.now();
+        String fromTtl = given().contentType("application/json").body("{\"ttl\":\"7200s\"}")
+                .when().patch(secret + "?updateMask=ttl")
+                .then().statusCode(200)
+                .extract().path("expireTime");
+        assertFalse(Instant.parse(fromTtl).isBefore(before.plusSeconds(7200)), fromTtl);
+
+        given().contentType("application/json").body("{}")
+                .when().patch(secret + "?updateMask=labels,ttl")
+                .then().statusCode(200)
+                .body("$", not(hasKey("labels")))
+                .body("$", not(hasKey("expireTime")))
+                .body("annotations", equalTo(Map.of("other", "v")));
+
+        given().contentType("application/json").body("{\"createTime\":\"2020-01-01T00:00:00Z\"}")
+                .when().patch(secret + "?updateMask=create_time")
+                .then().statusCode(200)
+                .body("annotations", equalTo(Map.of("other", "v")));
+        given().when().get(secret).then().statusCode(200)
+                .body("$", not(hasKey("labels")))
+                .body("annotations", equalTo(Map.of("other", "v")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "?updateMask=bogus", "?updateMask=labels.team", "?updateMask=*",
+            "?updateMask=topics", "?updateMask=replication", "?updateMask=labels,bogus"})
+    void aPatchWithoutAValidMaskIsRefusedAndChangesNothing(String query) {
+        String secret = createSecret("secret-patch-invalid-it", "unchanged-" + Math.abs(query.hashCode()),
+                "{\"replication\":{\"automatic\":{}},\"labels\":{\"team\":\"a\"}}");
+        given().contentType("application/json")
+                .body("{\"labels\":{\"team\":\"b\"},\"replication\":{\"userManaged\":{}}}")
+                .when().patch(secret + query)
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        given().when().get(secret).then().statusCode(200)
+                .body("labels", equalTo(Map.of("team", "a")));
+    }
+
+    @Test
+    void aPatchWithAnInvalidLabelChangesNothing() {
+        String secret = createSecret("secret-patch-invalid-label-it", "unchanged",
+                "{\"replication\":{\"automatic\":{}},\"labels\":{\"team\":\"a\"},\"annotations\":{\"n\":\"x\"}}");
+        given().contentType("application/json")
+                .body("{\"labels\":{\"Bad\":\"1\"},\"annotations\":{\"n\":\"y\"}}")
+                .when().patch(secret + "?updateMask=annotations,labels")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        given().when().get(secret).then().statusCode(200)
+                .body("labels", equalTo(Map.of("team", "a")))
+                .body("annotations", equalTo(Map.of("n", "x")));
+    }
+
+    private static String createSecret(String project, String secretId, String body) {
+        given().contentType("application/json").body(body)
                 .queryParam("secretId", secretId)
                 .when().post("/v1/projects/" + project + "/secrets")
                 .then().statusCode(200);

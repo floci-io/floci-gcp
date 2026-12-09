@@ -171,6 +171,7 @@ class FirestoreListenStreamTest {
         assertRejected(documentsTarget(3, "projects/p1/databases/other/documents/col/a"));
         assertRejected(documentsTarget(4, "projects/p2/databases/(default)/documents/col/a"));
         assertRejected(documentsTarget(5, PARENT + "/col/a", "projects/p2/databases/(default)/documents/col/b"));
+        assertRejected(ListenRequest.newBuilder().setAddTarget(documentsTarget(6, PARENT + "/col/a")).build());
     }
 
     @Test
@@ -422,8 +423,12 @@ class FirestoreListenStreamTest {
     }
 
     private void assertRejected(Target target) {
+        assertRejected(addTarget(target));
+    }
+
+    private void assertRejected(ListenRequest request) {
         Recorder recorder = new Recorder();
-        controller.listen(recorder).onNext(addTarget(target));
+        controller.listen(recorder).onNext(request);
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(recorder.error).getCode());
         assertEquals(List.of(), recorder.messages());
     }

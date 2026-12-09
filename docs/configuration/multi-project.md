@@ -41,7 +41,12 @@ For REST requests floci-gcp resolves the project in this order:
 
 On REST requests, a project number in any of these positions resolves to the ID of the
 project it belongs to. Projects named in a request are registered on first use and then
-show up in the [Resource Manager](../services/resource-manager.md) API.
+show up in the [Resource Manager](../services/resource-manager.md) API. A known project's number
+in the path (`/v1/projects/{number}/secrets/s`) is replaced by its ID before the request is
+routed, so `projects/{number}/...` and `projects/{id}/...` address the same data and responses
+return the ID form, as on gRPC. A number that belongs to no known project is passed on unchanged.
+Service Usage is the exception: it resolves the number itself and keeps it in the names it returns,
+as Service Usage names the consumer by project number.
 
 gRPC requests resolve the project in this order: the request message's own target
 (`projects/{project}/topics/{topic}`, or a `project_id` field), then the `x-goog-request-params`
@@ -142,8 +147,15 @@ Cloud Storage accepts either the ID or the number when listing buckets. Over gRP
 project's number is mapped to its ID in the request's own `name`, `parent`, `resource`,
 `project`, `project_id` and `database` fields and repeated name lists, and in every field the
 API's protos annotate as a resource name, nested ones included. Firestore also maps the document
-names of writes, cursors and listen targets. Over REST, other services expect the project ID
-there.
+names of writes, cursors and listen targets. Over REST, a known project's number is mapped in
+the path, and in these request body fields:
+
+| Service | Body fields |
+|---|---|
+| Cloud Logging | `entries:write` `logName` and each entry's `logName`; `entries:list` `resourceNames`; the project in a sink's `destination` |
+| Pub/Sub | A subscription's `topic` and `deadLetterPolicy.deadLetterTopic`; a snapshot's `subscription`; `seek` `snapshot` |
+
+Cloud Logging maps entry log names and sink destinations over gRPC too.
 
 ## The `-` Wildcard
 
@@ -177,14 +189,16 @@ evaluated. These settings make it stricter. All are off by default.
 ## Known Gaps
 
 - No organizations or folders: every project stands alone, and there are no organization policies.
-- On REST, services that store by the resource name in the path keep the project as the request
-  names it, so `projects/{number}/...` and `projects/{id}/...` address different data there. A
-  number maps to the ID for the request project, for Service Usage enablement, and for project
-  IAM policies. Cloud Storage bucket listing accepts a number directly.
+- On REST, a project number inside a request body is kept as sent outside the fields listed in
+  [Project IDs and Project Numbers](#project-ids-and-project-numbers), for example a
+  `logName` inside a Cloud Logging filter or a Secret Manager secret's `topics`. Cloud Storage
+  bucket listing accepts a number in the `project` query parameter directly.
+- A Pub/Sub subscription's `bigqueryConfig.table` (`{projectId}.{datasetId}.{tableId}`) is kept
+  as sent over REST and gRPC, so it needs the project ID.
 - Over gRPC, a name in a nested field that the API's protos do not annotate as a resource name is
   kept as the request names it. Firestore is the exception: its document names are mapped
   wherever they appear.
-- A gRPC response names the project by ID even when the request used its number. Real Secret
+- A response names the project by ID even when the request used its number. Real Secret
   Manager returns the project number in resource names whichever form the request used.
 - Only the first message of a gRPC stream is mapped; later messages of the same stream (upload
   chunks, appended rows, acknowledgements) are passed on as sent.

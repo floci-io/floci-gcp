@@ -45,6 +45,39 @@ class SqlDialectTranslatorTest {
         assertFalse(translated.contains(").*"), translated);
     }
 
+    @Test
+    void aMissingStructFieldInANestedOrderByCarriesItsQueryWithoutTheOrderBy() {
+        SqlDialectTranslator.MissingStructField nested = translate("SELECT * FROM (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)").missingStructFields().getFirst();
+        assertFalse(nested.outermost());
+        assertTrue(nested.nestedSql().startsWith("SELECT "), nested.nestedSql());
+        assertFalse(nested.nestedSql().contains("ORDER BY"), nested.nestedSql());
+        assertTrue(nested.nestedSql().endsWith("LIMIT 1"), nested.nestedSql());
+
+        // The query a CTE reads from comes with the CTEs before it, and one in the body with all of them.
+        String inCte = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x), t AS (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM u ORDER BY s.a.zz) SELECT * FROM t").missingStructFields().getFirst().nestedSql();
+        assertTrue(inCte.startsWith("WITH u AS ("), inCte);
+        assertFalse(inCte.contains(" t AS ("), inCte);
+        String inBody = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x) SELECT * FROM (SELECT STRUCT(x + 1 AS a)"
+                + " AS s FROM u ORDER BY s.a.zz)").missingStructFields().getFirst().nestedSql();
+        assertTrue(inBody.startsWith("WITH u AS ("), inBody);
+        assertFalse(inBody.contains("ORDER BY"), inBody);
+
+        assertNull(translate("(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)")
+                .missingStructFields().getFirst().nestedSql());
+
+        // A later set operation branch is rendered by position, so it is left undescribed; the first one is not.
+        String branch = "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)";
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL " + branch)
+                .missingStructFields().getFirst().nestedSql());
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL (" + branch + ")")
+                .missingStructFields().getFirst().nestedSql());
+        String first = translate(branch + " UNION ALL SELECT STRUCT(5 AS a) AS s")
+                .missingStructFields().getFirst().nestedSql();
+        assertTrue(first.endsWith("LIMIT 1"), first);
+    }
+
     private static SqlDialectTranslator.Translation translate(String sql) {
         return SqlDialectTranslator.translate(sql, "test-project", null,
                 SqlDialectTranslator.QueryParameters.none());
@@ -1160,6 +1193,30 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void createSchemaReadsDefaultCollateAndOptions() {
+        Map<String, Object> options = SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA IF NOT EXISTS d DEFAULT COLLATE 'und:ci' OPTIONS(location='us',"
+                        + " default_table_expiration_days=3.75, is_primary=TRUE)", "p", "p", "ds").options();
+        assertEquals("und:ci", options.get("default_collate"));
+        assertEquals("us", options.get("location"));
+        assertEquals(new BigDecimal("3.75"), options.get("default_table_expiration_days"));
+        assertFalse(options.containsKey("is_primary"));
+        assertNull(SqlDialectTranslator.parseStatement("CREATE SCHEMA d", "p", "p", "ds").options());
+
+        assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d GARBAGE", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(location=1)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(default_table_expiration_days=1e)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(max_time_travel_hours=1e)", "p", "p", "ds"));
+        assertEquals("'location' is specified more than once in schema OPTIONS", assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d OPTIONS(location='us', location='eu')",
+                        "p", "p", "ds")).getMessage());
+    }
+
+    @Test
     void subqueryInFromIsNotATable() {
         SqlDialectTranslator.Translation t = translate("SELECT x FROM (SELECT id AS x FROM ds.t) AS sub");
         assertEquals("SELECT x FROM (SELECT id AS x FROM \"ds\".\"t\") AS sub", t.sql());
@@ -1649,7 +1706,7 @@ class SqlDialectTranslatorTest {
                 && literal.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), literal);
         for (String visible : List.of("([10, 20, 30])[1]", "((SPLIT(s)))[1]", "ARRAY_AGG(x) OVER (ORDER BY x)[0]", "SPLIT(s)[1]", "ARRAY(SELECT 1)[0]", "GENERATE_ARRAY(1, 5)[0]",
                 "ARRAY_AGG(x ORDER BY x)[1]", "ARRAY_CONCAT_AGG(a)[0]", "ARRAY<INT64>[1, 2, 3][1]",
-                "ARRAY<STRUCT<n INT64>>[(1)][0]", "ARRAY<INT64>[][0]",
+                "ARRAY<STRUCT<n INT64>>[STRUCT(1)][0]", "ARRAY<INT64>[][0]",
                 "CAST([1, 2, 3] AS ARRAY<INT64>)[1]", "SAFE_CAST([1, 2] AS ARRAY<INT64>)[0]",
                 "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]",
                 "JSON_QUERY_ARRAY(j)[0]", "JSON_EXTRACT_ARRAY(j, '$.a')[0]")) {

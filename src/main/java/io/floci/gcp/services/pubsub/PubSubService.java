@@ -2,8 +2,10 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.DeadLetterPolicy;
+import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
@@ -32,6 +34,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -110,7 +113,6 @@ public class PubSubService {
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
     // It is taken before a subscription's lease lock, never inside it.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
-    private static final Duration PUSH_REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
     private final ServiceRegistry serviceRegistry;
@@ -123,7 +125,8 @@ public class PubSubService {
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
     private final Clock clock;
-    private final Duration pushRequestTimeout;
+    // Null outside tests: a push then waits the subscription's ack deadline.
+    private final Duration pushRequestTimeoutOverride;
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
@@ -143,7 +146,7 @@ public class PubSubService {
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = Clock.systemUTC();
-        this.pushRequestTimeout = PUSH_REQUEST_TIMEOUT;
+        this.pushRequestTimeoutOverride = null;
         this.topicStore = storageFactory.createGlobal("pubsub-topics", "pubsub-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subStore = storageFactory.createGlobal("pubsub-subs", "pubsub-subs.json",
@@ -164,8 +167,7 @@ public class PubSubService {
             StorageBackend<String, StoredSnapshot> snapshotStore,
             IamService iamService,
             Clock clock) {
-        this(topicStore, subStore, snapshotStore, iamService, clock, Executors.newScheduledThreadPool(1),
-                PUSH_REQUEST_TIMEOUT);
+        this(topicStore, subStore, snapshotStore, iamService, clock, Executors.newScheduledThreadPool(1), null);
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -174,8 +176,9 @@ public class PubSubService {
             IamService iamService,
             Clock clock,
             ScheduledExecutorService pushRetryExecutor,
-            Duration pushRequestTimeout) {
-        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeout, null);
+            Duration pushRequestTimeoutOverride) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                null);
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -184,7 +187,7 @@ public class PubSubService {
             IamService iamService,
             Clock clock,
             ScheduledExecutorService pushRetryExecutor,
-            Duration pushRequestTimeout,
+            Duration pushRequestTimeoutOverride,
             IamCredentialsService iamCredentialsService) {
         this.topicStore = topicStore;
         this.subStore = subStore;
@@ -196,7 +199,7 @@ public class PubSubService {
         this.pushRetryExecutor = pushRetryExecutor;
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = clock;
-        this.pushRequestTimeout = pushRequestTimeout;
+        this.pushRequestTimeoutOverride = pushRequestTimeoutOverride;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
@@ -384,7 +387,7 @@ public class PubSubService {
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
         sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
-        sub.setExpirationPolicy(emptyObjectMapToNull(expirationPolicy));
+        sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
         sub.setDeadLetterTopic(blankToNull(deadLetterTopic));
         sub.setMaxDeliveryAttempts(maxDeliveryAttempts(sub.getDeadLetterTopic(), maxDeliveryAttempts));
@@ -418,8 +421,12 @@ public class PubSubService {
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
         }
-        if (updateMask.getPathsList().contains("push_config")) {
-            requireServiceAccountEmail(PushOidcToken.of(subProto.getPushConfig()));
+        PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
+                subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
+                PushOidcToken.of(subProto.getPushConfig()));
+        if (pushConfigChange != null) {
+            stored.setPushEndpoint(pushConfigChange.endpoint());
+            setPushOidcToken(stored, pushConfigChange.token());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -437,10 +444,8 @@ public class PubSubService {
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "push_config" -> {
-                    stored.setPushEndpoint(subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null);
-                    setPushOidcToken(stored, PushOidcToken.of(subProto.getPushConfig()));
-                }
+                case "expiration_policy" -> stored.setExpirationPolicy(subProto.hasExpirationPolicy()
+                        ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -500,7 +505,7 @@ public class PubSubService {
             throw filterNotMutable(stored.getName());
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
-                pushEndpoint, pushOidcToken);
+                blankToNull(pushEndpoint), pushOidcToken);
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -526,7 +531,7 @@ public class PubSubService {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
-            stored.setExpirationPolicy(emptyObjectMapToNull(expirationPolicy));
+            stored.setExpirationPolicy(copyOrNull(expirationPolicy));
         }
         if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
             stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -583,8 +588,8 @@ public class PubSubService {
     }
 
     /**
-     * The push endpoint and OIDC token a REST update leaves on the subscription. A child mask such as
-     * {@code push_config.oidc_token.audience} changes only that field and keeps the rest as stored.
+     * The push endpoint and OIDC token an update leaves: a child mask changes only that field, an unmappable path is
+     * INVALID_ARGUMENT (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
      */
     private record PushConfigChange(String endpoint, PushOidcToken token) {
         private static final String ROOT = "push_config";
@@ -610,9 +615,9 @@ public class PubSubService {
             }
             if (paths.contains(ROOT)) {
                 requireServiceAccountEmail(token);
-                return new PushConfigChange(blankToNull(endpoint), token);
+                return new PushConfigChange(endpoint, token);
             }
-            String newEndpoint = paths.contains(ENDPOINT) ? blankToNull(endpoint) : stored.getPushEndpoint();
+            String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
             String email = stored.getPushOidcServiceAccountEmail();
             String audience = stored.getPushOidcAudience();
             if (paths.contains(TOKEN)) {
@@ -736,11 +741,20 @@ public class PubSubService {
     }
 
     // HTTP/1.1 like GCP's push: the JDK default offers an h2c upgrade, and servers such as uvicorn drop that body.
+    // No connect timeout: each request's timeout, the ack deadline, covers connecting too.
     private static HttpClient newPushHttpClient() {
         return HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(10))
                 .build();
+    }
+
+    // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
+    // endpoint": https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
+    Duration pushRequestTimeout(StoredSubscription subscription) {
+        if (pushRequestTimeoutOverride != null) {
+            return pushRequestTimeoutOverride;
+        }
+        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(), 10, MAX_ACK_DEADLINE_SECONDS));
     }
 
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
@@ -757,6 +771,11 @@ public class PubSubService {
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
+        // Sent only with a dead-letter policy, like pull's delivery_attempt:
+        // https://cloud.google.com/pubsub/docs/dead-letter-topics#track-delivery-attempts
+        if (subscription.getDeadLetterTopic() != null) {
+            envelope.put("deliveryAttempt", attempt);
+        }
         envelope.put("message", messageBody);
         envelope.put("subscription", subscription.getName());
 
@@ -765,7 +784,7 @@ public class PubSubService {
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getPushEndpoint()))
-                    .timeout(pushRequestTimeout)
+                    .timeout(pushRequestTimeout(subscription))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body));
             if (subscription.getPushOidcServiceAccountEmail() != null) {
@@ -776,8 +795,9 @@ public class PubSubService {
             }
             HttpRequest request = requestBuilder.build();
 
-            HttpResponse<Void> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+            // Only the status counts, and the request timeout stops at the headers, so a stalled body is not awaited.
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            response.body().close();
 
             if (Set.of(102, 200, 201, 202, 204).contains(response.statusCode())) {
                 pushSettled(subscription.getName(), message);
@@ -1566,6 +1586,19 @@ public class PubSubService {
             return null;
         }
         return new LinkedHashMap<>(value);
+    }
+
+    static Map<String, Object> storedExpirationPolicy(ExpirationPolicy policy) {
+        Map<String, Object> stored = new LinkedHashMap<>();
+        if (policy.hasTtl()) {
+            stored.put("ttl", Durations.toString(policy.getTtl()));
+        }
+        return stored;
+    }
+
+    // An empty expiration policy means "never expires", which differs from an absent one.
+    private static Map<String, Object> copyOrNull(Map<String, Object> value) {
+        return value == null ? null : new LinkedHashMap<>(value);
     }
 
     private static boolean masked(List<String> updateMaskPaths, String path) {

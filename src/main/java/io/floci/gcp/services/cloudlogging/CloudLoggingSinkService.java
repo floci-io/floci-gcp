@@ -12,6 +12,7 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import io.floci.gcp.services.cloudlogging.model.StoredLogSink;
@@ -21,9 +22,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -42,18 +45,21 @@ public class CloudLoggingSinkService {
     private final CloudLoggingGcsExporter exporter;
     private final CloudLoggingPubSubExporter pubSubExporter;
     private final CloudLoggingBigQueryExporter bigQueryExporter;
+    private final ProjectRegistry projects;
     // All sink checks and mutations share this lock; no mutable protobuf or store value escapes it.
     private final Object sinkLock = new Object();
 
     @Inject
     public CloudLoggingSinkService(StorageFactory storageFactory, CloudLoggingGcsExporter exporter,
-            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter) {
+            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter,
+            ProjectRegistry projects) {
         this(storageFactory.createGlobal("logging", "cloudlogging-sinks.json",
-                new TypeReference<Map<String, StoredLogSink>>() {}), exporter, pubSubExporter, bigQueryExporter);
+                new TypeReference<Map<String, StoredLogSink>>() {}), exporter, pubSubExporter, bigQueryExporter,
+                projects);
     }
 
     CloudLoggingSinkService(StorageFactory storageFactory) {
-        this(storageFactory, null, null, null);
+        this(storageFactory, null, null, null, null);
     }
 
     CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks) {
@@ -66,10 +72,17 @@ public class CloudLoggingSinkService {
 
     CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks, CloudLoggingGcsExporter exporter,
             CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter) {
+        this(sinks, exporter, pubSubExporter, bigQueryExporter, null);
+    }
+
+    CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks, CloudLoggingGcsExporter exporter,
+            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter,
+            ProjectRegistry projects) {
         this.sinks = sinks;
         this.exporter = exporter;
         this.pubSubExporter = pubSubExporter;
         this.bigQueryExporter = bigQueryExporter;
+        this.projects = projects;
     }
 
     public LogSink createSink(String parent, LogSink requested, boolean uniqueWriterIdentity) {
@@ -189,7 +202,17 @@ public class CloudLoggingSinkService {
         return "serviceAccount:service-" + account + "@gcp-sa-logging.iam.gserviceaccount.com";
     }
 
-    public void exportEntries(List<StoredLogEntry> entries) {
+    /** A delivery a sink could not make, as Cloud Logging reports it in the {@code sink_error} log. */
+    public record SinkError(String parent, String sinkId, String destination, String errorCode) {
+    }
+
+    /**
+     * Routes the entries to every enabled sink. Returns the deliveries that failed for a reason Cloud Logging
+     * names in its {@code sink_error} log: {@code topic_not_found} for a Pub/Sub topic that does not exist, the
+     * code of the documented example (https://docs.cloud.google.com/logging/docs/export/troubleshoot).
+     */
+    public List<SinkError> exportEntries(List<StoredLogEntry> entries) {
+        List<SinkError> errors = new ArrayList<>();
         synchronized (sinkLock) {
             for (String key : sinks.keys().stream().sorted().toList()) {
                 try {
@@ -208,9 +231,24 @@ public class CloudLoggingSinkService {
                 } catch (RuntimeException exception) {
                     // Destination failures must not reject entries already accepted by Logging.
                     LOG.warnf(exception, "Cloud Logging export failed for sink %s", key);
+                    sinkError(key, exception).ifPresent(errors::add);
                 }
             }
         }
+        return errors;
+    }
+
+    private Optional<SinkError> sinkError(String key, RuntimeException exception) {
+        if (!(exception instanceof GcpException failure) || !"NOT_FOUND".equals(failure.getGcpStatus())) {
+            return Optional.empty();
+        }
+        LogSink sink = read(requireSink(key));
+        if (!sink.getDestination().startsWith(CloudLoggingPubSubExporter.DESTINATION_PREFIX)) {
+            return Optional.empty();
+        }
+        String parent = key.substring(0, key.lastIndexOf("/sinks/"));
+        return Optional.of(new SinkError(parent, key.substring(key.lastIndexOf('/') + 1), sink.getDestination(),
+                "topic_not_found"));
     }
 
     private static Timestamp timestamp() {
@@ -245,6 +283,15 @@ public class CloudLoggingSinkService {
         return parent;
     }
 
+    /** Maps a known project's number in {@code <service>/projects/{number}/...} to its ID. */
+    private String canonicalDestination(String destination) {
+        int slash = destination.indexOf('/');
+        if (projects == null || slash < 0) {
+            return destination;
+        }
+        return destination.substring(0, slash + 1) + projects.canonicalResourceName(destination.substring(slash + 1));
+    }
+
     private static void validateConfiguration(LogSink sink) {
         if (sink.getDestination().startsWith("logging.googleapis.com/")) {
             throw GcpException.unimplemented("Logging project and log-bucket sink destinations are not supported");
@@ -274,8 +321,8 @@ public class CloudLoggingSinkService {
         }
     }
 
-    private static LogSink normalizeConfiguration(LogSink sink) {
-        LogSink.Builder normalized = sink.toBuilder();
+    private LogSink normalizeConfiguration(LogSink sink) {
+        LogSink.Builder normalized = sink.toBuilder().setDestination(canonicalDestination(sink.getDestination()));
         if (sink.hasBigqueryOptions()) {
             normalized.setBigqueryOptions(sink.getBigqueryOptions().toBuilder()
                     .setUsesTimestampColumnPartitioning(sink.getBigqueryOptions().getUsePartitionedTables()));

@@ -16,6 +16,7 @@ import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.Message;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
@@ -28,10 +29,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static final String SERVICE = "secretmanager.googleapis.com";
+    private static final Pattern REGIONAL = Pattern.compile("projects/[^/]+/locations/[^/]+(/secrets/[^/]+(/versions/[^/]+)?)?");
     private static final Set<String> POLICY_METHODS = Set.of("GetIamPolicy", "SetIamPolicy", "TestIamPermissions");
     private static final Set<String> VIEWER = Set.of(
             "secretmanager.secrets.get", "secretmanager.secrets.getIamPolicy",
@@ -116,6 +119,9 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
 
     @Override
     public List<IamPermissionCheck> checks(IamOperation operation) {
+        if (operation.resource() != null && REGIONAL.matcher(operation.resource()).matches()) {
+            throw GcpException.unimplemented(SecretManagerController.REGIONAL_UNSUPPORTED);
+        }
         if (POLICY_METHODS.contains(operation.name())) {
             IamResource policyTarget = requireResource(operation.resource());
             if (!policyTarget.name().equals(policyTarget.policyResource())) {

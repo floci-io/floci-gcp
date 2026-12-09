@@ -12,6 +12,7 @@ import io.floci.gcp.services.iam.model.StoredServiceAccount;
 import io.floci.gcp.services.iam.model.StoredServiceAccountKey;
 import io.floci.gcp.services.iam.model.StoredSigningKey;
 import io.floci.gcp.testing.ThreadStates;
+import io.grpc.Context;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -144,6 +145,84 @@ class IamServiceTest {
         }
 
         assertTrue(signingKeys.keys().isEmpty());
+    }
+
+    @Test
+    void concurrentPolicyWritesEachCaptureThePolicyTheyReplacedAndStored() throws Exception {
+        // The first write is held inside its critical section, after it has stored its policy, while a
+        // second write to the same policy runs; the second must wait for the lock, and each capture must
+        // describe only its own write.
+        AtomicBoolean armed = new AtomicBoolean(true);
+        CountDownLatch written = new CountDownLatch(1);
+        CountDownLatch released = new CountDownLatch(1);
+        IamService iam = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>() {
+            @Override
+            public void put(String key, StoredPolicy value) {
+                super.put(key, value);
+                if (armed.compareAndSet(true, false)) {
+                    written.countDown();
+                    await(released);
+                }
+            }
+        });
+        IamPolicyWriteCapture first = new IamPolicyWriteCapture();
+        IamPolicyWriteCapture second = new IamPolicyWriteCapture();
+        first.arm();
+        second.arm();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> firstWrite = executor.submit(() -> Context.current()
+                    .withValue(IamPolicyWriteCapture.GRPC, first)
+                    .run(() -> iam.setPolicy("projects/p1", viewer("user:a@example.com"))));
+            await(written);
+            AtomicReference<Thread> secondWriter = new AtomicReference<>();
+            Future<?> secondWrite = executor.submit(() -> {
+                secondWriter.set(Thread.currentThread());
+                Context.current().withValue(IamPolicyWriteCapture.GRPC, second)
+                        .run(() -> iam.setPolicy("projects/p1", viewer("user:b@example.com")));
+            });
+            ThreadStates.awaitBlockedOrDone(secondWriter, secondWrite);
+            assertFalse(secondWrite.isDone(), "the second write must wait while the first holds the policy lock");
+
+            released.countDown();
+            firstWrite.get(5, TimeUnit.SECONDS);
+            secondWrite.get(5, TimeUnit.SECONDS);
+        } finally {
+            released.countDown();
+            executor.shutdownNow();
+        }
+
+        IamPolicyWriteCapture.Write firstChange = first.write().orElseThrow();
+        IamPolicyWriteCapture.Write secondChange = second.write().orElseThrow();
+        assertEquals(List.of(), members(firstChange.before()));
+        assertEquals(List.of("user:a@example.com"), members(firstChange.after()));
+        assertEquals(List.of("user:a@example.com"), members(secondChange.before()));
+        assertEquals(List.of("user:b@example.com"), members(secondChange.after()));
+    }
+
+    @Test
+    void anUnarmedCaptureCopiesNoPolicy() {
+        IamPolicyWriteCapture capture = new IamPolicyWriteCapture();
+        Context.current().withValue(IamPolicyWriteCapture.GRPC, capture)
+                .run(() -> service.setPolicy("projects/p1", viewer("user:a@example.com")));
+
+        assertTrue(capture.write().isEmpty());
+    }
+
+    private static StoredPolicy viewer(String member) {
+        StoredPolicy policy = new StoredPolicy();
+        policy.setBindings(List.of(Map.of("role", "roles/viewer", "members", List.of(member))));
+        return policy;
+    }
+
+    private static List<Object> members(StoredPolicy policy) {
+        if (policy.getBindings() == null) {
+            return List.of();
+        }
+        return policy.getBindings().stream()
+                .flatMap(binding -> ((List<?>) binding.get("members")).stream())
+                .map(Object.class::cast)
+                .toList();
     }
 
     @Test

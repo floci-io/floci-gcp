@@ -56,6 +56,54 @@ class GcsBucketPatchFieldTypesRestIntegrationTest {
         given().when().get("/storage/v1/b?project=" + PROJECT).then().statusCode(200);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "versioning      | {\"enabled\":\"yes\"}                     | versioning.enabled              | a boolean",
+            "retentionPolicy | {\"retentionPeriod\":{}}                    | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"soon\"}              | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":1.5}                   | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"0\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":-60} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"3155760000\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "retentionPolicy | {\"retentionPeriod\":\"9223372036854775807\"} | retentionPolicy.retentionPeriod | an integer greater than 0 and less than 3155760000",
+            "cors            | [{\"origin\":\"http://a.example\"}]         | cors[0].origin                  | an array of strings",
+            "cors            | [{},{\"method\":[\"GET\",5]}]                | cors[1].method                  | an array of strings",
+            "cors            | [{\"responseHeader\":{}}]                   | cors[0].responseHeader          | an array of strings",
+            "cors            | [{\"maxAgeSeconds\":\"an hour\"}]           | cors[0].maxAgeSeconds           | an integer",
+            "cors            | [{\"maxAgeSeconds\":4294967296}]            | cors[0].maxAgeSeconds           | an integer"})
+    void aWrongTypedNestedFieldIsRefusedAndLeavesTheBucketAsItWas(String field, String value, String path,
+            String expected) {
+        String bucket = "patch-nested-" + Integer.toHexString((field + value).hashCode());
+        createBucket(bucket);
+        Map<String, Object> before = getBucket(bucket);
+
+        given()
+                .contentType("application/json")
+                .body("{\"labels\":{\"k\":\"new\"},\"" + field + "\":" + value + "}")
+                .when().patch("/storage/v1/b/" + bucket)
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("invalid"))
+                .body("error.message", equalTo("Invalid value for field '" + path + "': expected " + expected));
+
+        assertEquals(before, getBucket(bucket));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "\"1\"          | 1",
+            "\"3155759999\" | 3155759999",
+            "3155759999       | 3155759999"})
+    void aRetentionPeriodAtEitherEndOfItsRangeIsApplied(String value, String stored) {
+        String bucket = "patch-retention-" + Integer.toHexString(value.hashCode());
+        createBucket(bucket);
+        given()
+                .contentType("application/json")
+                .body("{\"retentionPolicy\":{\"retentionPeriod\":" + value + "}}")
+                .when().patch("/storage/v1/b/" + bucket)
+                .then().statusCode(200)
+                .body("retentionPolicy.retentionPeriod.toString()", equalTo(stored));
+    }
+
     @Test
     void aWrongTypedFieldOnAMissingBucketIsStillNotFound() {
         given()

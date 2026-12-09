@@ -317,14 +317,16 @@ subscriptionAdminClient.createSubscription(
 ```
 
 Messages are delivered as HTTP POST requests to the configured endpoint. Any response other than
-102, 200, 201, 202 or 204, and a request that takes longer than 10 seconds, is a failed attempt.
+102, 200, 201, 202 or 204, and a request not answered within the subscription's ack deadline
+(`ackDeadlineSeconds`, 10 seconds by default), is a failed attempt.
 
 A failed push is retried after Pub/Sub's push backoff: 100 milliseconds, doubling on each attempt up to
 60 seconds. With a `retryPolicy`, each retry waits the larger of the push backoff and the policy's own
 backoff, whose minimum (10 seconds by default) doubles on each attempt up to the maximum (600 seconds by
 default), so a `minimumBackoff` of `0s` still waits the push backoff. With a dead-letter policy, the
 message is forwarded to the dead-letter topic once it has failed `maxDeliveryAttempts` times, exactly as
-for pull subscriptions.
+for pull subscriptions. The request body then also carries `deliveryAttempt`, the number of this attempt
+starting from one, beside `message` and `subscription`.
 
 With `PushConfig.oidc_token` set, each request carries `Authorization: Bearer <ID token>`. The token
 is an RS256 JWT with `iss` `https://accounts.google.com`, `aud` from `oidc_token.audience` (the push

@@ -6,8 +6,6 @@ import com.google.rpc.Status;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProtoResourceFields;
 import io.floci.gcp.core.common.ServiceUsageAdapter;
-import io.floci.gcp.services.gcs.model.CompletedResumableUpload;
-import io.floci.gcp.services.gcs.model.ResumableUpload;
 import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashSet;
@@ -21,8 +19,10 @@ import java.util.Set;
  * owns it, the source and the destination of a copy or rewrite alike. Only the fields the API
  * declares as bucket names are read, so an object named like a bucket is not. The handlers look a bucket
  * up by its id whichever project the resource name carries, so that project is not trusted here
- * either. A resumed write acts on the bucket its {@code upload_id} was started for, on gRPC and
- * on the JSON upload route alike. A bucket or upload that does not exist leaves the generic resolution in place.
+ * either. A resumed gRPC write acts on the bucket its {@code upload_id} was started for. A JSON
+ * resumable chunk or cancel is gated on the bucket its path names like any other route: the handler
+ * answers 404 when that is not the bucket the session was started for. A bucket or upload that does
+ * not exist leaves the generic resolution in place.
  */
 final class GcsServiceUsageAdapter implements ServiceUsageAdapter {
 
@@ -67,19 +67,6 @@ final class GcsServiceUsageAdapter implements ServiceUsageAdapter {
             String bucket = request.pathParameter(parameter);
             if (bucket != null) {
                 projectOfBucket(bucket).ifPresent(projects::add);
-            }
-        }
-        // A resumable chunk is applied to the bucket the upload was started for, whichever
-        // bucket its path names.
-        String uploadId = request.queryParameter(UPLOAD_ID_FIELD);
-        if (uploadId != null && request.resourceClass() == GcsUploadController.class) {
-            ResumableUpload upload = service.findResumableUpload(uploadId);
-            CompletedResumableUpload completed = service.completedResumableUpload(uploadId);
-            if (upload != null) {
-                projectOfBucket(upload.bucket()).ifPresent(projects::add);
-            } else if (completed != null) {
-                // A retry of a finished upload replays the object it wrote.
-                projectOfBucket(completed.bucket()).ifPresent(projects::add);
             }
         }
         return projects.isEmpty() ? Optional.empty() : Optional.of(List.copyOf(projects));

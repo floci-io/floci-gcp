@@ -920,6 +920,43 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void createSubscriptionOverGrpcKeepsAnEmptyExpirationPolicy() {
+        service.createTopic("projects/p1/topics/t1");
+
+        RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder()
+                .setName("projects/p1/subscriptions/s1")
+                .setTopic("projects/p1/topics/t1")
+                .setExpirationPolicy(ExpirationPolicy.getDefaultInstance())
+                .build(), responseObserver);
+
+        assertNull(responseObserver.error.get());
+        assertTrue(responseObserver.values.get(0).hasExpirationPolicy());
+        assertFalse(responseObserver.values.get(0).getExpirationPolicy().hasTtl());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcReplacesTheExpirationPolicy() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false,
+                null, null, null, null, Map.of("ttl", "86400s"), null, null, 0, false, false);
+
+        RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder()
+                        .setName("projects/p1/subscriptions/s1")
+                        .setExpirationPolicy(ExpirationPolicy.getDefaultInstance()))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
+                .build(), responseObserver);
+
+        assertNull(responseObserver.error.get());
+        assertTrue(responseObserver.values.get(0).hasExpirationPolicy());
+        assertFalse(responseObserver.values.get(0).getExpirationPolicy().hasTtl());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+    }
+
+    @Test
     void updateSubscriptionOverGrpcReplacesTheRetryPolicy() {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
@@ -1171,6 +1208,89 @@ class PubSubSubscriberControllerTest {
         StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
+        assertEquals(10, stored.getAckDeadlineSeconds());
+    }
+
+    private PubSubSubscriberController controllerWithOidcSubscription() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        oidc.createSubscription(oidcSubscription(PushConfig.OidcToken.newBuilder()
+                .setServiceAccountEmail("sa@p.iam.gserviceaccount.com").setAudience("https://aud.test")),
+                new RecordingObserver<>());
+        return oidc;
+    }
+
+    private static RecordingObserver<Subscription> updatePushConfig(PubSubSubscriberController oidc,
+            PushConfig.Builder pushConfig, String... maskPaths) {
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        oidc.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder()
+                        .setName("projects/p1/subscriptions/s1")
+                        .setAckDeadlineSeconds(55)
+                        .setPushConfig(pushConfig))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(maskPaths)))
+                .build(), updated);
+        return updated;
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcWithAudienceMaskChangesOnlyTheAudience() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        RecordingObserver<Subscription> updated = updatePushConfig(oidc, PushConfig.newBuilder()
+                .setOidcToken(PushConfig.OidcToken.newBuilder().setAudience("https://new.test")),
+                "push_config.oidc_token.audience");
+
+        assertNull(updated.error.get());
+        PushConfig pushConfig = updated.values.get(0).getPushConfig();
+        assertEquals("http://127.0.0.1:1/hook", pushConfig.getPushEndpoint());
+        assertEquals("sa@p.iam.gserviceaccount.com", pushConfig.getOidcToken().getServiceAccountEmail());
+        assertEquals("https://new.test", pushConfig.getOidcToken().getAudience());
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcWithEndpointMaskKeepsThePushOidcToken() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        RecordingObserver<Subscription> updated = updatePushConfig(oidc,
+                PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other"), "push_config.push_endpoint");
+
+        assertNull(updated.error.get());
+        PushConfig pushConfig = updated.values.get(0).getPushConfig();
+        assertEquals("http://127.0.0.1:1/other", pushConfig.getPushEndpoint());
+        assertEquals("sa@p.iam.gserviceaccount.com", pushConfig.getOidcToken().getServiceAccountEmail());
+        assertEquals("https://aud.test", pushConfig.getOidcToken().getAudience());
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcWithOidcTokenMaskReplacesTheTokenAndKeepsTheEndpoint() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        RecordingObserver<Subscription> updated = updatePushConfig(oidc, PushConfig.newBuilder()
+                .setPushEndpoint("http://127.0.0.1:1/other")
+                .setOidcToken(PushConfig.OidcToken.newBuilder()
+                        .setServiceAccountEmail("other@p.iam.gserviceaccount.com")),
+                "push_config.oidc_token");
+
+        assertNull(updated.error.get());
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
+        assertEquals("other@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
+        assertNull(stored.getPushOidcAudience());
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcRejectsAnUnsupportedPushConfigChildMaskAndChangesNothing() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        RecordingObserver<Subscription> updated = updatePushConfig(oidc,
+                PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other"),
+                "ack_deadline_seconds", "push_config.foo");
+
+        assertInvalidArgument(updated);
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
+        assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
+        assertEquals("https://aud.test", stored.getPushOidcAudience());
         assertEquals(10, stored.getAckDeadlineSeconds());
     }
 

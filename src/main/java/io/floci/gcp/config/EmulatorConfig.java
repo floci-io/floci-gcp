@@ -48,9 +48,9 @@ public interface EmulatorConfig {
 
     InitHooksConfig initHooks();
 
-    Locations locations();
+    LocationsConfig locations();
 
-    interface Locations {
+    interface LocationsConfig {
         /**
          * When true, reject locations that are not in the bundled GCP location catalog on regional
          * create/list calls, and location combinations that cannot exist (such as a Cloud SQL zone

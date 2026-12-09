@@ -4,11 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import com.google.firebase.auth.AuthErrorCode;
 import com.google.firebase.auth.ExportedUserRecord;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseAuthException;
 import com.google.firebase.auth.FirebaseToken;
+import com.google.firebase.auth.GetUsersResult;
 import com.google.firebase.auth.ImportUserRecord;
+import com.google.firebase.auth.ProviderIdentifier;
 import com.google.firebase.auth.SessionCookieOptions;
 import com.google.firebase.auth.UserImportOptions;
 import com.google.firebase.auth.UserImportResult;
@@ -35,10 +38,12 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * firebase-admin SDK against floci-gcp via FIREBASE_AUTH_EMULATOR_HOST. Client-mode
@@ -180,6 +185,37 @@ class FirebaseAuthTest {
     }
 
     @Test
+    void providerDataFollowsEmailAndPhoneNumber() throws Exception {
+        String uid = UID + "-providers";
+        String oldEmail = uid.toLowerCase() + "-old@example.com";
+        String newEmail = uid.toLowerCase() + "-new@example.com";
+        String phoneNumber = "+1555" + (1_000_000 + new Random().nextInt(9_000_000));
+        auth.createUser(new UserRecord.CreateRequest()
+                .setUid(uid)
+                .setEmail(oldEmail)
+                .setPassword("secret123")
+                .setPhoneNumber(phoneNumber));
+        try {
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid)
+                    .containsExactlyInAnyOrder(tuple("password", oldEmail), tuple("phone", phoneNumber));
+
+            auth.updateUser(new UserRecord.UpdateRequest(uid).setEmail(newEmail).setDisplayName("New Name"));
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid, UserInfo::getDisplayName)
+                    .containsExactlyInAnyOrder(
+                            tuple("password", newEmail, "New Name"), tuple("phone", phoneNumber, null));
+
+            auth.updateUser(new UserRecord.UpdateRequest(uid).setPhoneNumber(null));
+            assertThat(auth.getUser(uid).getProviderData())
+                    .extracting(UserInfo::getProviderId)
+                    .containsExactly("password");
+        } finally {
+            auth.deleteUser(uid);
+        }
+    }
+
+    @Test
     @Order(8)
     void importUsersKeepsPasswordHashAndSalt() throws Exception {
         String uid = UID + "-import";
@@ -226,6 +262,64 @@ class FirebaseAuthTest {
             assertThat(repeated.getErrors().get(0).getIndex()).isZero();
         } finally {
             auth.deleteUser(uid);
+        }
+    }
+
+    @Test
+    @Order(9)
+    void getUsersByProviderUid() throws Exception {
+        String uid = UID + "-provider";
+        String googleUid = uid + "-google";
+        ImportUserRecord user = ImportUserRecord.builder()
+                .setUid(uid)
+                .addUserProvider(UserProvider.builder()
+                        .setProviderId("google.com")
+                        .setUid(googleUid)
+                        .build())
+                .build();
+        assertThat(auth.importUsers(List.of(user)).getErrors()).isEmpty();
+        try {
+            assertThat(auth.getUserByProviderUid("google.com", googleUid).getUid()).isEqualTo(uid);
+
+            ProviderIdentifier unknown = new ProviderIdentifier("google.com", googleUid + "-unknown");
+            GetUsersResult result = auth.getUsers(List.of(new ProviderIdentifier("google.com", googleUid), unknown));
+            assertThat(result.getUsers()).extracting(UserRecord::getUid).containsExactly(uid);
+            assertThat(result.getNotFound()).containsExactly(unknown);
+
+            assertThatThrownBy(() -> auth.getUserByProviderUid("google.com", googleUid + "-unknown"))
+                    .isInstanceOfSatisfying(FirebaseAuthException.class, e ->
+                            assertThat(e.getAuthErrorCode()).isEqualTo(AuthErrorCode.USER_NOT_FOUND));
+        } finally {
+            auth.deleteUser(uid);
+        }
+    }
+
+    @Test
+    @Order(10)
+    void linkAndUnlinkFederatedProvider() throws Exception {
+        String uid = UID + "-link";
+        String otherUid = uid + "-other";
+        String googleUid = uid + "-google";
+        UserProvider google = UserProvider.builder().setProviderId("google.com").setUid(googleUid).build();
+        auth.createUser(new UserRecord.CreateRequest().setUid(uid));
+        auth.createUser(new UserRecord.CreateRequest().setUid(otherUid));
+        try {
+            UserRecord linked = auth.updateUser(new UserRecord.UpdateRequest(uid).setProviderToLink(google));
+            assertThat(linked.getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid)
+                    .containsExactly(tuple("google.com", googleUid));
+            assertThat(auth.getUserByProviderUid("google.com", googleUid).getUid()).isEqualTo(uid);
+
+            assertThatThrownBy(() -> auth.updateUser(
+                    new UserRecord.UpdateRequest(otherUid).setProviderToLink(google)))
+                    .isInstanceOf(FirebaseAuthException.class)
+                    .hasMessageContaining("FEDERATED_USER_ID_ALREADY_LINKED");
+
+            UserRecord unlinked = auth.updateUser(
+                    new UserRecord.UpdateRequest(uid).setProvidersToUnlink(List.of("google.com")));
+            assertThat(unlinked.getProviderData()).isEmpty();
+        } finally {
+            auth.deleteUsers(List.of(uid, otherUid));
         }
     }
 }

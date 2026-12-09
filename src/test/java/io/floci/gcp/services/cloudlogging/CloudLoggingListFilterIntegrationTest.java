@@ -127,6 +127,22 @@ class CloudLoggingListFilterIntegrationTest {
     }
 
     /**
+     * The Python client's {@code list_entries()} adds {@code timestamp>="...+0000"} to a filter that has no
+     * timestamp, an offset without its colon.
+     */
+    @Test
+    void timestampOperandsWithAnOffsetWithoutItsColonAreReadOverBothTransports() {
+        writeRest(Map.of("textPayload", "older", "timestamp", "2026-06-01T00:00:00Z"));
+        writeRest(Map.of("textPayload", "newer", "timestamp", "2026-06-02T00:00:00Z"));
+        String log = "log_id(\"" + logId + "\") AND ";
+
+        String pythonDefault = log + "timestamp>=\"2026-06-01T12:00:00.000000+0000\"";
+        assertEquals(List.of("newer"), textPayloads(listGrpc(pythonDefault)));
+        assertEquals(List.of("newer"), listRest(pythonDefault));
+        assertEquals(List.of("older"), listRest(log + "timestamp<\"2026-06-01T20:00:00-0400\""));
+    }
+
+    /**
      * "[LOG_ID] must be URL-encoded within logName"
      * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry): URL encoding, unlike form encoding,
      * reads a literal plus sign as a plus sign, as it reads {@code %2B}, and never as a space.

@@ -5,6 +5,7 @@ import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -40,22 +41,29 @@ public class CloudLoggingService {
     private final GrpcServerManager grpcServerManager;
     private final CloudLoggingSinkService sinkService;
     private final CloudLoggingMetricService metricService;
+    private final ProjectRegistry projects;
 
     @Inject
     public CloudLoggingService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, CloudLoggingSinkService sinkService,
-            CloudLoggingMetricService metricService) {
+            CloudLoggingMetricService metricService, ProjectRegistry projects) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.sinkService = sinkService;
         this.metricService = metricService;
+        this.projects = projects;
         this.entryStore = storageFactory.createGlobal("cloudlogging-entries", "cloudlogging-entries.json",
                 new TypeReference<Map<String, StoredLogEntry>>() {});
     }
 
     CloudLoggingService(StorageBackend<String, StoredLogEntry> entryStore) {
+        this(entryStore, null);
+    }
+
+    CloudLoggingService(StorageBackend<String, StoredLogEntry> entryStore, ProjectRegistry projects) {
         this.entryStore = entryStore;
+        this.projects = projects;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
@@ -95,7 +103,7 @@ public class CloudLoggingService {
                 throw GcpException.invalidArgument(
                         "Log entry is missing a log_name and no default log_name was provided");
             }
-            entry.setLogName(logName);
+            entry.setLogName(canonical(logName));
 
             if (entry.getResourceType() == null) {
                 entry.setResourceType(defaultResourceType != null ? defaultResourceType : "global");
@@ -125,12 +133,46 @@ public class CloudLoggingService {
             entryStore.put(key(entry), entry);
         }
         if (sinkService != null) {
-            sinkService.exportEntries(entries);
+            recordSinkErrors(sinkService.exportEntries(entries));
         }
         if (metricService != null) {
             metricService.record(entries);
         }
         LOG.debugf("writeLogEntries stored %d entries", entries.size());
+    }
+
+    /**
+     * Writes one {@code logging.googleapis.com/sink_error} entry per failed delivery, shaped as the documented
+     * example (https://docs.cloud.google.com/logging/docs/export/troubleshoot): a {@code logging_sink} resource, the
+     * {@code LoggingSinkConfigErrorV2} labels, severity ERROR and a text payload naming the error code. They are
+     * stored only, never routed again, so a failing sink cannot feed itself. A sink created under a project number
+     * writes under the project's ID, as Logging names a project's logs {@code projects/[PROJECT_ID]/logs/[LOG_ID]}
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry).
+     */
+    private void recordSinkErrors(List<CloudLoggingSinkService.SinkError> errors) {
+        for (CloudLoggingSinkService.SinkError error : errors) {
+            if (!error.parent().startsWith("projects/")) {
+                continue;
+            }
+            String parent = projects.canonicalProjectName(error.parent());
+            String project = parent.substring("projects/".length());
+            StoredLogEntry entry = new StoredLogEntry();
+            entry.setLogName(parent + "/logs/logging.googleapis.com%2Fsink_error");
+            entry.setResourceType("logging_sink");
+            entry.setResourceLabels(Map.of("destination", error.destination(), "name", error.sinkId(),
+                    "project_id", project));
+            entry.setLabels(Map.of("activity_type_name", "LoggingSinkConfigErrorV2", "destination", error.destination(),
+                    "error_code", error.errorCode(), "error_detail", "", "sink_id", error.sinkId()));
+            entry.setSeverity("ERROR");
+            entry.setTextPayload("Cloud Logging sink configuration error in " + project + ", sink " + error.sinkId()
+                    + ": " + error.errorCode() + " ()");
+            String now = Instant.now().toString();
+            entry.setInsertId(UUID.randomUUID().toString());
+            entry.setTimestamp(now);
+            entry.setReceiveTimestamp(now);
+            entry.setSequence(sequence.incrementAndGet());
+            entryStore.put(key(entry), entry);
+        }
     }
 
     // ── Read ─────────────────────────────────────────────────────────────────
@@ -141,7 +183,7 @@ public class CloudLoggingService {
             throw GcpException.invalidArgument("ListLogEntries requires at least one resource name");
         }
         Predicate<StoredLogEntry> filterPredicate = SinkLogEntryFilter.parse(filter);
-        List<String> prefixes = resourceNames.stream().map(r -> r + "/logs/").collect(Collectors.toList());
+        List<String> prefixes = resourceNames.stream().map(r -> canonical(r) + "/logs/").collect(Collectors.toList());
 
         Comparator<StoredLogEntry> comparator = Comparator
                 .comparing(CloudLoggingService::entryInstant)
@@ -181,6 +223,10 @@ public class CloudLoggingService {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private String canonical(String resource) {
+        return projects == null ? resource : projects.canonicalResourceName(resource);
+    }
 
     private static String key(StoredLogEntry entry) {
         return entry.getLogName() + "#" + entry.getSequence();

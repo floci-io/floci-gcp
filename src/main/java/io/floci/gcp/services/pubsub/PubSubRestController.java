@@ -8,6 +8,7 @@ import com.google.pubsub.v1.ReceivedMessage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamService;
@@ -50,16 +51,19 @@ public class PubSubRestController {
 
     private final PubSubService service;
     private final IamService iamService;
+    private final ProjectRegistry projects;
 
     PubSubRestController() {
         this.service = null;
         this.iamService = null;
+        this.projects = null;
     }
 
     @Inject
-    public PubSubRestController(PubSubService service, IamService iamService) {
+    public PubSubRestController(PubSubService service, IamService iamService, ProjectRegistry projects) {
         this.service = service;
         this.iamService = iamService;
+        this.projects = projects;
     }
 
     @PUT
@@ -136,7 +140,7 @@ public class PubSubRestController {
                                        @PathParam("subscription") String subscriptionId,
                                        Map<String, Object> body) {
         String name = subscriptionName(project, subscriptionId);
-        String topic = stringValue(body, "topic");
+        String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         StoredSubscription subscription = service.createSubscription(
                 name,
@@ -149,9 +153,9 @@ public class PubSubRestController {
                 pushEndpoint(body),
                 pushOidcToken(body),
                 objectMap(body, "bigqueryConfig"),
-                objectMap(body, "expirationPolicy"),
+                expirationPolicy(body),
                 objectMap(body, "retryPolicy"),
-                deadLetterTopic(body),
+                canonical(deadLetterTopic(body)),
                 maxDeliveryAttempts(body),
                 booleanValue(body, "enableMessageOrdering"),
                 booleanValue(body, "enableExactlyOnceDelivery"));
@@ -200,9 +204,9 @@ public class PubSubRestController {
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
                 objectMap(subscriptionBody, "bigqueryConfig"),
-                objectMap(subscriptionBody, "expirationPolicy"),
+                expirationPolicy(subscriptionBody),
                 objectMap(subscriptionBody, "retryPolicy"),
-                deadLetterTopic(subscriptionBody),
+                canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts(subscriptionBody) == 0 ? null : maxDeliveryAttempts(subscriptionBody),
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
@@ -258,7 +262,7 @@ public class PubSubRestController {
                          @PathParam("subscription") String subscriptionId,
                          Map<String, Object> body) {
         String time = stringValue(body, "time");
-        String snapshot = stringValue(body, "snapshot");
+        String snapshot = canonical(stringValue(body, "snapshot"));
         service.seek(subscriptionName(project, subscriptionId),
                 snapshot == null || snapshot.isBlank() ? null : snapshot,
                 time == null || time.isBlank() ? null : timestamp(time, "time"));
@@ -272,7 +276,7 @@ public class PubSubRestController {
     public Response createSnapshot(@PathParam("project") String project,
                                    @PathParam("snapshot") String snapshotId,
                                    Map<String, Object> body) {
-        String subscription = stringValue(body, "subscription");
+        String subscription = canonical(stringValue(body, "subscription"));
         if (subscription == null || subscription.isBlank()) {
             throw GcpException.invalidArgument("subscription is required");
         }
@@ -616,6 +620,10 @@ public class PubSubRestController {
         return deadLetterPolicy == null ? 0 : intValue(deadLetterPolicy, "maxDeliveryAttempts");
     }
 
+    private String canonical(String resource) {
+        return projects == null ? resource : projects.canonicalResourceName(resource);
+    }
+
     private static String deadLetterTopic(Map<String, Object> body) {
         Map<String, Object> deadLetterPolicy = objectMap(body, "deadLetterPolicy");
         return deadLetterPolicy == null ? null : stringValue(deadLetterPolicy, "deadLetterTopic");
@@ -647,6 +655,12 @@ public class PubSubRestController {
             }
         }
         return out;
+    }
+
+    // Unlike objectMap, keeps an empty policy: it means "never expires" and an absent one does not.
+    private static Map<String, Object> expirationPolicy(Map<String, Object> body) {
+        Map<String, Object> policy = objectMap(body, "expirationPolicy");
+        return policy == null && value(body, "expirationPolicy") instanceof Map<?, ?> ? Map.of() : policy;
     }
 
     private static List<String> stringList(Map<String, Object> body, String key) {

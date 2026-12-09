@@ -2,6 +2,7 @@ package io.floci.gcp.services.firebaseauth;
 
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
@@ -395,6 +396,46 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     @Test
+    void lookupFindsAccountsByFederatedUserId() {
+        String base = accountsOf("fb-lookup-federated");
+        batchCreate(base, Map.of("users", List.of(
+                Map.of("localId", "google-user", "providerUserInfo",
+                        List.of(Map.of("providerId", "google.com", "rawId", "raw-1"))),
+                Map.of("localId", "facebook-user", "providerUserInfo",
+                        List.of(Map.of("providerId", "facebook.com", "rawId", "raw-1"))))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        lookup(base, Map.of("federatedUserId", List.of(Map.of("providerId", "google.com", "rawId", "raw-1"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("google-user")));
+        lookup(base, Map.of(
+                "localId", List.of("google-user"),
+                "federatedUserId", List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-1"),
+                        Map.of("providerId", "facebook.com", "rawId", "raw-1"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("google-user", "facebook-user")));
+        lookup(base, Map.of("federatedUserId", List.of(
+                Map.of("providerId", "google.com", "rawId", "unknown"),
+                Map.of("providerId", "google.com"),
+                Map.of("rawId", "raw-1"))))
+                .statusCode(200)
+                .body("$", equalTo(Map.of("kind", "identitytoolkit#GetAccountInfoResponse")));
+    }
+
+    @Test
+    void lookupRejectsMalformedFederatedUserId() {
+        String base = accountsOf("fb-lookup-federated-bad");
+        lookup(base, Map.of("federatedUserId", List.of("raw-1")))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+        lookup(base, Map.of("federatedUserId", Collections.singletonList(null)))
+                .statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
     void updatingAnImportedPhoneNumberReplacesThePhoneProvider() throws Exception {
         batchCreate(ADMIN, Map.of("users", List.of(Map.of("localId", "import-phone",
                 "email", "import-phone@example.com", "rawPassword", "notasecret",
@@ -430,6 +471,191 @@ class FirebaseAuthRestIntegrationTest {
         updatePhoneNumber(base, "c", "+15555550120")
                 .statusCode(400)
                 .body("error.message", equalTo("PHONE_NUMBER_EXISTS"));
+    }
+
+    @Test
+    void adminCreateAddsPasswordAndPhoneProviders() throws Exception {
+        create(ADMIN, Map.of("localId", "create-phone", "email", "create-phone@example.com",
+                "password", "secret123", "displayName", "Phone User", "phoneNumber", "+15555550130"));
+
+        lookup(ADMIN, "create-phone")
+                .body("users[0].providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "password", "rawId", "create-phone@example.com",
+                                "federatedId", "create-phone@example.com", "email", "create-phone@example.com",
+                                "displayName", "Phone User"),
+                        Map.of("providerId", "phone", "rawId", "+15555550130",
+                                "phoneNumber", "+15555550130"))));
+        String idToken = signInWithPassword("create-phone@example.com", "secret123")
+                .statusCode(200)
+                .extract().path("idToken");
+        Map<?, ?> firebase = (Map<?, ?>) decodeSegment(idToken, 1).get("firebase");
+        assertEquals(List.of("+15555550130"), ((Map<?, ?>) firebase.get("identities")).get("phone"));
+    }
+
+    @Test
+    void updateKeepsThePasswordProviderInStepWithTheAccount() {
+        String base = accountsOf("fb-update-providers");
+        create(base, Map.of("localId", "a", "email", "old@example.com", "password", "secret123"));
+
+        update(base, Map.of("localId", "a", "email", "new@example.com",
+                "displayName", "New Name", "photoUrl", "https://example.com/new.png"))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(Map.of(
+                        "providerId", "password", "rawId", "new@example.com",
+                        "federatedId", "new@example.com", "email", "new@example.com",
+                        "displayName", "New Name", "photoUrl", "https://example.com/new.png"))));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("DISPLAY_NAME", "PHOTO_URL")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(Map.of(
+                        "providerId", "password", "rawId", "new@example.com",
+                        "federatedId", "new@example.com", "email", "new@example.com"))));
+
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("EMAIL")))
+                .statusCode(200)
+                .body("providerUserInfo", nullValue());
+        update(base, Map.of("localId", "a", "email", "again@example.com"))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("again@example.com")));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("PASSWORD")))
+                .statusCode(200)
+                .body("providerUserInfo", nullValue());
+        lookup(base, "a")
+                .body("users[0].email", equalTo("again@example.com"))
+                .body("users[0]", not(org.hamcrest.Matchers.hasKey("providerUserInfo")));
+    }
+
+    @Test
+    void updateKeepsFederatedProvidersUntilTheyAreDeleted() {
+        String base = accountsOf("fb-update-federated");
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-1",
+                "email", "google@example.com", "displayName", "Google Name");
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a", "email", "old@example.com",
+                "rawPassword", "secret123", "providerUserInfo", List.of(google)))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+
+        update(base, Map.of("localId", "a", "email", "new@example.com", "displayName", "New Name"))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("raw-1", "new@example.com")))
+                .body("providerUserInfo[0]", equalTo(google));
+        update(base, Map.of("localId", "a", "deleteAttribute", List.of("PASSWORD")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(google)));
+        update(base, Map.of("localId", "a", "deleteProvider", List.of("google.com"))).statusCode(200);
+        lookup(base, "a")
+                .body("users[0]", not(org.hamcrest.Matchers.hasKey("providerUserInfo")));
+    }
+
+    @Test
+    void updateLinksFederatedProviders() {
+        String base = accountsOf("fb-link");
+        create(base, Map.of("localId", "a", "email", "a@example.com", "password", "secret123"));
+        Map<String, Object> password = Map.of("providerId", "password", "rawId", "a@example.com",
+                "federatedId", "a@example.com", "email", "a@example.com");
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-google",
+                "federatedId", "raw-google", "email", "google@example.com", "displayName", "Google Name");
+        Map<String, Object> oidc = Map.of("providerId", "oidc.test", "rawId", "raw-oidc", "federatedId", "raw-oidc");
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo", Map.of(
+                "providerId", "google.com", "rawId", "raw-google", "federatedId", "ignored",
+                "email", "google@example.com", "displayName", "Google Name")))
+                .statusCode(200)
+                .body("email", equalTo("a@example.com"))
+                .body("providerUserInfo", equalTo(List.of(google, password)));
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "oidc.test", "rawId", "raw-oidc")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(google, oidc, password)));
+        lookup(base, Map.of("federatedUserId", List.of(Map.of("providerId", "google.com", "rawId", "raw-google"))))
+                .statusCode(200)
+                .body("users.localId", equalTo(List.of("a")))
+                .body("users[0].providerUserInfo", equalTo(List.of(google, oidc, password)));
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-google")))
+                .statusCode(200);
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-google-2")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-google-2", "federatedId", "raw-google-2"),
+                        oidc, password)));
+        update(base, Map.of("localId", "a", "deleteProvider", List.of("google.com")))
+                .statusCode(200)
+                .body("providerUserInfo", equalTo(List.of(oidc, password)));
+    }
+
+    @Test
+    void accountsKeepOneEntryPerProvider() {
+        String base = accountsOf("fb-one-entry");
+        batchCreate(base, Map.of("users", List.of(Map.of("localId", "a", "providerUserInfo", List.of(
+                Map.of("providerId", "google.com", "rawId", "raw-1"),
+                Map.of("providerId", "facebook.com", "rawId", "raw-1"),
+                Map.of("providerId", "google.com", "rawId", "raw-2"))))))
+                .statusCode(200)
+                .body("error", hasSize(0));
+        lookup(base, "a")
+                .body("users[0].providerUserInfo", equalTo(List.of(
+                        Map.of("providerId", "google.com", "rawId", "raw-2"),
+                        Map.of("providerId", "facebook.com", "rawId", "raw-1"))));
+
+        update(base, Map.of("localId", "a", "linkProviderUserInfo",
+                Map.of("providerId", "google.com", "rawId", "raw-3")))
+                .statusCode(200)
+                .body("providerUserInfo.rawId", equalTo(List.of("raw-3", "raw-1")));
+        lookup(base, Map.of("federatedUserId", List.of(
+                Map.of("providerId", "google.com", "rawId", "raw-1"),
+                Map.of("providerId", "google.com", "rawId", "raw-2"))))
+                .statusCode(200)
+                .body("users", nullValue());
+    }
+
+    @Test
+    void updateRejectsInvalidProviderLinks() {
+        String base = accountsOf("fb-link-errors");
+        create(base, Map.of("localId", "owner"));
+        create(base, Map.of("localId", "other"));
+        Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-1");
+        update(base, Map.of("localId", "owner", "linkProviderUserInfo", google)).statusCode(200);
+
+        String missing = "MISSING_IDENTIFIER : providerId & rawId are both required for provider linking";
+        Map<Object, String> errors = Map.of(
+                google, "FEDERATED_USER_ID_ALREADY_LINKED",
+                Map.of("rawId", "raw-2"), missing,
+                Map.of("providerId", "google.com"), missing,
+                Map.of("providerId", "password", "rawId", "x"), "INVALID_PROVIDER_ID",
+                Map.of("providerId", "phone", "rawId", "+15555550140"), "INVALID_PROVIDER_ID",
+                Map.of(), missing,
+                "", "Invalid JSON payload received.",
+                List.of(), "Invalid JSON payload received.");
+        errors.forEach((link, message) -> update(base,
+                Map.of("localId", "other", "displayName", "Changed", "linkProviderUserInfo", link))
+                .statusCode(400)
+                .body("error.message", equalTo(message)));
+
+        lookup(base, "other")
+                .body("users[0].displayName", nullValue())
+                .body("users[0].providerUserInfo", nullValue());
+    }
+
+    @Test
+    void clientUpdateCannotLinkProviders() {
+        Map<String, Object> signUp = signUpClient("client-link@example.com");
+
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .queryParam("key", "fake-api-key")
+                .body(Map.of("idToken", signUp.get("idToken"),
+                        "linkProviderUserInfo", Map.of("providerId", "google.com", "rawId", "raw-client")))
+                .when().post(CLIENT + ":update")
+                .then()
+                .statusCode(400)
+                .body("error.message", equalTo(
+                        "UNEXPECTED_PARAMETER : link_provider_user_info is not allowed with ID token."));
+
+        lookup(ADMIN, (String) signUp.get("localId"))
+                .body("users[0].providerUserInfo.providerId", equalTo(List.of("password")));
     }
 
     @Test
@@ -575,24 +801,42 @@ class FirebaseAuthRestIntegrationTest {
     }
 
     private static ValidatableResponse lookup(String accounts, String localId) {
+        return lookup(accounts, Map.of("localId", List.of(localId))).statusCode(200);
+    }
+
+    private static ValidatableResponse lookup(String accounts, Map<String, Object> body) {
         return given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .header("Authorization", "Bearer owner")
-                .body(Map.of("localId", List.of(localId)))
+                .body(body)
                 .when().post(accounts + ":lookup")
-                .then()
-                .statusCode(200);
+                .then();
     }
 
     private static ValidatableResponse updatePhoneNumber(String accounts, String localId, String phoneNumber) {
+        return update(accounts, Map.of("localId", localId, "phoneNumber", phoneNumber));
+    }
+
+    private static ValidatableResponse update(String accounts, Map<String, Object> body) {
         return given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .header("Authorization", "Bearer owner")
-                .body(Map.of("localId", localId, "phoneNumber", phoneNumber))
+                .body(body)
                 .when().post(accounts + ":update")
                 .then();
+    }
+
+    private static void create(String accounts, Map<String, Object> body) {
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .header("Authorization", "Bearer owner")
+                .body(body)
+                .when().post(accounts)
+                .then()
+                .statusCode(200);
     }
 
     private static ValidatableResponse signInWithPassword(String email, String password) {
@@ -713,6 +957,21 @@ class FirebaseAuthRestIntegrationTest {
                 .extract().path("accessToken");
 
         batchGetWithToken(token).statusCode(200);
+    }
+
+    @Test
+    void hashesAreNotRedactedWhenIamIsNotEnforced() {
+        String accounts = accountsOf("iam-not-enforced");
+        batchCreate(accounts, Map.of("hashAlgorithm", "SCRYPT", "users", List.of(
+                Map.of("localId", "imported", "passwordHash", "aGFzaA==", "salt", "c2FsdA==")))).statusCode(200);
+
+        given()
+                .urlEncodingEnabled(false)
+                .header("Authorization", "Bearer " + CredentialTokenService.IMPERSONATED_TOKEN_PREFIX + "any")
+                .when().get(accounts + ":batchGet")
+                .then().statusCode(200)
+                .body("users[0].passwordHash", equalTo("aGFzaA=="))
+                .body("users[0].salt", equalTo("c2FsdA=="));
     }
 
     @Test

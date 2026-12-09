@@ -389,8 +389,14 @@ single object rather than an array), and the message carries the
 Only entries received after the sink exists are published; nothing is backfilled when a sink is
 created or re-enabled. A missing topic, a denied writer, or a disabled Pub/Sub service is logged,
 does not fail the accepted write, and does not affect other sinks. The failed entries are not
-retried. Real Cloud Logging also writes a `logging.googleapis.com/sink_error` entry and emails the
-project owners for these errors; the emulator does neither.
+retried. For a topic that does not exist, the emulator writes a `logging.googleapis.com/sink_error`
+entry in the sink's project, named by its project ID even for a sink created under the project
+number, shaped as the [documented example](https://docs.cloud.google.com/logging/docs/export/troubleshoot): a `logging_sink`
+resource (`destination`, `name`, `project_id`), labels `activity_type_name` (`LoggingSinkConfigErrorV2`),
+`destination`, `error_code` (`topic_not_found`), `error_detail` and `sink_id`, severity `ERROR` and the
+text "Cloud Logging sink configuration error in {project}, sink {sink}: topic_not_found ()". One entry is
+written per failed delivery; the entry is stored but not routed again. Other failures (a denied writer, a
+disabled Pub/Sub service) write none, as their error codes are not documented, and no email is sent.
 
 With `iam.authorization-mode=enforce`, grant the `writerIdentity` `roles/pubsub.publisher` on the
 topic or its project. Export checks `pubsub.topics.publish` against that principal. As with Cloud
@@ -421,6 +427,15 @@ when the sink lives in another project.
   columns, numbers `FLOAT`, booleans `BOOLEAN` and strings `STRING`. An array's columns cover the
   keys of all its items. Null values, empty objects and empty arrays add no column and are left out
   of the row.
+- Audit logs: an AuditLog `protoPayload` is written to the `protopayload_auditlog` column, so
+  `cloudaudit.googleapis.com/activity` entries land in `cloudaudit_googleapis_com_activity_YYYYMMDD`
+  with `protopayload_auditlog.methodName`, `protopayload_auditlog.authenticationInfo.principalEmail`
+  and the other AuditLog fields under their own names (unsupported characters become `_`, case is
+  kept). `request`, `response` and `metadata` are `STRING` columns holding their JSON text
+  (`requestJson`, `responseJson`, `metadataJson`, `@type` included), read with `JSON_VALUE`. A
+  `serviceData` gets its type appended, shortened as the audit log table lists it
+  (`servicedata_v1_iam` for `google.iam.v1.logging.AuditData`). `operation` keeps its fields
+  (`operation.first`, `operation.last`, ...).
 - Schema: the first entries of a table determine its schema, and later entries may add columns.
   An entry whose field changes type, or whose array mixes item types or holds arrays, is written
   instead to `export_errors_YYYYMMDD` (or `export_errors` for partitioned sinks) with `logEntry` (the entry as JSON), `schemaErrorDetail`,
@@ -432,11 +447,12 @@ does not affect other sinks. BigQuery has no IAM enforcement in the emulator, so
 identity needs no `roles/bigquery.dataEditor` grant here. Inserts run under the sink lock; with the
 DuckDB sidecar they add a network round trip to the write.
 
-Deviations: real BigQuery sinks stream in small batches with some latency, shorten audit log
-payload names, store `protoPayload` and `httpRequest`, and email project owners on schema
-mismatches. The emulator inserts synchronously, does not store `protoPayload`, `operation`, `httpRequest` or
-`sourceLocation`, and represents `labels` and `resource.labels` as `RECORD` columns keyed by label name (the
-saved documentation does not state their shape). Semantics follow
+Deviations: real BigQuery sinks stream in small batches with some latency, store `httpRequest`,
+and email project owners on schema mismatches. The emulator inserts synchronously, does not store
+`httpRequest` or `sourceLocation`, derives the audit columns' types from the values
+like those of `jsonPayload` (a `status.code` is `FLOAT`), and represents `labels` and
+`resource.labels` as `RECORD` columns keyed by label name (the saved documentation does not state
+their shape). Semantics follow
 [BigQuery routing](https://docs.cloud.google.com/logging/docs/export/bigquery).
 
 ## Log-based metrics
@@ -498,6 +514,46 @@ Deviations from real Logging, which flushes in-memory counters once a minute:
 Semantics follow the [log-based metrics overview](https://docs.cloud.google.com/logging/docs/logs-based-metrics),
 [labels](https://docs.cloud.google.com/logging/docs/logs-based-metrics/labels) and
 [distribution metrics](https://docs.cloud.google.com/logging/docs/logs-based-metrics/distribution-metrics).
+
+## Cloud Audit Logs
+
+floci-gcp writes Admin Activity audit entries, the log Google describes as "always written; you can't
+configure, exclude, or disable them" ([Cloud Audit Logs](https://docs.cloud.google.com/logging/docs/audit)),
+to `{parent}/logs/cloudaudit.googleapis.com%2Factivity`, in both IAM authorization modes. A project named
+by its number, and a service account named under `projects/-` or by its unique ID, write to the project
+ID's log, with the project ID in `project_id`. Each entry is
+an `AuditLog` `protoPayload` (see [Entry semantics](#entry-semantics)), so it is listed, routed by sinks
+and counted by log-based metrics like any other entry.
+
+| Service | Methods (`protoPayload.methodName`) | `resource.type` |
+|---|---|---|
+| IAM (`iam.googleapis.com`) | `google.iam.admin.v1.` `CreateServiceAccount`, `PatchServiceAccount`, `UpdateServiceAccount`, `DeleteServiceAccount`, `DisableServiceAccount`, `EnableServiceAccount`, `CreateServiceAccountKey`, `DeleteServiceAccountKey`, `SetIAMPolicy` | `service_account` (`email_id`, `project_id`, `unique_id`) |
+| Resource Manager (`cloudresourcemanager.googleapis.com`) | `SetIamPolicy` on a project, over REST and the IAM policy gRPC mixin | `project` (`project_id`) |
+| Cloud Logging (`logging.googleapis.com`) | `google.logging.v2.ConfigServiceV2.` `CreateSink`, `UpdateSink`, `DeleteSink` for project sinks, over REST and gRPC | `logging_sink` (`project_id`, `destination` empty, `name`) |
+
+Each entry carries `serviceName`, `methodName`, `resourceName`, `status` (`{}` on success, the call's
+code and message otherwise), `authenticationInfo` (`principalEmail` and `principalSubject` of a
+Floci-issued service-account token; empty for anonymous and external credentials), one
+`authorizationInfo` per permission the call needs (`granted` is false, and so left out of proto3 JSON,
+when IAM refused the call; IAM entries name the service account or key type in `resourceAttributes`,
+without a `service`), `requestMetadata` (`callerIp`, `callerSuppliedUserAgent`,
+`requestAttributes.time`), and the RPC `request` with its `@type`. SetIamPolicy entries add
+`serviceData` (`google.iam.v1.logging.AuditData` with the `policyDelta` of added and removed grants) and
+the resulting policy as `response`, both from the policy the call replaced and the one it stored, read
+with its write, so concurrent writers each record their own change. Severity is `NOTICE` on success and
+`ERROR` on failure. A call that IAM refuses in `enforce` mode is recorded with `PERMISSION_DENIED`.
+
+Method names and their log type follow the [IAM](https://docs.cloud.google.com/iam/docs/audit-logging),
+[Resource Manager](https://docs.cloud.google.com/resource-manager/docs/audit-logging) and
+[Cloud Logging](https://docs.cloud.google.com/logging/docs/audit-logging) audit logging pages; field
+shapes follow `google/cloud/audit/audit_log.proto` and entries captured from Google Cloud.
+
+Deviations: `insertId` is a UUID; `authorizationInfo` lists each permission once, where captured project
+SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy; IAM requests carry the
+request's name and, for CreateServiceAccount, its account fields, not every field; `requestAttributes`
+always has `time`; `callerIp` is the client's address as the emulator sees it, never `private` or
+`gce-internal-ip`; entries are written synchronously; `principalEmail` is never redacted. Data Access,
+System Event and Policy Denied logs, and Admin Activity entries of other services, are not written.
 
 ## Not Yet Supported
 

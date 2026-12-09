@@ -216,6 +216,11 @@ registration.remove();
 - `Listen` answers a duplicate or negative `target_id`, or a target with neither a
   query nor documents, with `INVALID_ARGUMENT` and ends the stream. Google's
   emulator also ends the stream; the status production returns was not verified.
+- `BatchGetDocuments` and a `Listen` documents target reject a document that is
+  not a child of the request's `database` with `INVALID_ARGUMENT`, as
+  `firestore.proto` states; the status code production returns was not verified.
+  The writes of `Commit`, `Write` and `BatchWrite`, and a query's `parent`, are
+  not checked against the request's `database`.
 - Clearing all emulator state through the floci reset endpoint does not notify
   open `Listen` streams; the next write in a target's scope reports the documents
   that disappeared.

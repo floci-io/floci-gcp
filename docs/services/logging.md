@@ -412,6 +412,15 @@ when the sink lives in another project.
   columns, numbers `FLOAT`, booleans `BOOLEAN` and strings `STRING`. An array's columns cover the
   keys of all its items. Null values, empty objects and empty arrays add no column and are left out
   of the row.
+- Audit logs: an AuditLog `protoPayload` is written to the `protopayload_auditlog` column, so
+  `cloudaudit.googleapis.com/activity` entries land in `cloudaudit_googleapis_com_activity_YYYYMMDD`
+  with `protopayload_auditlog.methodName`, `protopayload_auditlog.authenticationInfo.principalEmail`
+  and the other AuditLog fields under their own names (unsupported characters become `_`, case is
+  kept). `request`, `response` and `metadata` are `STRING` columns holding their JSON text
+  (`requestJson`, `responseJson`, `metadataJson`, `@type` included), read with `JSON_VALUE`. A
+  `serviceData` gets its type appended, shortened as the audit log table lists it
+  (`servicedata_v1_iam` for `google.iam.v1.logging.AuditData`). `operation` keeps its fields
+  (`operation.first`, `operation.last`, ...).
 - Schema: the first entries of a table determine its schema, and later entries may add columns.
   An entry whose field changes type, or whose array mixes item types or holds arrays, is written
   instead to `export_errors_YYYYMMDD` (or `export_errors` for partitioned sinks) with `logEntry` (the entry as JSON), `schemaErrorDetail`,
@@ -423,11 +432,12 @@ does not affect other sinks. BigQuery has no IAM enforcement in the emulator, so
 identity needs no `roles/bigquery.dataEditor` grant here. Inserts run under the sink lock; with the
 DuckDB sidecar they add a network round trip to the write.
 
-Deviations: real BigQuery sinks stream in small batches with some latency, shorten audit log
-payload names, store `protoPayload` and `httpRequest`, and email project owners on schema
-mismatches. The emulator inserts synchronously, does not store `protoPayload`, `operation` or `httpRequest`, and
-represents `labels` and `resource.labels` as `RECORD` columns keyed by label name (the saved
-documentation does not state their shape). Semantics follow
+Deviations: real BigQuery sinks stream in small batches with some latency, store `httpRequest`,
+and email project owners on schema mismatches. The emulator inserts synchronously, has no
+`httpRequest` to store (Logging does not keep it), derives the audit columns' types from the values
+like those of `jsonPayload` (a `status.code` is `FLOAT`), and represents `labels` and
+`resource.labels` as `RECORD` columns keyed by label name (the saved documentation does not state
+their shape). Semantics follow
 [BigQuery routing](https://docs.cloud.google.com/logging/docs/export/bigquery).
 
 ## Log-based metrics

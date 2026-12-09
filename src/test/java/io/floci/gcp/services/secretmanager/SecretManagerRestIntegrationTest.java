@@ -426,16 +426,21 @@ class SecretManagerRestIntegrationTest {
     }
 
     @Test
-    void labelsOverTheirByteOrCountLimitAreRefused() {
+    void labelsAndAnnotationKeysOverTheirLimitsAreRefused() {
         String base = "/v1/projects/secret-label-limits-it/secrets";
-        Map<String, Object> wide = Map.of("replication", Map.of("automatic", Map.of()),
+        Map<String, Object> automatic = Map.of("automatic", Map.of());
+        Map<String, Object> wideValue = Map.of("replication", automatic,
                 "labels", Map.of("k", "\u6f22".repeat(63)));
+        Map<String, Object> wideKey = Map.of("replication", automatic,
+                "labels", Map.of("\u6f22".repeat(43), "v"));
         Map<String, String> many = new LinkedHashMap<>();
         for (int i = 0; i < 65; i++) {
             many.put("k" + i, "v");
         }
-        Map<String, Object> numerous = Map.of("replication", Map.of("automatic", Map.of()), "labels", many);
-        for (Map<String, Object> body : List.of(wide, numerous)) {
+        Map<String, Object> numerous = Map.of("replication", automatic, "labels", many);
+        Map<String, Object> longAnnotationKey = Map.of("replication", automatic,
+                "annotations", Map.of("a".repeat(64), "v"));
+        for (Map<String, Object> body : List.of(wideValue, wideKey, numerous, longAnnotationKey)) {
             given().contentType("application/json").body(body)
                     .queryParam("secretId", "refused")
                     .when().post(base)
@@ -443,6 +448,14 @@ class SecretManagerRestIntegrationTest {
                     .body("error.status", equalTo("INVALID_ARGUMENT"));
         }
         given().when().get(base + "/refused").then().statusCode(404);
+
+        // One under each limit: a 126-byte label key and a 63-character annotation key.
+        given().contentType("application/json")
+                .body(Map.of("replication", automatic, "labels", Map.of("\u6f22".repeat(42), "v"),
+                        "annotations", Map.of("a".repeat(63), "v")))
+                .queryParam("secretId", "at-the-limits")
+                .when().post(base)
+                .then().statusCode(200);
     }
 
     @Test

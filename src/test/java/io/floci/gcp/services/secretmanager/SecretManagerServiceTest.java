@@ -270,6 +270,23 @@ class SecretManagerServiceTest {
     }
 
     @Test
+    void anUpdatePublishesANewSecretAndLeavesOneAlreadyReadAsItWas() {
+        service.createSecret("p1", "my-secret",
+                new SecretFields("automatic", Map.of("team", "a"), Map.of("note", "x"), null, null));
+        StoredSecret before = service.getSecret("projects/p1/secrets/my-secret");
+
+        StoredSecret after = service.updateSecret("projects/p1/secrets/my-secret", List.of("labels", "annotations"),
+                new SecretFields(null, Map.of("team", "b"), null, null, null));
+
+        assertNotSame(before, after);
+        assertEquals(Map.of("team", "a"), before.getLabels());
+        assertEquals(Map.of("note", "x"), before.getAnnotations());
+        assertEquals(Map.of("team", "b"), after.getLabels());
+        assertNull(after.getAnnotations());
+        assertEquals(before.getCreateTime(), after.getCreateTime());
+    }
+
+    @Test
     void createSecretDuplicateThrowsAlreadyExists() {
         service.createSecret("p1", "my-secret", "automatic");
 

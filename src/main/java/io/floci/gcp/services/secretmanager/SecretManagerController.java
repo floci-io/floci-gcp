@@ -29,6 +29,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
+import com.google.protobuf.util.Timestamps;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.GcpResourceNames;
@@ -293,11 +294,23 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
 
     // ── Helpers ────────────────────────────────────────────────────────────────
 
+    /** The writable fields of a {@code Secret}, refusing a timestamp or duration outside protobuf's range. */
     private static SecretFields secretFields(Secret secret, String replicationType) {
-        return new SecretFields(replicationType, secret.getLabelsMap(), secret.getAnnotationsMap(),
-                secret.hasExpireTime() ? Instant.ofEpochSecond(secret.getExpireTime().getSeconds(),
-                        secret.getExpireTime().getNanos()) : null,
-                secret.hasTtl() ? Duration.ofNanos(Durations.toNanos(secret.getTtl())) : null);
+        Instant expireTime = null;
+        if (secret.hasExpireTime()) {
+            if (!Timestamps.isValid(secret.getExpireTime())) {
+                throw GcpException.invalidArgument("Invalid value at 'secret.expire_time': out of range");
+            }
+            expireTime = Instant.ofEpochSecond(secret.getExpireTime().getSeconds(), secret.getExpireTime().getNanos());
+        }
+        Duration ttl = null;
+        if (secret.hasTtl()) {
+            if (!Durations.isValid(secret.getTtl())) {
+                throw GcpException.invalidArgument("Invalid value at 'secret.ttl': out of range");
+            }
+            ttl = Duration.ofSeconds(secret.getTtl().getSeconds(), secret.getTtl().getNanos());
+        }
+        return new SecretFields(replicationType, secret.getLabelsMap(), secret.getAnnotationsMap(), expireTime, ttl);
     }
 
     private static Secret toProto(StoredSecret stored) {

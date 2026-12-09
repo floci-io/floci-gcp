@@ -44,8 +44,17 @@ public class SecretManagerService {
     private static final Logger LOG = Logger.getLogger(SecretManagerService.class);
     private static final Pattern LABEL_KEY = Pattern.compile("[\\p{Ll}\\p{Lo}][\\p{Ll}\\p{Lo}\\p{N}_-]{0,62}");
     private static final Pattern LABEL_VALUE = Pattern.compile("[\\p{Ll}\\p{Lo}\\p{N}_-]{0,63}");
-    private static final Pattern ANNOTATION_KEY = Pattern.compile("[a-z0-9A-Z]+([_\\.\\-]*[a-z0-9A-Z]+)*");
+    private static final int MAX_LABELS = 64;
+    private static final int MAX_LABEL_BYTES = 128;
+    /**
+     * Google's annotation key pattern, {@code [a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*}, written so that a separator run is
+     * required between alphanumeric runs. It accepts the same keys without the nested repetition that backtracks.
+     */
+    private static final Pattern ANNOTATION_KEY = Pattern.compile("[a-z0-9A-Z]+([_.\\-]+[a-z0-9A-Z]+)*");
+    private static final String ANNOTATION_KEY_MESSAGE = "[a-z0-9A-Z]+([_\\.\\-]*[a-z0-9A-Z]+)*)";
     private static final Duration MINIMUM_EXPIRATION = Duration.ofMinutes(1);
+    /** The latest instant a {@code google.protobuf.Timestamp} can hold. */
+    private static final Instant MAXIMUM_EXPIRATION = Instant.parse("9999-12-31T23:59:59.999999999Z");
     /** The update mask paths floci-gcp applies; {@code create_time} is output only, and ignored as Google does. */
     private static final Set<String> UPDATABLE_PATHS = Set.of(
             "labels", "annotations", "ttl", "expire_time", "replication", "create_time");
@@ -137,7 +146,7 @@ public class SecretManagerService {
             return authorized("CreateSecret", "projects/" + project, name, () -> {
                 Map<String, String> labels = labels(fields.labels());
                 Map<String, String> annotations = annotations(fields.annotations());
-                String expireTime = expireTime(fields);
+                String expireTime = expireTime(fields.expireTime(), fields.ttl());
                 try {
                     resumePendingDeletion(name);
                 } catch (StorageException e) {
@@ -203,8 +212,11 @@ public class SecretManagerService {
                         ? labels(fields.labels()) : secret.getLabels();
                 Map<String, String> annotations = updateMask.contains("annotations")
                         ? annotations(fields.annotations()) : secret.getAnnotations();
-                String expireTime = updateMask.contains("ttl") || updateMask.contains("expire_time")
-                        ? expireTime(fields) : secret.getExpireTime();
+                boolean ttl = updateMask.contains("ttl");
+                boolean expire = updateMask.contains("expire_time");
+                String expireTime = ttl || expire
+                        ? expireTime(expire ? fields.expireTime() : null, ttl ? fields.ttl() : null)
+                        : secret.getExpireTime();
                 if (updateMask.contains("replication")
                         && !Objects.equals(fields.replicationType(), secret.getReplicationType())) {
                     throw GcpException.invalidArgument("Existing secret has "
@@ -212,11 +224,13 @@ public class SecretManagerService {
                             + " replication, but requested secret does not. Updating secret replication is not "
                             + "supported.");
                 }
-                secret.setLabels(labels);
-                secret.setAnnotations(annotations);
-                secret.setExpireTime(expireTime);
-                secretStore.put(name, secret);
-                return secret;
+                StoredSecret updated = new StoredSecret(secret.getName(), secret.getCreateTime(),
+                        secret.getReplicationType());
+                updated.setLabels(labels);
+                updated.setAnnotations(annotations);
+                updated.setExpireTime(expireTime);
+                secretStore.put(name, updated);
+                return updated;
             });
         }
     }
@@ -226,7 +240,16 @@ public class SecretManagerService {
         if (labels == null || labels.isEmpty()) {
             return null;
         }
+        if (labels.size() > MAX_LABELS) {
+            throw GcpException.invalidArgument("No more than " + MAX_LABELS + " labels can be assigned to a secret.");
+        }
         for (Map.Entry<String, String> label : labels.entrySet()) {
+            if (label.getKey().getBytes(StandardCharsets.UTF_8).length > MAX_LABEL_BYTES
+                    || label.getValue().getBytes(StandardCharsets.UTF_8).length > MAX_LABEL_BYTES) {
+                throw GcpException.invalidArgument("Invalid field \"labels." + label.getKey()
+                        + "\"; label keys and values must have a UTF-8 encoding of at most " + MAX_LABEL_BYTES
+                        + " bytes");
+            }
             if (!LABEL_KEY.matcher(label.getKey()).matches()) {
                 throw GcpException.invalidArgument("Invalid field \"labels\"; key \"" + label.getKey()
                         + "\" does not conform to regular expression \"" + LABEL_KEY.pattern() + "\"");
@@ -246,31 +269,34 @@ public class SecretManagerService {
             return null;
         }
         for (String key : annotations.keySet()) {
-            if (!ANNOTATION_KEY.matcher(key).matches() || key.length() >= 64
-                    || key.getBytes(StandardCharsets.UTF_8).length >= 128) {
-                throw GcpException.invalidArgument("[" + key + "] must follow pattern " + ANNOTATION_KEY.pattern()
-                        + "), be less than 64 characters, and must have a UTF encoding of less than 128 bytes");
+            if (key.length() >= 64 || key.getBytes(StandardCharsets.UTF_8).length >= 128
+                    || !ANNOTATION_KEY.matcher(key).matches()) {
+                throw GcpException.invalidArgument("[" + key + "] must follow pattern " + ANNOTATION_KEY_MESSAGE
+                        + ", be less than 64 characters, and must have a UTF encoding of less than 128 bytes");
             }
         }
         return new LinkedHashMap<>(annotations);
     }
 
     /**
-     * The expiration to store, from either member of the {@code expiration} oneof: {@code ttl} counts from now. It
-     * must be at least a minute away.
+     * The expiration to store, from either member of the {@code expiration} oneof, or null for none: {@code ttl}
+     * counts from now. It must be at least a minute away, and within the range of a protobuf timestamp.
      */
-    private static String expireTime(SecretFields fields) {
-        if (fields.expireTime() != null && fields.ttl() != null) {
+    private static String expireTime(Instant requested, Duration ttl) {
+        if (requested != null && ttl != null) {
             throw GcpException.invalidArgument(
                     "Invalid value at 'secret' (oneof), oneof field 'expiration' is already set. Cannot set 'expireTime'");
         }
         Instant now = Instant.now();
-        Instant expireTime = fields.ttl() != null ? now.plus(fields.ttl()) : fields.expireTime();
+        Instant expireTime = ttl != null ? now.plus(ttl) : requested;
         if (expireTime == null) {
             return null;
         }
         if (expireTime.isBefore(now.plus(MINIMUM_EXPIRATION))) {
             throw GcpException.invalidArgument("Expiration time must be at least [1m] in the future.");
+        }
+        if (expireTime.isAfter(MAXIMUM_EXPIRATION)) {
+            throw GcpException.invalidArgument("Expiration time must be no later than " + MAXIMUM_EXPIRATION + ".");
         }
         return expireTime.toString();
     }

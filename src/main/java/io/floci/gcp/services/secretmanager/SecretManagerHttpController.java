@@ -1,9 +1,7 @@
 package io.floci.gcp.services.secretmanager;
 
-import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.FieldMaskUtil;
-import com.google.protobuf.util.Timestamps;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
@@ -26,9 +24,10 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.text.ParseException;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,7 +66,7 @@ public class SecretManagerHttpController {
             return gcpError(400, "secretId is required", "INVALID_ARGUMENT");
         }
         try {
-            StoredSecret stored = service.createSecret(project, secretId, secretFields(body));
+            StoredSecret stored = service.createSecret(project, secretId, secretFields(body, "automatic"));
             return Response.ok(toSecretJson(stored)).build();
         } catch (GcpException e) {
             return gcpError(grpcToHttpCode(e), e.getMessage(), e.getGrpcCode().name());
@@ -110,7 +109,7 @@ public class SecretManagerHttpController {
         LOG.debugf("REST updateSecret project=%s secretId=%s", project, secretId);
         try {
             StoredSecret stored = service.updateSecret("projects/" + project + "/secrets/" + secretId,
-                    updateMaskPaths(updateMask), secretFields(body));
+                    updateMaskPaths(updateMask), secretFields(body, null));
             return Response.ok(toSecretJson(stored)).build();
         } catch (GcpException e) {
             return gcpError(grpcToHttpCode(e), e.getMessage(), e.getGrpcCode().name());
@@ -354,14 +353,17 @@ public class SecretManagerHttpController {
 
     // ── Request body helpers ───────────────────────────────────────────────────
 
-    /** The writable fields of a {@code Secret} in its JSON form, refusing a malformed one as Google does. */
-    private static SecretFields secretFields(Map<String, Object> body) {
+    /**
+     * The writable fields of a {@code Secret} in its JSON form, refusing a malformed one as Google does. A create
+     * without {@code replication} gets {@code absentReplication}; an update leaves it null.
+     */
+    private static SecretFields secretFields(Map<String, Object> body, String absentReplication) {
         Map<String, Object> secret = body == null ? Map.of() : body;
         if (secret.get("ttl") != null && secret.get("expireTime") != null) {
             throw GcpException.invalidArgument("Invalid value at 'secret' (oneof), oneof field 'expiration' is "
                     + "already set. Cannot set 'expireTime'");
         }
-        return new SecretFields(extractReplicationType(secret), stringMap(secret, "labels"),
+        return new SecretFields(replicationType(secret, absentReplication), stringMap(secret, "labels"),
                 stringMap(secret, "annotations"), timestamp(secret.get("expireTime")), duration(secret.get("ttl")));
     }
 
@@ -384,16 +386,17 @@ public class SecretManagerHttpController {
         return strings;
     }
 
+    /** An RFC 3339 timestamp, read strictly: a date that does not exist, such as February 30, is refused. */
     private static Instant timestamp(Object value) {
         if (value == null) {
             return null;
         }
         try {
-            Timestamp timestamp = Timestamps.parse(String.valueOf(value));
-            return Instant.ofEpochSecond(timestamp.getSeconds(), timestamp.getNanos());
-        } catch (ParseException e) {
+            return Instant.parse(String.valueOf(value));
+        } catch (DateTimeException e) {
             throw GcpException.invalidArgument("Invalid value at 'secret.expire_time' "
-                    + "(type.googleapis.com/google.protobuf.Timestamp), Field 'expireTime', " + e.getMessage());
+                    + "(type.googleapis.com/google.protobuf.Timestamp), Field 'expireTime', Invalid time format: "
+                    + value);
         }
     }
 
@@ -402,34 +405,44 @@ public class SecretManagerHttpController {
             return null;
         }
         try {
-            return Duration.ofNanos(Durations.toNanos(Durations.parse(String.valueOf(value))));
-        } catch (ParseException e) {
+            // Qualified: java.time.Duration, imported, is the type this method returns.
+            com.google.protobuf.Duration duration = Durations.parse(String.valueOf(value));
+            return Duration.ofSeconds(duration.getSeconds(), duration.getNanos());
+        } catch (ParseException | IllegalArgumentException e) {
             throw GcpException.invalidArgument("Invalid value at 'secret.ttl' "
                     + "(type.googleapis.com/google.protobuf.Duration), Field 'ttl', " + e.getMessage());
         }
     }
 
-    /** The paths of an {@code updateMask} query parameter, which names fields in either JSON or proto spelling. */
+    /**
+     * The paths of an {@code updateMask} query parameter, which names fields in either JSON or proto spelling. An
+     * absent or blank parameter is no mask; an empty path within one is refused.
+     */
     private static List<String> updateMaskPaths(String updateMask) {
         if (updateMask == null || updateMask.isBlank()) {
             return List.of();
         }
-        return Arrays.stream(updateMask.split(","))
-                .map(String::trim)
-                .map(path -> path.contains("_") ? path : FieldMaskUtil.fromJsonString(path).getPaths(0))
-                .toList();
+        List<String> paths = new ArrayList<>();
+        for (String segment : updateMask.split(",", -1)) {
+            String path = segment.trim();
+            if (path.isEmpty()) {
+                throw GcpException.invalidArgument("Request contains an invalid argument.");
+            }
+            paths.add(path.contains("_") ? path : FieldMaskUtil.fromJsonString(path).getPaths(0));
+        }
+        return paths;
     }
 
-    @SuppressWarnings("unchecked")
-    private static String extractReplicationType(Map<String, Object> body) {
-        if (body == null) {
-            return "automatic";
+    /** The replication a {@code Secret} names, {@code absent} when it names none, refusing one that is not an object. */
+    private static String replicationType(Map<String, Object> secret, String absent) {
+        Object replication = secret.get("replication");
+        if (replication == null) {
+            return absent;
         }
-        Map<String, Object> replication = (Map<String, Object>) body.get("replication");
-        if (replication != null && replication.containsKey("userManaged")) {
-            return "user_managed";
+        if (!(replication instanceof Map<?, ?> policy)) {
+            throw GcpException.invalidArgument("Invalid value at 'secret.replication', expected an object");
         }
-        return "automatic";
+        return policy.containsKey("userManaged") ? "user_managed" : "automatic";
     }
 
     @SuppressWarnings("unchecked")

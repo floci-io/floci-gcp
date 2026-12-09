@@ -18,7 +18,9 @@ import com.google.cloud.secretmanager.v1.SecretVersion;
 import com.google.cloud.secretmanager.v1.UpdateSecretRequest;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
+import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import io.grpc.ManagedChannel;
@@ -298,6 +300,19 @@ class SecretManagerGrpcIntegrationTest {
                         .setReplication(Replication.newBuilder()
                                 .setAutomatic(Replication.Automatic.getDefaultInstance()))
                         .setExpireTime(Timestamps.parseUnchecked("2020-01-01T00:00:00Z")))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.createSecret(CreateSecretRequest.newBuilder()
+                .setParent("projects/grpc-metadata-invalid-project")
+                .setSecretId("ttl-out-of-range")
+                .setSecret(Secret.newBuilder()
+                        .setReplication(Replication.newBuilder()
+                                .setAutomatic(Replication.Automatic.getDefaultInstance()))
+                        .setTtl(Duration.newBuilder().setSeconds(3600).setNanos(-1)))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(Secret.newBuilder().setName(created.getName())
+                        .setExpireTime(Timestamp.newBuilder().setSeconds(4_102_444_800L).setNanos(2_000_000_000)))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expire_time"))
                 .build()));
         assertEquals(Map.of("team", "a"),
                 stub.getSecret(GetSecretRequest.newBuilder().setName(created.getName()).build()).getLabelsMap());

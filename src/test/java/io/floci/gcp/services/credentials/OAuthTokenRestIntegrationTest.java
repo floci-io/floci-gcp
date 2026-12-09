@@ -49,6 +49,17 @@ class OAuthTokenRestIntegrationTest {
     }
 
     @Test
+    void aFormAssertionOverTheFormFieldLimitIsRefused() {
+        given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", JWT_BEARER_GRANT_TYPE)
+                .formParam("assertion", "a".repeat(9 * 1024 * 1024))
+                .when().post("/token")
+                .then()
+                .statusCode(413);
+    }
+
+    @Test
     void rejectsUnsupportedGrantType() {
         given()
                 .contentType("application/x-www-form-urlencoded")

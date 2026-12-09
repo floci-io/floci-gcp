@@ -1,5 +1,7 @@
 package io.floci.gcp.services.firestore;
 
+import com.google.firestore.v1.BatchGetDocumentsRequest;
+import com.google.firestore.v1.BatchGetDocumentsResponse;
 import com.google.firestore.v1.Document;
 import com.google.firestore.v1.DocumentMask;
 import com.google.firestore.v1.ListDocumentsRequest;
@@ -453,5 +455,43 @@ class FirestoreControllerTest {
                 .setName(name)
                 .putFields(field, Value.newBuilder().setStringValue(value).build())
                 .build();
+    }
+
+    @Test
+    void batchGetDocumentsRejectsADocumentOutsideTheRequestsDatabase() {
+        seedDocument(PARENT + "/col/doc1");
+        for (String outside : List.of("projects/p1/databases/other/documents/col/doc1",
+                "projects/p2/databases/(default)/documents/col/doc1")) {
+            CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+            controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
+                    .addDocuments(PARENT + "/col/doc1").addDocuments(outside).build(), observer);
+            assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(observer.error).getCode(), outside);
+            assertEquals(List.of(), observer.messages, outside);
+        }
+    }
+
+    @Test
+    void batchGetDocumentsReadsDocumentsOfTheRequestsDatabase() {
+        String named = "projects/p1/databases/other";
+        seedDocument(named + "/documents/col/doc1");
+        CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+        controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder().setDatabase(named)
+                .addDocuments(named + "/documents/col/doc1").build(), observer);
+        assertNull(observer.error);
+        assertEquals(named + "/documents/col/doc1", observer.messages.get(0).getFound().getName());
+    }
+
+    @Test
+    void batchGetDocumentsComparesTheDatabaseAfterMappingAProjectNumber() {
+        service = new FirestoreService(new InMemoryStorage<String, StoredDocument>(),
+                name -> name.replace("projects/123456789012/", "projects/p1/"));
+        controller = new FirestoreController(service);
+        seedDocument(PARENT + "/col/doc1");
+        CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+        controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder()
+                .setDatabase("projects/123456789012/databases/(default)")
+                .addDocuments(PARENT + "/col/doc1").build(), observer);
+        assertNull(observer.error);
+        assertTrue(observer.messages.get(0).hasFound());
     }
 }

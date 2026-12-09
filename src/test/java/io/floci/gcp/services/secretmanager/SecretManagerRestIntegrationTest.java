@@ -430,18 +430,33 @@ class SecretManagerRestIntegrationTest {
         String base = "/v1/projects/secret-label-limits-it/secrets";
         Map<String, Object> wide = Map.of("replication", Map.of("automatic", Map.of()),
                 "labels", Map.of("k", "\u6f22".repeat(63)));
+        Map<String, Object> wideKey = Map.of("replication", Map.of("automatic", Map.of()),
+                "labels", Map.of("\u6f22".repeat(63), "v"));
         Map<String, String> many = new LinkedHashMap<>();
         for (int i = 0; i < 65; i++) {
             many.put("k" + i, "v");
         }
         Map<String, Object> numerous = Map.of("replication", Map.of("automatic", Map.of()), "labels", many);
-        for (Map<String, Object> body : List.of(wide, numerous)) {
+        for (Map<String, Object> body : List.of(wide, wideKey, numerous)) {
             given().contentType("application/json").body(body)
                     .queryParam("secretId", "refused")
                     .when().post(base)
                     .then().statusCode(400)
                     .body("error.status", equalTo("INVALID_ARGUMENT"));
         }
+        given().when().get(base + "/refused").then().statusCode(404);
+    }
+
+    @Test
+    void anAnnotationKeyOverItsLengthLimitIsRefused() {
+        String base = "/v1/projects/secret-annotation-limit-it/secrets";
+        Map<String, Object> body = Map.of("replication", Map.of("automatic", Map.of()),
+                "annotations", Map.of("a".repeat(64), "v"));
+        given().contentType("application/json").body(body)
+                .queryParam("secretId", "refused")
+                .when().post(base)
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
         given().when().get(base + "/refused").then().statusCode(404);
     }
 

@@ -12,6 +12,7 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import io.floci.gcp.services.cloudlogging.model.StoredLogSink;
@@ -44,18 +45,21 @@ public class CloudLoggingSinkService {
     private final CloudLoggingGcsExporter exporter;
     private final CloudLoggingPubSubExporter pubSubExporter;
     private final CloudLoggingBigQueryExporter bigQueryExporter;
+    private final ProjectRegistry projects;
     // All sink checks and mutations share this lock; no mutable protobuf or store value escapes it.
     private final Object sinkLock = new Object();
 
     @Inject
     public CloudLoggingSinkService(StorageFactory storageFactory, CloudLoggingGcsExporter exporter,
-            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter) {
+            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter,
+            ProjectRegistry projects) {
         this(storageFactory.createGlobal("logging", "cloudlogging-sinks.json",
-                new TypeReference<Map<String, StoredLogSink>>() {}), exporter, pubSubExporter, bigQueryExporter);
+                new TypeReference<Map<String, StoredLogSink>>() {}), exporter, pubSubExporter, bigQueryExporter,
+                projects);
     }
 
     CloudLoggingSinkService(StorageFactory storageFactory) {
-        this(storageFactory, null, null, null);
+        this(storageFactory, null, null, null, null);
     }
 
     CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks) {
@@ -68,10 +72,17 @@ public class CloudLoggingSinkService {
 
     CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks, CloudLoggingGcsExporter exporter,
             CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter) {
+        this(sinks, exporter, pubSubExporter, bigQueryExporter, null);
+    }
+
+    CloudLoggingSinkService(StorageBackend<String, StoredLogSink> sinks, CloudLoggingGcsExporter exporter,
+            CloudLoggingPubSubExporter pubSubExporter, CloudLoggingBigQueryExporter bigQueryExporter,
+            ProjectRegistry projects) {
         this.sinks = sinks;
         this.exporter = exporter;
         this.pubSubExporter = pubSubExporter;
         this.bigQueryExporter = bigQueryExporter;
+        this.projects = projects;
     }
 
     public LogSink createSink(String parent, LogSink requested, boolean uniqueWriterIdentity) {
@@ -272,6 +283,15 @@ public class CloudLoggingSinkService {
         return parent;
     }
 
+    /** Maps a known project's number in {@code <service>/projects/{number}/...} to its ID. */
+    private String canonicalDestination(String destination) {
+        int slash = destination.indexOf('/');
+        if (projects == null || slash < 0) {
+            return destination;
+        }
+        return destination.substring(0, slash + 1) + projects.canonicalResourceName(destination.substring(slash + 1));
+    }
+
     private static void validateConfiguration(LogSink sink) {
         if (sink.getDestination().startsWith("logging.googleapis.com/")) {
             throw GcpException.unimplemented("Logging project and log-bucket sink destinations are not supported");
@@ -301,8 +321,8 @@ public class CloudLoggingSinkService {
         }
     }
 
-    private static LogSink normalizeConfiguration(LogSink sink) {
-        LogSink.Builder normalized = sink.toBuilder();
+    private LogSink normalizeConfiguration(LogSink sink) {
+        LogSink.Builder normalized = sink.toBuilder().setDestination(canonicalDestination(sink.getDestination()));
         if (sink.hasBigqueryOptions()) {
             normalized.setBigqueryOptions(sink.getBigqueryOptions().toBuilder()
                     .setUsesTimestampColumnPartitioning(sink.getBigqueryOptions().getUsePartitionedTables()));

@@ -58,13 +58,17 @@ public class CloudLoggingService {
     }
 
     CloudLoggingService(StorageBackend<String, StoredLogEntry> entryStore) {
+        this(entryStore, null);
+    }
+
+    CloudLoggingService(StorageBackend<String, StoredLogEntry> entryStore, ProjectRegistry projects) {
         this.entryStore = entryStore;
+        this.projects = projects;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
         this.sinkService = null;
         this.metricService = null;
-        this.projects = null;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -99,7 +103,7 @@ public class CloudLoggingService {
                 throw GcpException.invalidArgument(
                         "Log entry is missing a log_name and no default log_name was provided");
             }
-            entry.setLogName(logName);
+            entry.setLogName(canonical(logName));
 
             if (entry.getResourceType() == null) {
                 entry.setResourceType(defaultResourceType != null ? defaultResourceType : "global");
@@ -179,7 +183,7 @@ public class CloudLoggingService {
             throw GcpException.invalidArgument("ListLogEntries requires at least one resource name");
         }
         Predicate<StoredLogEntry> filterPredicate = SinkLogEntryFilter.parse(filter);
-        List<String> prefixes = resourceNames.stream().map(r -> r + "/logs/").collect(Collectors.toList());
+        List<String> prefixes = resourceNames.stream().map(r -> canonical(r) + "/logs/").collect(Collectors.toList());
 
         Comparator<StoredLogEntry> comparator = Comparator
                 .comparing(CloudLoggingService::entryInstant)
@@ -219,6 +223,10 @@ public class CloudLoggingService {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private String canonical(String resource) {
+        return projects == null ? resource : projects.canonicalResourceName(resource);
+    }
 
     private static String key(StoredLogEntry entry) {
         return entry.getLogName() + "#" + entry.getSequence();

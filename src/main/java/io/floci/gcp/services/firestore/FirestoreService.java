@@ -418,14 +418,15 @@ public class FirestoreService {
     // ── Reads ──────────────────────────────────────────────────────────────────
 
     /**
-     * Rejects a document that is not a child of the request's {@code database}: firestore.proto
-     * says of {@code BatchGetDocumentsRequest.documents} and {@code Target.DocumentsTarget.documents}
+     * Rejects a missing {@code database} or a document that is not a child of the request's
+     * {@code database}: firestore.proto requires {@code database} and says of
+     * {@code BatchGetDocumentsRequest.documents} and {@code Target.DocumentsTarget.documents}
      * that "the request will fail if any of the document is not a child resource of the given
      * database". Both names are compared after project numbers are mapped to project IDs.
      */
     public void requireInDatabase(String database, List<String> documents) {
-        if (database.isEmpty()) {
-            return;
+        if (database == null || database.isEmpty()) {
+            throw GcpException.invalidArgument("Database is required");
         }
         String prefix = canonicalName.apply(database) + "/documents/";
         for (String document : documents) {

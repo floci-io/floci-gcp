@@ -3,6 +3,7 @@ package io.floci.gcp.services.credentials;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -28,6 +29,34 @@ class OAuthTokenRestIntegrationTest {
                 .body("access_token", not(emptyOrNullString()))
                 .body("token_type", equalTo("Bearer"))
                 .body("expires_in", equalTo(3600));
+    }
+
+    @Test
+    void aFormAssertionOverTwoKilobytesIsExchangedOnBothEndpoints() {
+        // A self-signed JWT that requests many scopes runs past Quarkus's default 2048-byte form attribute limit.
+        String assertion = "header." + "a".repeat(100_000) + ".signature";
+        for (String path : List.of("/token", "/oauth2/v4/token")) {
+            given()
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("grant_type", JWT_BEARER_GRANT_TYPE)
+                    .formParam("assertion", assertion)
+                    .when().post(path)
+                    .then()
+                    .statusCode(200)
+                    .body("access_token", not(emptyOrNullString()))
+                    .body("token_type", equalTo("Bearer"));
+        }
+    }
+
+    @Test
+    void aFormAssertionOverTheFormFieldLimitIsRefused() {
+        given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", JWT_BEARER_GRANT_TYPE)
+                .formParam("assertion", "a".repeat(9 * 1024 * 1024))
+                .when().post("/token")
+                .then()
+                .statusCode(413);
     }
 
     @Test

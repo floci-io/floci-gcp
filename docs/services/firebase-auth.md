@@ -135,5 +135,6 @@ and reads the stored hashes. See [IAM](iam.md#opt-in-enforcement).
   hash works only for the `fakeHash` format, as in the official emulator.
 - `accounts:update` refuses some `linkProviderUserInfo` requests that the official emulator accepts, as
   production does: a `providerId` and `rawId` pair that is linked to another account, the `password`
-  provider, and calls with an ID token. The `phone` provider is also refused.
+  provider, and calls with an ID token. The `phone` provider is also refused. A missing `providerId` or
+  `rawId` returns production's `MISSING_IDENTIFIER` instead of `MISSING_PROVIDER_ID` or `MISSING_RAW_ID`.
 - `securetoken` responses report `project_id` as the project number, the same number Resource Manager reports for the default project (the Firebase emulator hardcodes `"12345"`).

@@ -3775,6 +3775,33 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aRepeatedFieldNameInAStructConstructorIsTheFieldPositionLikeBigQuery() {
+        String[][] rows = {
+                {"SELECT STRUCT(x, x) AS s FROM UNNEST([1]) x", "x,_field_2", "1,1"},
+                {"SELECT STRUCT(x, x, x) AS s FROM UNNEST([1]) x", "x,_field_2,_field_3", "1,1,1"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s", "a,_field_2", "1,2"},
+                {"SELECT STRUCT(x, 2 AS x) AS s FROM UNNEST([1]) x", "x,_field_2", "1,2"},
+                {"SELECT STRUCT(2 AS x, x) AS s FROM UNNEST([1]) x", "x,_field_2", "2,1"},
+                {"SELECT STRUCT(t.x, u.x) AS s FROM (SELECT 1 AS x) t, (SELECT 2 AS x) u", "x,_field_2", "1,2"},
+                {"SELECT STRUCT(x, x, 3 AS _field_2) AS s FROM UNNEST([1]) x", "x,_field_2,_field_3", "1,1,3"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of(row[1].split(","))))
+                    .body("rows[0].f[0].v.f.v", equalTo(List.of(row[2].split(","))));
+        }
+        for (String path : new String[] {"_field_2", "zz"}) {
+            query(Map.of("query", "SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s." + path,
+                    "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message",
+                            equalTo("Field name " + path + " does not exist in STRUCT<x INT64, x INT64>"));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

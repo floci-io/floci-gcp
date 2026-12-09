@@ -15616,8 +15616,16 @@ final class SqlDialectTranslator {
                 expression.removeLast();
             }
             String name = as < 0 ? pathSegments(tokens.get(field)).getLast() : tokens.get(field).identifierText();
-            fields.put(name.toLowerCase(Locale.ROOT), expression);
-            addNestedAnonymousFields(start, expressionEnd, name.toLowerCase(Locale.ROOT), anonymous, declared);
+            String key = name.toLowerCase(Locale.ROOT);
+            if (fields.containsKey(key)) {
+                // A repeated name, STRUCT(x, x), is BigQuery's _field_N, as renderStruct names it; no path reads it,
+                // and the message writes it as declared.
+                key = "_field_" + position;
+                anonymous.add(List.of(key));
+                declared.put(List.of(key), name);
+            }
+            fields.put(key, expression);
+            addNestedAnonymousFields(start, expressionEnd, key, anonymous, declared);
             position++;
             start = nextSignificant(end + 1, close);
         }
@@ -19210,6 +19218,7 @@ final class SqlDialectTranslator {
             return "ROW(" + String.join(", ", values) + ")";
         }
         List<String> inheritedNames = inheritedArrayStructFieldNames(open);
+        Set<String> taken = new HashSet<>();
         StringBuilder sb = new StringBuilder("{");
         for (int n = 0; n < ranges.size(); n++) {
             int[] r = ranges.get(n);
@@ -19239,6 +19248,11 @@ final class SqlDialectTranslator {
             } else {
                 List<Token> item = significant(r[0], r[1]);
                 name = isPath(item) ? item.getLast().identifierText() : "_field_" + (n + 1);
+            }
+            if (!taken.add(name.toLowerCase(Locale.ROOT))) {
+                // A name an earlier field took, STRUCT(x, x) or STRUCT(1 AS a, 2 AS a), is BigQuery's _field_N.
+                name = "_field_" + (n + 1);
+                taken.add(name.toLowerCase(Locale.ROOT));
             }
             if (n > 0) {
                 sb.append(", ");

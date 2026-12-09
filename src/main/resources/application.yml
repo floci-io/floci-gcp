@@ -13,6 +13,9 @@ quarkus:
     http2: true
     limits:
       max-body-size: ${floci-gcp.max-request-size}M
+      # One form field may be as large as the body. Quarkus's 2048-byte default answers 413 to a service account
+      # JWT that requests many scopes (/token) and to a long STS subject token; Google applies no such limit.
+      max-form-attribute-size: ${floci-gcp.max-request-size}M
 
   grpc:
     server:

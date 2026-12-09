@@ -471,8 +471,8 @@ public class FirebaseAuthService {
     }
 
     private void linkProvider(String project, StoredUser user, ProviderUserInfo link) {
-        check(hasText(link.getProviderId()), "MISSING_PROVIDER_ID");
-        check(hasText(link.getRawId()), "MISSING_RAW_ID");
+        check(hasText(link.getProviderId()) && hasText(link.getRawId()),
+                "MISSING_IDENTIFIER : providerId & rawId are both required for provider linking");
         check(!isPasswordOrPhone(link), "INVALID_PROVIDER_ID");
         StoredUser owner = findByProvider(project, link);
         check(owner == null || owner.getLocalId().equals(user.getLocalId()), "FEDERATED_USER_ID_ALREADY_LINKED");

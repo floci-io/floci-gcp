@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -266,6 +267,23 @@ class SecretManagerServiceTest {
 
         StoredSecret secret = service.getSecret("projects/p1/secrets/my-secret");
         assertEquals("projects/p1/secrets/my-secret", secret.getName());
+    }
+
+    @Test
+    void anUpdatePublishesANewSecretAndLeavesOneAlreadyReadAsItWas() {
+        service.createSecret("p1", "my-secret",
+                new SecretFields("automatic", Map.of("team", "a"), Map.of("note", "x"), null, null));
+        StoredSecret before = service.getSecret("projects/p1/secrets/my-secret");
+
+        StoredSecret after = service.updateSecret("projects/p1/secrets/my-secret", List.of("labels", "annotations"),
+                new SecretFields(null, Map.of("team", "b"), null, null, null));
+
+        assertNotSame(before, after);
+        assertEquals(Map.of("team", "a"), before.getLabels());
+        assertEquals(Map.of("note", "x"), before.getAnnotations());
+        assertEquals(Map.of("team", "b"), after.getLabels());
+        assertNull(after.getAnnotations());
+        assertEquals(before.getCreateTime(), after.getCreateTime());
     }
 
     @Test
@@ -542,7 +560,8 @@ class SecretManagerServiceTest {
             assertTrue(deletions.awaitCheckpoint());
             List<Future<?>> blocked = List.of(
                     executor.submit(() -> tested.getSecret(resource)),
-                    executor.submit(() -> tested.updateSecret(resource)),
+                    executor.submit(() -> tested.updateSecret(resource, List.of("labels"),
+                            new SecretFields(null, Map.of("k", "v"), null, null, null))),
                     executor.submit(() -> tested.addSecretVersion(resource, new byte[]{2}, null)),
                     executor.submit(() -> tested.getSecretVersion(version)),
                     executor.submit(() -> tested.listSecretVersions(resource)),

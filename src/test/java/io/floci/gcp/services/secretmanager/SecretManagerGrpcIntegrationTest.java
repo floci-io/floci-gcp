@@ -16,8 +16,14 @@ import com.google.cloud.secretmanager.v1.Secret;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceGrpc;
 import com.google.cloud.secretmanager.v1.SecretPayload;
 import com.google.cloud.secretmanager.v1.SecretVersion;
+import com.google.cloud.secretmanager.v1.UpdateSecretRequest;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Duration;
+import com.google.protobuf.FieldMask;
+import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
+import com.google.protobuf.util.Timestamps;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -33,10 +39,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -245,6 +254,98 @@ class SecretManagerGrpcIntegrationTest {
         SecretVersion version = stub.getSecretVersion(GetSecretVersionRequest.newBuilder()
                 .setName(versionName).build());
         assertEquals(SecretVersion.State.DESTROYED, version.getState());
+    }
+
+    @Test
+    void createAndUpdateKeepLabelsAnnotationsAndExpiry() {
+        String project = "projects/grpc-metadata-project";
+        Instant before = Instant.now();
+        Secret created = stub.createSecret(CreateSecretRequest.newBuilder()
+                .setParent(project)
+                .setSecretId("with-metadata")
+                .setSecret(Secret.newBuilder()
+                        .setReplication(Replication.newBuilder()
+                                .setAutomatic(Replication.Automatic.getDefaultInstance()))
+                        .putLabels("team", "a")
+                        .putAnnotations("note", "x")
+                        .setTtl(Durations.fromSeconds(3600)))
+                .build());
+        assertEquals(Map.of("team", "a"), created.getLabelsMap());
+        assertEquals(Map.of("note", "x"), created.getAnnotationsMap());
+        assertFalse(created.hasTtl());
+        Instant expireTime = Instant.ofEpochSecond(created.getExpireTime().getSeconds(),
+                created.getExpireTime().getNanos());
+        assertFalse(expireTime.isBefore(before.plusSeconds(3600)), expireTime.toString());
+
+        Secret read = stub.getSecret(GetSecretRequest.newBuilder().setName(created.getName()).build());
+        assertEquals(created.getLabelsMap(), read.getLabelsMap());
+        assertEquals(created.getAnnotationsMap(), read.getAnnotationsMap());
+        assertEquals(created.getExpireTime(), read.getExpireTime());
+
+        Secret updated = stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(Secret.newBuilder()
+                        .setName(created.getName())
+                        .putLabels("team", "b")
+                        .putAnnotations("ignored", "y")
+                        .setExpireTime(Timestamps.parseUnchecked("2099-01-01T00:00:00Z")))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("expire_time"))
+                .build());
+        assertEquals(Map.of("team", "b"), updated.getLabelsMap());
+        assertEquals(Map.of("note", "x"), updated.getAnnotationsMap());
+        assertEquals(Timestamps.parseUnchecked("2099-01-01T00:00:00Z"), updated.getExpireTime());
+
+        Secret cleared = stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(Secret.newBuilder().setName(created.getName()))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("annotations").addPaths("ttl"))
+                .build());
+        assertEquals(Map.of("team", "b"), cleared.getLabelsMap());
+        assertTrue(cleared.getAnnotationsMap().isEmpty());
+        assertFalse(cleared.hasExpireTime());
+    }
+
+    @Test
+    void updateWithoutAMaskOrWithAnInvalidOneIsInvalidArgumentAndChangesNothing() {
+        Secret created = stub.createSecret(CreateSecretRequest.newBuilder()
+                .setParent("projects/grpc-metadata-invalid-project")
+                .setSecretId("unchanged")
+                .setSecret(Secret.newBuilder()
+                        .setReplication(Replication.newBuilder()
+                                .setAutomatic(Replication.Automatic.getDefaultInstance()))
+                        .putLabels("team", "a"))
+                .build());
+        Secret change = Secret.newBuilder().setName(created.getName()).putLabels("team", "b").build();
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(change).build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(change).setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("bogus"))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(Secret.newBuilder().setName(created.getName()).putLabels("Team", "b"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels"))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.createSecret(CreateSecretRequest.newBuilder()
+                .setParent("projects/grpc-metadata-invalid-project")
+                .setSecretId("expired")
+                .setSecret(Secret.newBuilder()
+                        .setReplication(Replication.newBuilder()
+                                .setAutomatic(Replication.Automatic.getDefaultInstance()))
+                        .setExpireTime(Timestamps.parseUnchecked("2020-01-01T00:00:00Z")))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.createSecret(CreateSecretRequest.newBuilder()
+                .setParent("projects/grpc-metadata-invalid-project")
+                .setSecretId("ttl-out-of-range")
+                .setSecret(Secret.newBuilder()
+                        .setReplication(Replication.newBuilder()
+                                .setAutomatic(Replication.Automatic.getDefaultInstance()))
+                        .setTtl(Duration.newBuilder().setSeconds(3600).setNanos(-1)))
+                .build()));
+        assertStatus(Status.Code.INVALID_ARGUMENT, () -> stub.updateSecret(UpdateSecretRequest.newBuilder()
+                .setSecret(Secret.newBuilder().setName(created.getName())
+                        .setExpireTime(Timestamp.newBuilder().setSeconds(4_102_444_800L).setNanos(2_000_000_000)))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expire_time"))
+                .build()));
+        assertEquals(Map.of("team", "a"),
+                stub.getSecret(GetSecretRequest.newBuilder().setName(created.getName()).build()).getLabelsMap());
     }
 
     private static CreateSecretRequest createRequest(String parent, String secretId) {

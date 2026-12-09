@@ -618,13 +618,14 @@ class FirebaseAuthRestIntegrationTest {
         Map<String, Object> google = Map.of("providerId", "google.com", "rawId", "raw-1");
         update(base, Map.of("localId", "owner", "linkProviderUserInfo", google)).statusCode(200);
 
+        String missing = "MISSING_IDENTIFIER : providerId & rawId are both required for provider linking";
         Map<Object, String> errors = Map.of(
                 google, "FEDERATED_USER_ID_ALREADY_LINKED",
-                Map.of("rawId", "raw-2"), "MISSING_PROVIDER_ID",
-                Map.of("providerId", "google.com"), "MISSING_RAW_ID",
+                Map.of("rawId", "raw-2"), missing,
+                Map.of("providerId", "google.com"), missing,
                 Map.of("providerId", "password", "rawId", "x"), "INVALID_PROVIDER_ID",
                 Map.of("providerId", "phone", "rawId", "+15555550140"), "INVALID_PROVIDER_ID",
-                Map.of(), "MISSING_PROVIDER_ID",
+                Map.of(), missing,
                 "", "Invalid JSON payload received.",
                 List.of(), "Invalid JSON payload received.");
         errors.forEach((link, message) -> update(base,

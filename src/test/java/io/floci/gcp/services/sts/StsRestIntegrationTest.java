@@ -43,6 +43,21 @@ class StsRestIntegrationTest {
     }
 
     @Test
+    void aFormSubjectTokenOverTwoKilobytesIsExchanged() {
+        given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", StsService.TOKEN_EXCHANGE_GRANT_TYPE)
+                .formParam("subject_token_type", StsService.ACCESS_TOKEN_TYPE)
+                .formParam("subject_token", "source-token-" + "a".repeat(100_000))
+                .formParam("requested_token_type", StsService.ACCESS_TOKEN_TYPE)
+                .formParam("options", StsServiceTest.cab())
+                .when().post("/v1/token")
+                .then()
+                .statusCode(200)
+                .body("access_token", startsWith(CredentialTokenService.DOWNSCOPED_TOKEN_PREFIX));
+    }
+
+    @Test
     void missingOptionsReturnsOauthError() {
         given()
                 .contentType("application/x-www-form-urlencoded")

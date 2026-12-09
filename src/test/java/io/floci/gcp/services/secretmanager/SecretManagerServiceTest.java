@@ -357,6 +357,32 @@ class SecretManagerServiceTest {
     }
 
     @Test
+    void enableDestroyedVersionThrowsFailedPreconditionAndKeepsItDestroyed() {
+        service.createSecret("p1", "s1", "automatic");
+        service.addSecretVersion("projects/p1/secrets/s1", new byte[]{1}, null);
+        service.destroySecretVersion("projects/p1/secrets/s1/versions/1");
+
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.enableSecretVersion("projects/p1/secrets/s1/versions/1"));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+        assertEquals("Secret Version [projects/p1/secrets/s1/versions/1] is in DESTROYED state.", ex.getMessage());
+        assertEquals("DESTROYED", service.getSecretVersion("projects/p1/secrets/s1/versions/1").getState());
+    }
+
+    @Test
+    void disableDestroyedVersionThrowsFailedPreconditionAndKeepsItDestroyed() {
+        service.createSecret("p1", "s1", "automatic");
+        service.addSecretVersion("projects/p1/secrets/s1", new byte[]{1}, null);
+        service.destroySecretVersion("projects/p1/secrets/s1/versions/1");
+
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.disableSecretVersion("projects/p1/secrets/s1/versions/1"));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+        assertEquals("Secret Version [projects/p1/secrets/s1/versions/1] is in DESTROYED state.", ex.getMessage());
+        assertEquals("DESTROYED", service.getSecretVersion("projects/p1/secrets/s1/versions/1").getState());
+    }
+
+    @Test
     void deleteSecretCascadesVersions() {
         service.createSecret("p1", "s1", "automatic");
         service.addSecretVersion("projects/p1/secrets/s1", new byte[]{1}, null);

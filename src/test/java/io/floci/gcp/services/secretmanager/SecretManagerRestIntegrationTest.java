@@ -248,6 +248,32 @@ class SecretManagerRestIntegrationTest {
                 .body("error.message", equalTo("Secret Version [" + name + "/versions/2] is in DESTROYED state."));
     }
 
+    @Test
+    void enablingOrDisablingDestroyedVersionIsFailedPrecondition() {
+        String base = createPayloadSecret();
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"payload\":{\"data\":\"djE=\"}}")
+                .when().post(base + ":addVersion")
+                .then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json").body("{}")
+                .when().post(base + "/versions/1:destroy")
+                .then().statusCode(200);
+
+        String name = base.substring("/v1/".length());
+        for (String action : new String[]{"enable", "disable"}) {
+            given().urlEncodingEnabled(false).contentType("application/json").body("{}")
+                    .when().post(base + "/versions/1:" + action)
+                    .then().statusCode(400)
+                    .body("error.code", equalTo(400))
+                    .body("error.status", equalTo("FAILED_PRECONDITION"))
+                    .body("error.message", equalTo("Secret Version [" + name + "/versions/1] is in DESTROYED state."));
+        }
+        given().urlEncodingEnabled(false)
+                .when().get(base + "/versions/1")
+                .then().statusCode(200)
+                .body("state", equalTo("DESTROYED"));
+    }
+
     private static String createPayloadSecret() {
         String project = "secret-payload-rest-it";
         String secretId = "base64-" + UUID.randomUUID();

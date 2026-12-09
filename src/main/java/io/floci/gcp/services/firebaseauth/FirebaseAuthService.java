@@ -338,6 +338,8 @@ public class FirebaseAuthService {
             check(idToken != null, "INVALID_REQ_TYPE : Unsupported request parameters.");
             check(body.get("customAttributes") == null, "INSUFFICIENT_PERMISSION");
             check(body.get("disableUser") == null, "OPERATION_NOT_ALLOWED");
+            check(body.get("linkProviderUserInfo") == null,
+                    "UNEXPECTED_PARAMETER : link_provider_user_info is not allowed with ID token.");
             user = parseIdToken(project, idToken);
             signInProvider = user.getPasswordHash() != null ? "password"
                     : Boolean.TRUE.equals(user.getCustomAuth()) ? "custom" : "anonymous";
@@ -427,6 +429,9 @@ public class FirebaseAuthService {
                         .toList());
             }
         }
+        if (body.get("linkProviderUserInfo") != null) {
+            linkProvider(project, user, parseProviderLink(body.get("linkProviderUserInfo")));
+        }
         putUser(project, user);
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -454,6 +459,38 @@ public class FirebaseAuthService {
             response.putAll(issueTokens(project, user, signInProvider, Map.of()));
         }
         return response;
+    }
+
+    private static ProviderUserInfo parseProviderLink(Object value) {
+        try {
+            return MAPPER.convertValue(value, ProviderUserInfo.class);
+        } catch (JacksonException e) {
+            LOG.debugf(e, "firebaseauth update linkProviderUserInfo is malformed");
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+    }
+
+    private void linkProvider(String project, StoredUser user, ProviderUserInfo link) {
+        check(hasText(link.getProviderId()), "MISSING_PROVIDER_ID");
+        check(hasText(link.getRawId()), "MISSING_RAW_ID");
+        check(!isPasswordOrPhone(link), "INVALID_PROVIDER_ID");
+        StoredUser owner = findByProvider(project, link);
+        check(owner == null || owner.getLocalId().equals(user.getLocalId()), "FEDERATED_USER_ID_ALREADY_LINKED");
+        link.setFederatedId(link.getRawId());
+
+        List<ProviderUserInfo> providers = new ArrayList<>(
+                user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
+        addOrReplaceProvider(providers, link);
+        user.setProviderUserInfo(providers);
+    }
+
+    private static void addOrReplaceProvider(List<ProviderUserInfo> providers, ProviderUserInfo info) {
+        int index = providers.stream().map(ProviderUserInfo::getProviderId).toList().indexOf(info.getProviderId());
+        if (index < 0) {
+            providers.add(info);
+        } else {
+            providers.set(index, info);
+        }
     }
 
     // ── delete ────────────────────────────────────────────────────────────────
@@ -605,7 +642,7 @@ public class FirebaseAuthService {
                                                           Map<String, StoredUser> accounts) {
         List<ProviderUserInfo> providers = new ArrayList<>();
         for (ProviderUserInfo info : upload.providerUserInfo()) {
-            if ("password".equals(info.getProviderId()) || "phone".equals(info.getProviderId())) {
+            if (isPasswordOrPhone(info)) {
                 continue;
             }
             if (!hasText(info.getProviderId()) || !hasText(info.getRawId())) {
@@ -617,9 +654,13 @@ public class FirebaseAuthService {
             check(accounts.values().stream().noneMatch(other -> hasProvider(other, info)
                             && !other.getLocalId().equals(upload.localId())),
                     "raw id exists in other account in database");
-            providers.add(info);
+            addOrReplaceProvider(providers, info);
         }
         return providers;
+    }
+
+    private static boolean isPasswordOrPhone(ProviderUserInfo info) {
+        return "password".equals(info.getProviderId()) || "phone".equals(info.getProviderId());
     }
 
     private static boolean hasProvider(StoredUser user, ProviderUserInfo wanted) {
@@ -979,7 +1020,7 @@ public class FirebaseAuthService {
     private static void syncPasswordAndPhoneProviders(StoredUser user) {
         List<ProviderUserInfo> providers = new ArrayList<>(
                 user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
-        providers.removeIf(p -> "password".equals(p.getProviderId()) || "phone".equals(p.getProviderId()));
+        providers.removeIf(FirebaseAuthService::isPasswordOrPhone);
         if (user.getEmail() != null && user.getPasswordHash() != null) {
             providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
         }

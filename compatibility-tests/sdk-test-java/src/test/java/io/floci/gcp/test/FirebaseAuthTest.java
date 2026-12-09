@@ -293,4 +293,33 @@ class FirebaseAuthTest {
             auth.deleteUser(uid);
         }
     }
+
+    @Test
+    @Order(10)
+    void linkAndUnlinkFederatedProvider() throws Exception {
+        String uid = UID + "-link";
+        String otherUid = uid + "-other";
+        String googleUid = uid + "-google";
+        UserProvider google = UserProvider.builder().setProviderId("google.com").setUid(googleUid).build();
+        auth.createUser(new UserRecord.CreateRequest().setUid(uid));
+        auth.createUser(new UserRecord.CreateRequest().setUid(otherUid));
+        try {
+            UserRecord linked = auth.updateUser(new UserRecord.UpdateRequest(uid).setProviderToLink(google));
+            assertThat(linked.getProviderData())
+                    .extracting(UserInfo::getProviderId, UserInfo::getUid)
+                    .containsExactly(tuple("google.com", googleUid));
+            assertThat(auth.getUserByProviderUid("google.com", googleUid).getUid()).isEqualTo(uid);
+
+            assertThatThrownBy(() -> auth.updateUser(
+                    new UserRecord.UpdateRequest(otherUid).setProviderToLink(google)))
+                    .isInstanceOf(FirebaseAuthException.class)
+                    .hasMessageContaining("FEDERATED_USER_ID_ALREADY_LINKED");
+
+            UserRecord unlinked = auth.updateUser(
+                    new UserRecord.UpdateRequest(uid).setProvidersToUnlink(List.of("google.com")));
+            assertThat(unlinked.getProviderData()).isEmpty();
+        } finally {
+            auth.deleteUsers(List.of(uid, otherUid));
+        }
+    }
 }

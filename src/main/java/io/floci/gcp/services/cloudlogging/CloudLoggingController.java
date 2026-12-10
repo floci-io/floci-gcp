@@ -1,6 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
 import com.google.api.MonitoredResource;
+import com.google.logging.type.HttpRequest;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.DeleteLogRequest;
 import com.google.logging.v2.ListLogEntriesRequest;
@@ -10,6 +11,8 @@ import com.google.logging.v2.ListLogsResponse;
 import com.google.logging.v2.ListMonitoredResourceDescriptorsRequest;
 import com.google.logging.v2.ListMonitoredResourceDescriptorsResponse;
 import com.google.logging.v2.LogEntry;
+import com.google.logging.v2.LogEntryOperation;
+import com.google.logging.v2.LogEntrySourceLocation;
 import com.google.logging.v2.LoggingServiceV2Grpc;
 import com.google.logging.v2.WriteLogEntriesRequest;
 import com.google.logging.v2.WriteLogEntriesResponse;
@@ -131,7 +134,13 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
             default -> { /* unset */ }
         }
         if (proto.hasOperation()) {
-            stored.setOperation(ProtoPayloads.operationFromProto(proto.getOperation()));
+            stored.setOperation(ProtoPayloads.fromMessage(proto.getOperation()));
+        }
+        if (proto.hasHttpRequest()) {
+            stored.setHttpRequest(ProtoPayloads.fromMessage(proto.getHttpRequest()));
+        }
+        if (proto.hasSourceLocation()) {
+            stored.setSourceLocation(ProtoPayloads.fromMessage(proto.getSourceLocation()));
         }
         if (proto.hasResource()) {
             stored.setResourceType(proto.getResource().getType());
@@ -176,7 +185,16 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
             builder.setProtoPayload(ProtoPayloads.toAny(stored.getProtoPayload()));
         }
         if (stored.getOperation() != null) {
-            builder.setOperation(ProtoPayloads.operationToProto(stored.getOperation()));
+            builder.setOperation(ProtoPayloads.<LogEntryOperation>toMessage(stored.getOperation(),
+                    LogEntryOperation.newBuilder()));
+        }
+        if (stored.getHttpRequest() != null) {
+            builder.setHttpRequest(ProtoPayloads.<HttpRequest>toMessage(stored.getHttpRequest(),
+                    HttpRequest.newBuilder()));
+        }
+        if (stored.getSourceLocation() != null) {
+            builder.setSourceLocation(ProtoPayloads.<LogEntrySourceLocation>toMessage(stored.getSourceLocation(),
+                    LogEntrySourceLocation.newBuilder()));
         }
         MonitoredResource.Builder resource = MonitoredResource.newBuilder();
         if (stored.getResourceType() != null) {

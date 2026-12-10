@@ -50,7 +50,7 @@ class SinkLogEntryFilterTest {
 
     @Test
     void unsupportedExpressionsNeverFallThroughToMatchAll() {
-        for (String filter : List.of("httpRequest.status=500", "sample(insertId, 0.5)",
+        for (String filter : List.of("split.index=1", "sample(insertId, 0.5)",
                 "textPayload=~\"secret.*\"", "severity=ERROR OR", "labels.env=prod garbage",
                 "(severity=ERROR", "textPayload=\"unterminated", "jsonPayload..field=1", "sequence=1", "labels.env=:", "labels.env=\"prod\"garbage")) {
             assertThrows(RuntimeException.class, () -> SinkLogEntryFilter.parse(filter), filter);
@@ -83,7 +83,7 @@ class SinkLogEntryFilterTest {
     @Test
     void auditLogPayloadAndOperationFieldsAreEvaluated() {
         StoredLogEntry entry = auditEntry();
-        entry.setOperation(ProtoPayloads.operationFromProto(LogEntryOperation.newBuilder().setId("operation-1")
+        entry.setOperation(ProtoPayloads.fromMessage(LogEntryOperation.newBuilder().setId("operation-1")
                 .setProducer("compute.googleapis.com").setFirst(true).build()));
         assertTrue(SinkLogEntryFilter.parse("protoPayload.methodName=\"SetIamPolicy\"").test(entry));
         assertTrue(SinkLogEntryFilter.parse(

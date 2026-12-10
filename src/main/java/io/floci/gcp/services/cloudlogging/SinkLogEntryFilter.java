@@ -1,8 +1,12 @@
 package io.floci.gcp.services.cloudlogging;
 
+import com.google.logging.type.HttpRequest;
+import com.google.logging.v2.LogEntrySourceLocation;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
 import com.ibm.icu.text.Normalizer2;
 import io.floci.gcp.core.common.GcpException;
@@ -40,6 +44,8 @@ final class SinkLogEntryFilter {
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
     private static final JsonMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private static final Pattern DURATION =
+            Pattern.compile("([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))(ns|us|ms|s|m|h)");
     private static final List<String> SEVERITIES = List.of(
             "DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY");
 
@@ -109,6 +115,13 @@ final class SinkLogEntryFilter {
             throw unsupported();
         }
         String expected = decode(raw);
+        Function<StoredLogEntry, Object> message = messageField(field);
+        if (message != null) {
+            if (!operator.equals(":") || !raw.equals("*")) {
+                throw unsupported();
+            }
+            return entry -> message.apply(entry) != null;
+        }
         Function<StoredLogEntry, Object> accessor = accessor(field);
         if (operator.equals(":") && raw.equals("*")) {
             if (field.equals("severity")) {
@@ -155,6 +168,17 @@ final class SinkLogEntryFilter {
             if (typed != null) {
                 return entry -> anyMatches(accessor.apply(entry), typed);
             }
+        }
+        Descriptor type = messageType(field);
+        if (type != null) {
+            FieldDescriptor declared = ProtoPayloads.field(type, jsonPath(field.substring(field.indexOf('.') + 1)));
+            Predicate<Object> typed = typed(declared, operator, expected);
+            Object defaulted = defaultValue(declared);
+            return entry -> {
+                Object actual = accessor.apply(entry);
+                actual = actual == null ? defaulted : actual;
+                return typed != null ? typed.test(actual) : matches(actual, operator, expected);
+            };
         }
         return entry -> {
             Object actual = accessor.apply(entry);
@@ -221,6 +245,10 @@ final class SinkLogEntryFilter {
                 Function<StoredLogEntry, Object> object = objectField(field);
                 if (object != null) {
                     String[] path = jsonPath(field.substring(field.indexOf('.') + 1));
+                    Descriptor type = messageType(field);
+                    if (type != null && (path.length != 1 || ProtoPayloads.field(type, path) == null)) {
+                        throw unsupported();
+                    }
                     yield entry -> lookup(object.apply(entry), path, 0);
                 }
                 throw unsupported();
@@ -239,7 +267,47 @@ final class SinkLogEntryFilter {
         if (field.startsWith("operation.")) {
             return StoredLogEntry::getOperation;
         }
+        if (field.startsWith("httpRequest.") || field.startsWith("sourceLocation.")) {
+            return messageField(field.substring(0, field.indexOf('.')));
+        }
         return null;
+    }
+
+    /** The LogEntry message field a bare {@code httpRequest} or {@code sourceLocation} names, or null. */
+    private static Function<StoredLogEntry, Object> messageField(String field) {
+        return switch (field) {
+            case "httpRequest" -> StoredLogEntry::getHttpRequest;
+            case "sourceLocation" -> StoredLogEntry::getSourceLocation;
+            default -> null;
+        };
+    }
+
+    /**
+     * The message type of a path's LogEntry field when it is {@code httpRequest} or {@code sourceLocation}, whose
+     * "next identifier must be a field in the HttpRequest type" (or LogEntrySourceLocation), or null.
+     */
+    private static Descriptor messageType(String field) {
+        if (field.startsWith("httpRequest.")) {
+            return HttpRequest.getDescriptor();
+        }
+        if (field.startsWith("sourceLocation.")) {
+            return LogEntrySourceLocation.getDescriptor();
+        }
+        return null;
+    }
+
+    /**
+     * The value a LogEntry field the entry leaves unset compares as: such a field "is defaulted. Comparisons are
+     * performed as if the field were present and had its default value", "httpRequest.remoteIp" among the examples
+     * (https://cloud.google.com/logging/docs/view/logging-query-language). In the stored proto3 JSON form.
+     */
+    private static Object defaultValue(FieldDescriptor field) {
+        return switch (field.getJavaType()) {
+            case INT, LONG -> 0;
+            case BOOLEAN -> false;
+            case MESSAGE -> "0s";
+            default -> "";
+        };
     }
 
     private static String mapKey(String key) {
@@ -368,6 +436,13 @@ final class SinkLogEntryFilter {
                 if (!isTyped(field)) {
                     return null;
                 }
+                if (isDuration(field)) {
+                    BigDecimal target = duration(expected);
+                    return value -> {
+                        BigDecimal actual = value instanceof String text ? duration(text) : null;
+                        return target != null && actual != null && compare(actual.compareTo(target), operator);
+                    };
+                }
                 Instant target = instant(expected);
                 return value -> {
                     Instant actual = value instanceof String text ? instant(text) : null;
@@ -383,9 +458,37 @@ final class SinkLogEntryFilter {
     private static boolean isTyped(FieldDescriptor field) {
         return switch (field.getJavaType()) {
             case INT, LONG, ENUM -> true;
-            case MESSAGE -> field.getMessageType().getFullName().equals(Timestamp.getDescriptor().getFullName());
+            case MESSAGE -> isDuration(field)
+                    || field.getMessageType().getFullName().equals(Timestamp.getDescriptor().getFullName());
             default -> false;
         };
+    }
+
+    private static boolean isDuration(FieldDescriptor field) {
+        return field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                && field.getMessageType().getFullName().equals(Duration.getDescriptor().getFullName());
+    }
+
+    /**
+     * A Duration operand in seconds: "A string containing a signed decimal number followed by one of the units
+     * "ns", "us", "ms", "s", "m", or "h"", compared by "the length of the duration"
+     * (https://cloud.google.com/logging/docs/view/logging-query-language). The stored proto3 JSON form, such as
+     * {@code 1.500s}, is one of them. Null when the value is not a duration, which fails the comparison.
+     */
+    private static BigDecimal duration(String value) {
+        Matcher matcher = DURATION.matcher(value.trim());
+        if (!matcher.matches()) {
+            return null;
+        }
+        BigDecimal seconds = switch (matcher.group(2)) {
+            case "ns" -> BigDecimal.ONE.movePointLeft(9);
+            case "us" -> BigDecimal.ONE.movePointLeft(6);
+            case "ms" -> BigDecimal.ONE.movePointLeft(3);
+            case "s" -> BigDecimal.ONE;
+            case "m" -> BigDecimal.valueOf(60);
+            default -> BigDecimal.valueOf(3600);
+        };
+        return new BigDecimal(matcher.group(1)).multiply(seconds);
     }
 
     private static boolean anyMatches(Object value, Predicate<Object> comparison) {

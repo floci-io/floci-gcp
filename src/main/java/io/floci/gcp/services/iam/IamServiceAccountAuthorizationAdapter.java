@@ -337,10 +337,19 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             audited.put("name", name);
         }
         String type = method.contains("ServiceAccountKey") ? "/ServiceAccountKey" : "/ServiceAccount";
-        return Optional.of(new AuditedMethod(credentials ? CREDENTIALS_SERVICE : SERVICE, methodName, resourceName,
-                "projects/" + project, "service_account", labels, audited,
-                "SetIAMPolicy".equals(method) ? accountName : null,
-                credentials ? null : Map.of("name", resourceName, "type", SERVICE + type), permissionType));
+        if (credentials) {
+            // "You can't enable Data Access audit logs for this service independently": the IAM API's
+            // configuration, or allServices', enables them. SignJwt checks iam.serviceAccounts.getAccessToken
+            // (DATA_READ) and iam.serviceAccounts.signJwt (ADMIN_READ).
+            // https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds
+            return Optional.of(new AuditedMethod(CREDENTIALS_SERVICE, methodName, resourceName, "projects/" + project,
+                    "service_account", labels, audited, null, null, permissionType,
+                    "SignJwt".equals(method) ? Map.of("iam.serviceAccounts.signJwt", PermissionType.ADMIN_READ)
+                            : Map.of(), SERVICE));
+        }
+        return Optional.of(new AuditedMethod(SERVICE, methodName, resourceName, "projects/" + project,
+                "service_account", labels, audited, "SetIAMPolicy".equals(method) ? accountName : null,
+                Map.of("name", resourceName, "type", SERVICE + type), permissionType));
     }
 
     @Override

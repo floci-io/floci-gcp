@@ -147,6 +147,47 @@ class AuditLogDataAccessIntegrationTest {
                 dataAccess(project).stream().map(entry -> payload(entry).getString("methodName")).toList());
     }
 
+    @Test
+    void credentialEntriesAreEnabledThroughTheIamApi() {
+        String project = project();
+        String email = createAccount(project, "signer");
+        enable("/v1/projects/" + project, List.of(Map.of("service", "iamcredentials.googleapis.com",
+                "auditLogConfigs", List.of(Map.of("logType", "DATA_READ"), Map.of("logType", "ADMIN_READ")))));
+        mint(email);
+        sign(email);
+        assertTrue(dataAccess(project).isEmpty(), "IAM Credentials cannot be enabled on its own");
+
+        enable("/v1/projects/" + project, List.of(Map.of("service", "iam.googleapis.com",
+                "auditLogConfigs", List.of(Map.of("logType", "DATA_READ")))));
+        mint(email);
+        sign(email);
+
+        List<Map<String, Object>> entries = dataAccess(project);
+        assertEquals(List.of("GenerateAccessToken", "SignJwt"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        entries.forEach(entry ->
+                assertEquals("iamcredentials.googleapis.com", payload(entry).getString("serviceName")));
+    }
+
+    @Test
+    void signJwtIsLoggedWhenEitherOfItsPermissionTypesIsEnabled() {
+        String project = project();
+        String email = createAccount(project, "signer");
+        enable("/v1/projects/" + project, List.of(Map.of("service", "iam.googleapis.com",
+                "auditLogConfigs", List.of(Map.of("logType", "ADMIN_READ")))));
+        mint(email);
+        sign(email);
+
+        List<Map<String, Object>> entries = dataAccess(project);
+        assertEquals(List.of("SignJwt"), entries.stream().map(entry -> payload(entry).getString("methodName")).toList(),
+                "GenerateAccessToken checks only a DATA_READ permission");
+        JsonPath signed = payload(entries.getFirst());
+        assertEquals("iam.serviceAccounts.signJwt", signed.getString("authorizationInfo[0].permission"));
+        assertEquals("ADMIN_READ", signed.getString("authorizationInfo[0].permissionType"));
+        assertEquals("type.googleapis.com/google.iam.credentials.v1.SignJwtRequest",
+                signed.getString("request.'@type'"));
+    }
+
     private static String createAccount(String project, String accountId) {
         given().contentType("application/json").body(Map.of("accountId", accountId))
                 .when().post("/v1/projects/" + project + "/serviceAccounts").then().statusCode(200);
@@ -167,6 +208,13 @@ class AuditLogDataAccessIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("scope", List.of(CLOUD_PLATFORM)))
                 .when().post("/v1/projects/-/serviceAccounts/" + email + ":generateAccessToken")
+                .then().statusCode(200);
+    }
+
+    private static void sign(String email) {
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("payload", "{\"sub\":\"" + email + "\"}"))
+                .when().post("/v1/projects/-/serviceAccounts/" + email + ":signJwt")
                 .then().statusCode(200);
     }
 

@@ -49,8 +49,8 @@ import java.util.Set;
  * {@link IamAuthorizationAdapter#auditedMethod}. Transports call {@link #begin} before the call runs and
  * {@link #complete} with its outcome; both IAM authorization modes are audited. ADMIN_WRITE methods write
  * Admin Activity entries, which are "always written"; the other permission types write Data Access entries
- * only when the auditConfigs of the project's IAM policy, or of its organization's, enable that type for the
- * service or for {@code allServices} and do not exempt the caller.
+ * only when the auditConfigs of the project's IAM policy, or of its organization's, enable one of the method's
+ * types for its audit configuration service or for {@code allServices} and do not exempt the caller from it.
  *
  * <p>Sources: https://docs.cloud.google.com/logging/docs/audit (log names, caller identity and IP),
  * {@code google/cloud/audit/audit_log.proto}, and each service's audit logging page for its methods.
@@ -154,7 +154,7 @@ public class AuditLogRecorder {
                     .setPermission(check.permission())
                     .setGranted(code != Code.PERMISSION_DENIED_VALUE)
                     .setResourceAttributes(resourceAttributes(method, check))
-                    .setPermissionType(method.permissionType()));
+                    .setPermissionType(method.permissionType(check.permission())));
         }
         if (method.request() != null) {
             audit.setRequest(Structs.toStruct(method.request()));
@@ -193,21 +193,24 @@ public class AuditLogRecorder {
     }
 
     /**
-     * Whether the auditConfigs of the log's resource and its ancestors enable this Data Access log type for the
-     * service, and do not exempt the caller. "the resulting configuration for the service is the union of the
-     * two configurations" (allServices and the service), and "If there is a configuration for a Google Cloud
-     * service across the hierarchy, then the resulting configuration is the union of the configurations."
+     * Whether the auditConfigs of the log's resource and its ancestors enable one of the method's Data Access log
+     * types for its audit configuration service, without exempting the caller from that type. "the resulting
+     * configuration for the service is the union of the two configurations" (allServices and the service), "If
+     * there is a configuration for a Google Cloud service across the hierarchy, then the resulting configuration
+     * is the union of the configurations", and for a method that checks permissions of several types, "An audit
+     * log is written when one of those Data Access permission types is enabled".
      * https://docs.cloud.google.com/logging/docs/audit/configure-data-access
      */
     private boolean dataAccessEnabled(AuditedMethod method, IamPrincipal principal) {
-        String logType = method.permissionType().name();
-        boolean enabled = false;
-        Set<String> exempted = new LinkedHashSet<>();
+        Set<String> enabled = new LinkedHashSet<>();
+        Map<String, Set<String>> exempted = new LinkedHashMap<>();
         List<String> resources = method.logParent().startsWith("projects/")
                 ? hierarchy.get().policyResourcesFor(new IamResource("cloudresourcemanager.googleapis.com",
                         "cloudresourcemanager.googleapis.com/Project", method.logParent(), method.logParent(),
                         method.logParent(), true))
                 : List.of(method.logParent());
+        Set<String> logTypes = new LinkedHashSet<>();
+        method.logTypes().forEach(type -> logTypes.add(type.name()));
         for (String resource : resources) {
             StoredPolicy policy = policy(resource);
             if (policy == null || policy.getAuditConfigs() == null) {
@@ -215,21 +218,24 @@ public class AuditLogRecorder {
             }
             for (Map<String, Object> config : policy.getAuditConfigs()) {
                 Object service = config.get("service");
-                if (!ALL_SERVICES.equals(service) && !method.serviceName().equals(service)
+                if (!ALL_SERVICES.equals(service) && !method.auditConfigService().equals(service)
                         || !(config.get("auditLogConfigs") instanceof List<?> logConfigs)) {
                     continue;
                 }
                 for (Object item : logConfigs) {
-                    if (item instanceof Map<?, ?> logConfig && logType.equals(logConfig.get("logType"))) {
-                        enabled = true;
-                        if (logConfig.get("exemptedMembers") instanceof List<?> members) {
-                            members.forEach(member -> exempted.add(String.valueOf(member)));
+                    if (item instanceof Map<?, ?> logConfig && logConfig.get("logType") instanceof String logType
+                            && logTypes.contains(logType)) {
+                        enabled.add(logType);
+                        Set<String> members = exempted.computeIfAbsent(logType, type -> new LinkedHashSet<>());
+                        if (logConfig.get("exemptedMembers") instanceof List<?> listed) {
+                            listed.forEach(member -> members.add(String.valueOf(member)));
                         }
                     }
                 }
             }
         }
-        return enabled && !(principal.isAuthenticated() && exempted.contains(principal.member()));
+        return enabled.stream().anyMatch(logType ->
+                !(principal.isAuthenticated() && exempted.get(logType).contains(principal.member())));
     }
 
     private static Optional<AuditedMethod> after(Call call) {

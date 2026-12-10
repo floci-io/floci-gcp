@@ -4,6 +4,7 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
@@ -20407,6 +20408,19 @@ final class SqlDialectTranslator {
                     out.add(new Token(Kind.QIDENT, "`" + content + "`", content));
                 } else if (isStringStart()) {
                     out.add(readString());
+                } else if (c == '0' && (peek(1) == 'x' || peek(1) == 'X') && Character.digit(peek(2), 16) >= 0) {
+                    // A hex integer literal, 0x1E, is an INT64; written in decimal, no later pass reads its E as an
+                    // exponent, and DuckDB parses it.
+                    int start = pos;
+                    pos += 2;
+                    while (pos < s.length() && Character.digit(s.charAt(pos), 16) >= 0) {
+                        pos++;
+                    }
+                    BigInteger value = new BigInteger(s.substring(start + 2, pos), 16);
+                    if (value.bitLength() > 63) {
+                        throw invalidQuery("Invalid hex integer literal: " + s.substring(start, pos));
+                    }
+                    out.add(new Token(Kind.NUMBER, value.toString(), null));
                 } else if (Character.isDigit(c) || (c == '.' && Character.isDigit(peek(1)))) {
                     int start = pos;
                     while (pos < s.length() && (Character.isLetterOrDigit(s.charAt(pos)) || s.charAt(pos) == '.'

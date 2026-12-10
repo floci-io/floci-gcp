@@ -267,8 +267,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
      * {@code iamcredentials.googleapis.com} as captured from Google Cloud. {@code resource} is a {@code service_account} with the account's
      * {@code email_id}, {@code project_id} and {@code unique_id}, and CreateServiceAccount names its
      * project, as real entries do. Their {@code authorizationInfo} names the account or key type, without a
-     * service, and no name for CreateServiceAccount. SetIamPolicy on a workload identity pool is not one of
-     * these methods.
+     * service, and no name for CreateServiceAccount. SetIamPolicy and GetIamPolicy on a workload identity pool
+     * are not among these methods.
      */
     @Override
     public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
@@ -283,7 +283,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             case "GetIamPolicy" -> "GetIAMPolicy";
             default -> null;
         };
-        if (method == null || ("SetIAMPolicy".equals(method)
+        if (method == null || (Set.of("SetIAMPolicy", "GetIAMPolicy").contains(method)
                 && !operation.resource().matches("projects/[^/:]+/serviceAccounts/[^/:]+"))) {
             return Optional.empty();
         }

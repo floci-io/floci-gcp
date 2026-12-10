@@ -2,6 +2,7 @@ package io.floci.gcp.services.cloudlogging;
 
 import com.google.iam.v1.AuditConfig;
 import com.google.iam.v1.AuditLogConfig;
+import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.IAMPolicyGrpc;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
@@ -186,6 +187,49 @@ class AuditLogDataAccessIntegrationTest {
         assertEquals("ADMIN_READ", signed.getString("authorizationInfo[0].permissionType"));
         assertEquals("type.googleapis.com/google.iam.credentials.v1.SignJwtRequest",
                 signed.getString("request.'@type'"));
+    }
+
+    @Test
+    void secretPolicyReadsRecordTheIamRequestType() {
+        String project = project();
+        String secret = createSecret(project, "signing-key");
+        enable("/v1/projects/" + project, List.of(Map.of("service", "secretmanager.googleapis.com",
+                "auditLogConfigs", List.of(Map.of("logType", "ADMIN_READ")))));
+        given().urlEncodingEnabled(false).when().get("/v1/" + secret + ":getIamPolicy").then().statusCode(200);
+
+        JsonPath read = payload(dataAccess(project).getLast());
+        assertEquals("google.cloud.secretmanager.v1.SecretManagerService.GetIamPolicy", read.getString("methodName"));
+        assertEquals("type.googleapis.com/google.iam.v1.GetIamPolicyRequest", read.getString("request.'@type'"));
+        assertEquals(secret, read.getString("request.resource"));
+    }
+
+    @Test
+    void workloadIdentityPoolPolicyReadsAreNotRecordedAsServiceAccountReads() throws Exception {
+        String project = project();
+        String email = createAccount(project, "reader");
+        String pool = "projects/" + project + "/locations/global/workloadIdentityPools/pool";
+        given().queryParam("workloadIdentityPoolId", "pool").contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/" + project + "/locations/global/workloadIdentityPools")
+                .then().statusCode(200);
+        enable("/v1/projects/" + project, List.of(Map.of("service", "iam.googleapis.com",
+                "auditLogConfigs", List.of(Map.of("logType", "ADMIN_READ")))));
+
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
+        try {
+            IAMPolicyGrpc.IAMPolicyBlockingStub iam = IAMPolicyGrpc.newBlockingStub(channel)
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
+            iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(pool).build());
+            iam.getIamPolicy(GetIamPolicyRequest.newBuilder()
+                    .setResource("projects/-/serviceAccounts/" + email).build());
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+
+        List<Map<String, Object>> entries = dataAccess(project);
+        assertEquals(List.of("google.iam.admin.v1.GetIAMPolicy"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        assertEquals(email, new JsonPath(toJson(entries.getFirst())).getString("resource.labels.email_id"));
     }
 
     private static String createAccount(String project, String accountId) {

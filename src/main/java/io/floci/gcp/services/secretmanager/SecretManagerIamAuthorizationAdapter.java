@@ -140,8 +140,10 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
         }
         String project = operation.resource().split("/")[1];
         String methodName = "google.cloud.secretmanager.v1.SecretManagerService." + operation.name();
-        Map<String, Object> audited = AuditedMethod.request(
-                "google.cloud.secretmanager.v1." + operation.name() + "Request", null);
+        // GetIamPolicy takes google.iam.v1.GetIamPolicyRequest (google/cloud/secretmanager/v1/service.proto).
+        Map<String, Object> audited = AuditedMethod.request("GetIamPolicy".equals(operation.name())
+                ? "google.iam.v1.GetIamPolicyRequest"
+                : "google.cloud.secretmanager.v1." + operation.name() + "Request", null);
         audited.put(switch (operation.name()) {
             case "ListSecrets", "ListSecretVersions" -> "parent";
             case "GetIamPolicy" -> "resource";

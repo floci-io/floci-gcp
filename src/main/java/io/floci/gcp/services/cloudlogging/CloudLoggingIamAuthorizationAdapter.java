@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
+import com.google.cloud.audit.AuthorizationInfo.PermissionType;
 import com.google.logging.v2.CreateLogMetricRequest;
 import com.google.logging.v2.CreateSinkRequest;
 import com.google.logging.v2.DeleteLogMetricRequest;
@@ -39,7 +40,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
             "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
             "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
             "logging.logMetrics.update", "logging.logMetrics.delete");
-    private static final Set<String> AUDITED = Set.of("CreateSink", "UpdateSink", "DeleteSink");
+    private static final Set<String> AUDITED = Set.of("CreateSink", "UpdateSink", "DeleteSink", "GetSink");
 
     @Override
     public String serviceName() {
@@ -89,7 +90,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     }
 
     /**
-     * Sink creation, update and deletion in a project, as real entries record them: a {@code logging_sink}
+     * Sink creation, update and deletion in a project (Admin Activity), and GetSink (Data Access, ADMIN_READ), as real entries record them: a {@code logging_sink}
      * resource with an empty {@code destination} label, and the RPC request.
      */
     @Override
@@ -110,7 +111,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
             } else {
                 audited.put("sinkName", operation.resource());
             }
-            if (!"DeleteSink".equals(operation.name())) {
+            if (!Set.of("DeleteSink", "GetSink").contains(operation.name())) {
                 audited.put("sink", AuditedMethod.value(request.body()));
                 if (request.query().get("updateMask") != null) {
                     audited.put("updateMask", request.query().get("updateMask"));
@@ -125,7 +126,8 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
         labels.put("destination", "");
         labels.put("name", parts[3]);
         return Optional.of(new AuditedMethod("logging.googleapis.com", "google.logging.v2.ConfigServiceV2."
-                + operation.name(), operation.resource(), parent, "logging_sink", labels, audited, null, null));
+                + operation.name(), operation.resource(), parent, "logging_sink", labels, audited, null,
+                "GetSink".equals(operation.name()) ? PermissionType.ADMIN_READ : PermissionType.ADMIN_WRITE));
     }
 
     @Override

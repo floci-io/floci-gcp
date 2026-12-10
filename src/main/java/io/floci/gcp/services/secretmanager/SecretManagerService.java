@@ -452,12 +452,25 @@ public class SecretManagerService {
 
     public StoredSecretVersion disableSecretVersion(String versionedName) {
         LOG.infof("disableSecretVersion name=%s", versionedName);
-        return updateSecretVersion("DisableSecretVersion", versionedName, version -> version.setState("DISABLED"));
+        return updateSecretVersion("DisableSecretVersion", versionedName, version -> {
+            requireNotDestroyed(version);
+            version.setState("DISABLED");
+        });
     }
 
     public StoredSecretVersion enableSecretVersion(String versionedName) {
         LOG.infof("enableSecretVersion name=%s", versionedName);
-        return updateSecretVersion("EnableSecretVersion", versionedName, version -> version.setState("ENABLED"));
+        return updateSecretVersion("EnableSecretVersion", versionedName, version -> {
+            requireNotDestroyed(version);
+            version.setState("ENABLED");
+        });
+    }
+
+    private static void requireNotDestroyed(StoredSecretVersion version) {
+        if ("DESTROYED".equals(version.getState())) {
+            throw GcpException.failedPrecondition(
+                    "Secret Version [" + version.getName() + "] is in DESTROYED state.");
+        }
     }
 
     public StoredSecretVersion destroySecretVersion(String versionedName) {

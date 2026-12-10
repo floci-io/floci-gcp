@@ -6,6 +6,7 @@ import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.CreateSecretRequest;
 import com.google.cloud.secretmanager.v1.DestroySecretVersionRequest;
 import com.google.cloud.secretmanager.v1.DisableSecretVersionRequest;
+import com.google.cloud.secretmanager.v1.EnableSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.GetSecretRequest;
 import com.google.cloud.secretmanager.v1.GetSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.ListSecretVersionsRequest;
@@ -224,6 +225,35 @@ class SecretManagerGrpcIntegrationTest {
                         .setName(secretName + "/versions/2").build()));
         assertEquals("Secret Version [" + secretName + "/versions/2] is in DESTROYED state.",
                 destroyed.getStatus().getDescription());
+    }
+
+    @Test
+    void enablingOrDisablingDestroyedVersionIsFailedPrecondition() {
+        String secretId = "destroyed-" + UUID.randomUUID();
+        String secretName = "projects/grpc-version-state-project/secrets/" + secretId;
+        String versionName = secretName + "/versions/1";
+        stub.createSecret(createRequest("projects/grpc-version-state-project", secretId));
+        stub.addSecretVersion(AddSecretVersionRequest.newBuilder()
+                .setParent(secretName)
+                .setPayload(SecretPayload.newBuilder().setData(ByteString.copyFromUtf8("v1")))
+                .build());
+        stub.destroySecretVersion(DestroySecretVersionRequest.newBuilder().setName(versionName).build());
+
+        StatusRuntimeException enabled = assertStatus(Status.Code.FAILED_PRECONDITION,
+                () -> stub.enableSecretVersion(EnableSecretVersionRequest.newBuilder()
+                        .setName(versionName).build()));
+        assertEquals("Secret Version [" + versionName + "] is in DESTROYED state.",
+                enabled.getStatus().getDescription());
+
+        StatusRuntimeException disabled = assertStatus(Status.Code.FAILED_PRECONDITION,
+                () -> stub.disableSecretVersion(DisableSecretVersionRequest.newBuilder()
+                        .setName(versionName).build()));
+        assertEquals("Secret Version [" + versionName + "] is in DESTROYED state.",
+                disabled.getStatus().getDescription());
+
+        SecretVersion version = stub.getSecretVersion(GetSecretVersionRequest.newBuilder()
+                .setName(versionName).build());
+        assertEquals(SecretVersion.State.DESTROYED, version.getState());
     }
 
     @Test

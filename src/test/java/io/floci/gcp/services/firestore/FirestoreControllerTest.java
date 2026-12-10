@@ -460,13 +460,21 @@ class FirestoreControllerTest {
     @Test
     void batchGetDocumentsRejectsADocumentOutsideTheRequestsDatabase() {
         seedDocument(PARENT + "/col/doc1");
-        for (String outside : List.of("projects/p1/databases/other/documents/col/doc1",
-                "projects/p2/databases/(default)/documents/col/doc1")) {
+        List<BatchGetDocumentsRequest> invalidRequests = List.of(
+                BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
+                        .addDocuments(PARENT + "/col/doc1")
+                        .addDocuments("projects/p1/databases/other/documents/col/doc1").build(),
+                BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
+                        .addDocuments(PARENT + "/col/doc1")
+                        .addDocuments("projects/p2/databases/(default)/documents/col/doc1").build(),
+                BatchGetDocumentsRequest.newBuilder()
+                        .addDocuments(PARENT + "/col/doc1").build());
+        for (BatchGetDocumentsRequest request : invalidRequests) {
             CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
-            controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
-                    .addDocuments(PARENT + "/col/doc1").addDocuments(outside).build(), observer);
-            assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(observer.error).getCode(), outside);
-            assertEquals(List.of(), observer.messages, outside);
+            controller.batchGetDocuments(request, observer);
+            assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(observer.error).getCode(),
+                    request::toString);
+            assertEquals(List.of(), observer.messages, request::toString);
         }
     }
 

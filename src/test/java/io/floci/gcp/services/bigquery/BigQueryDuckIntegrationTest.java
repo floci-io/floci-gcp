@@ -3846,6 +3846,34 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void anExplicitFieldNameAtARepeatedLevelOfAStructConstructorIsStoredByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("_field_1", "a", "_field_3")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "2", "3")));
+        query(Map.of("query", "SELECT STRUCT(x, x, -x AS _field_2) AS s FROM UNNEST([1, 2]) x ORDER BY s._field_2",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("x", "_field_2", "_field_3")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT(STRUCT(x, x, -x AS _field_2) AS m) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT(x, x, -x AS _field_2) AS s FROM UNNEST([1, 2]) x ORDER BY s.zz",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message",
+                        equalTo("Field name zz does not exist in STRUCT<x INT64, x INT64, _field_2 INT64>"));
+        // A lone _field_ name keeps its name, so an outer query reads it as BigQuery reads the declared name.
+        query(Map.of("query", "SELECT t.s._field_5 AS v FROM (SELECT STRUCT(1 AS a, 2 AS _field_5) AS s) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("2"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

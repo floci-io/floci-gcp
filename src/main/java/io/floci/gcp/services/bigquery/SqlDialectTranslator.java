@@ -15794,9 +15794,12 @@ final class SqlDialectTranslator {
 
     private Map<String, List<Token>> googleSqlStructFields(int open, int close) {
         Map<String, List<Token>> fields = new HashMap<>();
-        int position = 1;
         Set<List<String>> anonymous = new HashSet<>();
         Map<List<String>, String> declared = new HashMap<>();
+        // Every argument's name is read first (null for an anonymous one), so the fields are named as BigQuery names
+        // a declared level: a repeat, or at a level with a repeat a _field_ name, is stored by its position.
+        List<int[]> arguments = new ArrayList<>();
+        List<String> names = new ArrayList<>();
         int start = nextSignificant(open + 1, close);
         while (start >= 0 && start < close) {
             int end = structArgumentEnd(start, close);
@@ -15815,38 +15818,46 @@ final class SqlDialectTranslator {
             int field = as < 0 ? implicitStructFieldName(start, end) : nextSignificant(as + 1, end);
             if (as < 0 && field < 0) {
                 // An anonymous field, named by position as renderStruct names it, for star expansion.
-                List<Token> anonymousExpression = new ArrayList<>(tokens.subList(start, end));
-                while (!anonymousExpression.isEmpty() && anonymousExpression.getLast().kind == Kind.SPACE) {
-                    anonymousExpression.removeLast();
+                arguments.add(new int[] {start, end});
+                names.add(null);
+            } else {
+                if (field < 0 || (tokens.get(field).kind != Kind.IDENT && tokens.get(field).kind != Kind.QIDENT)) {
+                    return Map.of();
                 }
-                fields.put("_field_" + position, anonymousExpression);
-                anonymous.add(List.of("_field_" + position));
-                addNestedAnonymousFields(start, end, "_field_" + position, anonymous, declared);
-                position++;
-                start = nextSignificant(end + 1, close);
-                continue;
+                arguments.add(new int[] {start, as < 0 ? end : as});
+                names.add(as < 0 ? pathSegments(tokens.get(field)).getLast() : tokens.get(field).identifierText());
             }
-            if (field < 0 || (tokens.get(field).kind != Kind.IDENT && tokens.get(field).kind != Kind.QIDENT)) {
-                return Map.of();
-            }
-            int expressionEnd = as < 0 ? end : as;
-            List<Token> expression = new ArrayList<>(tokens.subList(start, expressionEnd));
+            start = nextSignificant(end + 1, close);
+        }
+        List<DeclaredField> declaredFields = declaredFieldNames(names);
+        Map<String, String> remap = new HashMap<>();
+        for (int k = 0; k < arguments.size(); k++) {
+            int[] argument = arguments.get(k);
+            DeclaredField declaredField = declaredFields.get(k);
+            String key = declaredField.key().toLowerCase(Locale.ROOT);
+            List<Token> expression = new ArrayList<>(tokens.subList(argument[0], argument[1]));
             while (!expression.isEmpty() && expression.getLast().kind == Kind.SPACE) {
                 expression.removeLast();
             }
-            String name = as < 0 ? pathSegments(tokens.get(field)).getLast() : tokens.get(field).identifierText();
-            String key = name.toLowerCase(Locale.ROOT);
-            if (fields.containsKey(key)) {
-                // A repeated name, STRUCT(x, x), is BigQuery's _field_N, as renderStruct names it; no path reads it,
-                // and the message writes it as declared.
-                key = "_field_" + position;
-                anonymous.add(List.of(key));
-                declared.put(List.of(key), name);
-            }
             fields.put(key, expression);
-            addNestedAnonymousFields(start, expressionEnd, key, anonymous, declared);
-            position++;
-            start = nextSignificant(end + 1, close);
+            if (declaredField.path() == null || !declaredField.path().equalsIgnoreCase(declaredField.key())) {
+                // No path reads the stored name; the message writes a declared one by that name.
+                anonymous.add(List.of(key));
+            }
+            if (declaredField.declaredName() != null && !declaredField.declaredName().equals(declaredField.key())) {
+                declared.put(List.of(key), declaredField.declaredName());
+            }
+            if (declaredField.path() != null && !declaredField.path().equalsIgnoreCase(declaredField.key())) {
+                remap.put(declaredField.path().toLowerCase(Locale.ROOT), key);
+            }
+            addNestedAnonymousFields(argument[0], argument[1], key, anonymous, declared);
+        }
+        if (!remap.isEmpty()) {
+            // A declared name stored under another name is read by its declared name, from the fields as stored.
+            Map<String, List<Token>> stored = new HashMap<>(fields);
+            remap.forEach((path, key) -> fields.put(path, stored.get(key)));
+            structPathRemap.put(fields, Map.copyOf(remap));
+            declaredFieldRenames.put(fields, Map.copyOf(remap));
         }
         if (!anonymous.isEmpty()) {
             anonymousStructFields.put(fields, anonymous);
@@ -19437,6 +19448,26 @@ final class SqlDialectTranslator {
             return "ROW(" + String.join(", ", values) + ")";
         }
         List<String> inheritedNames = inheritedArrayStructFieldNames(open);
+        // The fields' names as BigQuery names a declared level, from each one's name (null when anonymous).
+        List<String> declaredNames = new ArrayList<>();
+        for (int[] r : ranges) {
+            int asIndex = -1;
+            int depth = 0;
+            for (int k = r[0]; k < r[1]; k++) {
+                Token t = tokens.get(k);
+                if (t.isPunct("(")) {
+                    depth++;
+                } else if (t.isPunct(")")) {
+                    depth--;
+                } else if (depth == 0 && t.isKeyword("AS")) {
+                    asIndex = k;
+                }
+            }
+            List<Token> item = significant(r[0], r[1]);
+            declaredNames.add(asIndex >= 0 ? significant(asIndex + 1, r[1]).getFirst().identifierText()
+                    : isPath(item) ? item.getLast().identifierText() : null);
+        }
+        List<DeclaredField> declaredFields = declaredFieldNames(declaredNames);
         Set<String> taken = new HashSet<>();
         StringBuilder sb = new StringBuilder("{");
         for (int n = 0; n < ranges.size(); n++) {
@@ -19460,14 +19491,7 @@ final class SqlDialectTranslator {
             } else {
                 expr = render(r[0], r[1]).trim();
             }
-            if (n < inheritedNames.size()) {
-                name = inheritedNames.get(n);
-            } else if (asIndex >= 0) {
-                name = significant(asIndex + 1, r[1]).getFirst().identifierText();
-            } else {
-                List<Token> item = significant(r[0], r[1]);
-                name = isPath(item) ? item.getLast().identifierText() : "_field_" + (n + 1);
-            }
+            name = n < inheritedNames.size() ? inheritedNames.get(n) : declaredFields.get(n).key();
             if (!taken.add(name.toLowerCase(Locale.ROOT))) {
                 // A name an earlier field took, STRUCT(x, x) or STRUCT(1 AS a, 2 AS a), is BigQuery's _field_N.
                 name = "_field_" + (n + 1);

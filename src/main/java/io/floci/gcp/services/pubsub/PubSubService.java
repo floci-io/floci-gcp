@@ -284,7 +284,7 @@ public class PubSubService {
                         : new java.util.HashMap<>(topicProto.getLabelsMap()));
                 case "message_retention_duration" -> stored.setMessageRetentionDuration(
                         topicProto.hasMessageRetentionDuration()
-                                ? topicProto.getMessageRetentionDuration().getSeconds() + "s" : null);
+                                ? Durations.toString(topicProto.getMessageRetentionDuration()) : null);
             }
         }
         topicStore.put(name, stored);

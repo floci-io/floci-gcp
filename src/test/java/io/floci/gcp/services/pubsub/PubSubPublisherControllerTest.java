@@ -8,7 +8,9 @@ import com.google.pubsub.v1.ListTopicsResponse;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateTopicRequest;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamServices;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +22,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PubSubPublisherControllerTest {
 
@@ -105,6 +109,42 @@ class PubSubPublisherControllerTest {
         assertNull(service.getTopic(TOPIC).getMessageRetentionDuration());
     }
 
+    @Test
+    void fractionalMessageRetentionSurvivesCreateAndUpdate() {
+        Duration created = Duration.newBuilder().setSeconds(600).setNanos(500_000_000).build();
+        Duration updated = Duration.newBuilder().setSeconds(900).setNanos(250_000_000).build();
+
+        assertEquals(created, createTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(created).build()).getMessageRetentionDuration());
+        assertEquals(updated, updateTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(updated).build(), "message_retention_duration")
+                .getMessageRetentionDuration());
+
+        Recorder<Topic> recorder = new Recorder<>();
+        controller.getTopic(GetTopicRequest.newBuilder().setTopic(TOPIC).build(), recorder);
+        assertEquals(updated, recorder.only().getMessageRetentionDuration());
+        assertEquals("900.250s", service.getTopic(TOPIC).getMessageRetentionDuration());
+    }
+
+    @Test
+    void malformedMessageRetentionIsRejectedAndChangesNothing() {
+        Duration malformed = Duration.newBuilder().setSeconds(600).setNanos(1_000_000_000).build();
+
+        Recorder<Topic> create = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(malformed).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
+
+        service.createTopic(TOPIC, null, "259200s");
+        Recorder<Topic> update = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageRetentionDuration(malformed))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
+        assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        assertEquals("259200s", service.getTopic(TOPIC).getMessageRetentionDuration());
+    }
+
     private Topic createTopic(Topic request) {
         Recorder<Topic> recorder = new Recorder<>();
         controller.createTopic(request, recorder);
@@ -120,6 +160,7 @@ class PubSubPublisherControllerTest {
 
     private static final class Recorder<T> implements StreamObserver<T> {
         private final List<T> values = new ArrayList<>();
+        private Throwable error;
 
         @Override
         public void onNext(T value) {
@@ -128,7 +169,7 @@ class PubSubPublisherControllerTest {
 
         @Override
         public void onError(Throwable t) {
-            throw new AssertionError(t);
+            error = t;
         }
 
         @Override
@@ -136,8 +177,14 @@ class PubSubPublisherControllerTest {
         }
 
         T only() {
+            assertNull(error);
             assertEquals(1, values.size());
             return values.getFirst();
+        }
+
+        Status.Code failure() {
+            assertNotNull(error);
+            return Status.fromThrowable(error).getCode();
         }
     }
 }

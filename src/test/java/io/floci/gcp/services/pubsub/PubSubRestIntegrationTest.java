@@ -1068,6 +1068,47 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void presentRetryPolicyIsKeptWithTheDefaultBackoffsForUnsetFields() {
+        String project = "pubsub-rest-retry-policy";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\": {}}")
+                .when().put(base + "/subscriptions/empty").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("10s"))
+                .body("retryPolicy.maximumBackoff", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\": {\"minimumBackoff\": \"15s\"}}")
+                .when().put(base + "/subscriptions/partial").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("15s"))
+                .body("retryPolicy.maximumBackoff", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/absent").then().statusCode(200)
+                .body("$", not(hasKey("retryPolicy")));
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"20s\","
+                        + " \"maximumBackoff\": \"30s\"}}, \"updateMask\": \"retryPolicy\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("20s"))
+                .body("retryPolicy.maximumBackoff", equalTo("30s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {}}, \"updateMask\": \"retryPolicy\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("10s"))
+                .body("retryPolicy.maximumBackoff", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"retryPolicy\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("$", not(hasKey("retryPolicy")));
+        given().when().get(base + "/subscriptions/absent").then().statusCode(200)
+                .body("$", not(hasKey("retryPolicy")));
+    }
+
+    @Test
     void pushConfigOidcTokenRoundTripsAndAPushConfigMaskClearsIt() {
         String project = "pubsub-rest-oidc";
         given().contentType("application/json").body("{}")

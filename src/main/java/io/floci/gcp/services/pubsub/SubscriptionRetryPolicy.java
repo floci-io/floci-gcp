@@ -73,6 +73,19 @@ final class SubscriptionRetryPolicy {
         return stored;
     }
 
+    /** Returns the stored form of a REST retry policy, with the defaults for the fields it leaves unset. */
+    static Map<String, Object> toStored(Map<?, ?> policy) {
+        Map<String, Object> stored = new LinkedHashMap<>();
+        stored.put(MINIMUM_BACKOFF, Durations.toString(DEFAULT_MINIMUM_BACKOFF));
+        stored.put(MAXIMUM_BACKOFF, Durations.toString(DEFAULT_MAXIMUM_BACKOFF));
+        for (Map.Entry<?, ?> entry : policy.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                stored.put(entry.getKey().toString(), entry.getValue());
+            }
+        }
+        return stored;
+    }
+
     /** Returns the gRPC retry policy for a stored one, or null when none is stored. */
     static RetryPolicy toProto(Map<String, Object> stored) {
         if (stored == null) {

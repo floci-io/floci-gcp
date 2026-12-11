@@ -1003,6 +1003,9 @@ class PubSubRestIntegrationTest {
                 .then().statusCode(200)
                 .body("subscriptions", equalTo(List.of(remaining)))
                 .body("$", not(hasKey("nextPageToken")));
+
+        given().when().get(base + "/topics/missing/subscriptions")
+                .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
     }
 
     @Test
@@ -1022,6 +1025,8 @@ class PubSubRestIntegrationTest {
 
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("detached", equalTo(true));
+        given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
+                .body("subscriptions", empty());
         given().urlEncodingEnabled(false)
                 .when().post(base + "/subscriptions/missing:detach")
                 .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));

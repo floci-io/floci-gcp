@@ -677,8 +677,11 @@ public class PubSubService {
 
     public List<String> listTopicSubscriptions(String topicName) {
         LOG.debugf("listTopicSubscriptions topic=%s", topicName);
+        if (topicStore.get(topicName).isEmpty()) {
+            throw GcpException.notFound("Topic not found: " + topicName);
+        }
         return subStore.scan(k -> true).stream()
-                .filter(sub -> topicName.equals(sub.getTopic()))
+                .filter(sub -> topicName.equals(sub.getTopic()) && !sub.isDetached())
                 .map(StoredSubscription::getName)
                 .toList();
     }

@@ -633,6 +633,21 @@ class PubSubServiceTest {
     }
 
     @Test
+    void listTopicSubscriptionsSkipsDetachedSubscriptionsAndRejectsAMissingTopic() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createSubscription("projects/p1/subscriptions/s2", "projects/p1/topics/t1", 10);
+
+        service.detachSubscription("projects/p1/subscriptions/s1");
+
+        assertEquals(List.of("projects/p1/subscriptions/s2"),
+                service.listTopicSubscriptions("projects/p1/topics/t1"));
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.listTopicSubscriptions("projects/p1/topics/missing"));
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+    }
+
+    @Test
     void modifyAckDeadlineAfterDetachDoesNotResurrectTheMessage() {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);

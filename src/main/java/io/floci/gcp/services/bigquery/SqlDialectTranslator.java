@@ -4362,6 +4362,7 @@ final class SqlDialectTranslator {
         orderNanLikeBigQuery();
         wrapDuplicateOutputNames();
         String replacementStarExclusion = replacementStarExclusion();
+        rowLaterBranchStructColumns();
         rowLaterBranchDerivedStars();
         wrapSetOperationsOrderedByField();
         String rendered = render(0, tokens.size()).trim();
@@ -14228,6 +14229,162 @@ final class SqlDialectTranslator {
         }
     }
 
+    /** The STRUCT columns that {@link #rowLaterBranchStructColumns} rebuilt by position. */
+    private final Set<Token> positionalRows = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int derivedShapeDepth;
+
+    /**
+     * A later branch of a set operation takes the first query's STRUCT field names by position in BigQuery, where
+     * DuckDB unions STRUCT values by name. A constructor there is written as a ROW already; a STRUCT column read from
+     * a source (a table, a derived table, a CTE) is rebuilt here as an unnamed ROW of its fields when its shape is
+     * known and the first query has a STRUCT at that column: in place in a bare branch, around a parenthesized one so
+     * that its own clauses still read the source's names. A branch that is a set operation or a {@code SELECT *} is
+     * left to {@link #wrapSetOperationsOrderedByField} and {@link #rowLaterBranchDerivedStars}.
+     */
+    private void rowLaterBranchStructColumns() {
+        for (int select = tokens.size() - 1; select >= 0; select--) {
+            if (!tokens.get(select).isKeyword("SELECT")) {
+                continue;
+            }
+            boolean bare = followsSetOperatorQuantifier(select);
+            int open = significantBefore(select);
+            boolean parenthesized = !bare && open >= 0 && tokens.get(open).isPunct("(")
+                    && laterSetOperationBranch(select);
+            if (!bare && !parenthesized) {
+                continue;
+            }
+            int depth = parenthesisDepth(select);
+            int close = parenthesized ? matchingParen(open) : -1;
+            List<int[]> items = selectItems(select);
+            int first = firstBranchSelect(bare ? select : open);
+            List<int[]> firstItems = first < 0 ? null : selectItems(first);
+            if (items == null || items.isEmpty() || firstItems == null || firstItems.size() != items.size()
+                    || items.stream().anyMatch(this::expandsStar)
+                    || parenthesized && setOperatorBetween(select, close, depth)) {
+                continue;
+            }
+            int from = nextSignificant(items.getLast()[1], tokens.size());
+            List<ProjectionSource> sources = from >= 0 && tokens.get(from).isKeyword("FROM")
+                    ? projectionSources(from, depth) : List.of();
+            int firstFrom = nextSignificant(firstItems.getLast()[1], tokens.size());
+            List<ProjectionSource> firstSources = firstFrom >= 0 && tokens.get(firstFrom).isKeyword("FROM")
+                    ? projectionSources(firstFrom, parenthesisDepth(first)) : List.of();
+            List<Integer> rebuilt = new ArrayList<>();
+            List<ValueShape> shapes = new ArrayList<>();
+            boolean safe = true;
+            for (int k = 0; k < items.size(); k++) {
+                int[] item = items.get(k);
+                int end = expressionEnd(item[0], item[1]);
+                // A parenthesized branch is wrapped, which rebuilds every STRUCT column it knows, so each is checked.
+                ValueShape shape = parenthesized || isPath(significant(item[0], end))
+                        ? valueShape(item[0], end, sources) : null;
+                if (shape == null || shape.fields() == null) {
+                    continue;
+                }
+                int[] head = firstItems.get(k);
+                ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), firstSources);
+                if (firstShape == null || firstShape.fields() == null) {
+                    safe = false;
+                    break;
+                }
+                rebuilt.add(k);
+                shapes.add(shape);
+            }
+            if (!safe || rebuilt.isEmpty()) {
+                continue;
+            }
+            if (parenthesized) {
+                String projection = branchRowProjection(select, close, depth);
+                if (projection == null || projection.isEmpty()) {
+                    continue;
+                }
+                tokens.add(close, Token.raw(") AS " + DuckTypes.quoteIdentifier("_floci_set_operation_branch")));
+                tokens.add(select, Token.raw("SELECT " + projection + " FROM ("));
+                continue;
+            }
+            for (int n = rebuilt.size() - 1; n >= 0; n--) {
+                int[] item = items.get(rebuilt.get(n));
+                int end = expressionEnd(item[0], item[1]);
+                String name = outputNameText(item[0], item[1]);
+                String alias = end == item[1] && name != null ? " AS " + DuckTypes.quoteIdentifier(name) : "";
+                Token row = Token.raw(" " + rowExpression(render(item[0], end).trim(), shapes.get(n)) + alias + " ");
+                positionalRows.add(row);
+                tokens.subList(item[0], end).clear();
+                tokens.add(item[0], row);
+            }
+        }
+    }
+
+    /**
+     * The shape of a column of a derived table or CTE source, read from the expression that defines it in the
+     * source's query (its first query, for a set operation); null when it is not known.
+     */
+    private ValueShape derivedColumnShape(List<ProjectionSource> sources, List<String> path) {
+        boolean qualified = path.size() > 1 && sources.stream()
+                .anyMatch(source -> source.alias() != null && source.alias().equalsIgnoreCase(path.getFirst()));
+        List<String> columnPath = qualified ? path.subList(1, path.size()) : path;
+        if (columnPath.size() != 1 || derivedShapeDepth > 8) {
+            return null;
+        }
+        derivedShapeDepth++;
+        try {
+            ValueShape found = null;
+            for (ProjectionSource source : sources) {
+                if (qualified && (source.alias() == null || !source.alias().equalsIgnoreCase(path.getFirst()))) {
+                    continue;
+                }
+                int body = sourceQueryStart(source.startToken());
+                int bodyOpen = body < 0 ? -1 : enclosingParenthesis(body);
+                if (body >= 0 && bodyOpen >= 0 && !derivedBranchesPositional(body, matchingParen(bodyOpen))) {
+                    // A later branch of the source's set operation names its STRUCT fields itself (a CASE, a column),
+                    // so the first query's shape is not the result's.
+                    continue;
+                }
+                List<int[]> items = body < 0 ? null : selectItems(body);
+                if (items == null) {
+                    continue;
+                }
+                for (int[] item : items) {
+                    String name = expandsStar(item) ? null : outputNameText(item[0], item[1]);
+                    if (name == null || !name.equalsIgnoreCase(columnPath.getFirst())) {
+                        continue;
+                    }
+                    int from = nextSignificant(items.getLast()[1], tokens.size());
+                    List<ProjectionSource> inner = from >= 0 && tokens.get(from).isKeyword("FROM")
+                            ? projectionSources(from, parenthesisDepth(body)) : List.of();
+                    ValueShape shape = valueShape(item[0], expressionEnd(item[0], item[1]), inner);
+                    if (shape == null || found != null && !found.equals(shape)) {
+                        return null;
+                    }
+                    found = shape;
+                }
+            }
+            return found;
+        } finally {
+            derivedShapeDepth--;
+        }
+    }
+
+    /** The SELECT of the query the FROM source at {@code start} reads: a derived table's, or a named CTE's; or -1. */
+    private int sourceQueryStart(int start) {
+        Token token = tokens.get(start);
+        int query = -1;
+        if (token.isPunct("(")) {
+            query = nextSignificant(start + 1, tokens.size());
+        } else if ((token.kind == Kind.IDENT || token.kind == Kind.QIDENT)) {
+            int after = nextSignificant(start + 1, tokens.size());
+            if (after >= 0 && tokens.get(after).isPunct(".")) {
+                return -1;
+            }
+            // The CTE visible at this reference, the innermost one of that name, as cteSelect resolves it.
+            query = cteSelect(token.identifierText(), start);
+        }
+        while (query >= 0 && tokens.get(query).isPunct("(")) {
+            query = nextSignificant(query + 1, tokens.size());
+        }
+        return query >= 0 && tokens.get(query).isKeyword("SELECT") ? query : -1;
+    }
+
     /**
      * A later branch of a set operation that reads every column of a derived query,
      * {@code UNION ALL (SELECT * FROM (SELECT STRUCT(2 AS q) AS s ...) ORDER BY s.q LIMIT 1)}, takes the first
@@ -14306,6 +14463,14 @@ final class SqlDialectTranslator {
                 return false;
             }
             for (int[] item : items) {
+                int itemEnd = expressionEnd(item[0], item[1]);
+                List<Token> written = tokens.subList(item[0], itemEnd).stream()
+                        .filter(writtenToken -> writtenToken.kind != Kind.SPACE).toList();
+                if (written.size() == 1 && positionalRows.contains(written.getFirst())) {
+                    // A STRUCT column rowLaterBranchStructColumns already rebuilt by position (a raw token, which
+                    // nextSignificant skips).
+                    continue;
+                }
                 int end = expressionEnd(item[0], item[1]);
                 ValueShape shape = valueShape(item[0], end, List.of());
                 int head = nextSignificant(item[0], end);
@@ -14329,32 +14494,40 @@ final class SqlDialectTranslator {
     }
 
     /**
-     * Whether the first query of the set operation that the later branch at {@code branch} belongs to has a known
-     * STRUCT at each column where the derived query at {@code body} has one: BigQuery names the result's fields after
-     * it, so with a {@code NULL} or an unknown value there the branch must keep its own names.
+     * The first query's SELECT of the set operation that the later branch at {@code branch} (its SELECT, or the
+     * parenthesis around it) belongs to, or -1.
      */
-    private boolean firstBranchHasStructs(int branch, int body, int close) {
+    private int firstBranchSelect(int branch) {
         int current = branch;
         while (true) {
             int quantifier = significantBefore(current);
             int operator = quantifier < 0 ? -1 : significantBefore(quantifier);
             int previousEnd = operator < 0 ? -1 : significantBefore(operator);
             if (previousEnd < 0) {
-                return false;
+                return -1;
             }
             int previous;
+            previous = -1;
             if (tokens.get(previousEnd).isPunct(")")) {
-                previous = -1;
-                for (int i = previousEnd - 1; i >= 0 && previous < 0; i--) {
+                int open = -1;
+                for (int i = previousEnd - 1; i >= 0 && open < 0; i--) {
                     if (tokens.get(i).isPunct("(") && matchingParen(i) == previousEnd) {
-                        previous = i;
+                        open = i;
                     }
                 }
-            } else {
+                // Only parentheses around the whole operand are the previous branch; those closing a FROM source,
+                // an IN list or a call leave the previous branch's SELECT at the operator's depth.
+                int beforeOpen = open < 0 ? -1 : significantBefore(open);
+                if (open >= 0 && (beforeOpen < 0 || tokens.get(beforeOpen).isPunct("(")
+                        || followsSetOperatorQuantifier(open))) {
+                    previous = open;
+                }
+            }
+            if (previous < 0) {
                 previous = precedingSelect(operator, parenthesisDepth(operator));
             }
             if (previous < 0) {
-                return false;
+                return -1;
             }
             if (!followsSetOperatorQuantifier(previous)) {
                 current = previous;
@@ -14366,7 +14539,17 @@ final class SqlDialectTranslator {
         while (first >= 0 && tokens.get(first).isPunct("(")) {
             first = nextSignificant(first + 1, tokens.size());
         }
-        if (first < 0 || !tokens.get(first).isKeyword("SELECT")) {
+        return first >= 0 && tokens.get(first).isKeyword("SELECT") ? first : -1;
+    }
+
+    /**
+     * Whether the first query of the set operation that the later branch at {@code branch} belongs to has a known
+     * STRUCT at each column where the derived query at {@code body} has one: BigQuery names the result's fields after
+     * it, so with a {@code NULL} or an unknown value there the branch must keep its own names.
+     */
+    private boolean firstBranchHasStructs(int branch, int body, int close) {
+        int first = firstBranchSelect(branch);
+        if (first < 0) {
             return false;
         }
         List<int[]> firstItems = selectItems(first);
@@ -14579,7 +14762,11 @@ final class SqlDialectTranslator {
             }
             expectName = !expectName;
         }
-        return segments.isEmpty() || expectName ? null : schemaShape(sourcesColumnField(sources, segments));
+        if (segments.isEmpty() || expectName) {
+            return null;
+        }
+        ValueShape tableShape = schemaShape(sourcesColumnField(sources, segments));
+        return tableShape != null ? tableShape : derivedColumnShape(sources, segments);
     }
 
     /**

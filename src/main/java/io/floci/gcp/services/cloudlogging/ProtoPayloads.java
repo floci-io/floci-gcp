@@ -103,9 +103,17 @@ final class ProtoPayloads {
         return null;
     }
 
-    /** The stored form of a LogEntry message field ({@code operation}, {@code httpRequest}, {@code sourceLocation}). */
-    static Map<String, Object> fromMessage(Message message) {
-        return ProtoJson.printAsMap(message);
+    /**
+     * The stored form of a gRPC LogEntry message field ({@code operation}, {@code httpRequest},
+     * {@code sourceLocation}). A value proto3 JSON cannot represent, such as an {@code httpRequest.latency} outside
+     * the Duration range, fails the write with INVALID_ARGUMENT, as the REST write of the same value does.
+     */
+    static Map<String, Object> fromMessage(String field, Message message) {
+        try {
+            return ProtoJson.printReceivedAsMap(message);
+        } catch (InvalidProtocolBufferException | IllegalArgumentException e) {
+            throw GcpException.invalidArgument("Invalid " + field + ": " + e.getMessage());
+        }
     }
 
     /**

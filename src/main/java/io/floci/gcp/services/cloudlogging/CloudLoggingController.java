@@ -134,13 +134,13 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
             default -> { /* unset */ }
         }
         if (proto.hasOperation()) {
-            stored.setOperation(ProtoPayloads.fromMessage(proto.getOperation()));
+            stored.setOperation(ProtoPayloads.fromMessage("operation", proto.getOperation()));
         }
         if (proto.hasHttpRequest()) {
-            stored.setHttpRequest(ProtoPayloads.fromMessage(proto.getHttpRequest()));
+            stored.setHttpRequest(ProtoPayloads.fromMessage("httpRequest", proto.getHttpRequest()));
         }
         if (proto.hasSourceLocation()) {
-            stored.setSourceLocation(ProtoPayloads.fromMessage(proto.getSourceLocation()));
+            stored.setSourceLocation(ProtoPayloads.fromMessage("sourceLocation", proto.getSourceLocation()));
         }
         if (proto.hasResource()) {
             stored.setResourceType(proto.getResource().getType());

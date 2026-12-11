@@ -292,8 +292,9 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                 }
             }
             if (type != null && type.isStruct()) {
-                throw SqlDialectTranslator.invalidQuery("ORDER BY does not support expressions of type "
-                        + googleSqlTypeName(type));
+                String name = item.anonymousFields() == null ? googleSqlTypeName(type)
+                        : googleSqlTypeName(type, item.anonymousFields(), item.declaredNames(), List.of());
+                throw SqlDialectTranslator.invalidQuery("ORDER BY does not support expressions of type " + name);
             }
         }
     }
@@ -1561,6 +1562,45 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             return rendered.append('>').toString();
         }
         return googleSqlTypeName(type.base());
+    }
+
+    /**
+     * The GoogleSQL name of a parsed DuckDB type whose STRUCT fields the translator described: a field at an
+     * {@code anonymous} path is written as its type alone, one stored as {@code _field_N} with a declared name is
+     * written by that name, and any other by its own. An ARRAY's element keeps the array's path.
+     */
+    private static String googleSqlTypeName(DuckTypes.DuckType type, Set<List<String>> anonymous,
+                                            Map<List<String>, String> declared, List<String> path) {
+        if (type.isList()) {
+            return "ARRAY<" + googleSqlTypeName(type.element(), anonymous, declared, path) + ">";
+        }
+        if (!type.isStruct()) {
+            return googleSqlTypeName(type.base());
+        }
+        StringBuilder rendered = new StringBuilder("STRUCT<");
+        boolean first = true;
+        for (DuckTypes.DuckField field : type.fields()) {
+            if (!first) {
+                rendered.append(", ");
+            }
+            first = false;
+            if (field.type().base().isEmpty()) {
+                rendered.append(googleSqlTypeName(field.name()));
+                continue;
+            }
+            List<String> fieldPath = new ArrayList<>(path);
+            fieldPath.add(field.name().toLowerCase(Locale.ROOT));
+            String fieldType = googleSqlTypeName(field.type(), anonymous, declared, fieldPath);
+            String declaredName = declared.get(fieldPath);
+            if (declaredName != null) {
+                rendered.append(googleSqlIdentifier(declaredName)).append(' ').append(fieldType);
+            } else if (anonymous.contains(fieldPath)) {
+                rendered.append(fieldType);
+            } else {
+                rendered.append(googleSqlIdentifier(field.name())).append(' ').append(fieldType);
+            }
+        }
+        return rendered.append('>').toString();
     }
 
     /** A GoogleSQL field name: bare when it is a plain identifier, backticked otherwise. */

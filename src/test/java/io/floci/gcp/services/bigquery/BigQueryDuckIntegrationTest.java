@@ -3846,6 +3846,26 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void orderByAWholeStructNamesItsDeclaredFieldsLikeBigQuery() {
+        String unnest = " FROM UNNEST([1, 2]) x ORDER BY ";
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(x, 'q', TRUE) AS s" + unnest + "s",
+                        "STRUCT<a INT64, a STRING, _field_2 BOOL>"},
+                {"SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s" + unnest + "s", "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT(x, x) AS s" + unnest + "s", "STRUCT<x INT64, x INT64>"},
+                {"SELECT STRUCT(x, 'q') AS s" + unnest + "s", "STRUCT<x INT64, STRING>"},
+                {"SELECT STRUCT<m STRUCT<a INT64, a STRING>>(STRUCT(x, 'q')) AS s" + unnest + "s.m",
+                        "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT<INT64, b STRING>(x, 'q') AS s" + unnest + "s", "STRUCT<INT64, b STRING>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("ORDER BY does not support expressions of type " + c[1]));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

@@ -20,7 +20,7 @@ quarkus:
 
   grpc:
     server:
-      max-inbound-message-size: 4194304
+      max-inbound-message-size: 10485760
 
   shutdown:
     delay-enabled: true

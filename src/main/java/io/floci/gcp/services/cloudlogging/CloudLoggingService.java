@@ -11,18 +11,24 @@ import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
+import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
@@ -32,6 +38,10 @@ import java.util.stream.Collectors;
 public class CloudLoggingService {
 
     private static final Logger LOG = Logger.getLogger(CloudLoggingService.class);
+    private static final String PRIVATE_LOG_ENTRIES_LIST = "logging.privateLogEntries.list";
+    private static final List<String> LIST_PERMISSIONS = List.of("logging.logEntries.list",
+            PRIVATE_LOG_ENTRIES_LIST, "logging.views.access");
+    private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com%2Fdata_access";
 
     private final StorageBackend<String, StoredLogEntry> entryStore;
     private final AtomicLong sequence = new AtomicLong(0);
@@ -42,17 +52,22 @@ public class CloudLoggingService {
     private final CloudLoggingSinkService sinkService;
     private final CloudLoggingMetricService metricService;
     private final ProjectRegistry projects;
+    private final Instance<IamAuthorizationService> authorization;
+    private final CloudLoggingIamAuthorizationAdapter iamAdapter;
 
     @Inject
     public CloudLoggingService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, CloudLoggingSinkService sinkService,
-            CloudLoggingMetricService metricService, ProjectRegistry projects) {
+            CloudLoggingMetricService metricService, ProjectRegistry projects,
+            Instance<IamAuthorizationService> authorization, CloudLoggingIamAuthorizationAdapter iamAdapter) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.sinkService = sinkService;
         this.metricService = metricService;
         this.projects = projects;
+        this.authorization = authorization;
+        this.iamAdapter = iamAdapter;
         this.entryStore = storageFactory.createGlobal("cloudlogging-entries", "cloudlogging-entries.json",
                 new TypeReference<Map<String, StoredLogEntry>>() {});
     }
@@ -69,6 +84,8 @@ public class CloudLoggingService {
         this.grpcServerManager = null;
         this.sinkService = null;
         this.metricService = null;
+        this.authorization = null;
+        this.iamAdapter = null;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -182,6 +199,7 @@ public class CloudLoggingService {
         if (resourceNames == null || resourceNames.isEmpty()) {
             throw GcpException.invalidArgument("ListLogEntries requires at least one resource name");
         }
+        Predicate<StoredLogEntry> readable = authorizeList(resourceNames);
         Predicate<StoredLogEntry> filterPredicate = SinkLogEntryFilter.parse(filter);
         List<String> prefixes = resourceNames.stream().map(r -> canonical(r) + "/logs/").collect(Collectors.toList());
 
@@ -195,10 +213,46 @@ public class CloudLoggingService {
         List<StoredLogEntry> matched = entryStore.scan(k -> true).stream()
                 .filter(e -> prefixes.stream().anyMatch(p -> e.getLogName().startsWith(p)))
                 .filter(filterPredicate)
+                .filter(readable)
                 .sorted(comparator)
                 .collect(Collectors.toList());
 
         return PageToken.paginate(matched, pageSize, pageToken);
+    }
+
+    /**
+     * In enforce mode, entries.list needs "one or more of the following IAM permissions on the specified resource
+     * resourceNames: logging.logEntries.list, logging.privateLogEntries.list, logging.views.access"
+     * (https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list); a caller without one of them
+     * on one of the resources is refused. Data Access audit entries are private logs: Logs Viewer "lets a principal
+     * access all log data stored in the _Required and _Default log buckets, except for data access logs", which
+     * need the Private Logs Viewer role (https://docs.cloud.google.com/logging/docs/access-control), so they are
+     * left out for a caller without logging.privateLogEntries.list on their resource. Returns the entries the
+     * caller may read.
+     */
+    private Predicate<StoredLogEntry> authorizeList(List<String> resourceNames) {
+        if (authorization == null || !authorization.isResolvable() || !authorization.get().enabled()) {
+            return entry -> true;
+        }
+        Set<String> privateParents = new HashSet<>();
+        for (String resourceName : resourceNames) {
+            IamResource target = iamAdapter.entriesResource(canonical(resourceName));
+            List<String> granted = authorization.get().testCurrentPermissions(iamAdapter, target, LIST_PERMISSIONS);
+            if (granted.isEmpty()) {
+                throw iamAdapter.permissionDenied(new IamPermissionCheck(LIST_PERMISSIONS.getFirst(), target));
+            }
+            if (granted.contains(PRIVATE_LOG_ENTRIES_LIST)) {
+                privateParents.add(target.name() + "/logs/");
+            }
+        }
+        return entry -> !DATA_ACCESS_LOG_ID.equals(logId(entry.getLogName()))
+                || privateParents.stream().anyMatch(parent -> entry.getLogName().startsWith(parent));
+    }
+
+    /** The log ID of a log name, URL-encoded as stored, such as {@code cloudaudit.googleapis.com%2Fdata_access}. */
+    private static String logId(String logName) {
+        int marker = logName.indexOf("/logs/");
+        return marker < 0 ? "" : logName.substring(marker + "/logs/".length());
     }
 
     public List<String> listLogs(String parent) {

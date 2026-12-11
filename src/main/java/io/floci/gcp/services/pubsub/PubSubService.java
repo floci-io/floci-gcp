@@ -282,12 +282,9 @@ public class PubSubService {
             switch (path) {
                 case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
                         : new java.util.HashMap<>(topicProto.getLabelsMap()));
-                case "message_retention_duration" -> {
-                    if (topicProto.hasMessageRetentionDuration()) {
-                        stored.setMessageRetentionDuration(
-                                topicProto.getMessageRetentionDuration().getSeconds() + "s");
-                    }
-                }
+                case "message_retention_duration" -> stored.setMessageRetentionDuration(
+                        topicProto.hasMessageRetentionDuration()
+                                ? topicProto.getMessageRetentionDuration().getSeconds() + "s" : null);
             }
         }
         topicStore.put(name, stored);

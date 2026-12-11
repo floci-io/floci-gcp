@@ -25,6 +25,7 @@ environment only (no `gcloud config` mutation):
 | Cloud KMS | `kms keyrings create/list`, `kms keys create/list/describe`, `kms encrypt/decrypt` |
 | IAM | `iam service-accounts create/list` |
 | Cloud Scheduler | `scheduler jobs create/list/describe/pause/resume/run` |
+| Pub/Sub | `pubsub topics list-subscriptions/detach-subscription`, `pubsub subscriptions modify-push-config` |
 
 ## Known limitations (gcloud-surfaced gaps)
 
@@ -32,8 +33,6 @@ environment only (no `gcloud config` mutation):
 surfaces a few emulator gaps. These operations are intentionally not asserted here
 (tracked for follow-up); the underlying data paths are covered by the SDK suites:
 
-- **Pub/Sub** — gRPC-only in the emulator; `gcloud pubsub` (REST) cannot reach it,
-  so there is no Pub/Sub coverage in this suite.
 - **Secret Manager `versions add`** — gcloud's payload CRC32C check makes the command
   exit non-zero; the version is still created correctly (the test asserts the
   round-tripped payload via `versions access`).

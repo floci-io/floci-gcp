@@ -278,11 +278,16 @@ abstract class PubSubIamEnforcementContract {
         if (enforced()) {
             assertEquals(Status.Code.PERMISSION_DENIED, assertThrows(StatusRuntimeException.class,
                     () -> publisher.detachSubscription(request)).getStatus().getCode());
+            given().urlEncodingEnabled(false).header("Authorization", credential)
+                    .post("/v1/" + subscription + ":detach")
+                    .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"));
             assertFalse(service.getSubscription(subscription).isDetached());
         }
         grant(topic, "roles/pubsub.admin", null);
         publisher.detachSubscription(request);
         assertTrue(service.getSubscription(subscription).isDetached());
+        given().urlEncodingEnabled(false).header("Authorization", credential)
+                .post("/v1/" + subscription + ":detach").then().statusCode(200);
     }
 
     @Test
@@ -366,11 +371,19 @@ abstract class PubSubIamEnforcementContract {
         if (enforced()) {
             assertEquals(Status.Code.PERMISSION_DENIED, assertThrows(StatusRuntimeException.class,
                     () -> subscriber.modifyPushConfig(pushRequest)).getStatus().getCode());
+            given().urlEncodingEnabled(false).header("Authorization", credential).contentType("application/json")
+                    .body(Map.of("pushConfig", Map.of("pushEndpoint", "https://example.com/rest")))
+                    .post("/v1/" + subscription + ":modifyPushConfig")
+                    .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"));
             assertNull(service.getSubscription(subscription).getPushEndpoint());
         }
         grant(subscription, "roles/pubsub.admin", null);
         subscriber.modifyPushConfig(pushRequest);
         assertEquals("https://example.com/push", service.getSubscription(subscription).getPushEndpoint());
+        given().urlEncodingEnabled(false).header("Authorization", credential).contentType("application/json")
+                .body(Map.of("pushConfig", Map.of("pushEndpoint", "https://example.com/rest")))
+                .post("/v1/" + subscription + ":modifyPushConfig").then().statusCode(200);
+        assertEquals("https://example.com/rest", service.getSubscription(subscription).getPushEndpoint());
     }
 
     @Test

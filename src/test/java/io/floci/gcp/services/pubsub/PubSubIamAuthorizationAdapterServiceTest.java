@@ -40,7 +40,7 @@ class PubSubIamAuthorizationAdapterServiceTest {
 
         Method[] restHandlers = Arrays.stream(PubSubRestController.class.getDeclaredMethods())
                 .filter(method -> method.isAnnotationPresent(Path.class)).toArray(Method[]::new);
-        assertEquals(30, restHandlers.length);
+        assertEquals(33, restHandlers.length);
         for (Method method : restHandlers) {
             IamOperation operation = adapter.restOperation(method.getName(), path, body);
             assertFalse(operation.resource().isBlank(), method.getName());

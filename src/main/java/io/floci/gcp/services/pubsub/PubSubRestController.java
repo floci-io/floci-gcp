@@ -269,6 +269,28 @@ public class PubSubRestController {
         return Response.ok(Map.of()).build();
     }
 
+    @POST
+    @Path("/subscriptions/{subscription}:modifyPushConfig")
+    public Response modifyPushConfig(@PathParam("project") String project,
+                                     @PathParam("subscription") String subscriptionId,
+                                     Map<String, Object> body) {
+        String endpoint = pushEndpoint(body);
+        if (endpoint == null && value(body, "pushConfig") instanceof Map<?, ?>) {
+            endpoint = "";
+        }
+        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body));
+        return Response.ok(Map.of()).build();
+    }
+
+    @POST
+    @Path("/subscriptions/{subscription}:detach")
+    @Consumes(MediaType.WILDCARD)
+    public Response detachSubscription(@PathParam("project") String project,
+                                       @PathParam("subscription") String subscriptionId) {
+        service.detachSubscription(subscriptionName(project, subscriptionId));
+        return Response.ok(Map.of()).build();
+    }
+
     // ── Snapshots ──────────────────────────────────────────────────────────────
 
     @PUT
@@ -339,6 +361,22 @@ public class PubSubRestController {
                 service.listTopicSnapshots(topicName(project, topicId)), pageSize, pageToken);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("snapshots", page.items());
+        if (page.nextPageToken() != null) {
+            response.put("nextPageToken", page.nextPageToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @GET
+    @Path("/topics/{topic}/subscriptions")
+    public Response listTopicSubscriptions(@PathParam("project") String project,
+                                           @PathParam("topic") String topicId,
+                                           @QueryParam("pageSize") @DefaultValue("0") int pageSize,
+                                           @QueryParam("pageToken") String pageToken) {
+        PageToken.Page<String> page = PageToken.paginate(
+                service.listTopicSubscriptions(topicName(project, topicId)), pageSize, pageToken);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("subscriptions", page.items());
         if (page.nextPageToken() != null) {
             response.put("nextPageToken", page.nextPageToken());
         }

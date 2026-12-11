@@ -557,11 +557,15 @@ public class PubSubService {
     }
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
+        modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
+                pushConfig == null ? null : PushOidcToken.of(pushConfig));
+    }
+
+    public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
-        PushOidcToken token = pushConfig == null ? null : PushOidcToken.of(pushConfig);
         requireServiceAccountEmail(token);
-        stored.setPushEndpoint(pushConfig == null ? null : pushConfig.getPushEndpoint());
+        stored.setPushEndpoint(pushEndpoint);
         setPushOidcToken(stored, token);
         subStore.put(subName, stored);
     }

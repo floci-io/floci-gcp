@@ -370,7 +370,8 @@ public class IamService {
         String key = policyKey(resource);
         synchronized (policyLock(key)) {
             requireResourceExists(resource);
-            return storedPolicy(resource).map(StoredPolicy::copy).orElseGet(IamService::emptyPolicy);
+            Optional<StoredPolicy> stored = storedPolicy(resource);
+            return stored.isPresent() ? stored.get().copy() : unsetPolicy(resource);
         }
     }
 
@@ -653,6 +654,16 @@ public class IamService {
             mask.add(canonical);
         }
         return mask;
+    }
+
+    // GCP returns only the etag for a policy that was never set, so its version reads as 0.
+    // Projects, folders, organizations and billing accounts always have a policy.
+    private static StoredPolicy unsetPolicy(String resource) {
+        StoredPolicy policy = emptyPolicy();
+        if (!AUDIT_CONFIG_RESOURCE.matcher(resource).matches()) {
+            policy.setVersion(0);
+        }
+        return policy;
     }
 
     private static StoredPolicy emptyPolicy() {

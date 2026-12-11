@@ -60,6 +60,21 @@ class IamPolicyGrpcControllerTest {
     }
 
     @Test
+    void neverSetPolicyHasVersionZeroNoBindingsAndTheEmptyEtag() {
+        RecordingObserver<Policy> observer = new RecordingObserver<>();
+
+        controller.getIamPolicy(GetIamPolicyRequest.newBuilder()
+                .setResource("projects/p/topics/t")
+                .build(), observer);
+
+        assertNull(observer.error.get());
+        Policy unset = observer.values.get(0);
+        assertEquals(0, unset.getVersion());
+        assertEquals(0, unset.getBindingsCount());
+        assertEquals("ACAB", unset.getEtag().toStringUtf8());
+    }
+
+    @Test
     void grpcWriteIsVisibleInSharedStore() {
         RecordingObserver<Policy> setObserver = new RecordingObserver<>();
         controller.setIamPolicy(SetIamPolicyRequest.newBuilder()

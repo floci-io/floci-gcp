@@ -80,8 +80,9 @@ def test_iam_policy(endpoint, project_id, unique_name):
     try:
         # getIamPolicy — empty
         policy = _post(f"{base}/{email}:getIamPolicy", {})
-        assert policy["version"] == 1
-        assert policy["bindings"] == []
+        assert policy.get("version", 0) == 0
+        assert policy.get("bindings", []) == []
+        assert policy["etag"] == "ACAB"
 
         # setIamPolicy
         binding = {"role": "roles/iam.serviceAccountUser", "members": ["user:alice@example.com"]}

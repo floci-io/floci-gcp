@@ -796,13 +796,18 @@ class IamServiceTest {
     }
 
     @Test
-    void getPolicyReturnsEmptyBindingsByDefault() {
+    void getPolicyReturnsEmptyBindingsAndVersionZeroByDefault() {
         service.createServiceAccount("p1", "sa1", "SA1", "");
         StoredPolicy policy = service.getPolicy("projects/p1/serviceAccounts/sa1@p1.iam.gserviceaccount.com");
 
         assertNotNull(policy);
-        assertEquals(1, policy.getVersion());
+        assertEquals(0, policy.getVersion());
         assertTrue(policy.getBindings() == null || policy.getBindings().isEmpty());
+    }
+
+    @Test
+    void projectWithoutAStoredPolicyKeepsVersionOne() {
+        assertEquals(1, service.getPolicy("projects/p1").getVersion());
     }
 
     @Test

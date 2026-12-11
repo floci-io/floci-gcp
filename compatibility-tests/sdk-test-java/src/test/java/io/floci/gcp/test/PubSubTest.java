@@ -636,6 +636,7 @@ class PubSubTest {
             Policy unset = topicAdminClient.getIamPolicy(GetIamPolicyRequest.newBuilder()
                     .setResource(topicName.toString()).build());
             assertThat(unset.getBindingsList()).isEmpty();
+            assertThat(unset.getVersion()).isZero();
 
             Policy granted = topicAdminClient.setIamPolicy(SetIamPolicyRequest.newBuilder()
                     .setResource(topicName.toString())
@@ -656,6 +657,7 @@ class PubSubTest {
             Policy subPolicy = subscriptionAdminClient.getIamPolicy(GetIamPolicyRequest.newBuilder()
                     .setResource(subName.toString()).build());
             assertThat(subPolicy.getBindingsList()).isEmpty();
+            assertThat(subPolicy.getVersion()).isZero();
 
             TestIamPermissionsResponse perms = topicAdminClient.testIamPermissions(
                     TestIamPermissionsRequest.newBuilder()

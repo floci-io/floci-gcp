@@ -90,7 +90,11 @@ public class AuditLogRecorder {
             String userAgent, Instant time, IamPolicyWriteCapture policyWrite) {
     }
 
-    /** The call's audit context, or empty when the call is not audited. Never fails the call. */
+    /**
+     * The call's audit context, or empty when the call writes no entry: it is not audited, or it is a Data Access
+     * method whose log types the auditConfigs do not enable for its caller. Data Access logs being off by default,
+     * that is decided before the permission checks and the caller are resolved. Never fails the call.
+     */
     public Optional<Call> begin(IamAuthorizationAdapter adapter, IamOperation operation, AuditRequest request,
             String authorization, String callerIp, String userAgent) {
         Instant time = Instant.now();
@@ -99,8 +103,19 @@ public class AuditLogRecorder {
             if (method.isEmpty()) {
                 return Optional.empty();
             }
+            boolean dataAccess = !isAdminActivity(method.get());
+            Map<String, Set<String>> enabled = dataAccess ? dataAccessConfigs(method.get()) : Map.of();
+            if (dataAccess && enabled.isEmpty()) {
+                return Optional.empty();
+            }
+            IamPrincipal principal = principal(authorization);
+            // A caller exempted from every enabled type writes no entry.
+            if (dataAccess && enabled.values().stream().allMatch(exempted ->
+                    principal.isAuthenticated() && exempted.contains(principal.member()))) {
+                return Optional.empty();
+            }
             return Optional.of(new Call(adapter, operation, request, method.get(), checks(adapter, operation),
-                    principal(authorization), callerIp, userAgent, time, policyWrite(method.get().policyResource())));
+                    principal, callerIp, userAgent, time, policyWrite(method.get().policyResource())));
         } catch (RuntimeException e) {
             LOG.debugf(e, "No audit entry for %s on %s", operation.name(), operation.resource());
             return Optional.empty();
@@ -110,9 +125,6 @@ public class AuditLogRecorder {
     /** Writes the call's entry; {@code code} is the call's {@code google.rpc.Code}. Never fails the call. */
     public void complete(Call call, int code, String message) {
         try {
-            if (!isAdminActivity(call.method()) && !dataAccessEnabled(call.method(), call.principal())) {
-                return;
-            }
             logging.get().writeLogEntries(null, null, null, null, List.of(entry(call, code, message)), false);
         } catch (RuntimeException e) {
             LOG.warnf(e, "Failed to write the audit entry for %s on %s",
@@ -193,16 +205,15 @@ public class AuditLogRecorder {
     }
 
     /**
-     * Whether the auditConfigs of the log's resource and its ancestors enable one of the method's Data Access log
-     * types for its audit configuration service, without exempting the caller from that type. "the resulting
+     * The method's Data Access log types that the auditConfigs of the log's resource and its ancestors enable for
+     * its audit configuration service, each with the members exempted from it; empty when none is. "the resulting
      * configuration for the service is the union of the two configurations" (allServices and the service), "If
      * there is a configuration for a Google Cloud service across the hierarchy, then the resulting configuration
      * is the union of the configurations", and for a method that checks permissions of several types, "An audit
      * log is written when one of those Data Access permission types is enabled".
      * https://docs.cloud.google.com/logging/docs/audit/configure-data-access
      */
-    private boolean dataAccessEnabled(AuditedMethod method, IamPrincipal principal) {
-        Set<String> enabled = new LinkedHashSet<>();
+    private Map<String, Set<String>> dataAccessConfigs(AuditedMethod method) {
         Map<String, Set<String>> exempted = new LinkedHashMap<>();
         List<String> resources = method.logParent().startsWith("projects/")
                 ? hierarchy.get().policyResourcesFor(new IamResource("cloudresourcemanager.googleapis.com",
@@ -225,7 +236,6 @@ public class AuditLogRecorder {
                 for (Object item : logConfigs) {
                     if (item instanceof Map<?, ?> logConfig && logConfig.get("logType") instanceof String logType
                             && logTypes.contains(logType)) {
-                        enabled.add(logType);
                         Set<String> members = exempted.computeIfAbsent(logType, type -> new LinkedHashSet<>());
                         if (logConfig.get("exemptedMembers") instanceof List<?> listed) {
                             listed.forEach(member -> members.add(String.valueOf(member)));
@@ -234,8 +244,7 @@ public class AuditLogRecorder {
                 }
             }
         }
-        return enabled.stream().anyMatch(logType ->
-                !(principal.isAuthenticated() && exempted.get(logType).contains(principal.member())));
+        return exempted;
     }
 
     private static Optional<AuditedMethod> after(Call call) {

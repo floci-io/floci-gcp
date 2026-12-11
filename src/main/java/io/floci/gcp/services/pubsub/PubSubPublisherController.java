@@ -13,6 +13,7 @@ import com.google.pubsub.v1.ListTopicSubscriptionsRequest;
 import com.google.pubsub.v1.ListTopicSubscriptionsResponse;
 import com.google.pubsub.v1.ListTopicsRequest;
 import com.google.pubsub.v1.ListTopicsResponse;
+import com.google.pubsub.v1.MessageStoragePolicy;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PublishResponse;
 import com.google.pubsub.v1.PublisherGrpc;
@@ -50,7 +51,8 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
             }
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
-                            ? Durations.toString(request.getMessageRetentionDuration()) : null);
+                            ? Durations.toString(request.getMessageRetentionDuration()) : null,
+                    TopicMessageStoragePolicy.toStored(request));
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -204,6 +206,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                 LOG.debugf(e, "Ignoring invalid message retention duration for topic %s: %s",
                         stored.getName(), stored.getMessageRetentionDuration());
             }
+        }
+        MessageStoragePolicy storagePolicy = TopicMessageStoragePolicy.toProto(stored.getMessageStoragePolicy());
+        if (storagePolicy != null) {
+            builder.setMessageStoragePolicy(storagePolicy);
         }
         return builder.build();
     }

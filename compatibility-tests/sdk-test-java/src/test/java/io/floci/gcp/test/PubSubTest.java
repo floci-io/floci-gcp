@@ -31,6 +31,7 @@ import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.MessageStoragePolicy;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.ProjectSubscriptionName;
@@ -1108,6 +1109,37 @@ class PubSubTest {
                     .isInstanceOf(InvalidArgumentException.class)
                     .hasMessageContaining("You passed 744h1s in the request");
             assertThat(topicAdminClient.getTopic(topicName).hasMessageRetentionDuration()).isFalse();
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // The topic may not exist if createTopic failed.
+            }
+        }
+    }
+
+    @Test
+    @Order(30)
+    void topicMessageStoragePolicyRoundTrip() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("topic-storage-policy"));
+        MessageStoragePolicy twoRegions = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("us-central1").addAllowedPersistenceRegions("us-east1").build();
+        MessageStoragePolicy oneRegion = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("europe-west1").build();
+        try {
+            Topic created = topicAdminClient.createTopic(Topic.newBuilder()
+                    .setName(topicName.toString())
+                    .setMessageStoragePolicy(twoRegions)
+                    .build());
+            assertThat(created.getMessageStoragePolicy()).isEqualTo(twoRegions);
+            assertThat(topicAdminClient.getTopic(topicName).getMessageStoragePolicy()).isEqualTo(twoRegions);
+
+            Topic updated = topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString()).setMessageStoragePolicy(oneRegion))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy"))
+                    .build());
+            assertThat(updated.getMessageStoragePolicy()).isEqualTo(oneRegion);
+            assertThat(topicAdminClient.getTopic(topicName).getMessageStoragePolicy()).isEqualTo(oneRegion);
         } finally {
             try {
                 topicAdminClient.deleteTopic(topicName);

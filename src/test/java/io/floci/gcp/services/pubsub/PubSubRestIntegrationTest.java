@@ -197,6 +197,132 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void topicMessageStoragePolicyIsReturnedOnCreateGetAndList() {
+        String base = "/v1/projects/pubsub-rest-storage-policy";
+        String topicName = "projects/pubsub-rest-storage-policy/topics/regional";
+
+        given().contentType("application/json")
+                .body("""
+                        {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1", "us-east1"],
+                          "enforceInTransit": true}}
+                        """)
+                .when().put(base + "/topics/regional")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().when().get(base + "/topics/regional")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().when().get(base + "/topics")
+                .then().statusCode(200)
+                .body("topics.find { it.name == '" + topicName + "' }.messageStoragePolicy.allowedPersistenceRegions",
+                        equalTo(List.of("us-central1", "us-east1")));
+
+        given().contentType("application/json").body("{}").when().put(base + "/topics/plain")
+                .then().statusCode(200)
+                .body("$", not(hasKey("messageStoragePolicy")));
+    }
+
+    @Test
+    void topicMessageStoragePolicyIsReplacedAsAWholeEvenByAChildMask() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-mask";
+        given().contentType("application/json")
+                .body("""
+                        {"labels": {"env": "local"},
+                          "messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1"],
+                            "enforceInTransit": true}}
+                        """)
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("""
+                        {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-east1"]}},
+                          "updateMask": "messageStoragePolicy.allowedPersistenceRegions"}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-east1")))
+                .body("messageStoragePolicy", not(hasKey("enforceInTransit")))
+                .body("labels.env", equalTo("local"));
+
+        given().contentType("application/json")
+                .queryParam("updateMask", "message_storage_policy.enforce_in_transit")
+                .body("""
+                        {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-west1"],
+                          "enforceInTransit": true}}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"labels\": {\"env\": \"patched\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("patched"))
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {}, \"updateMask\": \"messageStoragePolicy\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("$", not(hasKey("messageStoragePolicy")))
+                .body("labels.env", equalTo("patched"));
+    }
+
+    @Test
+    void topicMessageStoragePolicyRegionsAreSortedAndCheckedAfterTheTopicIsLookedUp() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-order";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-east1\", \"us-central1\"]}}")
+                .when().put(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\":"
+                        + " [\"us-west1\", \"us-central1\", \"us-west1\"]}}, \"updateMask\": \"messageStoragePolicy\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-west1")));
+
+        given().contentType("application/json").body("{\"messageStoragePolicy\": {}}")
+                .when().put(base + "/topics/t")
+                .then().statusCode(409).body("error.status", equalTo("ALREADY_EXISTS"));
+    }
+
+    @Test
+    void topicMessageStoragePolicyWithoutRegionsIsRejected() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-empty";
+        String noRegions = "The requested message storage policy doesn't allow any GCP regions.";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        for (String policy : List.of("{}", "{\"allowedPersistenceRegions\": [], \"enforceInTransit\": true}")) {
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": " + policy + "}, "
+                            + "\"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(noRegions));
+        }
+        given().when().get(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
+
+        given().contentType("application/json").body("{\"messageStoragePolicy\": {}}")
+                .when().put(base + "/topics/empty")
+                .then().statusCode(400)
+                .body("error.message", equalTo(noRegions));
+        given().when().get(base + "/topics/empty").then().statusCode(404);
+    }
+
+    @Test
     void expirationPolicyDistinguishesAbsentEmptyAndTtl() {
         String base = "/v1/projects/pubsub-rest-expiry";
         given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);

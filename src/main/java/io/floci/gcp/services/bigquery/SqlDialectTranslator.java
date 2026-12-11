@@ -3287,6 +3287,8 @@ final class SqlDialectTranslator {
         castNumericAverages();
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
+        // After the typed constructors, so a value that does not coerce to its field is reported first.
+        refuseParameterizedCasts();
         // After the typed constructors, whose STRUCT<a INT64, b INT64> commas would split a select item.
         groupBySelectAliasPositions();
         orderByExpressionSelectAliases();
@@ -4335,6 +4337,8 @@ final class SqlDialectTranslator {
         nameNestedDuplicateOutputs();
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
+        // After the typed constructors, so a value that does not coerce to its field is reported first.
+        refuseParameterizedCasts();
         // After the typed constructors, whose STRUCT<a INT64, b INT64> commas would split a select item.
         groupBySelectAliasPositions();
         orderByExpressionSelectAliases();
@@ -12829,6 +12833,39 @@ final class SqlDialectTranslator {
     }
 
     /**
+     * BigQuery refuses a parameterized target type in a cast, {@code CAST(x AS STRING(10))}, while DuckDB would run it.
+     */
+    private void refuseParameterizedCasts() {
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!(tokens.get(i).isKeyword("CAST") || tokens.get(i).isKeyword("SAFE_CAST"))) {
+                continue;
+            }
+            int open = nextSignificant(i + 1, tokens.size());
+            if (open < 0 || !tokens.get(open).isPunct("(")) {
+                continue;
+            }
+            int close = matchingParen(open);
+            int as = -1;
+            int depth = 0;
+            for (int k = open + 1; k < close; k++) {
+                Token token = tokens.get(k);
+                if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                    depth++;
+                } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                    depth--;
+                } else if (depth == 0 && token.isKeyword("AS")) {
+                    as = k;
+                }
+            }
+            List<Token> target = as < 0 ? List.of() : significant(as + 1, close);
+            if (target.size() >= 3 && target.get(0).kind == Kind.IDENT
+                    && COERCION_TYPE_NAMES.containsKey(target.get(0).upper()) && target.get(1).isPunct("(")) {
+                throw invalidQuery("Parameterized types are not allowed in CAST expressions.");
+            }
+        }
+    }
+
+    /**
      * The elements of a typed array literal between its brackets, split on the commas outside parentheses, brackets,
      * braces and type angles, so an element written as a typed constructor ({@code STRUCT<a INT64, b INT64>(1, 2)})
      * stays whole while a comparison ({@code 1 < 2}) is not read as a type.
@@ -13041,10 +13078,14 @@ final class SqlDialectTranslator {
                     as = i;
                 }
             }
-            if (as < 0 || as != tokens.size() - 3) {
+            if (as < 0) {
                 return null;
             }
-            String name = COERCION_TYPE_NAMES.get(tokens.get(as + 1).upper());
+            // A parameterized target, STRING(10) or NUMERIC(5, 2), has its base type for coercion.
+            List<Token> target = tokens.subList(as + 1, tokens.size() - 1);
+            boolean simple = target.size() == 1
+                    || target.size() >= 3 && target.get(1).isPunct("(") && closingIndex(target, 1) == target.size() - 1;
+            String name = target.isEmpty() || !simple ? null : COERCION_TYPE_NAMES.get(target.getFirst().upper());
             return name == null ? null : new VisibleType(name, false, false, null, null);
         }
         if (call && first.isKeyword("STRUCT")) {

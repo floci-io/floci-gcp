@@ -154,7 +154,7 @@ public class PubSubRestController {
                 pushOidcToken(body),
                 objectMap(body, "bigqueryConfig"),
                 expirationPolicy(body),
-                objectMap(body, "retryPolicy"),
+                retryPolicy(body),
                 canonical(deadLetterTopic(body)),
                 maxDeliveryAttempts(body),
                 booleanValue(body, "enableMessageOrdering"),
@@ -205,7 +205,7 @@ public class PubSubRestController {
                 pushOidcToken(subscriptionBody),
                 objectMap(subscriptionBody, "bigqueryConfig"),
                 expirationPolicy(subscriptionBody),
-                objectMap(subscriptionBody, "retryPolicy"),
+                retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts(subscriptionBody) == 0 ? null : maxDeliveryAttempts(subscriptionBody),
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
@@ -651,6 +651,11 @@ public class PubSubRestController {
         Map<String, Object> oidcToken = pushConfig == null ? null : objectMap(pushConfig, "oidcToken");
         return oidcToken == null ? null : new PubSubService.PushOidcToken(
                 stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
+    }
+
+    private static Map<String, Object> retryPolicy(Map<String, Object> body) {
+        return value(body, "retryPolicy") instanceof Map<?, ?> policy
+                ? SubscriptionRetryPolicy.toStored(policy) : null;
     }
 
     private static int maxDeliveryAttempts(Map<String, Object> body) {

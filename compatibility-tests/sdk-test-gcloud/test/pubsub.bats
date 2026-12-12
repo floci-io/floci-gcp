@@ -38,3 +38,14 @@ teardown() {
     assert_success
     assert_output --partial "http://127.0.0.1:1/hook"
 }
+
+@test "pubsub: a retry policy with one delay gets the default for the other" {
+    run gcloud_cmd pubsub subscriptions update "$SUB" --min-retry-delay=15s
+    assert_success
+
+    run gcloud_cmd pubsub subscriptions describe "$SUB" \
+        --format="value(retryPolicy.minimumBackoff,retryPolicy.maximumBackoff)"
+    assert_success
+    assert_output --partial "15s"
+    assert_output --partial "600s"
+}

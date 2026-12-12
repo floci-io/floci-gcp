@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
+import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.DeleteTopicRequest;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.DetachSubscriptionResponse;
@@ -17,6 +18,7 @@ import com.google.pubsub.v1.PublishResponse;
 import com.google.pubsub.v1.PublisherGrpc;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateTopicRequest;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.PageToken;
@@ -24,6 +26,7 @@ import io.floci.gcp.services.pubsub.model.StoredTopic;
 import io.grpc.stub.StreamObserver;
 import org.jboss.logging.Logger;
 
+import java.text.ParseException;
 import java.util.List;
 
 public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
@@ -40,8 +43,11 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void createTopic(Topic request, StreamObserver<Topic> responseObserver) {
         LOG.infof("createTopic name=%s", request.getName());
         try {
-            StoredTopic stored = service.createTopic(request.getName());
-            responseObserver.onNext(Topic.newBuilder().setName(stored.getName()).build());
+            requireValidMessageRetention(request);
+            StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
+                    request.hasMessageRetentionDuration()
+                            ? Durations.toString(request.getMessageRetentionDuration()) : null);
+            responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("createTopic failed: %s", e.getMessage());
@@ -54,7 +60,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         LOG.debugf("getTopic name=%s", request.getTopic());
         try {
             StoredTopic stored = service.getTopic(request.getTopic());
-            responseObserver.onNext(Topic.newBuilder().setName(stored.getName()).build());
+            responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("getTopic failed: %s", e.getMessage());
@@ -72,7 +78,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                     request.getPageSize(), request.getPageToken());
             ListTopicsResponse.Builder response = ListTopicsResponse.newBuilder();
             for (StoredTopic t : page.items()) {
-                response.addTopics(Topic.newBuilder().setName(t.getName()).build());
+                response.addTopics(buildTopic(t));
             }
             if (page.nextPageToken() != null) {
                 response.setNextPageToken(page.nextPageToken());
@@ -116,9 +122,9 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         LOG.infof("updateTopic name=%s", request.getTopic().getName());
         try {
             FieldMask mask = request.hasUpdateMask() ? request.getUpdateMask() : FieldMask.getDefaultInstance();
-            io.floci.gcp.services.pubsub.model.StoredTopic stored =
-                    service.updateTopic(request.getTopic().getName(), request.getTopic(), mask);
-            responseObserver.onNext(Topic.newBuilder().setName(stored.getName()).build());
+            requireValidMessageRetention(request.getTopic());
+            StoredTopic stored = service.updateTopic(request.getTopic().getName(), request.getTopic(), mask);
+            responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("updateTopic failed: %s", e.getMessage());
@@ -173,6 +179,28 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
             LOG.warnf("detachSubscription failed: %s", e.getMessage());
             GcpGrpcController.grpcError(responseObserver, e);
         }
+    }
+
+    private static void requireValidMessageRetention(Topic topic) {
+        if (topic.hasMessageRetentionDuration() && !Durations.isValid(topic.getMessageRetentionDuration())) {
+            throw GcpException.invalidArgument("Invalid message_retention_duration");
+        }
+    }
+
+    private static Topic buildTopic(StoredTopic stored) {
+        Topic.Builder builder = Topic.newBuilder().setName(stored.getName());
+        if (stored.getLabels() != null) {
+            builder.putAllLabels(stored.getLabels());
+        }
+        if (stored.getMessageRetentionDuration() != null) {
+            try {
+                builder.setMessageRetentionDuration(Durations.parse(stored.getMessageRetentionDuration()));
+            } catch (ParseException e) {
+                LOG.debugf(e, "Ignoring invalid message retention duration for topic %s: %s",
+                        stored.getName(), stored.getMessageRetentionDuration());
+            }
+        }
+        return builder.build();
     }
 
 }

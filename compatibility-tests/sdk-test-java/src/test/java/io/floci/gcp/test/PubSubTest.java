@@ -25,6 +25,7 @@ import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.iam.v1.TestIamPermissionsResponse;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
@@ -43,6 +44,7 @@ import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
+import com.google.pubsub.v1.UpdateTopicRequest;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.AfterAll;
@@ -968,6 +970,52 @@ class PubSubTest {
                 topicAdminClient.deleteTopic(topicName);
             } catch (Exception ignored) {
                 // Same as above.
+            }
+        }
+    }
+
+    @Test
+    @Order(25)
+    void topicLabelsAndMessageRetentionRoundTrip() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("topic-fields"));
+        Duration threeDays = Duration.newBuilder().setSeconds(259200).build();
+        Duration oneDay = Duration.newBuilder().setSeconds(86400).build();
+        try {
+            Topic created = topicAdminClient.createTopic(Topic.newBuilder()
+                    .setName(topicName.toString())
+                    .putLabels("env", "local")
+                    .setMessageRetentionDuration(threeDays)
+                    .build());
+            assertThat(created.getLabelsMap()).containsExactly(Map.entry("env", "local"));
+            assertThat(created.getMessageRetentionDuration()).isEqualTo(threeDays);
+
+            Topic fetched = topicAdminClient.getTopic(topicName);
+            assertThat(fetched.getLabelsMap()).containsExactly(Map.entry("env", "local"));
+            assertThat(fetched.getMessageRetentionDuration()).isEqualTo(threeDays);
+
+            List<Topic> listed = new ArrayList<>();
+            topicAdminClient.listTopics("projects/" + PROJECT_ID).iterateAll().forEach(listed::add);
+            assertThat(listed).contains(fetched);
+
+            Topic updated = topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())
+                            .putLabels("env", "ci").setMessageRetentionDuration(oneDay))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("message_retention_duration"))
+                    .build());
+            assertThat(updated.getLabelsMap()).containsExactly(Map.entry("env", "ci"));
+            assertThat(updated.getMessageRetentionDuration()).isEqualTo(oneDay);
+
+            Topic cleared = topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString()))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration"))
+                    .build());
+            assertThat(cleared.hasMessageRetentionDuration()).isFalse();
+            assertThat(cleared.getLabelsMap()).containsExactly(Map.entry("env", "ci"));
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // The topic may not exist if createTopic failed.
             }
         }
     }

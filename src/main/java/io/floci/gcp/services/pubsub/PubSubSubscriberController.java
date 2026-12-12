@@ -57,6 +57,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBase {
 
     private static final Logger LOG = Logger.getLogger(PubSubSubscriberController.class);
+    private static final int MAX_MESSAGES_PER_RESPONSE = 1000;
+    // Netty holds back every stream of a connection while more bytes wait unsent than the connection window
+    // allows, and a stream the client stopped reading takes only its own window of a response. Small
+    // responses keep that unsent rest small.
+    private static final long MAX_RESPONSE_BYTES = 4 * 1024;
 
     private final PubSubService service;
 
@@ -161,9 +166,11 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void acknowledge(AcknowledgeRequest request, StreamObserver<Empty> responseObserver) {
         LOG.debugf("acknowledge subscription=%s ackIds=%d", request.getSubscription(), request.getAckIdsCount());
         try {
-            service.acknowledge(request.getSubscription(), request.getAckIdsList());
+            Runnable wakeStreams =
+                    service.acknowledgeWithoutNotification(request.getSubscription(), request.getAckIdsList());
             responseObserver.onNext(Empty.getDefaultInstance());
             responseObserver.onCompleted();
+            wakeStreams.run();
         } catch (Exception e) {
             LOG.warnf("acknowledge failed: %s", e.getMessage());
             GcpGrpcController.grpcError(responseObserver, e);
@@ -218,6 +225,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         AtomicReference<String> subscriptionRef = new AtomicReference<>();
         AtomicInteger streamAckDeadlineSeconds = new AtomicInteger();
         AtomicReference<Runnable> unregisterRef = new AtomicReference<>();
+        AtomicReference<StreamDelivery> streamRef = new AtomicReference<>();
         AtomicReference<IamGrpcDeliveryAuthorization.Delivery> deliveryAuthorizationRef =
                 new AtomicReference<>();
         AtomicBoolean closed = new AtomicBoolean(false);
@@ -236,6 +244,11 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         if (closed.get()) {
                             return;
                         }
+                        if (streamRef.get() != null
+                                && (request.getMaxOutstandingMessages() != 0 || request.getMaxOutstandingBytes() != 0)) {
+                            throw GcpException.invalidArgument("You must only set max_outstanding_messages and"
+                                    + " max_outstanding_bytes on the initial request.");
+                        }
                         if (request.getStreamAckDeadlineSeconds() > 0) {
                             streamAckDeadlineSeconds.set(request.getStreamAckDeadlineSeconds());
                         }
@@ -243,13 +256,14 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                             String sub = request.getSubscription();
                             subscriptionRef.set(sub);
                             deliveryAuthorizationRef.set(IamGrpcDeliveryAuthorization.current());
+                            PubSubService.MessageListener listener = () -> deliverStreamingMessages(
+                                    sub, responseObserver, unregisterRef, closed, deliveryLock,
+                                    deliveryAuthorizationRef.get(), StreamingPullRequest.getDefaultInstance(),
+                                    streamAckDeadlineSeconds.get(), streamRef.get());
+                            streamRef.set(new StreamDelivery(listener, new StreamFlowControl(
+                                    request.getMaxOutstandingMessages(), request.getMaxOutstandingBytes())));
                             Runnable previous = unregisterRef.getAndSet(
-                                    service.registerMessageListener(
-                                            sub,
-                                            () -> deliverStreamingMessages(
-                                                    sub, responseObserver, unregisterRef, closed, deliveryLock,
-                                                    deliveryAuthorizationRef.get(), StreamingPullRequest.getDefaultInstance(),
-                                                    streamAckDeadlineSeconds.get())));
+                                    service.registerMessageListener(sub, listener));
                             if (previous != null) {
                                 previous.run();
                             }
@@ -261,7 +275,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         return;
                     }
                     deliverStreamingMessages(sub, responseObserver, unregisterRef, closed, deliveryLock,
-                            deliveryAuthorizationRef.get(), request, streamAckDeadlineSeconds.get());
+                            deliveryAuthorizationRef.get(), request, streamAckDeadlineSeconds.get(), streamRef.get());
                 } catch (Exception e) {
                     LOG.warnf("streamingPull error: %s", e.getMessage());
                     failStreamingPull(responseObserver, unregisterRef, closed, deliveryLock, e);
@@ -281,6 +295,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             }
         };
     }
+
+    private record StreamDelivery(PubSubService.MessageListener listener, StreamFlowControl flowControl) {}
 
     private void modifyStreamingAckDeadlines(String sub, StreamingPullRequest request, List<Runnable> followUps) {
         if (request.getModifyDeadlineAckIdsCount() != request.getModifyDeadlineSecondsCount()) {
@@ -307,7 +323,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             Object deliveryLock,
             IamGrpcDeliveryAuthorization.Delivery deliveryAuthorization,
             StreamingPullRequest request,
-            int streamAckDeadlineSeconds) {
+            int streamAckDeadlineSeconds,
+            StreamDelivery stream) {
         List<Runnable> followUps = new ArrayList<>();
         try {
             Runnable delivery = () -> {
@@ -317,14 +334,18 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     }
                     if (!request.getAckIdsList().isEmpty()) {
                         LOG.debugf("streamingPull ack subscription=%s ackIds=%d", sub, request.getAckIdsCount());
-                        service.acknowledge(sub, request.getAckIdsList());
+                        followUps.add(service.acknowledgeWithoutNotification(sub, request.getAckIdsList()));
                     }
                     if (request.getModifyDeadlineAckIdsCount() > 0 || request.getModifyDeadlineSecondsCount() > 0) {
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
-                    PubSubService.PullResult result = service.pull(sub, 1000, streamAckDeadlineSeconds);
-                    List<ReceivedMessage> messages = result.messages();
-                    if (!messages.isEmpty()) {
+                    while (true) {
+                        PubSubService.PullResult result = service.pullForStream(sub, MAX_MESSAGES_PER_RESPONSE,
+                                MAX_RESPONSE_BYTES, streamAckDeadlineSeconds, stream.listener(), stream.flowControl());
+                        List<ReceivedMessage> messages = result.messages();
+                        if (messages.isEmpty()) {
+                            break;
+                        }
                         LOG.debugf("streamingPull deliver subscription=%s messages=%d", sub, messages.size());
                         StreamingPullResponse.Builder response = StreamingPullResponse.newBuilder()
                                 .addAllReceivedMessages(messages);

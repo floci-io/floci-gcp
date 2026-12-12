@@ -39,6 +39,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -49,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +63,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -962,6 +965,19 @@ public class PubSubService {
     // GCP gives messages delivered on a stream the stream's deadline, not the subscription's,
     // and treats a stream deadline under 10 seconds as 10.
     PullResult pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
+        return pull(subName, maxMessages, 0, streamAckDeadlineSeconds, null, null);
+    }
+
+    // A stream gets no more than its flow control allows, and one response holds maxBytes at most unless
+    // its first message is larger. Pub/Sub sends the messages of an ordering key down one stream: here
+    // the oldest open stream of a subscription with message ordering gets them all.
+    PullResult pullForStream(String subName, int maxMessages, long maxBytes, int streamAckDeadlineSeconds,
+            MessageListener stream, StreamFlowControl flowControl) {
+        return pull(subName, maxMessages, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
+    }
+
+    private PullResult pull(String subName, int maxMessages, long maxBytes, int streamAckDeadlineSeconds,
+            MessageListener stream, StreamFlowControl flowControl) {
         LOG.debugf("pull subscription=%s maxMessages=%d", subName, maxMessages);
         StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
@@ -971,22 +987,40 @@ public class PubSubService {
                 ? Math.clamp(streamAckDeadlineSeconds, MIN_STREAM_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS)
                 : sub.getAckDeadlineSeconds();
 
+        if (stream != null && sub.isEnableMessageOrdering() && !isOldestStream(subName, stream)) {
+            return new PullResult(List.of(), true);
+        }
+
         ConcurrentLinkedDeque<QueuedMessage> queue = queues.computeIfAbsent(subName, k -> new ConcurrentLinkedDeque<>());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.computeIfAbsent(subName, k -> new ConcurrentHashMap<>());
 
         List<ReceivedMessage> result = new ArrayList<>();
         int count = 0;
+        long resultBytes = 0;
         while (count < maxMessages) {
             String ackId = UUID.randomUUID().toString();
             Lease lease;
             synchronized (deliveredMap) {
-                QueuedMessage queued = queue.poll();
+                QueuedMessage queued = queue.peek();
                 if (queued == null) {
                     break;
                 }
+                long bytes = flowControl == null && maxBytes == 0 ? 0 : flowControlBytes(queued.message());
+                if (maxBytes > 0 && count > 0 && resultBytes + bytes > maxBytes) {
+                    break;
+                }
+                if (flowControl != null && !flowControl.hasRoomFor(bytes, deliveredMap.keySet())) {
+                    break;
+                }
+                resultBytes += bytes;
+                // Only holders of this lock change the head of the queue, so this takes the message peeked at.
+                queue.poll();
                 lease = new Lease(queued.message(), queued.deliveryCount() + 1,
                         clock.instant().plusSeconds(ackDeadlineSeconds));
                 deliveredMap.put(ackId, lease);
+                if (flowControl != null) {
+                    flowControl.sent(ackId, bytes);
+                }
             }
             StoredMessage msg = lease.message();
 
@@ -1016,20 +1050,50 @@ public class PubSubService {
         return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
+    private boolean isOldestStream(String subName, MessageListener stream) {
+        CopyOnWriteArrayList<MessageListener> subscriptionListeners = listeners.get(subName);
+        if (subscriptionListeners == null) {
+            return true;
+        }
+        Iterator<MessageListener> open = subscriptionListeners.iterator();
+        return !open.hasNext() || open.next() == stream;
+    }
+
+    private static long flowControlBytes(StoredMessage message) {
+        long bytes = message.getData() == null ? 0 : message.getData().length;
+        if (message.getAttributes() != null) {
+            for (Map.Entry<String, String> attribute : message.getAttributes().entrySet()) {
+                bytes += utf8Length(attribute.getKey()) + utf8Length(attribute.getValue());
+            }
+        }
+        return bytes + utf8Length(message.getOrderingKey());
+    }
+
+    private static int utf8Length(String value) {
+        return value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length;
+    }
+
     // ── Acknowledge ────────────────────────────────────────────────────────────
 
     public void acknowledge(String subName, List<String> ackIds) {
+        acknowledgeWithoutNotification(subName, ackIds).run();
+    }
+
+    // The returned follow-up lets streams send what the acks made room for. Run it once no lock is held.
+    Runnable acknowledgeWithoutNotification(String subName, List<String> ackIds) {
         LOG.debugf("acknowledge subscription=%s ackIds=%d", subName, ackIds.size());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.get(subName);
         if (deliveredMap == null) {
             LOG.warnf("acknowledge: no delivered map for subscription=%s", subName);
-            return;
+            return NO_FOLLOW_UP;
         }
         Instant now = clock.instant();
         for (String ackId : ackIds) {
             // GCP returns success for an expired ack ID but still redelivers the message.
             deliveredMap.computeIfPresent(ackId, (id, lease) -> lease.isExpired(now) ? lease : null);
         }
+        ConcurrentLinkedDeque<QueuedMessage> queue = queues.get(subName);
+        return queue == null || queue.isEmpty() ? NO_FOLLOW_UP : () -> notifyListeners(subName);
     }
 
     // ── ModifyAckDeadline ──────────────────────────────────────────────────────
@@ -1187,7 +1251,8 @@ public class PubSubService {
     private Runnable followUp(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,
             ConcurrentLinkedDeque<QueuedMessage> queue, boolean requeued, List<Lease> deadLetters) {
         return () -> {
-            if (requeued) {
+            // A dead-lettered lease also makes room on its stream for what is still queued.
+            if (requeued || !queue.isEmpty()) {
                 notifyListeners(sub.getName());
             }
             if (!deadLetters.isEmpty()) {
@@ -1281,11 +1346,25 @@ public class PubSubService {
     }
 
     Runnable registerMessageListener(String subName, MessageListener listener) {
-        getSubscription(subName);
+        boolean ordered = getSubscription(subName).isEnableMessageOrdering();
         CopyOnWriteArrayList<MessageListener> subscriptionListeners =
                 listeners.computeIfAbsent(subName, k -> new CopyOnWriteArrayList<>());
         subscriptionListeners.add(listener);
-        return () -> subscriptionListeners.remove(listener);
+        return () -> {
+            // The next stream takes over an ordered subscription, so let it pull what is queued.
+            if (subscriptionListeners.remove(listener) && ordered) {
+                notifyListenersLater(subName);
+            }
+        };
+    }
+
+    // For callers that hold a stream's lock: notifying wakes other streams, which take their own.
+    private void notifyListenersLater(String subName) {
+        try {
+            leaseExpiryExecutor.execute(() -> notifyListeners(subName));
+        } catch (RejectedExecutionException e) {
+            LOG.debugf("stream wake dropped, the service is shutting down: subscription=%s", subName);
+        }
     }
 
     void notifyListeners(String subName) {

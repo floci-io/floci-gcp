@@ -2,8 +2,11 @@ package io.floci.gcp.test;
 
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.core.ApiFuture;
+import com.google.api.core.ApiFutures;
 import com.google.api.gax.core.NoCredentialsProvider;
 import com.google.api.gax.grpc.GrpcTransportChannel;
+import com.google.api.gax.rpc.BidiStream;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
@@ -42,6 +45,8 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.Snapshot;
+import com.google.pubsub.v1.StreamingPullRequest;
+import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
@@ -61,7 +66,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -1178,6 +1186,84 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(30)
+    void streamingPullHoldsAStreamAtMaxOutstandingMessagesUntilAnAck() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("flow-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("flow-sub"));
+        topicAdminClient.createTopic(topicName);
+        subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+
+        SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
+                .setTransportChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+            publishMany(topicName, 8);
+            BidiStream<StreamingPullRequest, StreamingPullResponse> stream =
+                    subscriberStub.streamingPullCallable().call();
+            List<ReceivedMessage> received = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> reading = CompletableFuture.runAsync(() -> {
+                for (StreamingPullResponse response : stream) {
+                    received.addAll(response.getReceivedMessagesList());
+                }
+            });
+            stream.send(StreamingPullRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .setStreamAckDeadlineSeconds(60)
+                    .setMaxOutstandingMessages(3)
+                    .build());
+            assertThat(settledSize(received, 3)).isEqualTo(3);
+
+            subscriberStub.acknowledgeCallable().call(AcknowledgeRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .addAckIds(received.get(0).getAckId())
+                    .addAckIds(received.get(1).getAckId())
+                    .build());
+            assertThat(settledSize(received, 5)).isEqualTo(5);
+
+            stream.send(StreamingPullRequest.newBuilder().setMaxOutstandingMessages(7).build());
+            assertThatThrownBy(() -> reading.get(10, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You must only set max_outstanding_messages and max_outstanding_bytes"
+                            + " on the initial request.");
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(31)
+    void streamingSubscriberReceivesABacklogLargerThanItsFlowControl() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-sub"));
+        topicAdminClient.createTopic(topicName);
+        subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+        int backlog = 2500;
+        publishMany(topicName, backlog);
+
+        Set<String> receivedIds = ConcurrentHashMap.newKeySet();
+        MessageReceiver receiver = (message, consumer) -> {
+            receivedIds.add(message.getMessageId());
+            consumer.ack();
+        };
+        Subscriber subscriber = Subscriber.newBuilder(subName.toString(), receiver)
+                .setChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        subscriber.startAsync().awaitRunning();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (receivedIds.size() < backlog && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(receivedIds).hasSize(backlog);
+        } finally {
+            subscriber.stopAsync().awaitTerminated(10, TimeUnit.SECONDS);
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static Duration seconds(long seconds) {
         return Duration.newBuilder().setSeconds(seconds).build();
     }
@@ -1237,6 +1323,35 @@ class PubSubTest {
         assertThat(subscriptionAdminClient.pull(sub, 1).getReceivedMessagesList())
                 .extracting(received -> received.getMessage().getData().toStringUtf8())
                 .containsExactly("after-update");
+    }
+
+    // Waits for the expected messages, then a little longer so anything sent past them shows up too.
+    private static int settledSize(List<ReceivedMessage> received, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (received.size() < expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(500);
+        return received.size();
+    }
+
+    private static void publishMany(ProjectTopicName topicName, int count) throws Exception {
+        Publisher publisher = Publisher.newBuilder(topicName)
+                .setChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try {
+            List<ApiFuture<String>> published = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                published.add(publisher.publish(PubsubMessage.newBuilder()
+                        .setData(ByteString.copyFromUtf8("message-" + i))
+                        .build()));
+            }
+            ApiFutures.allAsList(published).get(30, TimeUnit.SECONDS);
+        } finally {
+            publisher.shutdown();
+            publisher.awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     private static void publishOne(ProjectTopicName topicName, String data) throws Exception {

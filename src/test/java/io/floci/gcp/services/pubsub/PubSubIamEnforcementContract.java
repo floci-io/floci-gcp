@@ -509,7 +509,8 @@ abstract class PubSubIamEnforcementContract {
         CountDownLatch delivered = new CountDownLatch(1);
         AtomicReference<Throwable> error = new AtomicReference<>();
         StreamObserver<StreamingPullRequest> requests = streamingRequests(closed, error, delivered);
-        requests.onNext(StreamingPullRequest.newBuilder().setSubscription(subscription).build());
+        requests.onNext(StreamingPullRequest.newBuilder().setSubscription(subscription)
+                .setMaxOutstandingMessages(1000).build());
         assertTrue(delivered.await(5, TimeUnit.SECONDS));
         policies.setPolicy(subscription, new StoredPolicy());
         requests.onNext(StreamingPullRequest.getDefaultInstance());

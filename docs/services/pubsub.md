@@ -378,6 +378,20 @@ gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_
 one, like Pub/Sub. Past 10 MiB the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where
 Pub/Sub answers `INVALID_ARGUMENT`. REST `publish` has no such check.
 
+## StreamingPull Flow Control
+
+A stream holds no more unacknowledged messages than the `max_outstanding_messages` and
+`max_outstanding_bytes` of its first request allow. Zero or less means no limit. A message that
+would take the stream over the byte limit waits, unless the stream holds nothing. The stream gets
+more once its messages are acknowledged, nacked, expired or dropped by a seek. Setting either
+field on a later request ends the stream with `INVALID_ARGUMENT`.
+
+The byte count is the size of the data, the attributes and the ordering key. Pub/Sub counts a
+different size, so it can stop a few messages earlier or later than the emulator does.
+
+On a subscription with message ordering, the oldest open stream receives every message. Pub/Sub
+spreads the ordering keys over the open streams.
+
 ## IAM Policies
 
 IAM policies on topics, subscriptions, and snapshots are stored and returned.

@@ -562,8 +562,8 @@ Not supported: column default values
 flushed, is kept in the configured storage mode, so with persistent storage a PENDING or BUFFERED
 stream survives a restart. The table also records how many of each stream's rows it holds, in the
 same write as the rows, so an append, flush or commit retried after a crash is not applied twice.
-`POST /_floci/state/reset` drops every write stream. The emulator's gRPC request limit is 4 MiB, below
-BigQuery's 10 MB `AppendRows` limit.
+`POST /_floci/state/reset` drops every write stream. The emulator's gRPC request limit is 10 MiB, and it
+does not check BigQuery's own 10 MB `AppendRows` limit.
 
 ## Load jobs
 

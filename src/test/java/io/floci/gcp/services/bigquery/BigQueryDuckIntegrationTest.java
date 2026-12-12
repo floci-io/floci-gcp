@@ -3846,6 +3846,27 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aHexadecimalIntegerLiteralIsAnInt64LikeBigQuery() {
+        query(Map.of("query", "SELECT 0x1E AS v, 0x1e + 1 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("30", "31")));
+        query(Map.of("query", "SELECT 0X1F AS v, -0x10 AS w, 0x7FFFFFFFFFFFFFFF AS m", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("31", "-16", "9223372036854775807")));
+        query(Map.of("query", "SELECT CAST(0x10 AS STRING) AS v, 0x10 * 2 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("16", "32")));
+        query(Map.of("query", "SELECT STRUCT<a INT64>(0x1E) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v", equalTo("30"));
+        query(Map.of("query", "SELECT 0x8000000000000000 AS v", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid hex integer literal: 0x8000000000000000"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

@@ -1075,6 +1075,94 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void createSubscriptionRefusesAMessageRetentionOutsideTheRangeBeforeItLooksForTheSubscription() {
+        service.createTopic("projects/p1/topics/t1");
+        Subscription named = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setTopic("projects/p1/topics/t1").build();
+
+        RecordingObserver<Subscription> create = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder()
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(1)).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(create.error.get()).getCode());
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.",
+                Status.fromThrowable(create.error.get()).getDescription());
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+
+        RecordingObserver<Subscription> zero = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder()
+                .setMessageRetentionDuration(com.google.protobuf.Duration.getDefaultInstance()).build(), zero);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(zero.error.get()).getCode());
+
+        RecordingObserver<Subscription> malformed = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(-5)).build(), malformed);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(malformed.error.get()).getCode());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                Status.fromThrowable(malformed.error.get()).getDescription());
+
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        RecordingObserver<Subscription> existing = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(744 * 3600 + 1)).build(), existing);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(existing.error.get()).getCode());
+
+        RecordingObserver<Subscription> bounds = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/shortest")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(600)).build(), bounds);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/longest")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(744 * 3600)).build(),
+                bounds);
+        assertNull(bounds.error.get());
+        assertEquals(2, bounds.values.size());
+    }
+
+    @Test
+    void updateSubscriptionChecksTheMessageRetentionRangeOnlyWhenTheMaskNamesIt() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        Subscription fiveMinutes = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .putLabels("env", "ci")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(300)).build();
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("message_retention_duration"))
+                .build(), update);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(update.error.get()).getCode());
+        assertEquals("The value for message retention duration is out of bounds. You passed 5m in the request,"
+                + " but the value must be between 10m and 744h.",
+                Status.fromThrowable(update.error.get()).getDescription());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> relabelled = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), relabelled);
+        assertNull(relabelled.error.get());
+        assertEquals(Map.of("env", "ci"), relabelled.values.get(0).getLabelsMap());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(fiveMinutes.toBuilder().setName("projects/p1/subscriptions/missing"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+
+        Subscription malformed = fiveMinutes.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(-5)).build();
+        RecordingObserver<Subscription> refused = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(malformed)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), refused);
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                Status.fromThrowable(refused.error.get()).getDescription());
+        RecordingObserver<Subscription> ignored = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(malformed)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), ignored);
+        assertNull(ignored.error.get());
+    }
+
+    @Test
     void createSubscriptionOverGrpcKeepsAnEmptyRetryPolicyWithItsDefaults() {
         service.createTopic("projects/p1/topics/t1");
 

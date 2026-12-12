@@ -1082,6 +1082,38 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(29)
+    void subscriptionMessageRetentionOutsideTheRangeIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("sub-retention-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("sub-retention"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setMessageRetentionDuration(seconds(1)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for message retention duration is out of bounds."
+                            + " You passed 1s in the request, but the value must be between 10m and 744h.");
+
+            Subscription created = subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setMessageRetentionDuration(seconds(600)).build());
+            assertThat(created.getMessageRetentionDuration()).isEqualTo(seconds(600));
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setMessageRetentionDuration(seconds(744 * 3600 + 1)))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You passed 744h1s in the request");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getMessageRetentionDuration())
+                    .isEqualTo(seconds(600));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static Duration seconds(long seconds) {
         return Duration.newBuilder().setSeconds(seconds).build();
     }

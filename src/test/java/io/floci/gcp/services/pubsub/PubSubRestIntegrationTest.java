@@ -975,6 +975,52 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void subscriptionMessageRetentionOutsideTheRangeIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-subscription-retention";
+        String topic = "projects/pubsub-rest-subscription-retention/topics/events";
+        String outOfBounds = "The value for message retention duration is out of bounds. You passed 5m in the"
+                + " request, but the value must be between 10m and 744h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400).body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\", \"labels\": {\"env\": \"ci\"}},"
+                        + " \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("ci"))
+                .body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/missing")
+                .then().statusCode(404);
+    }
+
+    @Test
     void topicMessageRetentionOutsideTheRangeIsRefusedOverRest() {
         String base = "/v1/projects/pubsub-rest-topic-retention";
 

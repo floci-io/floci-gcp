@@ -249,7 +249,7 @@ public class PubSubService {
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration) {
         LOG.infof("createTopic name=%s", name);
-        TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (topicStore.get(name).isPresent()) {
             LOG.warnf("createTopic failed: topic already exists name=%s", name);
             throw GcpException.alreadyExists("Topic already exists: " + name);
@@ -281,7 +281,7 @@ public class PubSubService {
         StoredTopic stored = getTopic(name);
         if (updateMask.getPathsList().contains("message_retention_duration")
                 && topicProto.hasMessageRetentionDuration()) {
-            TopicMessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
+            MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -303,7 +303,7 @@ public class PubSubService {
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
         boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
         if (retentionMasked) {
-            TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
@@ -374,6 +374,7 @@ public class PubSubService {
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
+        MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -431,6 +432,10 @@ public class PubSubService {
         StoredSubscription stored = getSubscription(subProto.getName());
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
+        }
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && subProto.hasMessageRetentionDuration()) {
+            MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
@@ -515,6 +520,10 @@ public class PubSubService {
         if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
             throw filterNotMutable(stored.getName());
         }
+        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        if (retentionMasked) {
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                 blankToNull(pushEndpoint), pushOidcToken);
 
@@ -531,7 +540,7 @@ public class PubSubService {
                 stored.setRetainAckedMessages(retainAckedMessages);
             }
         }
-        if (replaceAll || masked(updateMaskPaths, "message_retention_duration")) {
+        if (retentionMasked) {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
         }
         if (pushConfigChange != null) {

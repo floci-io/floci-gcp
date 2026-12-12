@@ -68,6 +68,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            if (request.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(request.getMessageRetentionDuration());
+            }
             DeadLetterPolicy deadLetterPolicy = request.getDeadLetterPolicy();
             StoredSubscription stored = service.createSubscription(
                     request.getName(), request.getTopic(), request.getAckDeadlineSeconds(),

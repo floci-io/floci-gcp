@@ -134,6 +134,8 @@ class PubSubPublisherControllerTest {
         controller.createTopic(Topic.newBuilder().setName(TOPIC)
                 .setMessageRetentionDuration(malformed).build(), create);
         assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                create.description());
         assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
 
         service.createTopic(TOPIC, null, "259200s");
@@ -142,7 +144,21 @@ class PubSubPublisherControllerTest {
                 .setTopic(Topic.newBuilder().setName(TOPIC).setMessageRetentionDuration(malformed))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
         assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                update.description());
         assertEquals("259200s", service.getTopic(TOPIC).getMessageRetentionDuration());
+
+        Topic relabelled = updateTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "ci")
+                .setMessageRetentionDuration(malformed).build(), "labels");
+        assertEquals(Map.of("env", "ci"), relabelled.getLabelsMap());
+        assertEquals(THREE_DAYS, relabelled.getMessageRetentionDuration());
+
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName("projects/p1/topics/missing")
+                        .setMessageRetentionDuration(malformed))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
     }
 
     @Test

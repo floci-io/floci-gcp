@@ -39,6 +39,7 @@ import com.google.pubsub.v1.PullRequest;
 import com.google.pubsub.v1.PullResponse;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
@@ -1049,6 +1050,40 @@ class PubSubTest {
                 // The topic may not exist if createTopic failed.
             }
         }
+    }
+
+    @Test
+    @Order(28)
+    void subscriptionRetryPolicyIsCheckedAndGetsItsDefaults() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("retry-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("retry-sub"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setRetryPolicy(RetryPolicy.newBuilder().setMinimumBackoff(seconds(601))).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for minimum_backoff is out of bounds."
+                            + " You passed 10m1s in the request, but the value must be between 0 and 10m.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setRetryPolicy(RetryPolicy.newBuilder()
+                            .setMinimumBackoff(seconds(100)).setMaximumBackoff(seconds(50))).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(
+                            "The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s.");
+
+            Subscription created = subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setRetryPolicy(RetryPolicy.newBuilder().setMaximumBackoff(seconds(5))).build());
+            assertThat(created.getRetryPolicy().getMinimumBackoff()).isEqualTo(seconds(5));
+            assertThat(created.getRetryPolicy().getMaximumBackoff()).isEqualTo(seconds(5));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    private static Duration seconds(long seconds) {
+        return Duration.newBuilder().setSeconds(seconds).build();
     }
 
     @ParameterizedTest

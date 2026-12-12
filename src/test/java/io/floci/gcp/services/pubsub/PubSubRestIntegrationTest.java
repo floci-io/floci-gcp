@@ -1148,6 +1148,54 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void retryPolicyOutOfRangeOrWithAnUnknownNameIsRefusedOverRest() {
+        String project = "pubsub-rest-retry-policy-range";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        String outOfBounds = "The value for minimum_backoff is out of bounds. You passed 10m1s in the request,"
+                + " but the value must be between 0 and 10m.";
+
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\": {\"minimumBackoff\": \"601s\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\":"
+                        + " {\"minimumBackoff\": \"100s\", \"maximumBackoff\": \"50s\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.message",
+                        equalTo("The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s."));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\": {\"minimumBackoff\": \"15s\", \"bogus\": \"1\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("Invalid JSON payload received. Unknown name \"bogus\""
+                        + " at 'retry_policy': Cannot find field."));
+        given().when().get(base + "/subscriptions/reader").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"retryPolicy\": {\"minimumBackoff\": null, \"maximumBackoff\": \"5s\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("5s"))
+                .body("retryPolicy.maximumBackoff", equalTo("5s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"601s\"}},"
+                        + " \"updateMask\": \"retryPolicy\"}")
+                .when().patch(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"601s\"}},"
+                        + " \"updateMask\": \"retryPolicy\"}")
+                .when().patch(base + "/subscriptions/missing").then().statusCode(400)
+                .body("error.message", equalTo(outOfBounds));
+        given().when().get(base + "/subscriptions/reader").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("5s"))
+                .body("retryPolicy.maximumBackoff", equalTo("5s"));
+    }
+
+    @Test
     void retryPolicyTakesProtoFieldNamesAndAnswersWithJsonNames() {
         String project = "pubsub-rest-retry-policy-names";
         String base = "/v1/projects/" + project;

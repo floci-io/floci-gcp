@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.RetryPolicy;
+import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -9,6 +10,8 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SubscriptionRetryPolicyTest {
 
@@ -34,5 +37,102 @@ class SubscriptionRetryPolicyTest {
 
         assertEquals(Map.of("minimumBackoff", "20s", "maximumBackoff", "600s"),
                 SubscriptionRetryPolicy.toStored(rest));
+    }
+
+    @Test
+    void backoffOutsideZeroToTenMinutesIsRefused() {
+        assertRefused("The value for minimum_backoff is out of bounds. You passed 10m1s in the request,"
+                + " but the value must be between 0 and 10m.", policy(601L, null));
+        assertRefused("The value for maximum_backoff is out of bounds. You passed 10m1s in the request,"
+                + " but the value must be between 0 and 10m.", policy(null, 601L));
+        assertRefused("The value for minimum_backoff is out of bounds. You passed -1s in the request,"
+                + " but the value must be between 0 and 10m.", policy(-1L, null));
+        assertRefused("The value for maximum_backoff is out of bounds. You passed -1s in the request,"
+                + " but the value must be between 0 and 10m.", policy(null, -1L));
+
+        assertEquals(Map.of("minimumBackoff", "0s", "maximumBackoff", "0s"),
+                SubscriptionRetryPolicy.toStored(true, policy(0L, 0L)));
+        assertEquals(Map.of("minimumBackoff", "600s", "maximumBackoff", "600s"),
+                SubscriptionRetryPolicy.toStored(true, policy(600L, 600L)));
+    }
+
+    @Test
+    void maximumBelowTheMinimumIsRefused() {
+        assertRefused("The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s.",
+                policy(100L, 50L));
+    }
+
+    @Test
+    void unsetMinimumFollowsAMaximumBelowTenSeconds() {
+        assertEquals(Map.of("minimumBackoff", "5s", "maximumBackoff", "5s"),
+                SubscriptionRetryPolicy.toStored(true, policy(null, 5L)));
+        assertEquals(Map.of("minimumBackoff", "0s", "maximumBackoff", "0s"),
+                SubscriptionRetryPolicy.toStored(true, policy(null, 0L)));
+        assertEquals(Map.of("minimumBackoff", "10s", "maximumBackoff", "11s"),
+                SubscriptionRetryPolicy.toStored(true, policy(null, 11L)));
+        assertEquals(Map.of("minimumBackoff", "600s", "maximumBackoff", "600s"),
+                SubscriptionRetryPolicy.toStored(true, policy(600L, null)));
+        assertEquals(Map.of("minimumBackoff", "5s", "maximumBackoff", "5s"),
+                SubscriptionRetryPolicy.toStored(Map.of("maximumBackoff", "5s")));
+    }
+
+    @Test
+    void restPolicyIsCheckedLikeTheGrpcOne() {
+        GcpException range = assertThrows(GcpException.class,
+                () -> SubscriptionRetryPolicy.toStored(Map.of("minimumBackoff", "601s")));
+        assertEquals("The value for minimum_backoff is out of bounds. You passed 10m1s in the request,"
+                + " but the value must be between 0 and 10m.", range.getMessage());
+
+        GcpException order = assertThrows(GcpException.class,
+                () -> SubscriptionRetryPolicy.toStored(Map.of("minimumBackoff", "100s", "maximumBackoff", "50s")));
+        assertEquals("The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s.",
+                order.getMessage());
+    }
+
+    @Test
+    void restPolicyWithAnUnknownNameIsRefused() {
+        Map<String, Object> rest = new LinkedHashMap<>();
+        rest.put("minimumBackoff", "15s");
+        rest.put("bogus", "1");
+
+        GcpException unknown = assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.toStored(rest));
+        assertEquals("Invalid JSON payload received. Unknown name \"bogus\" at 'retry_policy': Cannot find field.",
+                unknown.getMessage());
+    }
+
+    @Test
+    void restNullBackoffCountsAsUnset() {
+        Map<String, Object> rest = new LinkedHashMap<>();
+        rest.put("minimumBackoff", null);
+        rest.put("maximumBackoff", "30s");
+
+        assertEquals(Map.of("minimumBackoff", "10s", "maximumBackoff", "30s"), SubscriptionRetryPolicy.toStored(rest));
+    }
+
+    @Test
+    void restBackoffThatIsNotADurationIsStoredAsSent() {
+        for (Object value : new Object[] {"abc", "abcs", "1.5.5s", 10}) {
+            Map<String, Object> stored = SubscriptionRetryPolicy.toStored(Map.of("minimumBackoff", value));
+
+            assertEquals(value, stored.get("minimumBackoff"), String.valueOf(value));
+            assertEquals("600s", stored.get("maximumBackoff"), String.valueOf(value));
+            assertFalse(SubscriptionRetryPolicy.toProto(stored).hasMinimumBackoff(), String.valueOf(value));
+        }
+    }
+
+    private static void assertRefused(String message, RetryPolicy policy) {
+        GcpException refused = assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.toStored(true, policy));
+        assertEquals(message, refused.getMessage());
+    }
+
+    private static RetryPolicy policy(Long minimumSeconds, Long maximumSeconds) {
+        RetryPolicy.Builder builder = RetryPolicy.newBuilder();
+        if (minimumSeconds != null) {
+            builder.setMinimumBackoff(Durations.fromSeconds(minimumSeconds));
+        }
+        if (maximumSeconds != null) {
+            builder.setMaximumBackoff(Durations.fromSeconds(maximumSeconds));
+        }
+        return builder.build();
     }
 }

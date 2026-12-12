@@ -978,6 +978,62 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void retryPolicyOutOfRangeIsRefusedOverGrpcBeforeTheSubscriptionIsLookedUp() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        RetryPolicy tooLong = RetryPolicy.newBuilder()
+                .setMinimumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(601)).build();
+        String outOfBounds = "The value for minimum_backoff is out of bounds. You passed 10m1s in the request,"
+                + " but the value must be between 0 and 10m.";
+
+        RecordingObserver<Subscription> existing = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setTopic("projects/p1/topics/t1").setRetryPolicy(tooLong).build(), existing);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(existing.error.get()).getCode());
+        assertEquals(outOfBounds, Status.fromThrowable(existing.error.get()).getDescription());
+
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/missing")
+                        .setRetryPolicy(tooLong))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("retry_policy")).build(), missing);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(missing.error.get()).getCode());
+
+        RecordingObserver<Subscription> unmasked = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                        .putLabels("env", "ci")
+                        .setRetryPolicy(RetryPolicy.newBuilder()
+                                .setMinimumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(100))
+                                .setMaximumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(50))))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), unmasked);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(unmasked.error.get()).getCode());
+        assertEquals("The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s.",
+                Status.fromThrowable(unmasked.error.get()).getDescription());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getRetryPolicy());
+    }
+
+    @Test
+    void updateSubscriptionOverGrpcLowersTheDefaultMinimumToASmallMaximum() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+
+        RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder()
+                        .setName("projects/p1/subscriptions/s1")
+                        .setRetryPolicy(RetryPolicy.newBuilder()
+                                .setMaximumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(5))))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("retry_policy"))
+                .build(), responseObserver);
+
+        assertNull(responseObserver.error.get());
+        assertEquals(5, responseObserver.values.get(0).getRetryPolicy().getMinimumBackoff().getSeconds());
+        assertEquals(5, responseObserver.values.get(0).getRetryPolicy().getMaximumBackoff().getSeconds());
+    }
+
+    @Test
     void createSubscriptionOverGrpcKeepsAnEmptyRetryPolicyWithItsDefaults() {
         service.createTopic("projects/p1/topics/t1");
 

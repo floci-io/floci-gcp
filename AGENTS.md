@@ -110,8 +110,8 @@ Before changing resource lifecycles, parent deletion, concurrency, locking, or s
 
 | Protocol | Services | Transport | Implementation |
 |----------|----------|-----------|----------------|
-| gRPC | Pub/Sub, Firestore, Datastore, Secret Manager, Cloud Tasks, Cloud Scheduler, Cloud KMS, Cloud Logging, Cloud Monitoring, IAM, GCS, BigQuery (Storage Read and Write APIs), Locations (`google.cloud.location.Locations` mixin) | HTTP/2 + proto3 | Generated `*Grpc.*ImplBase` subclass (Datastore and Locations implement `BindableService` directly) + `GcpGrpcController.grpcError` |
-| REST JSON | 24 services under `src/main/java/io/floci/gcp/services/`; of the gRPC services above, only Firestore has no JAX-RS controller | HTTP/1.1 or HTTP/2 | JAX-RS |
+| gRPC | Pub/Sub, Firestore, Datastore, Secret Manager, Cloud Tasks, Cloud Scheduler, Cloud KMS, Cloud Logging, Cloud Monitoring, IAM, GCS, BigQuery (Storage Read and Write APIs), Cloud Bigtable (data and table admin), Locations (`google.cloud.location.Locations` mixin) | HTTP/2 + proto3 | Generated `*Grpc.*ImplBase` subclass (Datastore and Locations implement `BindableService` directly) + `GcpGrpcController.grpcError` |
+| REST JSON | 24 services under `src/main/java/io/floci/gcp/services/`; of the gRPC services above, only Firestore and Cloud Bigtable have no JAX-RS controller | HTTP/1.1 or HTTP/2 | JAX-RS |
 | HTTP/protobuf | Datastore | HTTP/1.1 or HTTP/2 | JAX-RS, `application/x-protobuf` |
 | REST XML | GCS (object operations) | HTTP/1.1 or HTTP/2 | JAX-RS + `XmlBuilder` |
 
@@ -612,6 +612,8 @@ Pre-compiled stub artifacts used (do not add raw `.proto` codegen), all under `c
 - `grpc-google-cloud-monitoring-v3`
 - `grpc-google-cloud-storage-v2`
 - `grpc-google-cloud-bigquerystorage-v1`
+- `grpc-google-cloud-bigtable-v2`
+- `grpc-google-cloud-bigtable-admin-v2`
 - `grpc-google-iam-v1`
 - `proto-google-cloud-datastore-v1` (protos only; Datastore implements `BindableService` directly)
 - `proto-google-cloud-eventarc-v1`

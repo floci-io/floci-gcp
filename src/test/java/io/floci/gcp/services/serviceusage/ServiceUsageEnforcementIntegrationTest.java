@@ -1,5 +1,10 @@
 package io.floci.gcp.services.serviceusage;
 
+import com.google.bigtable.admin.v2.BigtableTableAdminGrpc;
+import com.google.bigtable.admin.v2.ListTablesRequest;
+import com.google.bigtable.v2.BigtableGrpc;
+import com.google.bigtable.v2.MutateRowRequest;
+import com.google.bigtable.v2.Mutation;
 import com.google.cloud.bigquery.storage.v1.AppendRowsRequest;
 import com.google.cloud.bigquery.storage.v1.AppendRowsResponse;
 import com.google.cloud.bigquery.storage.v1.BigQueryReadGrpc;
@@ -32,6 +37,7 @@ import com.google.monitoring.v3.ListUptimeCheckConfigsRequest;
 import com.google.monitoring.v3.NotificationChannelServiceGrpc;
 import com.google.monitoring.v3.UptimeCheckServiceGrpc;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.PublisherGrpc;
 import com.google.pubsub.v1.Topic;
@@ -254,6 +260,48 @@ class ServiceUsageEnforcementIntegrationTest {
 
         enable(project, "pubsub.googleapis.com");
         assertEquals(topic.getName(), publisher.createTopic(topic).getName());
+    }
+
+    @Test
+    void bigtableDataCallsAreGatedOnTheProjectTheirTableNames() {
+        String project = "su-enforce-bigtable";
+        String table = "projects/" + project + "/instances/i1/tables/t1";
+        BigtableGrpc.BigtableBlockingStub bigtable = BigtableGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(10, TimeUnit.SECONDS);
+        Mutation mutation = Mutation.newBuilder().setDeleteFromRow(Mutation.DeleteFromRow.getDefaultInstance())
+                .build();
+        MutateRowRequest byTable = MutateRowRequest.newBuilder().setTableName(table)
+                .setRowKey(ByteString.copyFromUtf8("r1")).addMutations(mutation).build();
+
+        StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> bigtable.mutateRow(byTable));
+        assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
+        ErrorInfo info = errorInfo(error);
+        assertEquals("bigtable.googleapis.com", info.getMetadataOrThrow("service"));
+        assertEquals("projects/" + project, info.getMetadataOrThrow("consumer"));
+
+        enable(project, "bigtable.googleapis.com");
+        StatusRuntimeException unimplemented = assertThrows(StatusRuntimeException.class,
+                () -> bigtable.mutateRow(byTable));
+        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode());
+    }
+
+    @Test
+    void bigtableTableAdminIsGatedApartFromTheDataApi() {
+        String project = "su-enforce-bigtable-admin";
+        BigtableTableAdminGrpc.BigtableTableAdminBlockingStub admin = BigtableTableAdminGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(10, TimeUnit.SECONDS);
+        ListTablesRequest list = ListTablesRequest.newBuilder().setParent("projects/" + project + "/instances/i1")
+                .build();
+
+        enable(project, "bigtable.googleapis.com");
+        StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> admin.listTables(list));
+        assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
+        assertEquals("bigtableadmin.googleapis.com", errorInfo(error).getMetadataOrThrow("service"));
+
+        enable(project, "bigtableadmin.googleapis.com");
+        StatusRuntimeException unimplemented = assertThrows(StatusRuntimeException.class,
+                () -> admin.listTables(list));
+        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode());
     }
 
     @Test

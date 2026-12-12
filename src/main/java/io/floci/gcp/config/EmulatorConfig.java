@@ -425,6 +425,9 @@ public interface EmulatorConfig {
     interface PubSubServiceConfig {
         @WithDefault("true")
         boolean enabled();
+        /** How long after Publish a message stays out of StreamingPull. Zero delivers it at once. */
+        @WithDefault("10ms")
+        Duration streamDeliveryDelay();
     }
 
     interface FirestoreServiceConfig {

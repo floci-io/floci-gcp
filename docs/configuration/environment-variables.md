@@ -91,6 +91,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | How often abandoned upload sessions are swept; `0` disables the sweeper |
 | `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
 | `FLOCI_GCP_SERVICES_PUBSUB_ENABLED` | `true` | Pub/Sub |
+| `FLOCI_GCP_SERVICES_PUBSUB_STREAM_DELIVERY_DELAY` | `10ms` | How long after Publish a message stays out of StreamingPull. `0` delivers it at once |
 | `FLOCI_GCP_SERVICES_FIRESTORE_ENABLED` | `true` | Firestore |
 | `FLOCI_GCP_SERVICES_DATASTORE_ENABLED` | `true` | Datastore |
 | `FLOCI_GCP_SERVICES_SECRETMANAGER_ENABLED` | `true` | Secret Manager |

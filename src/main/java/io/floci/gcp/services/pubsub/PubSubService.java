@@ -131,6 +131,10 @@ public class PubSubService {
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
+    private final Set<String> pendingStreamWakes = ConcurrentHashMap.newKeySet();
+    // Pub/Sub delivers a message to a stream some time after it answers Publish, so a publisher
+    // has the message ID before its subscriber gets the message.
+    private final Duration streamDeliveryDelay;
     private final Clock clock;
     // Null outside tests: a push then waits the subscription's ack deadline.
     private final Duration pushRequestTimeoutOverride;
@@ -154,6 +158,8 @@ public class PubSubService {
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = Clock.systemUTC();
         this.pushRequestTimeoutOverride = null;
+        Duration configuredDelay = config.services().pubsub().streamDeliveryDelay();
+        this.streamDeliveryDelay = configuredDelay.isNegative() ? Duration.ZERO : configuredDelay;
         this.topicStore = storageFactory.createGlobal("pubsub-topics", "pubsub-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subStore = storageFactory.createGlobal("pubsub-subs", "pubsub-subs.json",
@@ -196,6 +202,19 @@ public class PubSubService {
             ScheduledExecutorService pushRetryExecutor,
             Duration pushRequestTimeoutOverride,
             IamCredentialsService iamCredentialsService) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                iamCredentialsService, Duration.ZERO);
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService,
+            Duration streamDeliveryDelay) {
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
@@ -207,6 +226,7 @@ public class PubSubService {
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = clock;
         this.pushRequestTimeoutOverride = pushRequestTimeoutOverride;
+        this.streamDeliveryDelay = streamDeliveryDelay;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
@@ -1020,8 +1040,10 @@ public class PubSubService {
     }
 
     // A stream gets no more than its flow control allows, and one response serializes to maxBytes at most
-    // unless its first message is larger. Pub/Sub sends the messages of an ordering key down one stream:
-    // here the oldest open stream of a subscription with message ordering gets them all.
+    // unless its first message is larger. A message published less than the stream delivery delay ago
+    // stays in the queue, and the streams are woken when it is due. Pub/Sub sends the messages of an
+    // ordering key down one stream: here the oldest open stream of a subscription with message ordering
+    // gets them all.
     PullResult pullForStream(String subName, long maxBytes, int streamAckDeadlineSeconds,
             MessageListener stream, StreamFlowControl flowControl) {
         return pull(subName, Integer.MAX_VALUE, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
@@ -1048,6 +1070,7 @@ public class PubSubService {
         List<ReceivedMessage> result = new ArrayList<>();
         int count = 0;
         long resultBytes = 0;
+        Duration streamWait = Duration.ZERO;
         while (count < maxMessages) {
             String ackId = UUID.randomUUID().toString();
             Lease lease;
@@ -1063,6 +1086,12 @@ public class PubSubService {
                 }
                 if (flowControl != null && !flowControl.hasRoom(deliveredMap.keySet())) {
                     break;
+                }
+                if (flowControl != null) {
+                    streamWait = streamDeliveryWait(queued.message());
+                    if (streamWait.isPositive()) {
+                        break;
+                    }
                 }
                 resultBytes += responseBytes;
                 // Only holders of this lock change the head of the queue, so this takes the message peeked at.
@@ -1099,6 +1128,9 @@ public class PubSubService {
             count++;
         }
         LOG.debugf("pull subscription=%s returned=%d", subName, result.size());
+        if (streamWait.isPositive()) {
+            wakeStreamsAfter(subName, streamWait);
+        }
         return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
@@ -1109,6 +1141,31 @@ public class PubSubService {
         }
         Iterator<MessageListener> open = subscriptionListeners.iterator();
         return !open.hasNext() || open.next() == stream;
+    }
+
+    private Duration streamDeliveryWait(StoredMessage message) {
+        if (streamDeliveryDelay.isZero()) {
+            return Duration.ZERO;
+        }
+        Duration wait = Duration.between(clock.instant().minus(streamDeliveryDelay),
+                publishInstant(message.getPublishTime()));
+        // A wait over the delay means the clock went back: deliver instead of holding the message.
+        return wait.compareTo(streamDeliveryDelay) > 0 ? Duration.ZERO : wait;
+    }
+
+    private void wakeStreamsAfter(String subName, Duration wait) {
+        if (!pendingStreamWakes.add(subName)) {
+            return;
+        }
+        try {
+            leaseExpiryExecutor.schedule(() -> {
+                pendingStreamWakes.remove(subName);
+                notifyListeners(subName);
+            }, wait.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            pendingStreamWakes.remove(subName);
+            LOG.debugf("stream wake dropped, the service is shutting down: subscription=%s", subName);
+        }
     }
 
     private static long flowControlBytes(StoredMessage message) {

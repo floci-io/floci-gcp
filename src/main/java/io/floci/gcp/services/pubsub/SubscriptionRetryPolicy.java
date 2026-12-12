@@ -80,10 +80,19 @@ final class SubscriptionRetryPolicy {
         stored.put(MAXIMUM_BACKOFF, Durations.toString(DEFAULT_MAXIMUM_BACKOFF));
         for (Map.Entry<?, ?> entry : policy.entrySet()) {
             if (entry.getKey() != null && entry.getValue() != null) {
-                stored.put(entry.getKey().toString(), entry.getValue());
+                stored.put(jsonName(entry.getKey().toString()), entry.getValue());
             }
         }
         return stored;
+    }
+
+    // Pub/Sub REST takes the proto field names too and answers with the JSON names.
+    private static String jsonName(String key) {
+        return switch (key) {
+            case "minimum_backoff" -> MINIMUM_BACKOFF;
+            case "maximum_backoff" -> MAXIMUM_BACKOFF;
+            default -> key;
+        };
     }
 
     /** Returns the gRPC retry policy for a stored one, or null when none is stored. */

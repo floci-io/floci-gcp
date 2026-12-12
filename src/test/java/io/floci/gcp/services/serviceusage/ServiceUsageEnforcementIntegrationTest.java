@@ -299,9 +299,7 @@ class ServiceUsageEnforcementIntegrationTest {
         assertEquals("bigtableadmin.googleapis.com", errorInfo(error).getMetadataOrThrow("service"));
 
         enable(project, "bigtableadmin.googleapis.com");
-        StatusRuntimeException unimplemented = assertThrows(StatusRuntimeException.class,
-                () -> admin.listTables(list));
-        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode());
+        assertEquals(0, admin.listTables(list).getTablesCount());
     }
 
     @Test

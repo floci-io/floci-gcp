@@ -765,9 +765,6 @@ class PubSubTest {
         ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, subId);
         ByteString data = ByteString.copyFrom(new byte[9_000_000]);
 
-        topicAdminClient.createTopic(topicName);
-        subscriptionAdminClient.createSubscription(
-                subName, topicName, PushConfig.getDefaultInstance(), 60);
         // The shared channel keeps gRPC's 4 MiB inbound default, too small for the pull response.
         ManagedChannel largeChannel = ManagedChannelBuilder
                 .forTarget(System.getenv().getOrDefault("PUBSUB_EMULATOR_HOST", "localhost:4588"))
@@ -777,6 +774,9 @@ class PubSubTest {
         TransportChannelProvider largeChannelProvider = FixedTransportChannelProvider.create(
                 GrpcTransportChannel.create(largeChannel));
         try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(
+                    subName, topicName, PushConfig.getDefaultInstance(), 60);
             topicAdminClient.publish(topicName, List.of(PubsubMessage.newBuilder().setData(data).build()));
 
             SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
@@ -792,8 +792,31 @@ class PubSubTest {
                 assertThat(pulled.getReceivedMessages(0).getMessage().getData()).isEqualTo(data);
             }
         } finally {
-            largeChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
             deleteQuietly(subName, topicName);
+            largeChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Order(27)
+    void publishRequestOverTenMillionBytesIsRefused() {
+        String topicId = TestFixtures.uniqueName("oversize-topic");
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, topicId);
+        PubsubMessage tooLarge = PubsubMessage.newBuilder()
+                .setData(ByteString.copyFrom(new byte[10_000_000])).build();
+
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> topicAdminClient.publish(topicName, List.of(tooLarge)))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for request_size is too large.")
+                    .hasMessageContaining("the maximum value is 10000000.");
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // Cleanup after the assertions; the name is unique per run, so a leftover cannot affect another test.
+            }
         }
     }
 

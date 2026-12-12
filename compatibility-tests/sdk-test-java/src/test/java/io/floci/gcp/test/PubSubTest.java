@@ -1020,6 +1020,37 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(26)
+    void topicMessageRetentionOutsideTheRangeIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("topic-retention"));
+        Duration oneSecond = Duration.newBuilder().setSeconds(1).build();
+        Duration overTheMaximum = Duration.newBuilder().setSeconds(744 * 3600 + 1).build();
+        try {
+            assertThatThrownBy(() -> topicAdminClient.createTopic(Topic.newBuilder()
+                    .setName(topicName.toString()).setMessageRetentionDuration(oneSecond).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for message retention duration is out of bounds."
+                            + " You passed 1s in the request, but the value must be between 10m and 744h.");
+
+            topicAdminClient.createTopic(topicName);
+            assertThatThrownBy(() -> topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())
+                            .setMessageRetentionDuration(overTheMaximum))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You passed 744h1s in the request");
+            assertThat(topicAdminClient.getTopic(topicName).hasMessageRetentionDuration()).isFalse();
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // The topic may not exist if createTopic failed.
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void updateSubscriptionPreservesPushConfigPresence(boolean explicitConfig) throws Exception {

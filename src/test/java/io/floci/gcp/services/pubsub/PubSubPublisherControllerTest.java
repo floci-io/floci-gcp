@@ -145,6 +145,55 @@ class PubSubPublisherControllerTest {
         assertEquals("259200s", service.getTopic(TOPIC).getMessageRetentionDuration());
     }
 
+    @Test
+    void createTopicRefusesAMessageRetentionOutsideTheRangeBeforeItLooksForTheTopic() {
+        Recorder<Topic> create = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1)).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.", create.description());
+        assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
+
+        Recorder<Topic> zero = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(Duration.getDefaultInstance()).build(), zero);
+        assertEquals(Status.Code.INVALID_ARGUMENT, zero.failure());
+
+        service.createTopic(TOPIC);
+        Recorder<Topic> existing = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(Duration.newBuilder().setSeconds(744 * 3600 + 1)).build(), existing);
+        assertEquals(Status.Code.INVALID_ARGUMENT, existing.failure());
+    }
+
+    @Test
+    void updateTopicChecksTheMessageRetentionRangeOnlyWhenTheMaskNamesIt() {
+        service.createTopic(TOPIC, Map.of("env", "local"), "259200s");
+        Topic fiveMinutes = Topic.newBuilder().setName(TOPIC)
+                .setMessageRetentionDuration(Duration.newBuilder().setSeconds(300)).build();
+
+        Recorder<Topic> update = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder().setTopic(fiveMinutes)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("message_retention_duration"))
+                .build(), update);
+        assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        assertEquals("The value for message retention duration is out of bounds. You passed 5m in the request,"
+                + " but the value must be between 10m and 744h.", update.description());
+        assertEquals("259200s", service.getTopic(TOPIC).getMessageRetentionDuration());
+        assertEquals(Map.of("env", "local"), service.getTopic(TOPIC).getLabels());
+
+        Topic relabelled = updateTopic(fiveMinutes.toBuilder().putLabels("env", "ci").build(), "labels");
+        assertEquals(THREE_DAYS, relabelled.getMessageRetentionDuration());
+        assertEquals(Map.of("env", "ci"), relabelled.getLabelsMap());
+
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(fiveMinutes.toBuilder().setName("projects/p1/topics/missing"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
+    }
+
     private Topic createTopic(Topic request) {
         Recorder<Topic> recorder = new Recorder<>();
         controller.createTopic(request, recorder);
@@ -185,6 +234,11 @@ class PubSubPublisherControllerTest {
         Status.Code failure() {
             assertNotNull(error);
             return Status.fromThrowable(error).getCode();
+        }
+
+        String description() {
+            assertNotNull(error);
+            return Status.fromThrowable(error).getDescription();
         }
     }
 }

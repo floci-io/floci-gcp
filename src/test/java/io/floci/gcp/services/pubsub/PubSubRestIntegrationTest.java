@@ -970,6 +970,45 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void topicMessageRetentionOutsideTheRangeIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-topic-retention";
+
+        given().contentType("application/json")
+                .body("{\"messageRetentionDuration\": \"1s\"}")
+                .when().put(base + "/topics/events")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("The value for message retention duration is out of bounds."
+                        + " You passed 1s in the request, but the value must be between 10m and 744h."));
+        given().when().get(base + "/topics/events").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/topics/events")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"2678401s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/topics/events")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("The value for message retention duration is out of bounds."
+                        + " You passed 744h1s in the request, but the value must be between 10m and 744h."));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"300s\", \"labels\": {\"env\": \"ci\"}},"
+                        + " \"updateMask\": \"labels\"}")
+                .when().patch(base + "/topics/events")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("ci"))
+                .body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"2678400s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/topics/events")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("2678400s"));
+    }
+
+    @Test
     void topicSubscriptionsAreListedAndPagedOverRest() {
         String project = "pubsub-rest-topic-subs";
         String base = "/v1/projects/" + project;

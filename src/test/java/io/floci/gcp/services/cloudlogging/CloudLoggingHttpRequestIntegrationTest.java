@@ -179,6 +179,29 @@ class CloudLoggingHttpRequestIntegrationTest {
     }
 
     /**
+     * A Duration's seconds "Must be from -315,576,000,000 to +315,576,000,000 inclusive", and its nanos "must be of
+     * the same sign as the seconds field" (google/protobuf/duration.proto); a latency outside that cannot be written, and the
+     * call fails as a write with an invalid entry does: "a permanent error such as INVALID_ARGUMENT"
+     * (WriteLogEntriesRequest.partial_success, google/logging/v2/logging.proto). The batch is not written.
+     */
+    @Test
+    void grpcHttpRequestLatencyOutsideTheDurationRangeIsRejected() {
+        for (Duration latency : List.of(Duration.newBuilder().setSeconds(315_576_000_001L).build(),
+                Duration.newBuilder().setSeconds(1).setNanos(-1).build())) {
+            StatusRuntimeException rejected = assertThrows(StatusRuntimeException.class, () ->
+                    logging.withDeadlineAfter(10, TimeUnit.SECONDS).writeLogEntries(WriteLogEntriesRequest.newBuilder()
+                            .setLogName(log)
+                            .setResource(MonitoredResource.newBuilder().setType("global"))
+                            .addEntries(LogEntry.newBuilder().setTextPayload("valid"))
+                            .addEntries(LogEntry.newBuilder().setTextPayload("out of range")
+                                    .setHttpRequest(HttpRequest.newBuilder().setLatency(latency)))
+                            .build()));
+            assertEquals(Code.INVALID_ARGUMENT, rejected.getStatus().getCode());
+        }
+        assertTrue(listGrpc("").isEmpty());
+    }
+
+    /**
      * The query language converts the operand "to the type of the log entry field": int32 and int64 compare as
      * numbers, the Duration by its length ("1s" > "999ms"), strings after NFKC_CF normalization. A field "defined in
      * the LogEntry type" is defaulted: "Comparisons are performed as if the field were present and had its default

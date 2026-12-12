@@ -83,7 +83,7 @@ class SinkLogEntryFilterTest {
     @Test
     void auditLogPayloadAndOperationFieldsAreEvaluated() {
         StoredLogEntry entry = auditEntry();
-        entry.setOperation(ProtoPayloads.fromMessage(LogEntryOperation.newBuilder().setId("operation-1")
+        entry.setOperation(ProtoPayloads.fromMessage("operation", LogEntryOperation.newBuilder().setId("operation-1")
                 .setProducer("compute.googleapis.com").setFirst(true).build()));
         assertTrue(SinkLogEntryFilter.parse("protoPayload.methodName=\"SetIamPolicy\"").test(entry));
         assertTrue(SinkLogEntryFilter.parse(

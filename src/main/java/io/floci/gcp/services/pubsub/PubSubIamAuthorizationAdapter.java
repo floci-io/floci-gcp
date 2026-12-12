@@ -124,13 +124,14 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
         String snapshot = path.containsKey("snapshot") ? project + "/snapshots/" + path.get("snapshot") : project;
         return switch (method) {
             case "createTopic", "getTopic", "updateTopic", "deleteTopic", "publish", "listTopicSnapshots",
+                    "listTopicSubscriptions",
                     "getTopicIamPolicy", "setTopicIamPolicy", "testTopicIamPermissions" ->
                     new IamOperation(method, topic);
             case "listTopics" -> new IamOperation(method, project);
             case "createSubscription" -> new IamOperation(method, subscription,
                     required(JsonNodes.text(body.path("topic")), "topic"));
             case "getSubscription", "updateSubscription", "deleteSubscription", "pull", "acknowledge",
-                    "modifyAckDeadline",
+                    "modifyAckDeadline", "modifyPushConfig", "detachSubscription",
                     "getSubscriptionIamPolicy", "setSubscriptionIamPolicy",
                     "testSubscriptionIamPermissions" -> new IamOperation(method, subscription);
             case "listSubscriptions" -> new IamOperation(method, project);

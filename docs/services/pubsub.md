@@ -27,9 +27,9 @@ emulator's setup bypass. The default `disabled` mode leaves operations permissiv
 REST JSON and gRPC topic and subscription data methods check the corresponding
 `pubsub.topics.*` or `pubsub.subscriptions.*` permission. Policy reads and writes
 check the resource's `getIamPolicy` or `setIamPolicy` permission; `testIamPermissions`
-filters its response. Both transports check the snapshot methods and `Seek`; the
-gRPC transport also checks `ListTopicSubscriptions`, `DetachSubscription`,
-`ModifyPushConfig`, `ModifyAckDeadline`, and `StreamingPull`. Topic creation checks
+filters its response. Both transports check the snapshot methods, `Seek`,
+`ListTopicSubscriptions`, `DetachSubscription`, `ModifyPushConfig`, and
+`ModifyAckDeadline`. The gRPC transport also checks `StreamingPull`. Topic creation checks
 `pubsub.topics.create` using the proposed topic name and its inherited project
 policy, so a condition on `resource.name` can scope creation. Subscription creation checks
 `pubsub.subscriptions.create` on the containing project and
@@ -79,7 +79,7 @@ provider "google" {
 }
 ```
 
-The REST surface supports topic, subscription and snapshot create/read/list/update/delete, publish, pull, acknowledge, modifyAckDeadline, and seek:
+The REST surface supports topic, subscription and snapshot create/read/list/update/delete, publish, pull, acknowledge, modifyAckDeadline, modifyPushConfig, seek, and detach:
 
 - `PUT /v1/projects/{project}/topics/{topic}`
 - `GET /v1/projects/{project}/topics/{topic}`
@@ -87,6 +87,7 @@ The REST surface supports topic, subscription and snapshot create/read/list/upda
 - `PATCH /v1/projects/{project}/topics/{topic}?updateMask=...`
 - `DELETE /v1/projects/{project}/topics/{topic}`
 - `POST /v1/projects/{project}/topics/{topic}:publish`
+- `GET /v1/projects/{project}/topics/{topic}/subscriptions`
 - `PUT /v1/projects/{project}/subscriptions/{subscription}`
 - `GET /v1/projects/{project}/subscriptions/{subscription}`
 - `GET /v1/projects/{project}/subscriptions`
@@ -95,7 +96,9 @@ The REST surface supports topic, subscription and snapshot create/read/list/upda
 - `POST /v1/projects/{project}/subscriptions/{subscription}:pull`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:acknowledge`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:modifyAckDeadline`
+- `POST /v1/projects/{project}/subscriptions/{subscription}:modifyPushConfig`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:seek`
+- `POST /v1/projects/{project}/subscriptions/{subscription}:detach`
 - `PUT /v1/projects/{project}/snapshots/{snapshot}`
 - `GET /v1/projects/{project}/snapshots/{snapshot}`
 - `GET /v1/projects/{project}/snapshots`

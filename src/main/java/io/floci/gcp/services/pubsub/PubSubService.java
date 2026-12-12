@@ -554,11 +554,15 @@ public class PubSubService {
     }
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
+        modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
+                pushConfig == null ? null : PushOidcToken.of(pushConfig));
+    }
+
+    public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
-        PushOidcToken token = pushConfig == null ? null : PushOidcToken.of(pushConfig);
         requireServiceAccountEmail(token);
-        stored.setPushEndpoint(pushConfig == null ? null : pushConfig.getPushEndpoint());
+        stored.setPushEndpoint(pushEndpoint);
         setPushOidcToken(stored, token);
         subStore.put(subName, stored);
     }
@@ -670,8 +674,11 @@ public class PubSubService {
 
     public List<String> listTopicSubscriptions(String topicName) {
         LOG.debugf("listTopicSubscriptions topic=%s", topicName);
+        if (topicStore.get(topicName).isEmpty()) {
+            throw GcpException.notFound("Topic not found: " + topicName);
+        }
         return subStore.scan(k -> true).stream()
-                .filter(sub -> topicName.equals(sub.getTopic()))
+                .filter(sub -> topicName.equals(sub.getTopic()) && !sub.isDetached())
                 .map(StoredSubscription::getName)
                 .toList();
     }

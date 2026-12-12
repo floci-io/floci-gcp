@@ -9,6 +9,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -966,6 +967,104 @@ class PubSubRestIntegrationTest {
 
         given().when().delete(base + "/snapshots/before-ack").then().statusCode(200);
         given().when().get(base + "/snapshots/before-ack").then().statusCode(404);
+    }
+
+    @Test
+    void topicSubscriptionsAreListedAndPagedOverRest() {
+        String project = "pubsub-rest-topic-subs";
+        String base = "/v1/projects/" + project;
+        String first = "projects/" + project + "/subscriptions/first";
+        String second = "projects/" + project + "/subscriptions/second";
+
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().when().put(base + "/topics/other").then().statusCode(200);
+        for (String subscription : List.of("first", "second")) {
+            given().contentType("application/json")
+                    .body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                    .when().put(base + "/subscriptions/" + subscription).then().statusCode(200);
+        }
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/other\"}")
+                .when().put(base + "/subscriptions/elsewhere").then().statusCode(200);
+
+        given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
+                .body("subscriptions", containsInAnyOrder(first, second))
+                .body("$", not(hasKey("nextPageToken")));
+
+        JsonPath firstPage = given().queryParam("pageSize", 1)
+                .when().get(base + "/topics/events/subscriptions")
+                .then().statusCode(200)
+                .body("subscriptions", hasSize(1))
+                .body("nextPageToken", notNullValue())
+                .extract().jsonPath();
+        String remaining = firstPage.getString("subscriptions[0]").equals(first) ? second : first;
+        given().queryParam("pageSize", 1).queryParam("pageToken", firstPage.getString("nextPageToken"))
+                .when().get(base + "/topics/events/subscriptions")
+                .then().statusCode(200)
+                .body("subscriptions", equalTo(List.of(remaining)))
+                .body("$", not(hasKey("nextPageToken")));
+
+        given().when().get(base + "/topics/missing/subscriptions")
+                .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
+    }
+
+    @Test
+    void detachOverRestMarksTheSubscriptionDetached() {
+        String project = "pubsub-rest-detach";
+        String base = "/v1/projects/" + project;
+
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(200)
+                .body("detached", equalTo(false));
+
+        given().urlEncodingEnabled(false)
+                .when().post(base + "/subscriptions/reader:detach")
+                .then().statusCode(200).body("$", anEmptyMap());
+
+        given().when().get(base + "/subscriptions/reader").then().statusCode(200)
+                .body("detached", equalTo(true));
+        given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
+                .body("subscriptions", empty());
+        given().urlEncodingEnabled(false)
+                .when().post(base + "/subscriptions/missing:detach")
+                .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
+    }
+
+    @Test
+    void modifyPushConfigOverRestSetsAndClearsThePushEndpoint() {
+        String project = "pubsub-rest-modify-push";
+        String base = "/v1/projects/" + project;
+
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(200);
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
+                .when().post(base + "/subscriptions/reader:modifyPushConfig")
+                .then().statusCode(200).body("$", anEmptyMap());
+        given().when().get(base + "/subscriptions/reader").then().statusCode(200)
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {}}")
+                .when().post(base + "/subscriptions/reader:modifyPushConfig")
+                .then().statusCode(200).body("$", anEmptyMap());
+        given().when().get(base + "/subscriptions/reader").then().statusCode(200)
+                .body("pushConfig", anEmptyMap());
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\","
+                        + " \"oidcToken\": {\"audience\": \"https://aud.test\"}}}")
+                .when().post(base + "/subscriptions/reader:modifyPushConfig")
+                .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {}}")
+                .when().post(base + "/subscriptions/missing:modifyPushConfig")
+                .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
     }
 
     @Test

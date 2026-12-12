@@ -71,7 +71,7 @@ public class IamAuthorizationService {
                         + "Enforce mode covers IAM service-account/key and Workload Identity Pool/provider REST "
                         + "operations, IAM Credentials "
                         + "generateAccessToken/generateIdToken/signBlob/signJwt and service-account policies over REST/shared IAM gRPC, Cloud Run v2 service/revision REST and shared IAM gRPC, "
-                        + "Cloud Scheduler job REST/gRPC, Cloud Logging project/organization sink REST/gRPC, "
+                        + "Cloud Scheduler job REST/gRPC, Cloud Logging project/organization sink REST/gRPC and ListLogEntries, "
                         + "Pub/Sub REST/gRPC, Secret Manager REST/gRPC, Resource Manager REST/project IAM gRPC, Cloud Billing project billingInfo get REST, "
                         + "Firebase Auth account REST, "
                         + "IAM project/organization custom-role REST management, and supported GCS REST "
@@ -207,6 +207,12 @@ public class IamAuthorizationService {
         }
         IamResource target = adapter.get().requireResource(resource);
         return testPermissions(authorization, adapter.get(), target, requested);
+    }
+
+    /** The permissions of {@code requested} the current request's caller holds on {@code target}. */
+    public List<String> testCurrentPermissions(IamAuthorizationAdapter adapter, IamResource target,
+            List<String> requested) {
+        return testPermissions(currentAuthorization(), adapter, target, requested);
     }
 
     public List<String> testPermissions(String authorization, IamAuthorizationAdapter adapter,

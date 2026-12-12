@@ -28,18 +28,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static final String PARENT = "(?:projects/[^/]+|organizations/[^/:]+)";
     private static final String SINK = PARENT + "/sinks/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}";
     private static final String METRIC = "projects/[^/]+/metrics/[^\\s]+";
+    private static final String CONTAINER = "(projects|organizations|folders|billingAccounts)/[^/]+";
     private static final Set<String> VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
-            "logging.logMetrics.get", "logging.logMetrics.list");
-    private static final Set<String> ADMIN = Set.of("logging.sinks.create", "logging.sinks.get",
+            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list");
+    private static final Set<String> PRIVATE_VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
+            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list",
+            "logging.privateLogEntries.list", "logging.views.access");
+    private static final Set<String> CONFIG_WRITER = Set.of("logging.sinks.create", "logging.sinks.get",
             "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
             "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
             "logging.logMetrics.update", "logging.logMetrics.delete");
+    private static final Set<String> ADMIN = Set.of("logging.sinks.create", "logging.sinks.get",
+            "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
+            "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
+            "logging.logMetrics.update", "logging.logMetrics.delete", "logging.logEntries.list",
+            "logging.privateLogEntries.list", "logging.views.access");
     private static final Set<String> AUDITED = Set.of("CreateSink", "UpdateSink", "DeleteSink", "GetSink");
 
     @Override
@@ -194,8 +205,10 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
 
     @Override
     public Map<String, Set<String>> roles() {
-        return Map.of("roles/logging.admin", ADMIN, "roles/logging.configWriter", ADMIN,
-                "roles/logging.privateLogViewer", VIEWER, "roles/logging.viewer", VIEWER);
+        // https://docs.cloud.google.com/iam/docs/roles-permissions/logging
+        return Map.of("roles/logging.admin", ADMIN, "roles/logging.configWriter", CONFIG_WRITER,
+                "roles/logging.privateLogViewer", PRIVATE_VIEWER, "roles/logging.viewer", VIEWER,
+                "roles/logging.viewAccessor", Set.of("logging.views.access"));
     }
 
     @Override
@@ -215,6 +228,26 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     @Override
     public Map<String, Set<String>> basicRoles() {
         return Map.of("roles/owner", ADMIN, "roles/editor", VIEWER, "roles/viewer", VIEWER);
+    }
+
+    /**
+     * The resource container whose policy entries.list checks for one of its {@code resourceNames}: a project,
+     * organization, folder or billing account, or the container of a log view named under it.
+     */
+    IamResource entriesResource(String resourceName) {
+        Matcher container = Pattern.compile(CONTAINER + "(?:/.*)?").matcher(resourceName == null ? "" : resourceName);
+        if (!container.matches()) {
+            throw GcpException.invalidArgument("Invalid resource name: " + resourceName);
+        }
+        String name = resourceName.split("/")[0] + "/" + resourceName.split("/")[1];
+        String type = switch (container.group(1)) {
+            case "projects" -> "cloudresourcemanager.googleapis.com/Project";
+            case "organizations" -> "cloudresourcemanager.googleapis.com/Organization";
+            case "folders" -> "cloudresourcemanager.googleapis.com/Folder";
+            default -> "cloudbilling.googleapis.com/BillingAccount";
+        };
+        return new IamResource("logging.googleapis.com", type, name, name,
+                name.startsWith("projects/") ? name : null, true);
     }
 
     private IamResource parentResource(String name) {

@@ -32,6 +32,8 @@ import java.util.List;
 public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
 
     private static final Logger LOG = Logger.getLogger(PubSubPublisherController.class);
+    // Pub/Sub's limit on the serialized size of a PublishRequest.
+    private static final int MAX_PUBLISH_REQUEST_BYTES = 10_000_000;
 
     private final PubSubService service;
 
@@ -108,6 +110,14 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void publish(PublishRequest request, StreamObserver<PublishResponse> responseObserver) {
         LOG.infof("publish topic=%s count=%d", request.getTopic(), request.getMessagesCount());
         try {
+            int requestSize = request.getSerializedSize();
+            if (requestSize > MAX_PUBLISH_REQUEST_BYTES) {
+                // Pub/Sub reports a missing topic before the size.
+                service.getTopic(request.getTopic());
+                throw GcpException.invalidArgument("The value for request_size is too large. You passed "
+                        + requestSize + " in the request, but the maximum value is "
+                        + MAX_PUBLISH_REQUEST_BYTES + ".");
+            }
             List<String> ids = service.publish(request.getTopic(), request.getMessagesList());
             responseObserver.onNext(PublishResponse.newBuilder().addAllMessageIds(ids).build());
             responseObserver.onCompleted();

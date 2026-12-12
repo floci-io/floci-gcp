@@ -41,7 +41,8 @@ import java.util.Set;
 public class GrpcServerManager {
 
     private static final Logger LOG = Logger.getLogger(GrpcServerManager.class);
-    private static final long MAX_INBOUND_MESSAGE_SIZE = 4L * 1024 * 1024;
+    // Pub/Sub accepts publish requests of up to 10 MB.
+    private static final long MAX_INBOUND_MESSAGE_SIZE = 10L * 1024 * 1024;
 
     private final Vertx vertx;
     private final Router router;

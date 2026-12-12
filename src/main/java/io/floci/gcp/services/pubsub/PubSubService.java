@@ -249,6 +249,7 @@ public class PubSubService {
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration) {
         LOG.infof("createTopic name=%s", name);
+        TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (topicStore.get(name).isPresent()) {
             LOG.warnf("createTopic failed: topic already exists name=%s", name);
             throw GcpException.alreadyExists("Topic already exists: " + name);
@@ -278,6 +279,10 @@ public class PubSubService {
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && topicProto.hasMessageRetentionDuration()) {
+            TopicMessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
+        }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
                 case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
@@ -296,10 +301,14 @@ public class PubSubService {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
+        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        if (retentionMasked) {
+            TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
         }
-        if (replaceAll || masked(updateMaskPaths, "message_retention_duration")) {
+        if (retentionMasked) {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
         }
         topicStore.put(name, stored);

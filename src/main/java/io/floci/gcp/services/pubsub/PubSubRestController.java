@@ -562,7 +562,7 @@ public class PubSubRestController {
             response.put("expirationPolicy", subscription.getExpirationPolicy());
         }
         if (subscription.getRetryPolicy() != null) {
-            response.put("retryPolicy", subscription.getRetryPolicy());
+            response.put("retryPolicy", SubscriptionRetryPolicy.served(subscription.getRetryPolicy()));
         }
         if (subscription.getDeadLetterTopic() != null) {
             response.put("deadLetterPolicy", Map.of(

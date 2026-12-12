@@ -1015,6 +1015,47 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void backoffThatIsNotAValidDurationIsRefusedOnAnUpdateThatOnlyNamesLabels() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                        .putLabels("env", "ci")
+                        .setRetryPolicy(RetryPolicy.newBuilder().setMinimumBackoff(
+                                com.google.protobuf.Duration.newBuilder().setSeconds(1).setNanos(-5))))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), update);
+
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(update.error.get()).getCode());
+        assertEquals("You have passed an invalid argument to the service (argument=minimum_backoff).",
+                Status.fromThrowable(update.error.get()).getDescription());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+    }
+
+    @Test
+    void retryPolicyStoredByAnOlderBuildCanBeSentBackWithAnUpdateThatOnlyNamesLabels() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
+                null, false, null, null, null, null, null,
+                Map.of("minimumBackoff", "10s", "maximumBackoff", "5s"), null, 0, false, false);
+
+        RecordingObserver<Subscription> get = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/s1").build(), get);
+        Subscription served = get.values.get(0);
+        assertEquals(5, served.getRetryPolicy().getMinimumBackoff().getSeconds());
+        assertEquals(5, served.getRetryPolicy().getMaximumBackoff().getSeconds());
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(served.toBuilder().putLabels("env", "ci"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), update);
+        assertNull(update.error.get());
+        assertEquals(Map.of("env", "ci"), update.values.get(0).getLabelsMap());
+    }
+
+    @Test
     void updateSubscriptionOverGrpcLowersTheDefaultMinimumToASmallMaximum() {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);

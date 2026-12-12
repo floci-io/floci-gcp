@@ -93,6 +93,10 @@ final class SubscriptionRetryPolicy {
     }
 
     private static void requireInRange(String field, Duration backoff) {
+        if (!Durations.isValid(backoff)) {
+            throw GcpException.invalidArgument(
+                    "You have passed an invalid argument to the service (argument=" + field + ").");
+        }
         if (Durations.isNegative(backoff) || Durations.compare(backoff, LONGEST_BACKOFF) > 0) {
             throw GcpException.invalidArgument("The value for " + field + " is out of bounds. You passed "
                     + DurationText.format(backoff) + " in the request, but the value must be between 0 and 10m.");
@@ -119,7 +123,7 @@ final class SubscriptionRetryPolicy {
             }
         }
         // A value that is not a duration is skipped here and stored as sent.
-        RetryPolicy parsed = toProto(sent);
+        RetryPolicy parsed = parse(sent);
         requireValid(parsed);
         Map<String, Object> stored = new LinkedHashMap<>();
         stored.put(MINIMUM_BACKOFF, sent.containsKey(MINIMUM_BACKOFF)
@@ -137,11 +141,30 @@ final class SubscriptionRetryPolicy {
         };
     }
 
-    /** Returns the gRPC retry policy for a stored one, or null when none is stored. */
-    static RetryPolicy toProto(Map<String, Object> stored) {
+    /**
+     * Returns a stored policy as it is served. Older builds stored the 10 second default minimum above a
+     * smaller maximum, a pair that is refused when a client sends it back.
+     */
+    static Map<String, Object> served(Map<String, Object> stored) {
         if (stored == null) {
             return null;
         }
+        RetryPolicy policy = parse(stored);
+        if (!policy.hasMaximumBackoff() || !DEFAULT_MINIMUM_BACKOFF.equals(policy.getMinimumBackoff())
+                || Durations.compare(policy.getMaximumBackoff(), DEFAULT_MINIMUM_BACKOFF) >= 0) {
+            return stored;
+        }
+        Map<String, Object> lowered = new LinkedHashMap<>(stored);
+        lowered.put(MINIMUM_BACKOFF, stored.get(MAXIMUM_BACKOFF));
+        return lowered;
+    }
+
+    /** Returns the gRPC retry policy for a stored one, or null when none is stored. */
+    static RetryPolicy toProto(Map<String, Object> stored) {
+        return stored == null ? null : parse(served(stored));
+    }
+
+    private static RetryPolicy parse(Map<String, Object> stored) {
         RetryPolicy.Builder builder = RetryPolicy.newBuilder();
         setIfParseable(stored.get(MINIMUM_BACKOFF), builder, true);
         setIfParseable(stored.get(MAXIMUM_BACKOFF), builder, false);

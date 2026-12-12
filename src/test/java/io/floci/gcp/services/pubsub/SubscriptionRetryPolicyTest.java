@@ -1,16 +1,19 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.RetryPolicy;
 import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SubscriptionRetryPolicyTest {
@@ -118,6 +121,40 @@ class SubscriptionRetryPolicyTest {
             assertEquals("600s", stored.get("maximumBackoff"), String.valueOf(value));
             assertFalse(SubscriptionRetryPolicy.toProto(stored).hasMinimumBackoff(), String.valueOf(value));
         }
+    }
+
+    @Test
+    void backoffThatIsNotAValidDurationIsRefused() {
+        assertRefused("You have passed an invalid argument to the service (argument=minimum_backoff).",
+                RetryPolicy.newBuilder().setMinimumBackoff(Duration.newBuilder().setSeconds(1).setNanos(-5)).build());
+        assertRefused("You have passed an invalid argument to the service (argument=maximum_backoff).",
+                RetryPolicy.newBuilder().setMaximumBackoff(Duration.newBuilder().setNanos(1_500_000_000)).build());
+        assertRefused("You have passed an invalid argument to the service (argument=minimum_backoff).",
+                RetryPolicy.newBuilder().setMinimumBackoff(Duration.newBuilder().setSeconds(400_000_000_000L)).build());
+    }
+
+    @Test
+    void defaultMinimumStoredAboveASmallerMaximumIsServedAsTheMaximum() {
+        Map<String, Object> old = Map.of("minimumBackoff", "10s", "maximumBackoff", "5s");
+
+        assertEquals(Map.of("minimumBackoff", "5s", "maximumBackoff", "5s"), SubscriptionRetryPolicy.served(old));
+        assertEquals(policy(5L, 5L), SubscriptionRetryPolicy.toProto(old));
+        for (Map<String, Object> kept : List.<Map<String, Object>>of(
+                Map.of("minimumBackoff", "10s", "maximumBackoff", "600s"),
+                Map.of("minimumBackoff", "10s", "maximumBackoff", "10s"),
+                Map.of("minimumBackoff", "7s", "maximumBackoff", "5s"),
+                Map.of("minimumBackoff", "10s"))) {
+            assertEquals(kept, SubscriptionRetryPolicy.served(kept));
+        }
+        assertNull(SubscriptionRetryPolicy.served(null));
+    }
+
+    @Test
+    void restMinimumOfTenSecondsAboveTheMaximumIsRefused() {
+        GcpException refused = assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.toStored(
+                Map.of("minimumBackoff", "10s", "maximumBackoff", "5s")));
+        assertEquals("The specified maximum_backoff 5s cannot be smaller than minimum_backoff 10s.",
+                refused.getMessage());
     }
 
     private static void assertRefused(String message, RetryPolicy policy) {

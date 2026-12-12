@@ -2,10 +2,12 @@ package io.floci.gcp.services.pubsub;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -20,6 +22,9 @@ import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
 class PubSubRestIntegrationTest {
+
+    @Inject
+    PubSubService service;
 
     @Test
     void terraformStylePubSubRestCrudAndPublishPullWork() {
@@ -1193,6 +1198,28 @@ class PubSubRestIntegrationTest {
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("retryPolicy.minimumBackoff", equalTo("5s"))
                 .body("retryPolicy.maximumBackoff", equalTo("5s"));
+    }
+
+    @Test
+    void retryPolicyStoredByAnOlderBuildCanBeSentBackOverRest() {
+        String project = "pubsub-rest-retry-policy-old";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        service.createTopic(topic);
+        service.createSubscription("projects/" + project + "/subscriptions/reader", topic, 10,
+                null, false, null, null, null, null, null,
+                Map.of("minimumBackoff", "10s", "maximumBackoff", "5s"), null, 0, false, false);
+
+        given().when().get(base + "/subscriptions/reader").then().statusCode(200)
+                .body("retryPolicy.minimumBackoff", equalTo("5s"))
+                .body("retryPolicy.maximumBackoff", equalTo("5s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"env\": \"ci\"},"
+                        + " \"retryPolicy\": {\"minimumBackoff\": \"5s\", \"maximumBackoff\": \"5s\"}},"
+                        + " \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/reader").then().statusCode(200)
+                .body("labels.env", equalTo("ci"))
+                .body("retryPolicy.minimumBackoff", equalTo("5s"));
     }
 
     @Test

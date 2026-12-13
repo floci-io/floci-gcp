@@ -115,6 +115,31 @@ class CloudLoggingListEntriesIamIntegrationTest {
                 logNames(token, List.of("projects/" + project)));
     }
 
+    /**
+     * Google's basic roles: Viewer "includes all permissions granted by the Logs Viewer (roles/logging.viewer) role";
+     * Editor "doesn't let users [...] read Data Access audit logs that are in the _Default bucket"; Owner gives "full
+     * access to most Google Cloud services" (https://docs.cloud.google.com/logging/docs/access-control).
+     */
+    @Test
+    void basicRolesListEntriesAndOnlyOwnerSeesDataAccessEntries() {
+        String project = project();
+        String reader = "basic@" + project + ".iam.gserviceaccount.com";
+        String token = token(reader);
+        String dataAccess = "projects/" + project + "/logs/" + DATA_ACCESS;
+        write(project, DATA_ACCESS, "read a secret");
+        write(project, "app", "started");
+
+        bind(project, "roles/viewer", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)));
+
+        bind(project, "roles/editor", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)));
+
+        bind(project, "roles/owner", reader);
+        assertEquals(List.of(dataAccess, "projects/" + project + "/logs/app"),
+                logNames(token, List.of("projects/" + project)));
+    }
+
     @Test
     void callersOutsideEnforcementStillListEverything() {
         String project = project();

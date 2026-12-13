@@ -79,6 +79,7 @@ nav:
     - Pub/Sub: services/pubsub.md
     - Firestore: services/firestore.md
     - Datastore: services/datastore.md
+    - Cloud Bigtable: services/bigtable.md
     - Secret Manager: services/secret-manager.md
     - Cloud Logging: services/logging.md
     - Cloud KMS: services/kms.md

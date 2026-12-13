@@ -1,9 +1,13 @@
 package io.floci.gcp.services.gcs;
 
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -11,6 +15,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** HMAC keys, the credentials S3-compatible clients use against GCS. */
 @QuarkusTest
@@ -53,13 +59,45 @@ class GcsHmacKeyControllerTest {
 
         given().when().get("/storage/v1/projects/" + number + "/hmacKeys/" + byId)
                 .then().statusCode(200)
-                .body("projectId", equalTo(PROJECT));
+                .body("projectId", equalTo(PROJECT))
+                .body("selfLink", equalTo(testBaseUri.resolve(
+                        "/storage/v1/projects/" + PROJECT + "/hmacKeys/" + byId).toString()));
         given().when().get("/storage/v1/projects/" + PROJECT + "/hmacKeys/" + byNumber)
                 .then().statusCode(200);
         given().when().get("/storage/v1/projects/" + number + "/hmacKeys")
                 .then().statusCode(200)
                 .body("items.accessId", hasItem(byId))
                 .body("items.accessId", hasItem(byNumber));
+    }
+
+    @TestHTTPResource
+    URI testBaseUri;
+
+    @Test
+    void returnsTheKeyResourceLinkInMetadata() {
+        String collection = "/storage/v1/projects/" + PROJECT + "/hmacKeys";
+        ExtractableResponse<Response> created = given().queryParam("serviceAccountEmail", EMAIL).post(collection)
+                .then().statusCode(200).extract();
+        String id = created.path("metadata.accessId");
+        String keyPath = collection + "/" + id;
+        try {
+            String createdLink = created.path("metadata.selfLink");
+            String fetchedLink = given().get(keyPath).then().statusCode(200).extract().path("selfLink");
+            String listedLink = given().get(collection).then().statusCode(200).extract()
+                    .path("items.find { it.accessId == '%s' }.selfLink".formatted(id));
+            String updatedLink = given().contentType("application/json").body(Map.of("state", "INACTIVE"))
+                    .put(keyPath).then().statusCode(200).extract().path("selfLink");
+            String expected = testBaseUri.resolve(keyPath).toString();
+            assertAll(
+                    () -> assertEquals(expected, createdLink, "create metadata selfLink"),
+                    () -> assertEquals(expected, fetchedLink, "get metadata selfLink"),
+                    () -> assertEquals(expected, listedLink, "list metadata selfLink"),
+                    () -> assertEquals(expected, updatedLink, "update metadata selfLink"));
+        } finally {
+            given().contentType("application/json").body(Map.of("state", "INACTIVE"))
+                    .put(keyPath).then().statusCode(200);
+            given().delete(keyPath).then().statusCode(204);
+        }
     }
 
     @Test

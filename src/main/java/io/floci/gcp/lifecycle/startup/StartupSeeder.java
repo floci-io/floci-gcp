@@ -2,6 +2,7 @@ package io.floci.gcp.lifecycle.startup;
 
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.pubsub.PubSubService;
@@ -13,7 +14,9 @@ import org.jboss.logging.Logger;
 
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 @ApplicationScoped
 public class StartupSeeder {
@@ -37,6 +40,7 @@ public class StartupSeeder {
     public void seed() {
         Path path = Path.of(config.startupConfigPath());
         StartupResources resources = StartupResources.read(path, config.defaultProjectId());
+        validateCanonicalPubSubResources(path, resources);
         for (StartupResources.Bucket bucket : resources.buckets()) {
             String project = observe(path, bucket.project());
             create(path, "gs://" + bucket.name(), () -> gcs.get().createBucket(
@@ -53,6 +57,63 @@ public class StartupSeeder {
                         sub.messageRetentionDuration(), null, null, null, null, null, null, 0, false, false));
             }
         }
+    }
+
+    private void validateCanonicalPubSubResources(Path path, StartupResources resources) {
+        if (resources.topics().isEmpty()) {
+            return;
+        }
+        Map<String, String> implicitNumbers = implicitProjectNumbers(resources);
+        Set<String> pubsubNames = new HashSet<>();
+        for (StartupResources.Topic topic : resources.topics()) {
+            String topicName = canonicalPubSubName(topic.name(), implicitNumbers);
+            if (!pubsubNames.add(topicName)) {
+                throw new IllegalStateException("Startup file " + path + " declares duplicate resource " + topicName);
+            }
+            for (StartupResources.Subscription sub : topic.subscriptions()) {
+                String subName = canonicalPubSubName(sub.name(), implicitNumbers);
+                if (!pubsubNames.add(subName)) {
+                    throw new IllegalStateException("Startup file " + path + " declares duplicate resource " + subName);
+                }
+            }
+        }
+    }
+
+    private Map<String, String> implicitProjectNumbers(StartupResources resources) {
+        if (projects.strict()) {
+            return Map.of();
+        }
+        Map<String, String> numbers = new HashMap<>();
+        for (StartupResources.Bucket bucket : resources.buckets()) {
+            recordImplicitProjectNumber(numbers, bucket.project());
+        }
+        for (StartupResources.Topic topic : resources.topics()) {
+            recordImplicitProjectNumber(numbers, topic.project());
+        }
+        return numbers;
+    }
+
+    private void recordImplicitProjectNumber(Map<String, String> numbers, String project) {
+        if (!ProjectRegistry.isNumber(project) && projects.find(project).isEmpty()) {
+            numbers.putIfAbsent(ProjectNumbers.of(project), project);
+        }
+    }
+
+    private String canonicalPubSubName(String resource, Map<String, String> implicitNumbers) {
+        String canonical = projects.canonicalResourceName(resource);
+        if (canonical == null) {
+            canonical = resource;
+        }
+        if (implicitNumbers.isEmpty() || !canonical.startsWith("projects/")) {
+            return canonical;
+        }
+        int slash = canonical.indexOf('/', "projects/".length());
+        if (slash < 0) {
+            return canonical;
+        }
+        String project = canonical.substring("projects/".length(), slash);
+        String resolved = implicitNumbers.get(project);
+        return resolved == null ? canonical : "projects/" + resolved + canonical.substring(slash);
     }
 
     private String observe(Path path, String project) {

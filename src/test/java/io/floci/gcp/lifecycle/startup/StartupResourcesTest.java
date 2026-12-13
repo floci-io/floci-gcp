@@ -3,6 +3,7 @@ package io.floci.gcp.lifecycle.startup;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.floci.gcp.core.common.ServiceRegistry;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -94,6 +95,25 @@ class StartupResourcesTest {
         assertTrue(resources.topics().isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "   \n  \r\n  ",
+            "# startup resources\n",
+            "# comment one\n\n  # comment two\n",
+            "# comment\twith tab\n",
+            "\uFEFF# comment with UTF-8 BOM\n",
+            "---\n",
+            "---\n# commented out\n",
+            "---\n# commented out\n...\n",
+            "{}"
+    })
+    void emptyOrCommentOnlyYamlDeclaresNothing(String yaml) throws IOException {
+        StartupResources resources = read(yaml);
+        assertTrue(resources.buckets().isEmpty());
+        assertTrue(resources.topics().isEmpty());
+    }
+
     @Test
     void strictProjectFailureIdentifiesFileAndProjectBeforeCreatingResources() throws IOException {
         Path file = Files.writeString(directory.resolve("startup.yaml"),
@@ -102,7 +122,7 @@ class StartupResourcesTest {
         when(config.startupConfigPath()).thenReturn(file.toString());
         ProjectRegistry projects = mock(ProjectRegistry.class);
         when(projects.observe("unknown-project")).thenThrow(GcpException.permissionDenied("Denied"));
-        StartupSeeder seeder = new StartupSeeder(config, projects, null, null);
+        StartupSeeder seeder = new StartupSeeder(config, projects, new ServiceRegistry(), null, null);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, seeder::seed);
         assertTrue(failure.getMessage().contains(file.toString()));
@@ -202,7 +222,7 @@ class StartupResourcesTest {
         when(config.startupConfigPath()).thenReturn(file.toString());
         when(config.defaultProjectId()).thenReturn("test-project");
         ProjectRegistry projects = mock(ProjectRegistry.class);
-        StartupSeeder seeder = new StartupSeeder(config, projects, null, null);
+        StartupSeeder seeder = new StartupSeeder(config, projects, new ServiceRegistry(), null, null);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, seeder::seed);
         assertTrue(failure.getMessage().contains(file.toString()));
@@ -213,6 +233,29 @@ class StartupResourcesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+            "null",
+            "~",
+            "Null",
+            "NULL",
+            "---\nnull\n",
+            "---\n~\n",
+            "!!null",
+            "!!null ''",
+            "''",
+            "\"\"",
+            "&anchor",
+            "[]",
+            "just a string",
+            "123",
+            "---\n---\n",
+            "---\n# comment\n---\n",
+            "gcs: []\n---\n",
+            "# comment\ngcs: [",
+            "%YAML 1.1\ngcs: []\n",
+            "%YAML 9.9\n---\n",
+            ": invalid",
+            "\t\n",
+            "\tbad: indent",
             "gcs: [",
             "gcs: {}",
             "gcs: []\ngcs: []",

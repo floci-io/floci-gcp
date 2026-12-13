@@ -4,6 +4,7 @@ import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.grpc.Status;
@@ -15,6 +16,7 @@ import org.jboss.logging.Logger;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -25,14 +27,16 @@ public class StartupSeeder {
 
     private final EmulatorConfig config;
     private final ProjectRegistry projects;
+    private final ServiceRegistry services;
     private final Instance<GcsService> gcs;
     private final Instance<PubSubService> pubsub;
 
     @Inject
-    public StartupSeeder(EmulatorConfig config, ProjectRegistry projects,
+    public StartupSeeder(EmulatorConfig config, ProjectRegistry projects, ServiceRegistry services,
                          Instance<GcsService> gcs, Instance<PubSubService> pubsub) {
         this.config = config;
         this.projects = projects;
+        this.services = services;
         this.gcs = gcs;
         this.pubsub = pubsub;
     }
@@ -40,13 +44,15 @@ public class StartupSeeder {
     public void seed() {
         Path path = Path.of(config.startupConfigPath());
         StartupResources resources = StartupResources.read(path, config.defaultProjectId());
-        validateCanonicalPubSubResources(path, resources);
-        for (StartupResources.Bucket bucket : resources.buckets()) {
+        List<StartupResources.Bucket> buckets = enabledBuckets(path, resources);
+        List<StartupResources.Topic> topics = enabledTopics(path, resources);
+        validateCanonicalPubSubResources(path, buckets, topics);
+        for (StartupResources.Bucket bucket : buckets) {
             String project = observe(path, bucket.project());
             create(path, "gs://" + bucket.name(), () -> gcs.get().createBucket(
                     bucket.name(), project, config.effectiveBaseUrl(), bucketBody(bucket)));
         }
-        for (StartupResources.Topic topic : resources.topics()) {
+        for (StartupResources.Topic topic : topics) {
             observe(path, topic.project());
             String name = projects.canonicalResourceName(topic.name());
             create(path, name, () -> pubsub.get().createTopic(name, topic.labels(), null));
@@ -59,13 +65,38 @@ public class StartupSeeder {
         }
     }
 
-    private void validateCanonicalPubSubResources(Path path, StartupResources resources) {
+    private List<StartupResources.Bucket> enabledBuckets(Path path, StartupResources resources) {
+        if (resources.buckets().isEmpty()) {
+            return List.of();
+        }
+        if (!services.isEnabled("gcs")) {
+            LOG.infof("Skipping %d GCS bucket(s) from %s because gcs is disabled",
+                    resources.buckets().size(), path);
+            return List.of();
+        }
+        return resources.buckets();
+    }
+
+    private List<StartupResources.Topic> enabledTopics(Path path, StartupResources resources) {
         if (resources.topics().isEmpty()) {
+            return List.of();
+        }
+        if (!services.isEnabled("pubsub")) {
+            LOG.infof("Skipping %d Pub/Sub topic(s) from %s because pubsub is disabled",
+                    resources.topics().size(), path);
+            return List.of();
+        }
+        return resources.topics();
+    }
+
+    private void validateCanonicalPubSubResources(Path path, List<StartupResources.Bucket> buckets,
+                                                  List<StartupResources.Topic> topics) {
+        if (topics.isEmpty()) {
             return;
         }
-        Map<String, String> implicitNumbers = implicitProjectNumbers(resources);
+        Map<String, String> implicitNumbers = implicitProjectNumbers(buckets, topics);
         Set<String> pubsubNames = new HashSet<>();
-        for (StartupResources.Topic topic : resources.topics()) {
+        for (StartupResources.Topic topic : topics) {
             String topicName = canonicalPubSubName(topic.name(), implicitNumbers);
             if (!pubsubNames.add(topicName)) {
                 throw new IllegalStateException("Startup file " + path + " declares duplicate resource " + topicName);
@@ -79,15 +110,16 @@ public class StartupSeeder {
         }
     }
 
-    private Map<String, String> implicitProjectNumbers(StartupResources resources) {
+    private Map<String, String> implicitProjectNumbers(List<StartupResources.Bucket> buckets,
+                                                       List<StartupResources.Topic> topics) {
         if (projects.strict()) {
             return Map.of();
         }
         Map<String, String> numbers = new HashMap<>();
-        for (StartupResources.Bucket bucket : resources.buckets()) {
+        for (StartupResources.Bucket bucket : buckets) {
             recordImplicitProjectNumber(numbers, bucket.project());
         }
-        for (StartupResources.Topic topic : resources.topics()) {
+        for (StartupResources.Topic topic : topics) {
             recordImplicitProjectNumber(numbers, topic.project());
         }
         return numbers;

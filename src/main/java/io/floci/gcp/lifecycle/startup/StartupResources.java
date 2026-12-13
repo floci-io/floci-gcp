@@ -4,12 +4,18 @@ import com.google.protobuf.util.Durations;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.services.pubsub.PubSubService;
+import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.reader.UnicodeReader;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -35,14 +41,44 @@ record StartupResources(List<Bucket> buckets, List<Topic> topics) {
     static StartupResources read(Path path, String defaultProject) {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
-        try (InputStream input = Files.newInputStream(path)) {
-            Object root = new Yaml(new SafeConstructor(options)).load(input);
-            return parse(root, defaultProject);
+        try (InputStream input = Files.newInputStream(path);
+             Reader reader = new UnicodeReader(input)) {
+            StartupYamlConstructor constructor = new StartupYamlConstructor(options);
+            Node root = new Yaml(constructor).compose(reader);
+            if (isEmptyDocument(root)) {
+                return new StartupResources(List.of(), List.of());
+            }
+            return parse(constructor.construct(root), defaultProject);
         } catch (NoSuchFileException ignored) {
             // The startup file is optional, including when its path was overridden.
             return new StartupResources(List.of(), List.of());
         } catch (IOException | RuntimeException e) {
             throw new IllegalStateException("Cannot read startup file " + path + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean isEmptyDocument(Node root) {
+        if (root == null) {
+            return true;
+        }
+        return root instanceof ScalarNode scalar
+                && Tag.NULL.equals(scalar.getTag())
+                && scalar.getValue().isEmpty()
+                && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN
+                && scalar.getAnchor() == null
+                && scalar.getStartMark() != null
+                && scalar.getEndMark() != null
+                && scalar.getStartMark().getIndex() == scalar.getEndMark().getIndex();
+    }
+
+    private static final class StartupYamlConstructor extends SafeConstructor {
+
+        StartupYamlConstructor(LoaderOptions options) {
+            super(options);
+        }
+
+        Object construct(Node node) {
+            return constructDocument(node);
         }
     }
 

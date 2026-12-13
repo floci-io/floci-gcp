@@ -30,6 +30,7 @@ import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
+import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.ProjectSubscriptionName;
@@ -1180,6 +1181,39 @@ class PubSubTest {
 
     private static Duration seconds(long seconds) {
         return Duration.newBuilder().setSeconds(seconds).build();
+    }
+
+    @Test
+    @Order(32)
+    void subscriptionWithoutAMessageRetentionGetsTheDefault() {
+        ProjectTopicName topicName =
+                ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("default-retention-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("default-retention"));
+        Subscription unset = Subscription.newBuilder().setName(subName.toString()).build();
+        topicAdminClient.createTopic(topicName);
+        try {
+            Subscription created = subscriptionAdminClient.createSubscription(
+                    subName, topicName, PushConfig.getDefaultInstance(), 10);
+            assertThat(created.getMessageRetentionDuration()).isEqualTo(seconds(604800));
+
+            Subscription twoDays = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset.toBuilder()
+                            .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(seconds(172800))))
+                    .setUpdateMask(FieldMask.newBuilder()
+                            .addPaths("message_retention_duration").addPaths("expiration_policy"))
+                    .build());
+            assertThat(twoDays.getMessageRetentionDuration()).isEqualTo(seconds(172800));
+
+            subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset)
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
+                    .build());
+            assertThat(subscriptionAdminClient.getSubscription(subName).getMessageRetentionDuration())
+                    .isEqualTo(seconds(172800));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
     }
 
     @ParameterizedTest

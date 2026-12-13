@@ -528,13 +528,13 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             }
             builder.setPushConfig(pushConfig);
         }
-        if (stored.getMessageRetentionDuration() != null) {
-            try {
-                builder.setMessageRetentionDuration(Durations.parse(stored.getMessageRetentionDuration()));
-            } catch (ParseException e) {
-                LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
-                        stored.getName(), stored.getMessageRetentionDuration());
-            }
+        String retention = MessageRetention.ofSubscription(
+                stored.getMessageRetentionDuration(), stored.getExpirationPolicy());
+        try {
+            builder.setMessageRetentionDuration(Durations.parse(retention));
+        } catch (ParseException e) {
+            LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
+                    stored.getName(), retention);
         }
         if (stored.getBigQueryConfig() != null) {
             Map<String, Object> config = stored.getBigQueryConfig();

@@ -453,7 +453,7 @@ public class PubSubService {
                 case "message_retention_duration" -> {
                     if (subProto.hasMessageRetentionDuration()) {
                         stored.setMessageRetentionDuration(
-                                subProto.getMessageRetentionDuration().getSeconds() + "s");
+                                Durations.toString(subProto.getMessageRetentionDuration()));
                     }
                 }
                 case "enable_message_ordering" -> stored.setEnableMessageOrdering(

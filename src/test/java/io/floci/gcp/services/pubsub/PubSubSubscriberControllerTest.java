@@ -1163,6 +1163,25 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void updateSubscriptionKeepsTheFractionOfAMessageRetention() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        com.google.protobuf.Duration retention =
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(250_000_000).build();
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                        .setMessageRetentionDuration(retention))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
+
+        assertNull(update.error.get());
+        assertEquals(retention, update.values.get(0).getMessageRetentionDuration());
+        assertEquals("700.250s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+    }
+
+    @Test
     void createSubscriptionOverGrpcKeepsAnEmptyRetryPolicyWithItsDefaults() {
         service.createTopic("projects/p1/topics/t1");
 

@@ -74,7 +74,7 @@ public class PubSubRestController {
         String name = topicName(project, topicId);
         LOG.infof("REST create Pub/Sub topic name=%s", name);
         StoredTopic topic = service.createTopic(name, stringMap(body, "labels"),
-                stringValue(body, "messageRetentionDuration"));
+                messageRetention(body, "message_retention_duration"));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -110,7 +110,7 @@ public class PubSubRestController {
                                 Map<String, Object> body) {
         Map<String, Object> topicBody = updateResource(body, "topic");
         StoredTopic topic = service.updateTopic(topicName(project, topicId),
-                stringMap(topicBody, "labels"), stringValue(topicBody, "messageRetentionDuration"),
+                stringMap(topicBody, "labels"), messageRetention(topicBody, "topic.message_retention_duration"),
                 updateMaskPaths(updateMask(updateMask, body)));
         return Response.ok(topicResponse(topic)).build();
     }
@@ -148,7 +148,7 @@ public class PubSubRestController {
                 intValue(body, "ackDeadlineSeconds"),
                 stringMap(body, "labels"),
                 booleanValue(body, "retainAckedMessages"),
-                stringValue(body, "messageRetentionDuration"),
+                messageRetention(body, "message_retention_duration"),
                 stringValue(body, "filter"),
                 pushEndpoint(body),
                 pushOidcToken(body),
@@ -199,7 +199,7 @@ public class PubSubRestController {
                 intValue(subscriptionBody, "ackDeadlineSeconds"),
                 stringMap(subscriptionBody, "labels"),
                 optionalBooleanValue(subscriptionBody, "retainAckedMessages"),
-                stringValue(subscriptionBody, "messageRetentionDuration"),
+                messageRetention(subscriptionBody, "subscription.message_retention_duration"),
                 stringValue(subscriptionBody, "filter"),
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
@@ -715,6 +715,10 @@ public class PubSubRestController {
                 .filter(item -> item != null)
                 .map(Object::toString)
                 .toList();
+    }
+
+    private static String messageRetention(Map<?, ?> body, String path) {
+        return RestDuration.read(value(body, "messageRetentionDuration"), path, "messageRetentionDuration");
     }
 
     private static String stringValue(Map<?, ?> body, String key) {

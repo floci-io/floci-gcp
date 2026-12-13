@@ -57,9 +57,9 @@ Exact test counts change frequently. The checked-in suites currently cover:
 
 | Suite | Coverage |
 |---|---|
-| Java | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Monitoring, Firestore, Datastore, IAM and IAM Credentials, STS, Managed Kafka, GKE, Cloud SQL, Cloud Run, Cloud Functions, Cloud Tasks, Cloud Scheduler, Eventarc, Service Usage, Firebase Auth, BigQuery, and TLS |
+| Java | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Monitoring, Firestore, Datastore, IAM and IAM Credentials, STS, Managed Kafka, GKE, Cloud SQL, Cloud Run, Cloud Functions, Cloud Tasks, Cloud Scheduler, Eventarc, Service Usage, Firebase Auth, BigQuery, Cloud Bigtable, and TLS |
 | Ruby | GCS byte transfers, object inventory and pagination with locked official Google clients |
-| Python | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
+| Python | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, Managed Kafka, and Cloud Bigtable |
 | Node.js | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Go | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Rust | GCS media upload and download through the official Rust client |

@@ -24,6 +24,10 @@ public interface EmulatorConfig {
     @WithDefault("512")
     int maxRequestSize();
 
+    /** The largest gRPC request message, in bytes; the default covers Pub/Sub's 10 MB publish requests. */
+    @WithDefault("10485760")
+    int maxGrpcMessageSize();
+
     default String effectiveBaseUrl() {
         return hostname()
                 .map(h -> baseUrl().replaceFirst("://[^:/]+(:\\d+)?", "://" + h + "$1"))

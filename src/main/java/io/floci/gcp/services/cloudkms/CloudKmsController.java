@@ -58,15 +58,12 @@ import io.floci.gcp.services.cloudkms.model.StoredCryptoKeyVersion;
 import io.floci.gcp.services.cloudkms.model.StoredImportJob;
 import io.floci.gcp.services.cloudkms.model.StoredKeyRing;
 import io.grpc.stub.StreamObserver;
-import io.vertx.core.Context;
-import io.vertx.core.Vertx;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.Set;
 import java.util.zip.CRC32C;
 
@@ -130,9 +127,10 @@ public class CloudKmsController extends KeyManagementServiceGrpc.KeyManagementSe
         LOG.infof("createCryptoKey parent=%s cryptoKeyId=%s", request.getParent(), request.getCryptoKeyId());
         CryptoKey input = request.getCryptoKey();
         // The initial version may be a 3072/4096-bit RSA key, up to ~1.5 s to generate: keep it off the event loop.
-        runBlocking(responseObserver, () -> toProto(service.createCryptoKey(request.getParent(),
-                request.getCryptoKeyId(), input.getPurpose().name(), input.getVersionTemplate().getAlgorithm().name(),
-                request.getSkipInitialVersionCreation(), cryptoKeyFields(input), input.getImportOnly())));
+        GcpGrpcController.respondBlocking(responseObserver, () -> toProto(service.createCryptoKey(
+                request.getParent(), request.getCryptoKeyId(), input.getPurpose().name(),
+                input.getVersionTemplate().getAlgorithm().name(), request.getSkipInitialVersionCreation(),
+                cryptoKeyFields(input), input.getImportOnly())));
     }
 
     @Override
@@ -202,7 +200,8 @@ public class CloudKmsController extends KeyManagementServiceGrpc.KeyManagementSe
             StreamObserver<CryptoKeyVersion> responseObserver) {
         LOG.infof("createCryptoKeyVersion parent=%s", request.getParent());
         // Same as createCryptoKey: the new version may be a large RSA key.
-        runBlocking(responseObserver, () -> toProto(service.createCryptoKeyVersion(request.getParent())));
+        GcpGrpcController.respondBlocking(responseObserver,
+                () -> toProto(service.createCryptoKeyVersion(request.getParent())));
     }
 
     @Override
@@ -299,8 +298,9 @@ public class CloudKmsController extends KeyManagementServiceGrpc.KeyManagementSe
         LOG.infof("createImportJob parent=%s importJobId=%s", request.getParent(), request.getImportJobId());
         ImportJob input = request.getImportJob();
         // Generating a 3072/4096-bit wrapping key takes up to ~1.5 s: keep it off the event loop.
-        runBlocking(responseObserver, () -> toProto(service.createImportJob(request.getParent(),
-                request.getImportJobId(), input.getImportMethod().name(), input.getProtectionLevel().name())));
+        GcpGrpcController.respondBlocking(responseObserver, () -> toProto(service.createImportJob(
+                request.getParent(), request.getImportJobId(), input.getImportMethod().name(),
+                input.getProtectionLevel().name())));
     }
 
     @Override
@@ -497,31 +497,6 @@ public class CloudKmsController extends KeyManagementServiceGrpc.KeyManagementSe
         } catch (Exception e) {
             GcpGrpcController.grpcError(responseObserver, e);
         }
-    }
-
-    /**
-     * Runs {@code work} on a worker thread and answers on the calling Vert.x context. Without a
-     * context (no Vert.x caller) it runs inline.
-     */
-    private static <T> void runBlocking(StreamObserver<T> responseObserver, Callable<T> work) {
-        Context context = Vertx.currentContext();
-        if (context == null) {
-            try {
-                responseObserver.onNext(work.call());
-                responseObserver.onCompleted();
-            } catch (Exception e) {
-                GcpGrpcController.grpcError(responseObserver, e);
-            }
-            return;
-        }
-        context.executeBlocking(work, false).onComplete(result -> {
-            if (result.succeeded()) {
-                responseObserver.onNext(result.result());
-                responseObserver.onCompleted();
-            } else {
-                GcpGrpcController.grpcError(responseObserver, result.cause());
-            }
-        });
     }
 
     // ── proto mapping ────────────────────────────────────────────────────────

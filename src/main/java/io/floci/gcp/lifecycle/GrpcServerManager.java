@@ -41,8 +41,6 @@ import java.util.Set;
 public class GrpcServerManager {
 
     private static final Logger LOG = Logger.getLogger(GrpcServerManager.class);
-    // Pub/Sub accepts publish requests of up to 10 MB.
-    private static final long MAX_INBOUND_MESSAGE_SIZE = 10L * 1024 * 1024;
 
     private final Vertx vertx;
     private final Router router;
@@ -53,6 +51,7 @@ public class GrpcServerManager {
     private final ServiceUsageGate serviceUsageGate;
     private final ProjectRegistry projectRegistry;
     private final String defaultProjectId;
+    private final int maxMessageSize;
 
     private GrpcIoServer grpcServer;
     private final Map<String, GrpcIoServiceBridge> bound = new HashMap<>();
@@ -70,12 +69,13 @@ public class GrpcServerManager {
         this.serviceUsageGate = serviceUsageGate;
         this.projectRegistry = projectRegistry;
         this.defaultProjectId = config.defaultProjectId();
+        this.maxMessageSize = config.maxGrpcMessageSize();
     }
 
     @PostConstruct
     void init() {
         grpcServer = GrpcIoServer.server(vertx,
-                new GrpcServerOptions().setMaxMessageSize(MAX_INBOUND_MESSAGE_SIZE));
+                new GrpcServerOptions().setMaxMessageSize(maxMessageSize));
         services.stream().forEach(this::bind);
         router.route().order(Integer.MIN_VALUE).handler(ctx -> {
             String method = ctx.request().method().name();

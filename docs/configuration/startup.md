@@ -26,6 +26,9 @@ services:
     image: floci/floci-gcp:latest
     ports:
       - "4588:4588"
+    environment:
+      FLOCI_GCP_STORAGE_MODE: persistent
+      FLOCI_GCP_STORAGE_PERSISTENT_PATH: /app/data
     volumes:
       - ./data:/app/data
       - ./floci-gcp-config.yaml:/etc/floci-gcp/startup.yaml:ro
@@ -50,6 +53,8 @@ Use short Pub/Sub IDs or full resource names matching the project. All three res
 Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and ISO-8601 `PT30S`. The aliases `ackDeadlineSeconds` and `messageRetentionDuration` also work. `ackDeadline` must be between `10s` and `600s` (10 minutes) and defaults to `10s` when omitted. The example sets a 30-second acknowledgement deadline and stores the retention duration as `3600s`.
 
 ## What happens on restart
+
+The Compose example stores changes in `./data` on the host. With the default `memory` mode, edits disappear on restart and the emulator recreates the resources from the startup file. Mounting the directory alone does not enable [persistent storage](storage.md).
 
 After BOOT hooks run and persisted data loads, floci-gcp creates missing resources before START and READY hooks run. While seeding is pending or if it fails, [`/_floci/health`](control-plane.md) (along with `/health` and `/_floci-gcp/health`) answers `503` (`STARTING` or `DOWN`) without blocking; it switches to `200` (`UP`) once seeding succeeds and before START and READY hooks run. To wait for START and READY hooks as well, check `completed.ready` at [`/_floci/init`](control-plane.md).
 

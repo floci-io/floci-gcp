@@ -140,11 +140,15 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
                         project = projects.observe(naming);
                     } catch (GcpException e) {
                         rejected = true;
-                        gated.reject(GcpGrpcController.grpcException(e));
                         try {
-                            scoped(super::onCancel);
+                            gated.reject(GcpGrpcController.grpcException(e));
                         } finally {
-                            end();
+                            // last() ignores a rejected call's terminal callbacks, so this is the only cleanup.
+                            try {
+                                scoped(super::onCancel);
+                            } finally {
+                                end();
+                            }
                         }
                         return false;
                     }

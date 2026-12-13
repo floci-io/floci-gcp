@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -276,6 +277,35 @@ class ProjectContextGrpcInterceptorTest {
         assertEquals(List.of("cancelled"), seen);
         assertFalse(activeAfter[0]);
         verify(call, times(1)).close(argThat(status -> status.getCode() == Status.Code.PERMISSION_DENIED), any());
+    }
+
+    @Test
+    void onTheServerARejectedCallWhoseCloseFailsIsStillCancelledAndEndsItsScope() throws Exception {
+        Context server = newCallContext();
+        ServerCall<Topic, Topic> call = mockCall();
+        doThrow(new IllegalStateException("transport closed")).when(call).close(any(), any());
+        boolean[] activeAfter = new boolean[1];
+        RuntimeException[] thrown = new RuntimeException[1];
+
+        on(server, () -> {
+            ServerCall.Listener<Topic> listener = new ProjectContextGrpcInterceptor("fallback", strictProjects(),
+                    Set.of()).interceptCall(call, new Metadata(), (c, h) -> new ServerCall.Listener<>() {
+                        @Override
+                        public void onCancel() {
+                            seen.add("cancelled, scope active: " + Arc.container().requestContext().isActive());
+                        }
+                    });
+            try {
+                listener.onMessage(Topic.newBuilder().setName("projects/grpc-unknown/topics/t").build());
+            } catch (RuntimeException e) {
+                thrown[0] = e;
+            }
+            activeAfter[0] = Arc.container().requestContext().isActive();
+        });
+
+        assertEquals("transport closed", thrown[0].getMessage());
+        assertEquals(List.of("cancelled, scope active: true"), seen);
+        assertFalse(activeAfter[0]);
     }
 
     @Test

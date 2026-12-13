@@ -141,7 +141,11 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
                     } catch (GcpException e) {
                         rejected = true;
                         gated.reject(GcpGrpcController.grpcException(e));
-                        scoped(super::onCancel);
+                        try {
+                            scoped(super::onCancel);
+                        } finally {
+                            end();
+                        }
                         return false;
                     }
                 }
@@ -157,15 +161,25 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
                 }
             }
 
+            /**
+             * The call's terminal callback. A rejected call's handler was already cancelled and its scope ended by
+             * {@link #admitted}: closing the call delivers this callback, often before close returns, so it must
+             * not end the scope the cancel still needs.
+             */
             private void last(Runnable callback) {
+                if (rejected) {
+                    return;
+                }
                 try {
-                    if (!rejected) {
-                        scoped(callback);
-                    }
+                    scoped(callback);
                 } finally {
-                    if (callScoped && context.isActive()) {
-                        context.terminate();
-                    }
+                    end();
+                }
+            }
+
+            private void end() {
+                if (callScoped && context.isActive()) {
+                    context.terminate();
                 }
             }
         };

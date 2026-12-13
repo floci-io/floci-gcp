@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -251,6 +252,30 @@ class ProjectContextGrpcInterceptorTest {
 
         assertEquals(List.of("fallback", "fallback"), seen);
         verify(call, times(0)).close(any(), any());
+    }
+
+    @Test
+    void onTheServerARejectedCallIsCancelledOnceAndEndsItsScope() throws Exception {
+        Context server = newCallContext();
+        ServerCall<Topic, Topic> call = mockCall();
+        List<ServerCall.Listener<Topic>> listener = new ArrayList<>();
+        // Like the server transport, closing the call completes it before close returns.
+        doAnswer(invocation -> {
+            listener.get(0).onComplete();
+            return null;
+        }).when(call).close(any(), any());
+        boolean[] activeAfter = new boolean[1];
+
+        on(server, () -> {
+            listener.add(new ProjectContextGrpcInterceptor("fallback", strictProjects(), Set.of())
+                    .interceptCall(call, new Metadata(), (c, h) -> recording()));
+            listener.get(0).onMessage(Topic.newBuilder().setName("projects/grpc-unknown/topics/t").build());
+            activeAfter[0] = Arc.container().requestContext().isActive();
+        });
+
+        assertEquals(List.of("cancelled"), seen);
+        assertFalse(activeAfter[0]);
+        verify(call, times(1)).close(argThat(status -> status.getCode() == Status.Code.PERMISSION_DENIED), any());
     }
 
     @Test

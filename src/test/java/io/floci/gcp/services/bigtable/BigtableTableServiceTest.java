@@ -28,6 +28,10 @@ import com.google.bigtable.v2.Mutation;
 import com.google.bigtable.v2.ReadRowsRequest;
 import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.Row;
+import com.google.iam.v1.Binding;
+import com.google.iam.v1.GetIamPolicyRequest;
+import com.google.iam.v1.Policy;
+import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.longrunning.Operation;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
@@ -44,6 +48,9 @@ import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.StorageFactoryProducer;
 import io.floci.gcp.services.bigtable.model.StoredTable;
+import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServices;
+import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -79,7 +86,7 @@ class BigtableTableServiceTest {
     private static final String INSTANCE = "projects/p1/instances/i1";
 
     private final BigtableTableService service = new BigtableTableService(new InMemoryStorage<>(),
-            new BigtableRowStore(new InMemoryStorage<>()), new BigtableLocks());
+            new BigtableRowStore(new InMemoryStorage<>()), new BigtableLocks(), IamServices.inMemory());
 
     @Test
     void createTableDefaultsToMillisSortsFamiliesAndTruncatesMaxAge() {
@@ -725,7 +732,8 @@ class BigtableTableServiceTest {
 
         StorageFactory after = storageFactory(mode, dataDir);
         BigtableRowStore rows = new BigtableRowStore(after);
-        BigtableTableService reloaded = new BigtableTableService(after, rows, new BigtableLocks());
+        BigtableTableService reloaded = new BigtableTableService(after,
+                rows, new BigtableLocks(), IamServices.inMemory());
         after.loadAll();
 
         assertEquals(created, reloaded.getTable(GetTableRequest.newBuilder().setName(name("t1"))
@@ -756,12 +764,48 @@ class BigtableTableServiceTest {
     }
 
     @Test
+    void deleteTableLeavesNoPolicyWhereverASetIamPolicyFallsInIt() throws Exception {
+        // SetIamPolicy holds the policy lock while it finds the table; DeleteTable waits for that lock.
+        createHooked("set-first");
+        assertEquals(Arrays.asList(null, null), interleave(() -> setPolicyHooked("set-first"),
+                () -> deleteHooked("set-first"), thread -> thread.getState() == Thread.State.BLOCKED));
+        assertTrue(hookedPolicies.keys().isEmpty());
+
+        // DeleteTable holds the table lock once it has read the table; SetIamPolicy takes no table lock and finishes,
+        // and the deletion then removes its policy.
+        createHooked("delete-first");
+        assertEquals(Arrays.asList(null, null), interleave(() -> deleteHooked("delete-first"),
+                () -> setPolicyHooked("delete-first"), null));
+        assertTrue(hookedPolicies.keys().isEmpty());
+    }
+
+    @Test
+    void setIamPolicyOnATableBeingCreatedFindsNoTable() throws Exception {
+        // CreateTable holds the table lock once it has found no table; SetIamPolicy finds none either.
+        List<GcpException> createFirst = interleave(() -> createHooked("create-first"),
+                () -> setPolicyHooked("create-first"), null);
+        assertNull(createFirst.get(0));
+        assertEquals(Status.Code.NOT_FOUND, createFirst.get(1).getGrpcCode());
+
+        // SetIamPolicy holds the policy lock once it has found no table; CreateTable waits for that lock.
+        List<GcpException> setFirst = interleave(() -> setPolicyHooked("set-first"),
+                () -> createHooked("set-first"), thread -> thread.getState() == Thread.State.BLOCKED);
+        assertEquals(Status.Code.NOT_FOUND, setFirst.get(0).getGrpcCode());
+        assertNull(setFirst.get(1));
+
+        assertTrue(hookedPolicies.keys().isEmpty());
+        assertEquals(0, hookedService.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(name("set-first"))
+                .build()).getBindingsCount());
+    }
+
+    @Test
     void inHybridModeDroppedCellsAndADeletedTableReachTheirFilesBeforeTheOtherStoreChanges(@TempDir Path dataDir)
             throws Exception {
         StorageFactory factory = storageFactory("hybrid", dataDir,
                 Optional.of(StorageSettings.DEFAULT_FLUSH_INTERVAL.multipliedBy(720)));
         BigtableRowStore rows = new BigtableRowStore(factory);
-        BigtableTableService tables = new BigtableTableService(factory, rows, new BigtableLocks());
+        BigtableTableService tables = new BigtableTableService(factory, rows, new BigtableLocks(),
+                IamServices.inMemory());
         create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
         tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(name("t1"))
                 .addModifications(Modification.newBuilder().setId("gone").setCreate(ColumnFamily.getDefaultInstance()))
@@ -795,10 +839,26 @@ class BigtableTableServiceTest {
     }
 
     @Test
+    void createTableDropsAPolicyLeftByAnEarlierTableOfTheName() {
+        IamService iam = IamServices.inMemory();
+        StoredPolicy leftOver = new StoredPolicy();
+        leftOver.setBindings(List.of(Map.of("role", "roles/bigtable.reader",
+                "members", List.of("user:someone@example.com"))));
+        iam.setPolicy(name("t1"), leftOver);
+        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(),
+                new BigtableRowStore(new InMemoryStorage<>()), new BigtableLocks(), iam);
+
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+
+        assertTrue(iam.getPolicy(name("t1")).getBindings().isEmpty());
+    }
+
+    @Test
     void rebuildDeletesRowsOfDeletedOrRecreatedTables() {
         InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
         BigtableRowStore rows = new BigtableRowStore(rowBackend);
-        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rows, new BigtableLocks());
+        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(),
+                rows, new BigtableLocks(), IamServices.inMemory());
         BigtableDataService data = new BigtableDataService(tables, rows, new BigtableLocks());
         create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
         data.mutateRows(MutateRowsRequest.newBuilder().setTableName(name("t1")).addEntries(row("r1", "v")).build());
@@ -815,7 +875,8 @@ class BigtableTableServiceTest {
     void rebuildKeepsRowsOfATableWhoseProjectIdContainsAHash() {
         InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
         BigtableRowStore rows = new BigtableRowStore(rowBackend);
-        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rows, new BigtableLocks());
+        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(),
+                rows, new BigtableLocks(), IamServices.inMemory());
         BigtableDataService data = new BigtableDataService(tables, rows, new BigtableLocks());
         String instance = "projects/a#b/instances/i#j";
         tables.createTable(CreateTableRequest.newBuilder().setParent(instance).setTableId("t1")
@@ -830,7 +891,8 @@ class BigtableTableServiceTest {
     }
 
     private static BigtableTableService tableService(StorageFactory factory) {
-        return new BigtableTableService(factory, new BigtableRowStore(factory), new BigtableLocks());
+        return new BigtableTableService(factory,
+                new BigtableRowStore(factory), new BigtableLocks(), IamServices.inMemory());
     }
 
     private static MutateRowsRequest.Entry row(String key, String value) {
@@ -970,8 +1032,10 @@ class BigtableTableServiceTest {
 
     private final HookedStorage hookedStore = new HookedStorage();
     private final BigtableLocks hookedLocks = new BigtableLocks();
+    private final InMemoryStorage<String, StoredPolicy> hookedPolicies = new InMemoryStorage<>();
     private final BigtableTableService hookedService = new BigtableTableService(hookedStore,
-            new BigtableRowStore(new InMemoryStorage<>()), hookedLocks);
+            new BigtableRowStore(new InMemoryStorage<>()), hookedLocks,
+            IamServices.withStores(new InMemoryStorage<>(), new InMemoryStorage<>(), hookedPolicies));
 
     private void createHooked(String tableId) {
         hookedService.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId(tableId)
@@ -988,6 +1052,13 @@ class BigtableTableServiceTest {
         hookedService.deleteTable(DeleteTableRequest.newBuilder().setName(name(tableId)).build());
     }
 
+    private void setPolicyHooked(String tableId) {
+        hookedService.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource(name(tableId))
+                .setPolicy(Policy.newBuilder().addBindings(Binding.newBuilder().setRole("roles/bigtable.reader")
+                        .addMembers("user:reader@example.com")))
+                .build());
+    }
+
     /**
      * Runs {@code first} on one thread and holds it right after it has read the stored table. Runs {@code second}
      * on another thread, requires that thread to queue for the table's lock while {@code first} is held, then lets
@@ -995,6 +1066,17 @@ class BigtableTableServiceTest {
      */
     private List<GcpException> interleave(String tableId, Runnable first, Runnable second) throws Exception {
         ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) hookedLocks.table(name(tableId));
+        return interleave(first, second, tableLock::hasQueuedThread);
+    }
+
+    /**
+     * Runs {@code first} on one thread and holds it right after it has first read a stored table. Runs
+     * {@code second} on another thread and requires it, while {@code first} is held, to wait as
+     * {@code secondWaits} tells, or to finish when that is null. Then lets both finish and returns the error each
+     * call ended with, or null.
+     */
+    private List<GcpException> interleave(Runnable first, Runnable second, Predicate<Thread> secondWaits)
+            throws Exception {
         CountDownLatch firstReadTheTable = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicBoolean held = new AtomicBoolean();
@@ -1017,18 +1099,22 @@ class BigtableTableServiceTest {
             FutureTask<GcpException> secondCall = new FutureTask<>(capturing(second));
             Thread secondThread = new Thread(secondCall, "second-call");
             secondThread.start();
+            GcpException secondError = null;
             try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (!tableLock.hasQueuedThread(secondThread) && !secondCall.isDone()
-                        && System.nanoTime() < deadline) {
-                    Thread.onSpinWait();
+                if (secondWaits == null) {
+                    secondError = secondCall.get(10, TimeUnit.SECONDS);
+                } else {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (!secondWaits.test(secondThread) && !secondCall.isDone() && System.nanoTime() < deadline) {
+                        Thread.onSpinWait();
+                    }
+                    assertTrue(secondWaits.test(secondThread), "the second call must wait for the first");
                 }
-                assertTrue(tableLock.hasQueuedThread(secondThread),
-                        "the second call must wait for the first to release the table");
             } finally {
                 releaseFirst.countDown();
             }
-            return Arrays.asList(firstCall.get(10, TimeUnit.SECONDS), secondCall.get(10, TimeUnit.SECONDS));
+            GcpException firstError = firstCall.get(10, TimeUnit.SECONDS);
+            return Arrays.asList(firstError, secondWaits == null ? secondError : secondCall.get(10, TimeUnit.SECONDS));
         } finally {
             hookedStore.afterGet = null;
         }

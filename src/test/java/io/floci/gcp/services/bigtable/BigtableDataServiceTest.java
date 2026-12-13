@@ -34,6 +34,7 @@ import com.google.protobuf.ByteString;
 import com.google.rpc.Code;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamServices;
 import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,7 +73,8 @@ class BigtableDataServiceTest {
     private final InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
     private final BigtableRowStore rowStore = new BigtableRowStore(rowBackend);
     private final BigtableLocks locks = new BigtableLocks();
-    private final BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rowStore, locks);
+    private final BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(),
+            rowStore, locks, IamServices.inMemory());
     private final BigtableDataService data = new BigtableDataService(tables, rowStore, locks);
 
     @BeforeEach
@@ -966,7 +968,8 @@ class BigtableDataServiceTest {
     void bulkDeletesAndRewritesGiveTheSameRowsInOneBatchAsRowByRow() {
         InMemoryStorage<String, byte[]> backend = new InMemoryStorage<>();
         BigtableRowStore batched = new BigtableRowStore(backend, true);
-        BigtableTableService batchedTables = new BigtableTableService(new InMemoryStorage<>(), batched, locks);
+        BigtableTableService batchedTables = new BigtableTableService(new InMemoryStorage<>(), batched, locks,
+                IamServices.inMemory());
         BigtableDataService batchedData = new BigtableDataService(batchedTables, batched, locks);
         batchedTables.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("t1")
                 .setTable(Table.newBuilder().putColumnFamilies("a", ColumnFamily.getDefaultInstance())

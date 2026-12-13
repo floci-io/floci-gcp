@@ -422,6 +422,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface BigtableServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Interval between sweeps that apply column-family GC rules to rows nobody writes, such as cells past
+         * {@code max_age}. Writes apply the rules to the row they change regardless. Zero or less disables the
+         * sweeper.
+         */
+        @WithDefault("60")
+        long gcSweepIntervalSeconds();
     }
 
     interface IamServiceConfig {

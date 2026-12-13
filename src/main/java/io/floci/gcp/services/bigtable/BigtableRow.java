@@ -1,5 +1,6 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.Column;
 import com.google.bigtable.v2.Family;
@@ -9,7 +10,9 @@ import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.UnsafeByteOperations;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -104,6 +107,40 @@ final class BigtableRow {
     /** Whether the row had a cell in any of the families. */
     boolean deleteFamilies(Set<String> names) {
         return families.keySet().removeAll(names);
+    }
+
+    /** Deletes the cells the families' GC rules select; whether it deleted any. */
+    boolean collectGarbage(Map<String, GcRule> rules, long nowMicros) {
+        boolean deleted = false;
+        Iterator<Map.Entry<String, TreeMap<ByteString, TreeMap<Long, ByteString>>>> families =
+                this.families.entrySet().iterator();
+        while (families.hasNext()) {
+            Map.Entry<String, TreeMap<ByteString, TreeMap<Long, ByteString>>> family = families.next();
+            GcRule rule = rules.get(family.getKey());
+            if (rule == null) {
+                continue;
+            }
+            Iterator<TreeMap<Long, ByteString>> columns = family.getValue().values().iterator();
+            while (columns.hasNext()) {
+                TreeMap<Long, ByteString> cells = columns.next();
+                Long[] timestamps = cells.keySet().toArray(new Long[0]);
+                boolean[] garbage = BigtableGc.garbage(rule,
+                        Arrays.stream(timestamps).mapToLong(Long::longValue).toArray(), nowMicros);
+                for (int i = 0; i < garbage.length; i++) {
+                    if (garbage[i]) {
+                        cells.remove(timestamps[i]);
+                        deleted = true;
+                    }
+                }
+                if (cells.isEmpty()) {
+                    columns.remove();
+                }
+            }
+            if (family.getValue().isEmpty()) {
+                families.remove();
+            }
+        }
+        return deleted;
     }
 
     void deleteFamily(String family) {

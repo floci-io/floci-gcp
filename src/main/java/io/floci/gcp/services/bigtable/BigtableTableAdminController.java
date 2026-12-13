@@ -14,6 +14,11 @@ import com.google.bigtable.admin.v2.ListTablesResponse;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.Table;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
+import com.google.iam.v1.GetIamPolicyRequest;
+import com.google.iam.v1.Policy;
+import com.google.iam.v1.SetIamPolicyRequest;
+import com.google.iam.v1.TestIamPermissionsRequest;
+import com.google.iam.v1.TestIamPermissionsResponse;
 import com.google.longrunning.Operation;
 import com.google.protobuf.Empty;
 import io.floci.gcp.core.common.GcpGrpcController;
@@ -70,6 +75,22 @@ public class BigtableTableAdminController extends BigtableTableAdminGrpc.Bigtabl
             tables.dropRowRange(request);
             return Empty.getDefaultInstance();
         });
+    }
+
+    @Override
+    public void getIamPolicy(GetIamPolicyRequest request, StreamObserver<Policy> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.getIamPolicy(request));
+    }
+
+    @Override
+    public void setIamPolicy(SetIamPolicyRequest request, StreamObserver<Policy> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.setIamPolicy(request));
+    }
+
+    @Override
+    public void testIamPermissions(TestIamPermissionsRequest request,
+            StreamObserver<TestIamPermissionsResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.testIamPermissions(request));
     }
 
     @Override

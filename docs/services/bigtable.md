@@ -123,6 +123,7 @@ All row filter types are supported, including chains, interleaves, conditions, s
 | `ModifyColumnFamilies` | Create, update and drop families, all or none; dropping a family deletes its cells |
 | `DropRowRange` | By row key prefix or the whole table |
 | `GenerateConsistencyToken`, `CheckConsistency` | Always consistent: floci runs a single cluster per instance |
+| `GetIamPolicy`, `SetIamPolicy`, `TestIamPermissions` | Table policies only. `allUsers` and `allAuthenticatedUsers` cannot be granted. `TestIamPermissions` accepts only table permissions and, like Bigtable, does not check that the table exists |
 
 ### Garbage Collection
 
@@ -132,9 +133,36 @@ Like on Bigtable, a read may still return a cell that a rule selects until a wri
 
 Unlike Bigtable, whose GC runs some time later, a write applies the rules of the row's families at once: cells written already past `max_age`, or beyond `max_num_versions`, are never readable.
 
+## IAM Enforcement
+
+With `floci-gcp.services.iam.authorization-mode=enforce`, gRPC calls made with an emulator-issued service-account credential are checked against the table's policy and the project's policy. Calls without a credential, or with an external one, are not checked, as on the other enforcing services. See [IAM enforcement](iam.md#opt-in-enforcement).
+
+| RPC | Permission | Checked on |
+|---|---|---|
+| `CreateTable` | `bigtable.tables.create` | Instance |
+| `ListTables` | `bigtable.tables.list` | Instance |
+| `GetTable` | `bigtable.tables.get` | Table |
+| `UpdateTable`, `ModifyColumnFamilies` | `bigtable.tables.update` | Table |
+| `DeleteTable` | `bigtable.tables.delete` | Table |
+| `DropRowRange`, `MutateRow`, `MutateRows` | `bigtable.tables.mutateRows` | Table |
+| `ReadRows` | `bigtable.tables.readRows` | Table |
+| `SampleRowKeys` | `bigtable.tables.sampleRowKeys` | Table |
+| `CheckAndMutateRow`, `ReadModifyWriteRow` | `bigtable.tables.readRows` and `bigtable.tables.mutateRows` | Table |
+| `GenerateConsistencyToken` | `bigtable.tables.generateConsistencyToken` | Table |
+| `CheckConsistency` | `bigtable.tables.checkConsistency` | Table |
+| `GetIamPolicy` | `bigtable.tables.getIamPolicy` | Table |
+| `SetIamPolicy` | `bigtable.tables.setIamPolicy` | Table |
+| `PingAndWarm` | `bigtable.instances.ping` | Instance |
+| `TestIamPermissions` | none | Table |
+
+`roles/bigtable.admin`, `editor`, `user`, `reader` and `viewer`, and the basic roles `owner`, `editor` and `viewer`, grant the permissions above that Bigtable gives them. Unlike `roles/bigtable.viewer`, `roles/viewer` can read rows.
+
+Instances are implicit and have no policy of their own: a check on an instance, and the policy a table inherits, come from the project. IAM conditions see the service `bigtableadmin.googleapis.com`, the types `bigtableadmin.googleapis.com/Instance` and `bigtableadmin.googleapis.com/Table`, and names `projects/{project}/instances/{instance}` and `projects/{project}/instances/{instance}/tables/{table}`. Deleting a table deletes its policy.
+
 ## Not Supported
 
 - The instance admin API (`BigtableInstanceAdmin`): instances, clusters and app profiles.
 - Backups, snapshots, authorized views, materialized views, schema bundles and table undelete.
 - Aggregate column families (`AddToCell`, `MergeToCell`), change streams and `ExecuteQuery` (SQL).
-- Table IAM policies and IAM enforcement.
+- Instance policies, and IAM policies on backups and authorized views.
+- The REST admin API (`bigtableadmin.googleapis.com/v2`): floci-gcp serves Bigtable over gRPC only. Terraform's `google_bigtable_table_iam_*` resources call the REST API and do not work; `google_bigtable_table` uses gRPC and does. gcloud's Bigtable admin commands use REST too and are not expected to work.

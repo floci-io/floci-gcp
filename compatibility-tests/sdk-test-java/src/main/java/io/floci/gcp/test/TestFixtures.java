@@ -44,6 +44,7 @@ import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.iam.v1.Iam;
 import com.google.api.services.sqladmin.SQLAdmin;
 import com.google.api.gax.grpc.GrpcTransportChannel;
+import com.google.api.gax.rpc.FixedHeaderProvider;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.TransportChannelProvider;
 import com.google.cloud.http.HttpTransportOptions;
@@ -351,23 +352,41 @@ public final class TestFixtures {
     }
 
     public static BigtableTableAdminClient bigtableTableAdminClient(String instanceId) throws IOException {
+        return bigtableTableAdminClient(projectId(), instanceId, null);
+    }
+
+    /** A table admin client for the emulator that sends {@code token}, when not null, as a bearer token. */
+    public static BigtableTableAdminClient bigtableTableAdminClient(String projectId, String instanceId,
+            String token) throws IOException {
         URI uri = URI.create(endpoint());
         int port = uri.getPort() > 0 ? uri.getPort() : 4588;
-        return BigtableTableAdminClient.create(BigtableTableAdminSettings
+        BigtableTableAdminSettings.Builder settings = BigtableTableAdminSettings
                 .newBuilderForEmulator(uri.getHost(), port)
-                .setProjectId(projectId())
-                .setInstanceId(instanceId)
-                .build());
+                .setProjectId(projectId)
+                .setInstanceId(instanceId);
+        if (token != null) {
+            settings.stubSettings().setHeaderProvider(FixedHeaderProvider.create("authorization", "Bearer " + token));
+        }
+        return BigtableTableAdminClient.create(settings.build());
     }
 
     public static BigtableDataClient bigtableDataClient(String instanceId) throws IOException {
+        return bigtableDataClient(projectId(), instanceId, null);
+    }
+
+    /** A data client for the emulator that sends {@code token}, when not null, as a bearer token. */
+    public static BigtableDataClient bigtableDataClient(String projectId, String instanceId, String token)
+            throws IOException {
         URI uri = URI.create(endpoint());
         int port = uri.getPort() > 0 ? uri.getPort() : 4588;
-        return BigtableDataClient.create(BigtableDataSettings
+        BigtableDataSettings.Builder settings = BigtableDataSettings
                 .newBuilderForEmulator(uri.getHost(), port)
-                .setProjectId(projectId())
-                .setInstanceId(instanceId)
-                .build());
+                .setProjectId(projectId)
+                .setInstanceId(instanceId);
+        if (token != null) {
+            settings.stubSettings().setHeaderProvider(FixedHeaderProvider.create("authorization", "Bearer " + token));
+        }
+        return BigtableDataClient.create(settings.build());
     }
 
     /**

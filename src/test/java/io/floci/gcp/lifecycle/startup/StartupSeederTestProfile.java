@@ -29,6 +29,7 @@ public class StartupSeederTestProfile implements QuarkusTestProfile {
                             ackDeadline: 30s
                             retentionDeadline: 1h
                             labels: {team: data}
+                          - name: default-worker
                     """);
         } catch (IOException e) {
             throw new UncheckedIOException(e);

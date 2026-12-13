@@ -47,7 +47,7 @@ Buckets and topics default to `floci-gcp.default-project-id`. In [strict project
 
 Use short Pub/Sub IDs or full resource names matching the project. All three resource types accept labels as a string map such as `{foo: bar}` or a list such as `["foo: bar"]`.
 
-Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and ISO-8601 `PT30S`. The aliases `ackDeadlineSeconds` and `messageRetentionDuration` also work. The example sets a 30-second acknowledgement deadline and stores the retention duration as `3600s`.
+Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and ISO-8601 `PT30S`. The aliases `ackDeadlineSeconds` and `messageRetentionDuration` also work. `ackDeadline` must be between `10s` and `600s` (10 minutes) and defaults to `10s` when omitted. The example sets a 30-second acknowledgement deadline and stores the retention duration as `3600s`.
 
 ## What happens on restart
 

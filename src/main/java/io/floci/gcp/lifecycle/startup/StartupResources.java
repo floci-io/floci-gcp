@@ -1,7 +1,9 @@
 package io.floci.gcp.lifecycle.startup;
 
 import com.google.protobuf.util.Durations;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
+import io.floci.gcp.services.pubsub.PubSubService;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -75,7 +77,7 @@ record StartupResources(List<Bucket> buckets, List<Topic> topics) {
                 String subName = resourceName(sub, project, subContext, false);
                 unique(pubsubNames, subName);
                 int ack = sub.containsKey("ackdeadline")
-                        ? Math.toIntExact(seconds(sub.get("ackdeadline"), subName + ".ackDeadline")) : 0;
+                        ? ackDeadline(sub.get("ackdeadline"), subName + ".ackDeadline") : 0;
                 String retention = sub.containsKey("retentiondeadline")
                         ? Durations.toString(Durations.fromSeconds(seconds(sub.get("retentiondeadline"),
                                 subName + ".retentionDeadline"))) : null;
@@ -108,6 +110,15 @@ record StartupResources(List<Bucket> buckets, List<Topic> topics) {
     private static void unique(Set<String> names, String name) {
         if (!names.add(name)) {
             throw new IllegalArgumentException("Duplicate resource " + name);
+        }
+    }
+
+    private static int ackDeadline(Object value, String context) {
+        long ackSeconds = seconds(value, context);
+        try {
+            return PubSubService.validateSubscriptionAckDeadlineSeconds(ackSeconds);
+        } catch (GcpException e) {
+            throw new IllegalArgumentException(context + ": " + e.getMessage(), e);
         }
     }
 

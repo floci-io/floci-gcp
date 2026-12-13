@@ -3,9 +3,11 @@ package io.floci.gcp.lifecycle.startup;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -14,9 +16,12 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class StartupResourcesTest {
@@ -104,6 +109,108 @@ class StartupResourcesTest {
         assertTrue(failure.getMessage().contains("unknown-project"));
     }
 
+    @Test
+    void absentAckDeadlinePreservesPubSubDefault() throws IOException {
+        StartupResources resources = read("""
+                pubsubTopics:
+                  - name: events
+                    subscriptions:
+                      - name: worker
+                """);
+
+        StartupResources.Subscription sub = resources.topics().getFirst().subscriptions().getFirst();
+        assertEquals(0, sub.ackDeadlineSeconds());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "10, 10",
+            "10s, 10",
+            "PT10S, 10",
+            "600, 600",
+            "600s, 600",
+            "10m, 600",
+            "PT10M, 600",
+            "PT600S, 600"
+    })
+    void acceptsAckDeadlineBounds(String raw, int expectedSeconds) throws IOException {
+        StartupResources resources = read("pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: "
+                + raw + "}]}]");
+
+        StartupResources.Subscription sub = resources.topics().getFirst().subscriptions().getFirst();
+        assertEquals(expectedSeconds, sub.ackDeadlineSeconds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "1s",
+            "9",
+            "9s",
+            "PT9S",
+            "601",
+            "601s",
+            "11m",
+            "1h",
+            "PT601S",
+            "P1D",
+            "2147483648",
+            "3000000000s",
+            "1000000h",
+            "9223372036854775807"
+    })
+    void rejectsOutOfBoundsAndOversizedAckDeadlineBeforeIntConversion(String raw) {
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> read("pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: " + raw + "}]}]"));
+
+        assertTrue(failure.getMessage().contains("startup.yaml"));
+        assertTrue(failure.getMessage().contains("projects/test-project/subscriptions/sub.ackDeadline"));
+        assertTrue(failure.getMessage().contains("between 10 and 600 seconds"));
+        assertFalse(failure.getMessage().contains("integer overflow"));
+        IllegalArgumentException cause = assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+        GcpException pubsubError = assertInstanceOf(GcpException.class, cause.getCause());
+        assertEquals(Status.Code.INVALID_ARGUMENT, pubsubError.getGrpcCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "99999999999999999999",
+            "99999999999999999999s",
+            "9999999999999999999h"
+    })
+    void rejectsAckDeadlineOverflowingLongDuration(String raw) {
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> read("pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: " + raw + "}]}]"));
+
+        assertTrue(failure.getMessage().contains("startup.yaml"));
+        assertTrue(failure.getMessage().contains("projects/test-project/subscriptions/sub.ackDeadline"));
+        assertTrue(failure.getMessage().contains("has invalid duration"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9s", "601s", "3000000000s"})
+    void rejectsInvalidAckDeadlineBeforeSeedingAnyResource(String raw) throws IOException {
+        Path file = Files.writeString(directory.resolve("startup.yaml"), """
+                gcs:
+                  - name: sample-bucket
+                pubsubTopics:
+                  - name: events
+                    subscriptions:
+                      - name: worker
+                        ackDeadline: %s
+                """.formatted(raw));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.startupConfigPath()).thenReturn(file.toString());
+        when(config.defaultProjectId()).thenReturn("test-project");
+        ProjectRegistry projects = mock(ProjectRegistry.class);
+        StartupSeeder seeder = new StartupSeeder(config, projects, null, null);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, seeder::seed);
+        assertTrue(failure.getMessage().contains(file.toString()));
+        assertTrue(failure.getMessage().contains("projects/test-project/subscriptions/worker.ackDeadline"));
+        assertTrue(failure.getMessage().contains("between 10 and 600 seconds"));
+        verifyNoInteractions(projects);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "gcs: [",
@@ -119,6 +226,11 @@ class StartupResourcesTest {
             "pubsubTopics: [{name: events, subscriptions: [{name: sub, project: other}]}]",
             "pubsubTopics: [{name: events, subscriptions: [{name: projects/other/subscriptions/sub}]}]",
             "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: later}]}]",
+            "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: 0}]}]",
+            "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: 0s}]}]",
+            "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: PT0S}]}]",
+            "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: -10s}]}]",
+            "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: -PT10S}]}]",
             "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: PT0.5S}]}]",
             "pubsubTopics: [{name: events, subscriptions: [{name: sub, retentionDeadline: -1h}]}]",
             "pubsubTopics: [{name: events, subscriptions: [{name: sub, ackDeadline: 30s, ackDeadlineSeconds: 20}]}]"

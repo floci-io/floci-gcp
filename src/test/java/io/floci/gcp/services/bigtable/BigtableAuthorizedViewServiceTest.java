@@ -11,6 +11,7 @@ import com.google.bigtable.admin.v2.ListAuthorizedViewsRequest;
 import com.google.bigtable.admin.v2.ListAuthorizedViewsResponse;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.admin.v2.UpdateAuthorizedViewRequest;
 import com.google.bigtable.v2.CheckAndMutateRowRequest;
 import com.google.bigtable.v2.CheckAndMutateRowResponse;
@@ -30,6 +31,7 @@ import com.google.bigtable.v2.RowRange;
 import com.google.bigtable.v2.RowSet;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
+import com.google.bigtable.v2.Value;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
@@ -447,6 +449,11 @@ class BigtableAuthorizedViewServiceTest {
                 .setDeleteFromFamily(Mutation.DeleteFromFamily.newBuilder().setFamilyName("fam1")).build()));
         assertCode(Status.Code.PERMISSION_DENIED, () -> viewMutate("row#1", Mutation.newBuilder()
                 .setDeleteFromRow(Mutation.DeleteFromRow.getDefaultInstance()).build()));
+        assertCode(Status.Code.PERMISSION_DENIED, () -> viewMutate("row#1", Mutation.newBuilder()
+                .setAddToCell(Mutation.AddToCell.newBuilder().setFamilyName("fam1")
+                        .setColumnQualifier(Value.newBuilder().setRawValue(bytes("other")))
+                        .setTimestamp(Value.newBuilder().setRawTimestampMicros(1000))
+                        .setInput(Value.newBuilder().setIntValue(1))).build()));
         // A denied mutation changes nothing, also not the allowed mutations of the same request.
         assertCode(Status.Code.PERMISSION_DENIED, () -> viewMutate("row#1", set("fam1", "qualifier3", "v"),
                 set("fam1", "other", "v")));
@@ -455,6 +462,26 @@ class BigtableAuthorizedViewServiceTest {
         assertEquals(1, row.getFamiliesCount());
         assertEquals(List.of(bytes("qualifier1")), row.getFamilies(0).getColumnsList().stream()
                 .map(column -> column.getQualifier()).toList());
+    }
+
+    @Test
+    void aggregateMutationsThroughAViewStayInsideIt() {
+        Type sum = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder()
+                .setInputType(Type.newBuilder().setInt64Type(Type.Int64.getDefaultInstance()))
+                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
+        tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(TABLE)
+                .addModifications(ModifyColumnFamiliesRequest.Modification.newBuilder().setId("agg")
+                        .setCreate(ColumnFamily.newBuilder().setValueType(sum))).build());
+        createView(List.of("r"), Map.of("agg", family(List.of("q"), List.of())));
+
+        viewMutate("r1", aggregate(true, "q", 5), aggregate(false, "q", 2));
+        assertCode(Status.Code.PERMISSION_DENIED, () -> viewMutate("r1", aggregate(true, "other", 1)));
+        assertCode(Status.Code.PERMISSION_DENIED, () -> viewMutate("r1", aggregate(false, "other", 1)));
+
+        Row row = read(ReadRowsRequest.newBuilder().setTableName(TABLE).build()).getFirst();
+        assertEquals(List.of(bytes("q")), row.getFamilies(0).getColumnsList().stream()
+                .map(column -> column.getQualifier()).toList());
+        assertEquals(7, row.getFamilies(0).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
     }
 
     @Test
@@ -750,6 +777,18 @@ class BigtableAuthorizedViewServiceTest {
     private static Mutation set(String family, String qualifier, ByteString value) {
         return Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName(family)
                 .setColumnQualifier(bytes(qualifier)).setTimestampMicros(1000).setValue(value)).build();
+    }
+
+    /** An AddToCell ({@code add}) or a MergeToCell of the agg family. */
+    private static Mutation aggregate(boolean add, String qualifier, long input) {
+        Value column = Value.newBuilder().setRawValue(bytes(qualifier)).build();
+        Value timestamp = Value.newBuilder().setRawTimestampMicros(1000).build();
+        Value value = Value.newBuilder().setIntValue(input).build();
+        return add
+                ? Mutation.newBuilder().setAddToCell(Mutation.AddToCell.newBuilder().setFamilyName("agg")
+                        .setColumnQualifier(column).setTimestamp(timestamp).setInput(value)).build()
+                : Mutation.newBuilder().setMergeToCell(Mutation.MergeToCell.newBuilder().setFamilyName("agg")
+                        .setColumnQualifier(column).setTimestamp(timestamp).setInput(value)).build();
     }
 
     private static Mutation deleteColumn(String family, String qualifier) {

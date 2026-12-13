@@ -10,6 +10,7 @@ import com.google.cloud.bigtable.admin.v2.models.CreateTableRequest;
 import com.google.cloud.bigtable.admin.v2.models.GCRules;
 import com.google.cloud.bigtable.admin.v2.models.ModifyColumnFamiliesRequest;
 import com.google.cloud.bigtable.admin.v2.models.Table;
+import com.google.cloud.bigtable.admin.v2.models.Type;
 import com.google.cloud.bigtable.admin.v2.models.UpdateTableRequest;
 import com.google.cloud.bigtable.data.v2.BigtableDataClient;
 import com.google.cloud.bigtable.data.v2.models.BulkMutation;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -326,6 +328,31 @@ class BigtableTest {
                 .isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> data.readRow(table, "r", FILTERS.value().regex("(")))
                 .isInstanceOf(InvalidArgumentException.class);
+    }
+
+    @Test
+    void aggregateFamiliesSumAndKeepTheMaximumOfTheirInputs() {
+        String id = TestFixtures.uniqueName("bt-agg");
+        admin.createTable(CreateTableRequest.of(id).addFamily("sum", Type.int64Sum())
+                .addFamily("max", Type.int64Max()));
+        try {
+            TableId aggregates = TableId.of(id);
+            assertThat(admin.getTable(id).getColumnFamilies()).filteredOn(f -> f.getId().equals("sum"))
+                    .singleElement().satisfies(f -> assertThat(f.hasValueType()).isTrue());
+
+            data.mutateRow(RowMutation.create(aggregates, "r").addToCell("sum", "q", 1000, 5)
+                    .addToCell("sum", "q", 1000, 2).addToCell("max", "q", 1000, 3).addToCell("max", "q", 1000, 9));
+            data.mutateRow(RowMutation.create(aggregates, "r").mergeToCell("sum", "q", 1000,
+                    ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES).putLong(100).array())));
+
+            Row row = data.readRow(aggregates, "r");
+            assertThat(row.getCells("sum", "q").getFirst().getValue().asReadOnlyByteBuffer().getLong()).isEqualTo(107);
+            assertThat(row.getCells("max", "q").getFirst().getValue().asReadOnlyByteBuffer().getLong()).isEqualTo(9);
+            assertThatThrownBy(() -> data.mutateRow(RowMutation.create(aggregates, "r").setCell("sum", "q", "v")))
+                    .isInstanceOf(InvalidArgumentException.class);
+        } finally {
+            admin.deleteTable(id);
+        }
     }
 
     private static Filters.Filter exactValue(byte[] value) {

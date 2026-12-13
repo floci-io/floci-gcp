@@ -17,6 +17,7 @@ import com.google.bigtable.v2.Row;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.Durations;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.gcp.services.iam.IamServices;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -38,7 +39,8 @@ class BigtableGcTest {
 
     private final BigtableRowStore rowStore = new BigtableRowStore(new InMemoryStorage<>());
     private final BigtableLocks locks = new BigtableLocks();
-    private final BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rowStore, locks);
+    private final BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(),
+            rowStore, locks, IamServices.inMemory());
     private final BigtableGcSchedule schedule = new BigtableGcSchedule();
     private final BigtableDataService data = new BigtableDataService(tables, rowStore, locks, schedule);
     private final BigtableGcSweeper sweeper = new BigtableGcSweeper(tables, rowStore, locks, schedule, null, 0,

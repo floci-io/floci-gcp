@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Bigtable tables, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -125,6 +125,11 @@ stored, and one decision that overlaps the change can observe both versions. A r
 activated between those reads has its condition evaluated without prior validation; an
 unsupported condition then fails closed in the evaluator rather than with
 `INVALID_ARGUMENT`.
+Cloud Bigtable takes the table write lock before the table's policy lock when it
+creates or deletes a table, and `SetIamPolicy` takes only the policy lock, under which
+it checks that the table exists. A policy write therefore lands before a deletion,
+which removes it, or after it, where it finds no table. Bigtable authorizes in the
+shared interceptor, so a grant revoked while a request runs does not stop that request.
 
 ## Upstream evidence
 
@@ -322,3 +327,34 @@ Temporarily removing the create permission check made the conditional-create den
 assertion fail with a successful request; restoring the check made the suite pass.
 The compatibility workflow includes both in its isolated enforcing native stage.
 See the [sink IAM inventory](services/logging.md#sink-management-iam).
+
+### Cloud Bigtable evidence
+
+- [Bigtable access control](https://docs.cloud.google.com/bigtable/docs/access-control) lists the
+  permission of each table admin and data API method, the predefined roles, and the basic roles'
+  Bigtable permissions. It states that `CheckAndMutateRow` and `ReadModifyWriteRow` need both
+  `bigtable.tables.readRows` and `bigtable.tables.mutateRows`, and that `allUsers` and
+  `allAuthenticatedUsers` cannot be granted.
+- The [Bigtable roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/bigtable)
+  gives the permissions of `roles/bigtable.admin`, `editor`, `user`, `reader` and `viewer`.
+- The [IAM Conditions resource attributes](https://docs.cloud.google.com/iam/docs/conditions-resource-attributes)
+  name the service `bigtableadmin.googleapis.com` and the types
+  `bigtableadmin.googleapis.com/Instance` and `bigtableadmin.googleapis.com/Table`.
+- [`bigtable_table_admin.proto`](https://github.com/googleapis/googleapis/blob/master/google/bigtable/admin/v2/bigtable_table_admin.proto)
+  declares `GetIamPolicy`, `SetIamPolicy` and `TestIamPermissions` on `BigtableTableAdmin`; the
+  Bigtable service configuration has no `google.iam.v1.IAMPolicy` mixin.
+
+Two mappings are inferred, not documented per method: `UpdateTable` checks
+`bigtable.tables.update`, like `ModifyColumnFamilies`, and `PingAndWarm` checks
+`bigtable.instances.ping` on the instance. Neither has been checked against live Bigtable.
+
+`BigtableIamAuthorizationAdapterServiceTest` inventories every admin and data RPC.
+`BigtableIamEnforceIntegrationTest` and `BigtableIamDisabledIntegrationTest` cover a table
+grant, a sibling table, a forbidden permission on the same table, a project condition, project
+inheritance and cross-project isolation, the two-permission writes, the policy methods and
+`testIamPermissions`, and the state after each denial. `BigtableIamEnforcementTest` uses the
+official Java admin and data clients in both modes. Temporarily removing every permission check
+made five of the six enforcing integration tests fail with successful requests; restoring them
+made the suite pass. Expired credentials, uncatalogued roles and unsupported CEL go through the
+shared evaluator and are not tested again for Bigtable. See the
+[Bigtable IAM inventory](services/bigtable.md#iam-enforcement).

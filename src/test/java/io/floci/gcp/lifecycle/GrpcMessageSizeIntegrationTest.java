@@ -38,12 +38,13 @@ class GrpcMessageSizeIntegrationTest {
                 .usePlaintext().build();
         try {
             PublisherGrpc.PublisherBlockingStub publisher = PublisherGrpc.newBlockingStub(channel);
-            publisher.createTopic(Topic.newBuilder().setName(TOPIC).build());
+            publisher.withDeadlineAfter(30, TimeUnit.SECONDS).createTopic(Topic.newBuilder().setName(TOPIC).build());
 
-            assertEquals(1, publisher.publish(publish(6 << 20)).getMessageIdsCount());
+            assertEquals(1, publisher.withDeadlineAfter(30, TimeUnit.SECONDS).publish(publish(6 << 20))
+                    .getMessageIdsCount());
 
             StatusRuntimeException e = assertThrows(StatusRuntimeException.class,
-                    () -> publisher.publish(publish(9 << 20)));
+                    () -> publisher.withDeadlineAfter(30, TimeUnit.SECONDS).publish(publish(9 << 20)));
             assertEquals(Status.Code.RESOURCE_EXHAUSTED, e.getStatus().getCode());
         } finally {
             channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);

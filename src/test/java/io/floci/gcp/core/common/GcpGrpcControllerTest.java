@@ -109,6 +109,44 @@ class GcpGrpcControllerTest {
     }
 
     @Test
+    void anErrorInOneTaskDoesNotStopTheTasksQueuedBehindIt() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<String> after = new CompletableFuture<>();
+
+        vertx.getOrCreateContext().runOnContext(ignored -> {
+            Executor blocking = GcpGrpcController.orderedBlocking();
+            blocking.execute(() -> {
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new AssertionError("task failed");
+            });
+            blocking.execute(() -> after.complete("ran"));
+            release.countDown();
+        });
+
+        assertEquals("ran", after.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void offAVertxContextTasksRunOneAtATimeWithTheCreatingCallsGrpcContext() throws Exception {
+        List<String> seen = new ArrayList<>();
+        Executor blocking = io.grpc.Context.current().withValue(CALLER, "carol")
+                .call(GcpGrpcController::orderedBlocking);
+
+        blocking.execute(() -> {
+            seen.add("outer " + CALLER.get());
+            blocking.execute(() -> seen.add("inner " + CALLER.get()));
+            seen.add("outer done");
+        });
+
+        assertEquals(List.of("outer carol", "outer done", "inner carol"), seen);
+        assertNull(CALLER.get());
+    }
+
+    @Test
     void offAVertxContextBothRunInline() {
         List<String> seen = new ArrayList<>();
         GcpGrpcController.respondBlocking(new StreamObserver<String>() {

@@ -4,6 +4,7 @@ import com.google.logging.type.HttpRequest;
 import com.google.logging.v2.LogEntryOperation;
 import com.google.logging.v2.LogEntrySourceLocation;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.GcpExceptionMapper;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
@@ -229,13 +230,20 @@ public class CloudLoggingHttpController {
         return json;
     }
 
+    /**
+     * Writes the exception's details, such as the ErrorInfo of an IAM refusal: "All error responses must include an
+     * ErrorInfo within details" (https://cloud.google.com/apis/design/errors).
+     */
     private static Response error(GcpException e) {
         LOG.debugf("Logging REST error: %s", e.getMessage());
-        return Response.status(e.getHttpStatus())
-                .entity(Map.of("error", Map.of(
-                        "code", e.getHttpStatus(),
-                        "message", e.getMessage() != null ? e.getMessage() : "",
-                        "status", e.getGcpStatus())))
-                .build();
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", e.getHttpStatus());
+        error.put("message", e.getMessage() != null ? e.getMessage() : "");
+        error.put("status", e.getGcpStatus());
+        List<Map<String, Object>> details = GcpExceptionMapper.details(e);
+        if (!details.isEmpty()) {
+            error.put("details", details);
+        }
+        return Response.status(e.getHttpStatus()).entity(Map.of("error", error)).build();
     }
 }

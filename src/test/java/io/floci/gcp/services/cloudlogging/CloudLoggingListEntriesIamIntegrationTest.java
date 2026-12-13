@@ -53,7 +53,12 @@ class CloudLoggingListEntriesIamIntegrationTest {
         given().urlEncodingEnabled(false).header("Authorization", token).contentType("application/json")
                 .body(Map.of("resourceNames", List.of("projects/" + project)))
                 .when().post("/v2/entries:list")
-                .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"));
+                .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"))
+                .body("error.details[0].'@type'", equalTo("type.googleapis.com/google.rpc.ErrorInfo"))
+                .body("error.details[0].reason", equalTo("IAM_PERMISSION_DENIED"))
+                .body("error.details[0].domain", equalTo("iam.googleapis.com"))
+                .body("error.details[0].metadata.permission", equalTo("logging.logEntries.list"))
+                .body("error.details[0].metadata.resource", equalTo("projects/" + project));
         assertEquals(Status.Code.PERMISSION_DENIED, assertThrows(StatusRuntimeException.class,
                 () -> grpcList(token, "projects/" + project)).getStatus().getCode());
 
@@ -64,7 +69,8 @@ class CloudLoggingListEntriesIamIntegrationTest {
 
         given().urlEncodingEnabled(false).header("Authorization", token).contentType("application/json")
                 .body(Map.of("resourceNames", List.of("projects/" + project, "projects/" + other)))
-                .when().post("/v2/entries:list").then().statusCode(403);
+                .when().post("/v2/entries:list").then().statusCode(403)
+                .body("error.details[0].metadata.resource", equalTo("projects/" + other));
     }
 
     @Test

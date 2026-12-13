@@ -372,6 +372,12 @@ subscriptionAdminClient.seek(SeekRequest.newBuilder()
     .build());
 ```
 
+## Publish Request Size
+
+gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger
+one, like Pub/Sub. Past 10 MiB the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where
+Pub/Sub answers `INVALID_ARGUMENT`. REST `publish` has no such check.
+
 ## IAM Policies
 
 IAM policies on topics, subscriptions, and snapshots are stored and returned.

@@ -1,6 +1,6 @@
 # Running with Docker
 
-floci-gcp is distributed as a Docker image. All configuration is done through environment variables: no config files or volume-mounted YAML is required.
+Configure the floci-gcp Docker image with environment variables. You can also mount an optional [startup file](startup.md) to create GCS buckets, Pub/Sub topics and subscriptions at boot.
 
 ## Quick Start
 

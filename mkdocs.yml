@@ -63,6 +63,7 @@ nav:
   - Configuration:
     - Environment Variables: configuration/environment-variables.md
     - Docker Compose: configuration/docker-compose.md
+    - Startup Resources: configuration/startup.md
     - Multi-Project Isolation: configuration/multi-project.md
     - Storage Modes: configuration/storage.md
     - Control Plane Endpoints: configuration/control-plane.md

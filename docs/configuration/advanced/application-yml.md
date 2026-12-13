@@ -28,7 +28,7 @@ See [Docker Compose: Multi-container networking](../docker-compose.md#multi-cont
 
 ## Full Reference
 
-The block below mirrors `src/main/resources/application.yml`.
+The block below mirrors `src/main/resources/application.yml`. See [Startup resources](../startup.md) for the file format used by `floci-gcp.startup-config-path`.
 
 ```yaml
 floci-gcp:
@@ -37,6 +37,7 @@ floci-gcp:
   base-url: "http://localhost:4588"  # Used to build GCS object URLs and pre-signed URLs
   # hostname: ""                     # When set, overrides the host in base-url for multi-container Docker
   default-project-id: floci-local
+  startup-config-path: /etc/floci-gcp/startup.yaml
   projects:
     strict: false                     # true: only the default project and created projects exist
 

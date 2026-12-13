@@ -11,6 +11,7 @@ quarkus:
 floci-gcp:
   port: 4588
   default-project-id: test-project
+  startup-config-path: target/absent-startup.yaml
   locations:
     strict: false
   projects:

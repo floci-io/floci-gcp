@@ -71,6 +71,7 @@ floci-gcp:
     # cert-path: ""    # FLOCI_GCP_TLS_CERT_PATH (PEM certificate file)
     # key-path: ""     # FLOCI_GCP_TLS_KEY_PATH (PEM private key file)
   default-project-id: floci-local
+  startup-config-path: /etc/floci-gcp/startup.yaml
   locations:
     strict: false  # FLOCI_GCP_LOCATIONS_STRICT, reject unknown locations on regional create/list calls and locations that do not belong together (e.g. a Cloud SQL zone outside the instance region) with INVALID_ARGUMENT
   projects:

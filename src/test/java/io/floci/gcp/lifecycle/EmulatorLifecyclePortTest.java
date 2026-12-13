@@ -1,19 +1,28 @@
 package io.floci.gcp.lifecycle;
 
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.storage.PersistentPathValidator;
 import io.floci.gcp.core.tls.TlsConfigSource;
 import io.floci.gcp.core.tls.TlsProxyServer;
+import io.floci.gcp.lifecycle.inithook.InitializationHook;
+import io.floci.gcp.lifecycle.inithook.InitializationHooksRunner;
+import io.floci.gcp.lifecycle.startup.StartupSeeder;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,13 +36,36 @@ import static org.mockito.Mockito.when;
  */
 class EmulatorLifecyclePortTest {
 
+    @Test
+    void failedSeedingAfterStorageLoadPreventsReadiness() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        StorageFactory storage = mock(StorageFactory.class);
+        InitializationHooksRunner hooks = mock(InitializationHooksRunner.class);
+        InitLifecycleState state = new InitLifecycleState();
+        StartupSeeder seeder = mock(StartupSeeder.class);
+        doThrow(new IllegalStateException("Invalid startup file")).when(seeder).seed();
+        EmulatorLifecycle lifecycle = new EmulatorLifecycle(storage, null, config, hooks, state,
+                mock(PersistentPathValidator.class), null, null, seeder);
+
+        assertThrows(IllegalStateException.class, () -> lifecycle.onStart(null));
+
+        InOrder order = inOrder(hooks, storage, seeder);
+        order.verify(hooks).run(InitializationHook.BOOT);
+        order.verify(storage).loadAll();
+        order.verify(seeder).seed();
+        assertTrue(state.isBootCompleted());
+        assertFalse(state.isStartCompleted());
+        assertFalse(state.isReadyCompleted());
+    }
+
     private static EmulatorLifecycle lifecycleWith(boolean tlsEnabled, int publicPort) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(config.port()).thenReturn(publicPort);
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        return new EmulatorLifecycle(null, null, config, null, null, null, null, null);
+        return new EmulatorLifecycle(null, null, config, null, null, null, null, null, null);
     }
 
     @Test
@@ -82,7 +114,7 @@ class EmulatorLifecyclePortTest {
 
         AtomicBoolean aborted = new AtomicBoolean(false);
         EmulatorLifecycle lifecycle =
-                new EmulatorLifecycle(null, null, config, null, null, null, null, proxyInstance) {
+                new EmulatorLifecycle(null, null, config, null, null, null, null, proxyInstance, null) {
                     @Override
                     void abortStartup() {
                         aborted.set(true);

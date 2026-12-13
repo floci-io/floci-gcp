@@ -9,6 +9,7 @@ import io.floci.gcp.core.tls.TlsConfigSource;
 import io.floci.gcp.core.tls.TlsProxyServer;
 import io.floci.gcp.lifecycle.inithook.InitializationHook;
 import io.floci.gcp.lifecycle.inithook.InitializationHooksRunner;
+import io.floci.gcp.lifecycle.startup.StartupSeeder;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
@@ -24,6 +25,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
@@ -35,6 +37,8 @@ public class EmulatorLifecycle {
     Optional<String> appVersion = Optional.empty();
 
     private final StorageFactory storageFactory;
+    private final StartupSeeder startupSeeder;
+    private final CompletableFuture<Void> resourcesLoaded = new CompletableFuture<>();
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final InitializationHooksRunner hooksRunner;
@@ -52,7 +56,8 @@ public class EmulatorLifecycle {
                              InitLifecycleState initLifecycleState,
                              PersistentPathValidator persistentPathValidator,
                              Instance<ContainerTeardown> containerTeardowns,
-                             Instance<TlsProxyServer> tlsProxy) {
+                             Instance<TlsProxyServer> tlsProxy, StartupSeeder startupSeeder) {
+        this.startupSeeder = startupSeeder;
         this.tlsProxy = tlsProxy;
         this.storageFactory = storageFactory;
         this.serviceRegistry = serviceRegistry;
@@ -64,6 +69,24 @@ public class EmulatorLifecycle {
     }
 
     void onStart(@Observes StartupEvent ignored) {
+        try {
+            loadResources();
+            resourcesLoaded.complete(null);
+        } catch (RuntimeException | Error failure) {
+            resourcesLoaded.completeExceptionally(failure);
+            throw failure;
+        }
+
+        boolean hasStart = hooksRunner.hasHooks(InitializationHook.START);
+        boolean hasReady = hooksRunner.hasHooks(InitializationHook.READY);
+        if (!hasStart && !hasReady) {
+            initLifecycleState.markStartCompleted();
+            initLifecycleState.markReadyCompleted();
+            LOG.info("=== floci-gcp Ready ===");
+        }
+    }
+
+    private void loadResources() {
         LOG.infof("=== floci-gcp %s Starting ===", appVersion.orElse(""));
         LOG.infof("Endpoint:  http://0.0.0.0:%d", config.port());
         LOG.infof("Project:   %s", config.defaultProjectId());
@@ -82,20 +105,15 @@ public class EmulatorLifecycle {
         persistentPathValidator.validateAtBoot();
 
         storageFactory.loadAll();
-
-        boolean hasStart = hooksRunner.hasHooks(InitializationHook.START);
-        boolean hasReady = hooksRunner.hasHooks(InitializationHook.READY);
-        if (!hasStart && !hasReady) {
-            initLifecycleState.markStartCompleted();
-            initLifecycleState.markReadyCompleted();
-            LOG.info("=== floci-gcp Ready ===");
-        }
+        startupSeeder.seed();
     }
 
     void onHttpStart(@ObservesAsync HttpServerStart event) {
         if (event.config().getTcpPort() != primaryHttpPort()) {
             return;
         }
+        // The HTTP observer runs asynchronously and can arrive before the startup observer finishes.
+        resourcesLoaded.join();
         if (!awaitPublicPortIfProxied()) {
             return;
         }

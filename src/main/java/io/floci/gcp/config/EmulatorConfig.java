@@ -21,6 +21,9 @@ public interface EmulatorConfig {
     @WithDefault("floci-local")
     String defaultProjectId();
 
+    @WithDefault("/etc/floci-gcp/startup.yaml")
+    String startupConfigPath();
+
     @WithDefault("512")
     int maxRequestSize();
 

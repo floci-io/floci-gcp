@@ -423,6 +423,11 @@ public class PubSubService {
     public StoredSubscription updateSubscription(com.google.pubsub.v1.Subscription subProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateSubscription name=%s", subProto.getName());
+        // Pub/Sub checks a retry policy in the request before it looks for the subscription,
+        // whether or not the mask names it.
+        if (subProto.hasRetryPolicy()) {
+            SubscriptionRetryPolicy.requireValid(subProto.getRetryPolicy());
+        }
         StoredSubscription stored = getSubscription(subProto.getName());
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());

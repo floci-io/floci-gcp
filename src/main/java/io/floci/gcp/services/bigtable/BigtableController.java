@@ -1,6 +1,8 @@
 package io.floci.gcp.services.bigtable;
 
 import com.google.bigtable.v2.BigtableGrpc;
+import com.google.bigtable.v2.CheckAndMutateRowRequest;
+import com.google.bigtable.v2.CheckAndMutateRowResponse;
 import com.google.bigtable.v2.FeatureFlags;
 import com.google.bigtable.v2.MutateRowRequest;
 import com.google.bigtable.v2.MutateRowResponse;
@@ -8,6 +10,8 @@ import com.google.bigtable.v2.MutateRowsRequest;
 import com.google.bigtable.v2.MutateRowsResponse;
 import com.google.bigtable.v2.PingAndWarmRequest;
 import com.google.bigtable.v2.PingAndWarmResponse;
+import com.google.bigtable.v2.ReadModifyWriteRowRequest;
+import com.google.bigtable.v2.ReadModifyWriteRowResponse;
 import com.google.bigtable.v2.ReadRowsRequest;
 import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.SampleRowKeysRequest;
@@ -101,6 +105,18 @@ public class BigtableController extends BigtableGrpc.BigtableImplBase {
             samples.forEach(observer::onNext);
             observer.onCompleted();
         });
+    }
+
+    @Override
+    public void checkAndMutateRow(CheckAndMutateRowRequest request,
+            StreamObserver<CheckAndMutateRowResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> data.checkAndMutateRow(request));
+    }
+
+    @Override
+    public void readModifyWriteRow(ReadModifyWriteRowRequest request,
+            StreamObserver<ReadModifyWriteRowResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> data.readModifyWriteRow(request));
     }
 
     @Override

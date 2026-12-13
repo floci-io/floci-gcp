@@ -13,6 +13,7 @@ final class RecordingStreamObserver<T> extends ServerCallStreamObserver<T> {
     Throwable error;
     private int readyFor;
     private boolean cancelled;
+    private int checksBeforeCancel = -1;
     private Runnable onReady = () -> {
     };
     private Runnable onCancel = () -> {
@@ -27,6 +28,11 @@ final class RecordingStreamObserver<T> extends ServerCallStreamObserver<T> {
     void grant(int count) {
         readyFor += count;
         onReady.run();
+    }
+
+    /** Reports the stream as cancelled once {@link #isCancelled()} has answered false {@code checks} times. */
+    void cancelAfterChecks(int checks) {
+        checksBeforeCancel = checks;
     }
 
     void cancel() {
@@ -57,6 +63,11 @@ final class RecordingStreamObserver<T> extends ServerCallStreamObserver<T> {
 
     @Override
     public boolean isCancelled() {
+        if (checksBeforeCancel == 0) {
+            cancelled = true;
+        } else if (checksBeforeCancel > 0) {
+            checksBeforeCancel--;
+        }
         return cancelled;
     }
 

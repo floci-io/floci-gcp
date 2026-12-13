@@ -204,6 +204,35 @@ With `floci-gcp.services.iam.authorization-mode=enforce`, gRPC calls made with a
 
 Instances are implicit and have no policy of their own: a check on an instance, and the policy a table inherits, come from the project. An authorized view inherits its table's policy; a grant on a view reaches neither its table nor its sibling views. IAM conditions see the service `bigtableadmin.googleapis.com`, the types `bigtableadmin.googleapis.com/Instance`, `bigtableadmin.googleapis.com/Table` and `bigtableadmin.googleapis.com/AuthorizedView`, and names `projects/{project}/instances/{instance}`, `projects/{project}/instances/{instance}/tables/{table}` and `projects/{project}/instances/{instance}/tables/{table}/authorizedViews/{view}`. Deleting a table deletes its policy and its views' policies; deleting a view deletes its policy.
 
+## Compared With the gcloud Emulator
+
+The gcloud Bigtable emulator (`gcloud beta emulators bigtable start`, the Go `bttest` package) is Google's own in-memory emulator. This comparison is against the version in Cloud SDK 596.0.2, probed over raw gRPC with the same requests sent to floci-gcp. Where the two differ, the reference is the Bigtable protos and, where it was checked, a live Bigtable instance. Later emulator versions may behave differently.
+
+| Area | gcloud emulator 596.0.2 | floci-gcp |
+|---|---|---|
+| Persistence | In memory only | In memory, or kept across restarts with the `persistent`, `hybrid` and `wal` storage modes |
+| Authorized views | Admin RPCs answer `UNIMPLEMENTED`; data RPCs ignore `authorized_view_name`, so a request naming only a view fails with `NOT_FOUND` | Admin RPCs, and data RPCs limited to the view's rows and columns |
+| IAM | `UNIMPLEMENTED` | Table and view policies, opt-in enforcement |
+| Atomicity | `MutateRow`, each `MutateRows` entry, `CheckAndMutateRow`, `ReadModifyWriteRow` and `ModifyColumnFamilies` can be partly applied when they fail | Validated before anything is applied, so a rejected request changes nothing (a family drop that crashes part way finishes when repeated, see [Storage](#storage)) |
+| Status codes | Many errors are `UNKNOWN`; `MutateRows` reports failed entries as `INTERNAL` | A specific code, the entry's own in `MutateRows` |
+| Validation | Accepts invalid table IDs and family names, empty modifications, an empty `row_key_prefix`, `ReadModifyWriteRow` without rules and `CheckAndMutateRow` without mutations | Rejects them with `INVALID_ARGUMENT` |
+| Row filters | Ignores `sink`; accepts a sink in a condition and two labels in one chain; passes all cells for filter types it does not know; `cells_per_row_limit` and `cells_per_row_offset` can pick different cells across families from run to run | All filter types, deterministic cell order, the proto's restrictions enforced |
+| GC rules | Applied by a background loop that starts with the first `ModifyColumnFamilies` call; intersections are not supported | Applied on every write and by a background sweep, including intersections |
+| Table admin | Ignores `view`; `ListTables` has no paging and no stable order; one fixed operation name | Views honored, sorted pages, unique operation names |
+| `SampleRowKeys` | Random samples, split keys ignored | Split keys, then a key about every 64 MiB |
+| Int64 aggregates | `Sum` adds its inputs; `Min` and `Max` keep the last input ([google-cloud-go#21158](https://github.com/googleapis/google-cloud-go/issues/21158)). `SetCell` is accepted on aggregate families. In a `Sum` family, a write into a cell at the same timestamp stops the emulator process when the cell's value or the new value is shorter than 8 bytes, as after a short `SetCell` or `MergeToCell` ([google-cloud-go#21157](https://github.com/googleapis/google-cloud-go/issues/21157)); an 8-byte `SetCell` there is added to the cell | `Sum`, `Min` and `Max`, with the status codes of a live instance: `SetCell` on aggregate families, states that are not 8 bytes long and other malformed inputs fail with `INVALID_ARGUMENT`; merging `NULL` changes nothing |
+| HyperLogLog++ aggregates | Families accepted; `AddToCell` takes only `int_value` inputs (others fail with `UNKNOWN`), and cells keep the last input instead of an HLL sketch ([google-cloud-go#21158](https://github.com/googleapis/google-cloud-go/issues/21158)) | `UNIMPLEMENTED` |
+
+Where the gcloud emulator fits better:
+
+- It is Google's own and ships with gcloud.
+- Go tests can run it in process through `bttest`, without a container or a port.
+- It is a single small binary, dedicated to Bigtable.
+- Its gRPC message limit is 256 MiB as it ships. floci-gcp defaults to 10 MiB, so large cells and bulk writes need `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE` raised (see [Limits](#limits)).
+- It accepts more. Tests written against it may fail on floci-gcp, which follows the protos more strictly.
+
+Neither has the instance admin API, backups, change streams, `ExecuteQuery` or the session RPCs.
+
 ## Not Supported
 
 - The instance admin API (`BigtableInstanceAdmin`): instances, clusters and app profiles.

@@ -112,8 +112,11 @@ final class BigtableAuthorizedView {
             }
             case DELETE_FROM_ROW -> throw BigtableErrors.permissionDenied(
                     "DeleteFromRow is not supported through authorized view \"" + name + "\"");
-            // Rejected by the table's schema checks: floci has no aggregate families.
-            case ADD_TO_CELL, MERGE_TO_CELL, MUTATION_NOT_SET -> {
+            case ADD_TO_CELL -> checkColumn(mutation.getAddToCell().getFamilyName(),
+                    mutation.getAddToCell().getColumnQualifier().getRawValue());
+            case MERGE_TO_CELL -> checkColumn(mutation.getMergeToCell().getFamilyName(),
+                    mutation.getMergeToCell().getColumnQualifier().getRawValue());
+            case MUTATION_NOT_SET -> {
             }
         }
     }

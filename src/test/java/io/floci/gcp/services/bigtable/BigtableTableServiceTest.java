@@ -144,10 +144,46 @@ class BigtableTableServiceTest {
                 .putColumnFamilies("cf", family(GcRule.newBuilder().setUnion(GcRule.Union.newBuilder()
                         .addRules(GcRule.newBuilder().setMaxAge(Duration.newBuilder().setNanos(999_999))))
                         .build())).build()));
-        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t1", Table.newBuilder()
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t1", Table.newBuilder()
                 .putColumnFamilies("cf", ColumnFamily.newBuilder().setValueType(Type.newBuilder()
                         .setAggregateType(Type.Aggregate.getDefaultInstance())).build()).build()));
         assertCode(Status.Code.NOT_FOUND, () -> get("t1", Table.View.NAME_ONLY));
+    }
+
+    @Test
+    void aggregateFamiliesTakeInt64SumMinOrMaxAndReportTheirStateType() {
+        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding
+                .newBuilder().setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
+        Type sum = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
+        Type max = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder()
+                .setInputType(Type.newBuilder().setInt64Type(Type.Int64.getDefaultInstance()))
+                .setMax(Type.Aggregate.Max.getDefaultInstance())).build();
+
+        Table created = create("t1", Table.newBuilder().putColumnFamilies("sum", ColumnFamily.newBuilder()
+                        .setValueType(sum).setGcRule(GcRule.getDefaultInstance()).build())
+                .putColumnFamilies("max", ColumnFamily.newBuilder().setValueType(max).build()).build());
+
+        Table schema = get("t1", Table.View.SCHEMA_VIEW);
+        assertEquals(schema.getColumnFamiliesOrThrow("sum").getValueType(),
+                created.getColumnFamiliesOrThrow("sum").getValueType());
+        assertTrue(created.getColumnFamiliesOrThrow("sum").hasGcRule());
+        assertEquals(int64, schema.getColumnFamiliesOrThrow("sum").getValueType().getAggregateType().getStateType());
+        assertEquals(Type.Aggregate.AggregatorCase.MAX,
+                schema.getColumnFamiliesOrThrow("max").getValueType().getAggregateType().getAggregatorCase());
+        Type hll = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setHllppUniqueCount(Type.Aggregate.HyperLogLogPlusPlusUniqueCount.getDefaultInstance())).build();
+        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(hll).build()).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(int64).build()).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder()
+                        .setInputType(Type.newBuilder().setStringType(Type.String.getDefaultInstance()))
+                        .setSum(Type.Aggregate.Sum.getDefaultInstance()))).build()).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> modify("t1", Modification.newBuilder().setId("sum")
+                .setUpdate(ColumnFamily.newBuilder().setValueType(max))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("value_type")).build()));
     }
 
     @Test

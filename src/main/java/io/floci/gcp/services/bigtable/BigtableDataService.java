@@ -22,6 +22,7 @@ import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.Row;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
+import com.google.bigtable.v2.Value;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import com.google.rpc.Code;
@@ -365,6 +366,10 @@ public class BigtableDataService {
             }
             for (ReadModifyWriteRule rule : request.getRulesList()) {
                 requireFamily(schema, rule.getFamilyName());
+                if (BigtableAggregate.of(schema.getColumnFamiliesMap().get(rule.getFamilyName())) != null) {
+                    throw BigtableErrors.invalidArgument("ReadModifyWriteRow cannot change the aggregate family "
+                            + rule.getFamilyName());
+                }
                 if (rule.getRuleCase() == ReadModifyWriteRule.RuleCase.RULE_NOT_SET) {
                     throw BigtableErrors.invalidArgument("Rule sets neither append_value nor increment_amount");
                 }
@@ -447,7 +452,7 @@ public class BigtableDataService {
             List<Mutation> mutations, long now) {
         BigtableRow row = BigtableRow.decode(stored);
         for (Mutation mutation : mutations) {
-            apply(row, mutation, schema.getGranularity(), now);
+            apply(row, mutation, schema, now);
         }
         row.collectGarbage(gc.rules(), now);
         byte[] encoded = row.encode();
@@ -456,12 +461,15 @@ public class BigtableDataService {
         }
         long due = Long.MAX_VALUE;
         for (Mutation mutation : mutations) {
-            if (mutation.hasSetCell()) {
-                long[] ages = gc.ages().get(mutation.getSetCell().getFamilyName());
-                if (ages != null) {
-                    due = Math.min(due, BigtableGc.dueAfter(cellTimestamp(mutation, schema.getGranularity(), now),
-                            ages, now));
-                }
+            long[] ages = gc.ages().get(familyOf(mutation));
+            long timestamp = switch (mutation.getMutationCase()) {
+                case SET_CELL -> cellTimestamp(mutation, schema.getGranularity(), now);
+                case ADD_TO_CELL -> mutation.getAddToCell().getTimestamp().getRawTimestampMicros();
+                case MERGE_TO_CELL -> mutation.getMergeToCell().getTimestamp().getRawTimestampMicros();
+                default -> -1;
+            };
+            if (ages != null && timestamp >= 0) {
+                due = Math.min(due, BigtableGc.dueAfter(timestamp, ages, now));
             }
         }
         reportDue(table, due);
@@ -564,13 +572,22 @@ public class BigtableDataService {
         return timestamp;
     }
 
-    private static void apply(BigtableRow row, Mutation mutation, Table.TimestampGranularity granularity,
-            long now) {
+    private static void apply(BigtableRow row, Mutation mutation, Table schema, long now) {
         switch (mutation.getMutationCase()) {
             case SET_CELL -> {
                 Mutation.SetCell set = mutation.getSetCell();
                 row.setCell(set.getFamilyName(), set.getColumnQualifier(),
-                        cellTimestamp(mutation, granularity, now), set.getValue());
+                        cellTimestamp(mutation, schema.getGranularity(), now), set.getValue());
+            }
+            case ADD_TO_CELL -> {
+                Mutation.AddToCell add = mutation.getAddToCell();
+                aggregate(row, schema, add.getFamilyName(), add.getColumnQualifier(), add.getTimestamp(),
+                        add.getInput());
+            }
+            case MERGE_TO_CELL -> {
+                Mutation.MergeToCell merge = mutation.getMergeToCell();
+                aggregate(row, schema, merge.getFamilyName(), merge.getColumnQualifier(), merge.getTimestamp(),
+                        merge.getInput());
             }
             case DELETE_FROM_COLUMN -> {
                 Mutation.DeleteFromColumn delete = mutation.getDeleteFromColumn();
@@ -579,9 +596,22 @@ public class BigtableDataService {
             }
             case DELETE_FROM_FAMILY -> row.deleteFamily(mutation.getDeleteFromFamily().getFamilyName());
             case DELETE_FROM_ROW -> row.clear();
-            case ADD_TO_CELL, MERGE_TO_CELL, MUTATION_NOT_SET ->
+            case MUTATION_NOT_SET ->
                     throw new IllegalStateException("Unchecked mutation " + mutation.getMutationCase());
         }
+    }
+
+    /** Combines a checked AddToCell or MergeToCell input into the cell at its timestamp, or creates that cell. */
+    private static void aggregate(BigtableRow row, Table schema, String family, Value qualifier, Value timestamp,
+            Value input) {
+        if (input.getKindCase() == Value.KindCase.KIND_NOT_SET) {
+            // A NULL MergeToCell input neither creates nor changes the cell.
+            return;
+        }
+        BigtableAggregate aggregate = BigtableAggregate.of(schema.getColumnFamiliesMap().get(family));
+        long micros = timestamp.getRawTimestampMicros();
+        row.setCell(family, qualifier.getRawValue(), micros,
+                aggregate.add(row.cell(family, qualifier.getRawValue(), micros), BigtableAggregate.input(input)));
     }
 
     /** Checks a mutation before any of the row's mutations is applied, so a bad one changes nothing. */
@@ -589,6 +619,27 @@ public class BigtableDataService {
         String family = familyOf(mutation);
         if (family != null) {
             requireFamily(schema, family);
+            boolean aggregate = BigtableAggregate.of(schema.getColumnFamiliesMap().get(family)) != null;
+            switch (mutation.getMutationCase()) {
+                case SET_CELL -> {
+                    if (aggregate) {
+                        throw BigtableErrors.invalidArgument("illegal attempt to use SetCell on aggregate cell");
+                    }
+                }
+                case ADD_TO_CELL -> {
+                    if (!aggregate) {
+                        throw BigtableErrors.invalidArgument("illegal attempt to use AddToCell on non-aggregate cell");
+                    }
+                }
+                case MERGE_TO_CELL -> {
+                    if (!aggregate) {
+                        throw BigtableErrors.invalidArgument(
+                                "illegal attempt to use MergeToCell on non-aggregate cell");
+                    }
+                }
+                default -> {
+                }
+            }
         }
         checkMutationShape(schema, mutation);
     }
@@ -639,12 +690,29 @@ public class BigtableDataService {
             }
             case DELETE_FROM_FAMILY, DELETE_FROM_ROW -> {
             }
-            case ADD_TO_CELL ->
-                    throw BigtableErrors.invalidArgument("illegal attempt to use AddToCell on non-aggregate cell");
-            case MERGE_TO_CELL ->
-                    throw BigtableErrors.invalidArgument("illegal attempt to use MergeToCell on non-aggregate cell");
+            case ADD_TO_CELL -> {
+                Mutation.AddToCell add = mutation.getAddToCell();
+                checkAggregateCell(schema, add.getColumnQualifier(), add.getTimestamp());
+                BigtableAggregate.checkInput(add.getInput(), false);
+            }
+            case MERGE_TO_CELL -> {
+                Mutation.MergeToCell merge = mutation.getMergeToCell();
+                checkAggregateCell(schema, merge.getColumnQualifier(), merge.getTimestamp());
+                BigtableAggregate.checkInput(merge.getInput(), true);
+            }
             case MUTATION_NOT_SET -> throw BigtableErrors.invalidArgument("Mutation sets no mutation type");
         }
+    }
+
+    /** An aggregate mutation names its column as a raw value and its cell by an explicit timestamp. */
+    private static void checkAggregateCell(Table schema, Value qualifier, Value timestamp) {
+        if (qualifier.getKindCase() != Value.KindCase.RAW_VALUE) {
+            throw BigtableErrors.invalidArgument("column_qualifier must be a raw_value");
+        }
+        if (timestamp.getKindCase() != Value.KindCase.RAW_TIMESTAMP_MICROS) {
+            throw BigtableErrors.invalidArgument("timestamp must be a raw_timestamp_micros");
+        }
+        checkTimestamp(schema, timestamp.getRawTimestampMicros(), false);
     }
 
     private static void requireFamily(Table schema, String family) {

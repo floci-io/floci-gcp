@@ -105,10 +105,10 @@ Bigtable clients and `cbt` use this variable to connect to floci-gcp without TLS
 
 | RPC | Notes |
 |---|---|
-| `MutateRow`, `MutateRows` | Each row's mutations apply atomically; `MutateRows` reports a status per entry. As on Bigtable, a malformed entry (no mutations, a bad row key or timestamp) fails the whole request, and a family the table lacks fails every entry. Timestamps the client library generates are truncated to the table's granularity; explicit ones must match it |
+| `MutateRow`, `MutateRows` | Each row's mutations apply atomically, including `AddToCell` and `MergeToCell` on [aggregate families](#aggregate-column-families); `MutateRows` reports a status per entry. As on Bigtable, a malformed entry (no mutations, a bad row key or timestamp) fails the whole request, and a family the table lacks fails every entry. Timestamps the client library generates are truncated to the table's granularity; explicit ones must match it |
 | `ReadRows` | Row keys and ranges, row limits, reverse scans, request stats, `last_scanned_row_key`, values over 1 MiB split across chunks, flow control. Requests are limited to 512 KiB, like Bigtable's |
 | `CheckAndMutateRow` | Predicate filter and mutations run atomically on the row |
-| `ReadModifyWriteRow` | Append and 64-bit big-endian increment rules; an empty value increments from 0 |
+| `ReadModifyWriteRow` | Append and 64-bit big-endian increment rules; an empty value increments from 0. Aggregate families are refused |
 | `SampleRowKeys` | Initial split keys plus a key about every 64 MiB |
 | `PingAndWarm` | |
 
@@ -120,7 +120,7 @@ Every data RPC except `PingAndWarm` also accepts an `authorized_view_name` inste
 
 | RPC | Notes |
 |---|---|
-| `CreateTable`, `GetTable`, `ListTables`, `DeleteTable` | Column families, GC rules, initial splits, timestamp granularity, deletion protection. A table with a change stream config cannot be deleted |
+| `CreateTable`, `GetTable`, `ListTables`, `DeleteTable` | Column families, aggregate value types, GC rules, initial splits, timestamp granularity, deletion protection. A table with a change stream config cannot be deleted |
 | `UpdateTable` | Deletion protection, change stream config, row key schema, automated backup policy; returns a completed operation. As `table.proto` documents, a backup policy needs a retention period, cannot keep backups hot for longer than that or on a table with tiered storage, cannot be disabled, and names its locations as zones, `projects/{project}/locations/{zone}`. A row key schema can be added or removed but not changed; its fields need a name that is not a column family, `_key` or `_timestamp`, and a bytes, string, int64 or timestamp type |
 | `ModifyColumnFamilies` | Create, update and drop families, all or none; dropping a family deletes its cells |
 | `DropRowRange` | By row key prefix or the whole table |
@@ -141,6 +141,16 @@ A subset view lets through the rows starting with one of its row prefixes and, i
 Bigtable's limits on views apply: at most 10 qualifiers and qualifier prefixes in all, no row prefix that starts with another, an update that may narrow the view needs `ignore_warnings`, and a family a view names cannot be dropped.
 
 `GetAuthorizedView` without a `view` returns the full view; `ListAuthorizedViews` returns names only unless asked for more. A protected view cannot be deleted, and neither can its table. Deleting a table deletes its views.
+
+### Aggregate Column Families
+
+A column family created with an Int64 `Sum`, `Min` or `Max` `value_type` holds aggregate cells. `GetTable` reports the type with its `state_type`, which is the input type. HyperLogLog++ unique counts (`HllppUniqueCount`) answer `UNIMPLEMENTED`, and the `value_type` of an existing family cannot change.
+
+- `AddToCell` takes an `int_value` input and `MergeToCell` an `int_value` or an 8-byte big-endian `raw_value`, which the Java client's `mergeToCell` sends. Both name the column by a `raw_value` and the cell by an explicit `raw_timestamp_micros`, which must match the table's granularity.
+- An input combines with the cell at the same timestamp, or creates it. Cells at different timestamps stay separate: reads return each one, as 8 big-endian bytes, and GC rules apply to them like to any other cell.
+- `SetCell` on an aggregate family, and `AddToCell` or `MergeToCell` on any other family, fail with `INVALID_ARGUMENT`; so does a `ReadModifyWriteRow` rule on an aggregate family.
+
+Bigtable's own error messages for these cases have not been checked against a live instance, except `illegal attempt to use AddToCell on non-aggregate cell`, which the gcloud emulator returns too.
 
 ### Garbage Collection
 
@@ -192,6 +202,6 @@ Instances are implicit and have no policy of their own: a check on an instance, 
 - The REST admin API (`bigtableadmin.googleapis.com/v2`): floci-gcp serves Bigtable over gRPC only. Terraform's `google_bigtable_table_iam_*` resources call the REST API and do not work; `google_bigtable_table` and `google_bigtable_authorized_view` use gRPC but are not covered by the compatibility suites. gcloud's Bigtable admin commands use REST too and are not expected to work.
 - Backups, snapshots, materialized views, schema bundles and table undelete.
 - `OpenAuthorizedView` and the other session RPCs.
-- Aggregate column families (`AddToCell`, `MergeToCell`), change streams and `ExecuteQuery` (SQL).
+- HyperLogLog++ aggregate families, change streams and `ExecuteQuery` (SQL).
 - Instance policies, and IAM policies on backups.
 - The shared `google.iam.v1.IAMPolicy` gRPC mixin for Bigtable resources, which Bigtable does not have. With enforcement on, the mixin refuses table and view names. With enforcement off it accepts them like any other resource name, without the `allUsers` and `allAuthenticatedUsers` check; use the policy methods of `BigtableTableAdmin` instead.

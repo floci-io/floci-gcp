@@ -4,9 +4,11 @@ import com.google.bigtable.admin.v2.ColumnFamily;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
 import com.google.bigtable.admin.v2.DropRowRangeRequest;
+import com.google.bigtable.admin.v2.GetTableRequest;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest.Modification;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.CheckAndMutateRowRequest;
 import com.google.bigtable.v2.CheckAndMutateRowResponse;
@@ -30,6 +32,7 @@ import com.google.bigtable.v2.RowSet;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
 import com.google.bigtable.v2.TimestampRange;
+import com.google.bigtable.v2.Value;
 import com.google.protobuf.ByteString;
 import com.google.rpc.Code;
 import io.floci.core.storage.InMemoryStorage;
@@ -569,6 +572,212 @@ class BigtableDataServiceTest {
                 rows.get(0).getFamilies(0).getColumns(0).getCells(0).getValue().toStringUtf8());
         assertEquals((long) threads * perThread,
                 rows.get(1).getFamilies(0).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
+    }
+
+    @Test
+    void aggregateFamiliesCombineAddToCellAndMergeToCellAtEachTimestamp() {
+        createAggregateTable();
+
+        aggregate("r1", add("sum", 1000, 5), add("sum", 1000, 2), add("sum", 2000, 10),
+                add("min", 1000, 5), add("min", 1000, -3), add("max", 1000, 5), add("max", 1000, 9));
+        aggregate("r1", merge("sum", 1000, Value.newBuilder().setBytesValue(int64(100)).build()),
+                merge("max", 1000, Value.newBuilder().setBytesValue(int64(7)).build()));
+
+        Row row = read(request().setTableName(INSTANCE + "/tables/agg").build(), FeatureFlags.getDefaultInstance())
+                .getFirst();
+        assertEquals(List.of("max", "min", "sum"), row.getFamiliesList().stream().map(Family::getName).toList());
+        assertEquals(List.of(int64(9)), values(row.getFamilies(0)));
+        assertEquals(List.of(int64(-3)), values(row.getFamilies(1)));
+        assertEquals(List.of(int64(10), int64(107)), values(row.getFamilies(2)));
+        assertEquals(List.of(2000L, 1000L), row.getFamilies(2).getColumns(0).getCellsList().stream()
+                .map(Cell::getTimestampMicros).toList());
+    }
+
+    @Test
+    void aggregateFamiliesTakeOnlyAggregateMutations() {
+        createAggregateTable();
+
+        String mismatch = "Error while mutating the row 'r1' (" + INSTANCE
+                + "/tables/agg) : Column family type mismatch";
+        assertEquals(mismatch, message(() -> aggregate("r1", set("sum", "q", 1000, "v"))));
+        assertEquals(mismatch, message(() -> aggregate("r1", add("plain", 1000, 1))));
+        assertEquals(mismatch, message(() -> aggregate("r1", merge("plain", 1000,
+                Value.newBuilder().setBytesValue(int64(1)).build()))));
+        assertEquals("Error in field 'timestamp' : Timestamp granularity mismatch. Expected a multiple of 1000"
+                + " (millisecond granularity), but got 1001.", message(() -> aggregate("r1", add("sum", 1001, 1))));
+        assertEquals("Error in field 'timestamp' : server-assigned timestamps are not supported",
+                message(() -> aggregate("r1", add("sum", -1, 1))));
+        assertEquals("Error in field 'input' : must use `int_value`", message(() -> aggregate("r1",
+                Mutation.newBuilder().setAddToCell(add("sum", 1000, 1).getAddToCell().toBuilder()
+                        .setInput(Value.newBuilder().setRawValue(int64(1)))).build())));
+        // A malformed mutation fails as such even when the table lacks its family.
+        assertEquals("Error in field 'input' : must use `int_value`", message(() -> aggregate("r1",
+                Mutation.newBuilder().setAddToCell(add("missing", 1000, 1).getAddToCell().toBuilder()
+                        .setInput(Value.newBuilder().setRawValue(int64(1)))).build())));
+        assertCode(Status.Code.NOT_FOUND, () -> aggregate("r1", add("missing", 1000, 1)));
+        // A state comes as bytes_value only; the input is checked before the family's kind.
+        for (Value input : List.of(Value.newBuilder().setRawValue(int64(1)).build(),
+                Value.newBuilder().setIntValue(1).build())) {
+            assertEquals("Error in field 'input' : must use `bytes_value`",
+                    message(() -> aggregate("r1", merge("sum", 1000, input))));
+            assertEquals("Error in field 'input' : must use `bytes_value`",
+                    message(() -> aggregate("r1", merge("plain", 1000, input))));
+        }
+        // A state that is not 8 bytes fails like a mutation of the wrong kind.
+        assertEquals(mismatch, message(() -> aggregate("r1",
+                merge("sum", 1000, Value.newBuilder().setBytesValue(bytes("short")).build()))));
+        assertEquals("Error in field 'timestamp' : must use `raw_timestamp_micros`", message(() -> aggregate("r1",
+                Mutation.newBuilder().setAddToCell(add("sum", 1000, 1).getAddToCell().toBuilder().clearTimestamp())
+                        .build())));
+        assertEquals("Error in field 'column_qualifier' : must use `raw_value`", message(() -> aggregate("r1",
+                Mutation.newBuilder().setAddToCell(add("sum", 1000, 1).getAddToCell().toBuilder()
+                        .setColumnQualifier(Value.newBuilder().setStringValue("q"))).build())));
+        assertEquals(mismatch, message(() -> data.readModifyWriteRow(ReadModifyWriteRowRequest
+                .newBuilder().setTableName(INSTANCE + "/tables/agg").setRowKey(bytes("r1"))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("sum").setColumnQualifier(bytes("q"))
+                        .setIncrementAmount(1)).build())));
+        // A failed mutation leaves the row as it was.
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> aggregate("r1", add("sum", 1000, 1),
+                set("sum", "q", 1000, "v")));
+        assertEquals(List.of(), read(request().setTableName(INSTANCE + "/tables/agg").build(),
+                FeatureFlags.getDefaultInstance()));
+    }
+
+    @Test
+    void anEmptyAddCountsAsZeroAndAnEmptyMergeChangesNothing() {
+        createAggregateTable();
+
+        aggregate("r1", merge("sum", 1000, Value.getDefaultInstance()),
+                merge("sum", 1000, Value.newBuilder().setBytesValue(ByteString.EMPTY).build()));
+        assertEquals(List.of(), read(request().setTableName(INSTANCE + "/tables/agg").build(),
+                FeatureFlags.getDefaultInstance()));
+        aggregate("r1", add("min", 1000, 5), add("max", 1000, -5), add("sum", 1000, 5),
+                merge("sum", 1000, Value.getDefaultInstance()));
+        aggregate("r1", emptyAdd("min"), emptyAdd("max"), emptyAdd("sum"));
+        aggregate("r2", emptyAdd("sum"));
+
+        List<Row> rows = read(request().setTableName(INSTANCE + "/tables/agg").build(),
+                FeatureFlags.getDefaultInstance());
+        assertEquals(List.of(List.of(int64(0)), List.of(int64(0)), List.of(int64(5))), rows.getFirst()
+                .getFamiliesList().stream().map(BigtableDataServiceTest::values).toList());
+        assertEquals(List.of(int64(0)), values(rows.get(1).getFamilies(0)));
+    }
+
+    @Test
+    void aggregateValuesMayDeclareOnlyTheirOwnType() {
+        createAggregateTable();
+        // The data API's Type, qualified: the admin API's Type is imported.
+        com.google.bigtable.v2.Type int64Type = com.google.bigtable.v2.Type.newBuilder()
+                .setInt64Type(com.google.bigtable.v2.Type.Int64.getDefaultInstance()).build();
+        com.google.bigtable.v2.Type bytesType = com.google.bigtable.v2.Type.newBuilder()
+                .setBytesType(com.google.bigtable.v2.Type.Bytes.getDefaultInstance()).build();
+        Mutation.AddToCell add = add("sum", 1000, 3).getAddToCell();
+        Mutation.MergeToCell merge = merge("sum", 1000, Value.newBuilder().setBytesValue(int64(4)).build())
+                .getMergeToCell();
+
+        aggregate("r1", Mutation.newBuilder().setAddToCell(add.toBuilder()
+                        .setInput(add.getInput().toBuilder().setType(int64Type))).build(),
+                Mutation.newBuilder().setMergeToCell(merge.toBuilder()
+                        .setInput(merge.getInput().toBuilder().setType(bytesType))).build());
+        assertEquals("Error in field 'input' : only the `Int64` type is supported", message(() -> aggregate("r1",
+                Mutation.newBuilder().setAddToCell(add.toBuilder()
+                        .setInput(add.getInput().toBuilder().setType(bytesType))).build())));
+        assertEquals("Error in field 'input' : only the `Bytes` type is supported", message(() -> aggregate("r1",
+                Mutation.newBuilder().setMergeToCell(merge.toBuilder()
+                        .setInput(merge.getInput().toBuilder().setType(int64Type))).build())));
+        assertEquals("Error in field 'column_qualifier' : `raw_value` cannot be used with `type`",
+                message(() -> aggregate("r1", Mutation.newBuilder().setAddToCell(add.toBuilder()
+                        .setColumnQualifier(add.getColumnQualifier().toBuilder().setType(bytesType))).build())));
+        assertEquals("Error in field 'timestamp' : `raw_timestamp_micros` cannot be used with `type`",
+                message(() -> aggregate("r1", Mutation.newBuilder().setAddToCell(add.toBuilder()
+                        .setTimestamp(add.getTimestamp().toBuilder().setType(int64Type))).build())));
+
+        assertEquals(List.of(int64(7)), values(read(request().setTableName(INSTANCE + "/tables/agg").build(),
+                FeatureFlags.getDefaultInstance()).getFirst().getFamilies(0)));
+    }
+
+    @Test
+    void mergeToCellTakesAStateAsBytesValueLikeTheGoClientSendsIt() {
+        createAggregateTable();
+        String table = INSTANCE + "/tables/agg";
+
+        aggregate("r1", add("sum", 1000, 5), merge("sum", 1000, Value.newBuilder().setBytesValue(int64(5)).build()));
+        MutateRowsResponse response = data.mutateRows(MutateRowsRequest.newBuilder().setTableName(table)
+                .addEntries(entry("p1", set("plain", "q", 1000, "v")))
+                .addEntries(entry("r1", merge("sum", 1000, Value.newBuilder().setBytesValue(int64(5)).build())))
+                .build());
+
+        assertEquals(List.of(0, 0), response.getEntriesList().stream()
+                .map(entry -> entry.getStatus().getCode()).toList());
+        List<Row> rows = read(request().setTableName(table).build(), FeatureFlags.getDefaultInstance());
+        assertEquals(List.of(bytes("p1"), bytes("r1")), rows.stream().map(Row::getKey).toList());
+        assertEquals(List.of(int64(15)), values(rows.get(1).getFamilies(0)));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> aggregate("r1",
+                merge("sum", 1000, Value.newBuilder().setBytesValue(bytes("short")).build())));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> aggregate("r1", Mutation.newBuilder().setAddToCell(
+                add("sum", 1000, 1).getAddToCell().toBuilder().setInput(Value.newBuilder()
+                        .setBytesValue(int64(1)))).build()));
+    }
+
+    @Test
+    void mutateRowsAppliesEachAggregateEntryOnItsOwn() {
+        createAggregateTable();
+        String table = INSTANCE + "/tables/agg";
+
+        MutateRowsResponse response = data.mutateRows(MutateRowsRequest.newBuilder().setTableName(table)
+                .addEntries(entry("r1", add("sum", 1000, 5)))
+                .addEntries(entry("r2", set("sum", "q", 1000, "v")))
+                .addEntries(entry("r3", set("plain", "q", 1000, "v")))
+                .addEntries(entry("r4", add("plain", 1000, 1)))
+                .build());
+
+        assertEquals(List.of(0, 3, 0, 3), response.getEntriesList().stream()
+                .map(entry -> entry.getStatus().getCode()).toList());
+        assertEquals(List.of(0L, 1L, 2L, 3L), response.getEntriesList().stream()
+                .map(MutateRowsResponse.Entry::getIndex).toList());
+        assertEquals("Error while mutating the row 'r2' (" + table + ") : Column family type mismatch",
+                response.getEntries(1).getStatus().getMessage());
+        assertEquals("Error while mutating the row 'r4' (" + table + ") : Column family type mismatch",
+                response.getEntries(3).getStatus().getMessage());
+        List<Row> rows = read(request().setTableName(table).build(), FeatureFlags.getDefaultInstance());
+        assertEquals(List.of(bytes("r1"), bytes("r3")), rows.stream().map(Row::getKey).toList());
+        assertEquals(List.of(int64(5)), values(rows.getFirst().getFamilies(0)));
+    }
+
+    @Test
+    void aggregateMutationsWorkThroughMutateRowsAndCheckAndMutateRow() {
+        createAggregateTable();
+        String table = INSTANCE + "/tables/agg";
+
+        data.mutateRows(MutateRowsRequest.newBuilder().setTableName(table).addEntries(entry("r1", add("sum", 1000, 5)))
+                .addEntries(entry("r1", add("sum", 1000, 2))).build());
+        assertTrue(data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(table)
+                .setRowKey(bytes("r1")).addTrueMutations(add("sum", 1000, 3)).build()).getPredicateMatched());
+
+        assertEquals(List.of(int64(10)), values(read(request().setTableName(table).build(),
+                FeatureFlags.getDefaultInstance()).getFirst().getFamilies(0)));
+    }
+
+    @Test
+    void addToCellsWaitingForOneRowCombineBothInputs() throws Exception {
+        createAggregateTable();
+        String table = INSTANCE + "/tables/agg";
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) locks.table(table);
+        Competing first;
+        Competing second;
+        synchronized (locks.row(BigtableRowStore.key(tables.requireTable(table), bytes("r1")))) {
+            first = start(() -> aggregate("r1", add("sum", 1000, 5)));
+            second = start(() -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(table)
+                    .setRowKey(bytes("r1")).addFalseMutations(add("sum", 1000, 7)).addTrueMutations(add("sum", 1000, 7))
+                    .build()));
+            await(() -> tableLock.getReadLockCount() == 2 && first.thread().getState() == Thread.State.BLOCKED
+                    && second.thread().getState() == Thread.State.BLOCKED, "both blocked on the row monitor");
+        }
+
+        first.task().get(10, TimeUnit.SECONDS);
+        second.task().get(10, TimeUnit.SECONDS);
+        assertEquals(List.of(int64(12)), values(read(request().setTableName(table).build(),
+                FeatureFlags.getDefaultInstance()).getFirst().getFamilies(0)));
     }
 
     @Test
@@ -1350,6 +1559,54 @@ class BigtableDataServiceTest {
 
     private static MutateRowsRequest.Entry entry(String key, Mutation... mutations) {
         return MutateRowsRequest.Entry.newBuilder().setRowKey(bytes(key)).addAllMutations(List.of(mutations)).build();
+    }
+
+    private void createAggregateTable() {
+        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding
+                .newBuilder().setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
+        Table.Builder table = Table.newBuilder().putColumnFamilies("plain", ColumnFamily.getDefaultInstance());
+        table.putColumnFamilies("sum", ColumnFamily.newBuilder().setValueType(Type.newBuilder().setAggregateType(
+                Type.Aggregate.newBuilder().setInputType(int64).setSum(Type.Aggregate.Sum.getDefaultInstance())))
+                .build());
+        table.putColumnFamilies("min", ColumnFamily.newBuilder().setValueType(Type.newBuilder().setAggregateType(
+                Type.Aggregate.newBuilder().setInputType(int64).setMin(Type.Aggregate.Min.getDefaultInstance())))
+                .build());
+        table.putColumnFamilies("max", ColumnFamily.newBuilder().setValueType(Type.newBuilder().setAggregateType(
+                Type.Aggregate.newBuilder().setInputType(int64).setMax(Type.Aggregate.Max.getDefaultInstance())))
+                .build());
+        tables.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("agg").setTable(table)
+                .build());
+    }
+
+    private void aggregate(String key, Mutation... mutations) {
+        data.mutateRow(MutateRowRequest.newBuilder().setTableName(INSTANCE + "/tables/agg").setRowKey(bytes(key))
+                .addAllMutations(List.of(mutations)).build());
+    }
+
+    private static Mutation add(String family, long timestamp, long input) {
+        return Mutation.newBuilder().setAddToCell(Mutation.AddToCell.newBuilder().setFamilyName(family)
+                .setColumnQualifier(Value.newBuilder().setRawValue(bytes("q")))
+                .setTimestamp(Value.newBuilder().setRawTimestampMicros(timestamp))
+                .setInput(Value.newBuilder().setIntValue(input))).build();
+    }
+
+    private static Mutation emptyAdd(String family) {
+        return Mutation.newBuilder().setAddToCell(add(family, 1000, 0).getAddToCell().toBuilder().clearInput())
+                .build();
+    }
+
+    private static Mutation merge(String family, long timestamp, Value input) {
+        return Mutation.newBuilder().setMergeToCell(Mutation.MergeToCell.newBuilder().setFamilyName(family)
+                .setColumnQualifier(Value.newBuilder().setRawValue(bytes("q")))
+                .setTimestamp(Value.newBuilder().setRawTimestampMicros(timestamp)).setInput(input)).build();
+    }
+
+    private static ByteString int64(long value) {
+        return ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES).putLong(value).array());
+    }
+
+    private static List<ByteString> values(Family family) {
+        return family.getColumns(0).getCellsList().stream().map(Cell::getValue).toList();
     }
 
     private void mutate(String key, Mutation... mutations) {

@@ -50,6 +50,12 @@ final class BigtableErrors {
     }
 
     /** A mutation's family is not in the table. NOT_FOUND per AIP-193; the emulator answers UNKNOWN. */
+    /** Bigtable's answer for a mutation or rule of the wrong kind for its family, aggregate or not. */
+    static GcpException familyTypeMismatch(String table, ByteString rowKey) {
+        return invalidArgument("Error while mutating the row '" + rowKey.toStringUtf8() + "' (" + table
+                + ") : Column family type mismatch");
+    }
+
     static GcpException unknownFamily(String family) {
         return GcpException.notFound("unknown family \"" + family + "\"");
     }

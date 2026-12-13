@@ -97,6 +97,13 @@ final class BigtableRow {
         }
     }
 
+    /** The value of the column's cell at {@code timestampMicros}, or null. */
+    ByteString cell(String family, ByteString qualifier, long timestampMicros) {
+        TreeMap<ByteString, TreeMap<Long, ByteString>> columns = families.get(family);
+        TreeMap<Long, ByteString> cells = columns == null ? null : columns.get(qualifier);
+        return cells == null ? null : cells.get(timestampMicros);
+    }
+
     /** The column's newest cell as timestamp and value, or null. */
     Map.Entry<Long, ByteString> latestCell(String family, ByteString qualifier) {
         TreeMap<ByteString, TreeMap<Long, ByteString>> columns = families.get(family);

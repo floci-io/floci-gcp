@@ -5,6 +5,7 @@ import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.FeatureFlags;
 import com.google.bigtable.v2.MutateRowRequest;
@@ -14,12 +15,14 @@ import com.google.bigtable.v2.ReadModifyWriteRule;
 import com.google.bigtable.v2.ReadRowsRequest;
 import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.Row;
+import com.google.bigtable.v2.Value;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.Durations;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.IamServices;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -113,6 +116,37 @@ class BigtableGcTest {
         Cell cell = readAll().getFirst().getFamilies(0).getColumns(0).getCells(0);
         assertEquals(1, readAll().getFirst().getFamilies(0).getColumns(0).getCellsCount());
         assertEquals(3, cell.getValue().asReadOnlyByteBuffer().getLong());
+    }
+
+    @Test
+    void aggregateFamiliesFollowTheirRulesOnWritesAndSweeps() {
+        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding.newBuilder()
+                .setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
+        Type sum = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
+        tables.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("t1")
+                .setTable(Table.newBuilder().setGranularity(Table.TimestampGranularity.MILLIS)
+                        .putColumnFamilies("sum", ColumnFamily.newBuilder().setValueType(sum)
+                                .setGcRule(GcRule.newBuilder().setMaxNumVersions(1)).build())
+                        .putColumnFamilies("aged", ColumnFamily.newBuilder().setValueType(sum).setGcRule(AGE_1H)
+                                .build()))
+                .build());
+        long now = now();
+        assertEquals(0, sweeper.sweep(now));
+
+        mutate("r1", add("sum", 1000, 1), add("sum", 2000, 2), merge("sum", 3000, 3));
+        mutate("r1", add("sum", 3000, 4));
+        mutate("r2", add("aged", now, 5));
+        mutate("r3", merge("aged", now, 6));
+
+        Cell cell = readAll().getFirst().getFamilies(0).getColumns(0).getCells(0);
+        assertEquals(1, readAll().getFirst().getFamilies(0).getColumns(0).getCellsCount());
+        assertEquals(3000, cell.getTimestampMicros());
+        assertEquals(7, cell.getValue().asReadOnlyByteBuffer().getLong());
+        assertFalse(schedule.isDue(BigtableRowStore.prefix(tables.requireTable(TABLE)),
+                BigtableGc.rules(BigtableTableService.schemaOf(tables.requireTable(TABLE))), now + HOUR - 1000));
+        assertEquals(2, sweeper.sweep(now + HOUR + 1000));
+        assertEquals(List.of("r1"), readAll().stream().map(r -> r.getKey().toStringUtf8()).toList());
     }
 
     @Test
@@ -337,6 +371,21 @@ class BigtableGcTest {
         return Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName(family)
                 .setColumnQualifier(ByteString.copyFromUtf8(qualifier)).setTimestampMicros(timestamp)
                 .setValue(ByteString.copyFromUtf8("v" + timestamp))).build();
+    }
+
+    private static Mutation add(String family, long timestamp, long input) {
+        return Mutation.newBuilder().setAddToCell(Mutation.AddToCell.newBuilder().setFamilyName(family)
+                .setColumnQualifier(Value.newBuilder().setRawValue(ByteString.copyFromUtf8("q")))
+                .setTimestamp(Value.newBuilder().setRawTimestampMicros(timestamp))
+                .setInput(Value.newBuilder().setIntValue(input))).build();
+    }
+
+    private static Mutation merge(String family, long timestamp, long state) {
+        return Mutation.newBuilder().setMergeToCell(Mutation.MergeToCell.newBuilder().setFamilyName(family)
+                .setColumnQualifier(Value.newBuilder().setRawValue(ByteString.copyFromUtf8("q")))
+                .setTimestamp(Value.newBuilder().setRawTimestampMicros(timestamp))
+                .setInput(Value.newBuilder().setBytesValue(ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES)
+                        .putLong(state).array())))).build();
     }
 
     private List<Row> readAll() {

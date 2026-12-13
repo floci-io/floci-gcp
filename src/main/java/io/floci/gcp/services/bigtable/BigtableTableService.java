@@ -204,7 +204,8 @@ public class BigtableTableService {
             Table.Builder created = render(stored, Table.View.FULL).toBuilder();
             request.getTable().getColumnFamiliesMap().forEach((id, family) -> {
                 if (family.hasGcRule() && family.getGcRule().getRuleCase() == GcRule.RuleCase.RULE_NOT_SET) {
-                    created.putColumnFamilies(id, ColumnFamily.newBuilder().setGcRule(family.getGcRule()).build());
+                    created.putColumnFamilies(id, created.getColumnFamiliesOrThrow(id).toBuilder()
+                            .setGcRule(family.getGcRule()).build());
                 }
             });
             return created.build();
@@ -851,10 +852,10 @@ public class BigtableTableService {
             throw BigtableErrors.invalidArgument("Invalid column family ID \"" + id + "\": must match "
                     + FAMILY_ID.pattern() + " and be at most " + MAX_FAMILY_ID_LENGTH + " characters");
         }
-        if (requested.hasValueType()) {
-            throw BigtableErrors.unimplemented("Aggregate column families (value_type) are not supported");
-        }
         ColumnFamily.Builder family = ColumnFamily.newBuilder();
+        if (requested.hasValueType()) {
+            family.setValueType(BigtableAggregate.valueType(requested.getValueType()));
+        }
         // An empty gc_rule is no rule: Bigtable echoes it from CreateTable but GetTable leaves it out.
         if (requested.hasGcRule() && requested.getGcRule().getRuleCase() != GcRule.RuleCase.RULE_NOT_SET) {
             family.setGcRule(gcRule(requested.getGcRule()));
@@ -874,8 +875,12 @@ public class BigtableTableService {
                         family.clearGcRule();
                     }
                 }
-                case "value_type" -> throw BigtableErrors.invalidArgument(
-                        "value_type can only be set when the column family is created");
+                case "value_type" -> {
+                    if (BigtableAggregate.of(existing) != null || requested.hasValueType()) {
+                        throw BigtableErrors.invalidArgument(
+                                "Immutable fields 'value_type.aggregate_type,sql_type' cannot be updated.");
+                    }
+                }
                 default -> throw BigtableErrors.invalidArgument("Unsupported update_mask path \"" + path + "\"");
             }
         }

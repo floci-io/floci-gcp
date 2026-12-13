@@ -147,10 +147,75 @@ class BigtableTableServiceTest {
                 .putColumnFamilies("cf", family(GcRule.newBuilder().setUnion(GcRule.Union.newBuilder()
                         .addRules(GcRule.newBuilder().setMaxAge(Duration.newBuilder().setNanos(999_999))))
                         .build())).build()));
-        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t1", Table.newBuilder()
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t1", Table.newBuilder()
                 .putColumnFamilies("cf", ColumnFamily.newBuilder().setValueType(Type.newBuilder()
                         .setAggregateType(Type.Aggregate.getDefaultInstance())).build()).build()));
         assertCode(Status.Code.NOT_FOUND, () -> get("t1", Table.View.NAME_ONLY));
+    }
+
+    @Test
+    void aggregateFamiliesTakeInt64SumMinOrMaxAndReportTheirStateType() {
+        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding
+                .newBuilder().setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
+        Type sum = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
+        Type max = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setMax(Type.Aggregate.Max.getDefaultInstance())).build();
+
+        Table created = create("t1", Table.newBuilder().putColumnFamilies("sum", ColumnFamily.newBuilder()
+                        .setValueType(sum).setGcRule(GcRule.getDefaultInstance()).build())
+                .putColumnFamilies("max", ColumnFamily.newBuilder().setValueType(max).build()).build());
+
+        Table schema = get("t1", Table.View.SCHEMA_VIEW);
+        assertEquals(schema.getColumnFamiliesOrThrow("sum").getValueType(),
+                created.getColumnFamiliesOrThrow("sum").getValueType());
+        assertTrue(created.getColumnFamiliesOrThrow("sum").hasGcRule());
+        assertEquals(int64, schema.getColumnFamiliesOrThrow("sum").getValueType().getAggregateType().getStateType());
+        assertEquals(Type.Aggregate.AggregatorCase.MAX,
+                schema.getColumnFamiliesOrThrow("max").getValueType().getAggregateType().getAggregatorCase());
+        Type hll = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setHllppUniqueCount(Type.Aggregate.HyperLogLogPlusPlusUniqueCount.getDefaultInstance())).build();
+        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(hll).build()).build()));
+        Type bytesHll = Type.newBuilder().setAggregateType(hll.getAggregateType().toBuilder().setInputType(Type
+                .newBuilder().setBytesType(Type.Bytes.getDefaultInstance()))).build();
+        assertEquals("Error in field 'value_type' : `Aggregate.HLL` only supports `input_type=Int64`",
+                invalidMessage(() -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                        ColumnFamily.newBuilder().setValueType(bytesHll).build()).build())));
+        for (Type.Int64 unencoded : List.of(Type.Int64.getDefaultInstance(),
+                Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding.getDefaultInstance()).build())) {
+            Type noEncoding = Type.newBuilder().setAggregateType(sum.getAggregateType().toBuilder()
+                    .setInputType(Type.newBuilder().setInt64Type(unencoded))).build();
+            assertEquals("Error in field 'value_type' : Error in field 'input_type' : Error in field 'encoding' : "
+                    + "INT64 aggregate type must use big endian bytes encoding", invalidMessage(() -> create("t2",
+                    Table.newBuilder().putColumnFamilies("cf", ColumnFamily.newBuilder().setValueType(noEncoding)
+                            .build()).build())));
+        }
+        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(int64).build()).build()));
+        assertEquals("Error in field 'value_type' : `Aggregate.Sum` only supports `input_type=Int64`",
+                invalidMessage(() -> create("t2", Table.newBuilder().putColumnFamilies("cf", ColumnFamily
+                        .newBuilder().setValueType(Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder()
+                                .setInputType(Type.newBuilder().setStringType(Type.String.getDefaultInstance()))
+                                .setSum(Type.Aggregate.Sum.getDefaultInstance()))).build()).build())));
+        assertEquals("Immutable fields 'value_type.aggregate_type,sql_type' cannot be updated.",
+                assertThrows(GcpException.class, () -> modify("t1", Modification.newBuilder().setId("sum")
+                        .setUpdate(ColumnFamily.newBuilder().setValueType(max))
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("value_type")).build())).getMessage());
+        // floci has no typed non-aggregate families: not supported rather than invalid.
+        Type string = Type.newBuilder().setStringType(Type.String.newBuilder().setEncoding(Type.String.Encoding
+                .newBuilder().setUtf8Bytes(Type.String.Encoding.Utf8Bytes.getDefaultInstance()))).build();
+        assertCode(Status.Code.UNIMPLEMENTED, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(string).build()).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t2", Table.newBuilder().putColumnFamilies("cf",
+                ColumnFamily.newBuilder().setValueType(Type.getDefaultInstance()).build()).build()));
+        modify("t1", Modification.newBuilder().setId("plain").setCreate(ColumnFamily.getDefaultInstance()).build());
+        // A family without a value_type cannot gain one either.
+        assertEquals("Immutable fields 'value_type.aggregate_type,sql_type' cannot be updated.",
+                invalidMessage(() -> modify("t1", Modification.newBuilder().setId("plain")
+                        .setUpdate(ColumnFamily.newBuilder().setValueType(sum))
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("value_type")).build())));
+        assertCode(Status.Code.NOT_FOUND, () -> get("t2", Table.View.NAME_ONLY));
     }
 
     @Test
@@ -519,7 +584,7 @@ class BigtableTableServiceTest {
         assertCode(Status.Code.INVALID_ARGUMENT, () -> modify("t1", Modification.newBuilder().setId("cf").build()));
         assertCode(Status.Code.INVALID_ARGUMENT, () -> modify("t1", Modification.newBuilder().setId("cf")
                 .setUpdate(ColumnFamily.getDefaultInstance())
-                .setUpdateMask(FieldMask.newBuilder().addPaths("value_type")).build()));
+                .setUpdateMask(FieldMask.newBuilder().addPaths("unknown")).build()));
         assertCode(Status.Code.NOT_FOUND, () -> modify("nope",
                 Modification.newBuilder().setId("cf").setDrop(true).build()));
         assertEquals(before, get("t1", Table.View.FULL));

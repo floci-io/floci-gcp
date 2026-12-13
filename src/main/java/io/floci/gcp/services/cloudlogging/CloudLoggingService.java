@@ -41,7 +41,7 @@ public class CloudLoggingService {
     private static final String PRIVATE_LOG_ENTRIES_LIST = "logging.privateLogEntries.list";
     private static final List<String> LIST_PERMISSIONS = List.of("logging.logEntries.list",
             PRIVATE_LOG_ENTRIES_LIST, "logging.views.access");
-    private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com%2Fdata_access";
+    private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com/data_access";
 
     private final StorageBackend<String, StoredLogEntry> entryStore;
     private final AtomicLong sequence = new AtomicLong(0);
@@ -245,14 +245,8 @@ public class CloudLoggingService {
                 privateParents.add(target.name() + "/logs/");
             }
         }
-        return entry -> !DATA_ACCESS_LOG_ID.equals(logId(entry.getLogName()))
+        return entry -> !DATA_ACCESS_LOG_ID.equals(SinkLogEntryFilter.decodedLogId(entry.getLogName()))
                 || privateParents.stream().anyMatch(parent -> entry.getLogName().startsWith(parent));
-    }
-
-    /** The log ID of a log name, URL-encoded as stored, such as {@code cloudaudit.googleapis.com%2Fdata_access}. */
-    private static String logId(String logName) {
-        int marker = logName.indexOf("/logs/");
-        return marker < 0 ? "" : logName.substring(marker + "/logs/".length());
     }
 
     public List<String> listLogs(String parent) {

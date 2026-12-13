@@ -98,6 +98,24 @@ class CloudLoggingListEntriesIamIntegrationTest {
     }
 
     @Test
+    void dataAccessEntriesAreRecognizedByTheirDecodedLogId() {
+        String project = project();
+        String reader = "decoder@" + project + ".iam.gserviceaccount.com";
+        String token = token(reader);
+        String lowerCase = "projects/" + project + "/logs/cloudaudit.googleapis.com%2fdata_access";
+        write(project, "cloudaudit.googleapis.com%2fdata_access", "written by a client");
+        write(project, "app", "started");
+
+        bind(project, "roles/logging.viewer", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)),
+                "the log ID decodes to cloudaudit.googleapis.com/data_access");
+
+        bind(project, "roles/logging.privateLogViewer", reader);
+        assertEquals(List.of(lowerCase, "projects/" + project + "/logs/app"),
+                logNames(token, List.of("projects/" + project)));
+    }
+
+    @Test
     void callersOutsideEnforcementStillListEverything() {
         String project = project();
         write(project, "app", "anonymous");

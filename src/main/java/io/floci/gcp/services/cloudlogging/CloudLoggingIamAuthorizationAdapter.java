@@ -232,22 +232,21 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
 
     /**
      * The resource container whose policy entries.list checks for one of its {@code resourceNames}: a project,
-     * organization, folder or billing account, or the container of a log view named under it.
+     * organization, folder or billing account.
      */
     IamResource entriesResource(String resourceName) {
-        Matcher container = Pattern.compile(CONTAINER + "(?:/.*)?").matcher(resourceName == null ? "" : resourceName);
+        Matcher container = Pattern.compile(CONTAINER).matcher(resourceName == null ? "" : resourceName);
         if (!container.matches()) {
             throw GcpException.invalidArgument("Invalid resource name: " + resourceName);
         }
-        String name = resourceName.split("/")[0] + "/" + resourceName.split("/")[1];
         String type = switch (container.group(1)) {
             case "projects" -> "cloudresourcemanager.googleapis.com/Project";
             case "organizations" -> "cloudresourcemanager.googleapis.com/Organization";
             case "folders" -> "cloudresourcemanager.googleapis.com/Folder";
             default -> "cloudbilling.googleapis.com/BillingAccount";
         };
-        return new IamResource("logging.googleapis.com", type, name, name,
-                name.startsWith("projects/") ? name : null, true);
+        return new IamResource("logging.googleapis.com", type, resourceName, resourceName,
+                resourceName.startsWith("projects/") ? resourceName : null, true);
     }
 
     private IamResource parentResource(String name) {

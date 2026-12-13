@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.StreamingPullRequest;
@@ -22,10 +23,16 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -228,6 +235,77 @@ class PubSubStreamingPullFlowControlTest {
     }
 
     @Test
+    void ackThatRemovesItsLeaseAfterAFullStreamCheckedStillWakesTheStream() throws Exception {
+        publish(2, 10);
+        Stream stream = open(SUBSCRIPTION, 1, 0);
+        assertEquals(1, stream.messages().size());
+        CountDownLatch ackStarted = new CountDownLatch(1);
+        CountDownLatch releaseAck = new CountDownLatch(1);
+        // acknowledge reads the clock before it removes a lease.
+        clock.onNextRead(() -> {
+            ackStarted.countDown();
+            await(releaseAck);
+        });
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            try {
+                Future<?> ack = executor.submit(() -> ack(stream, 0));
+                assertTrue(ackStarted.await(5, TimeUnit.SECONDS));
+                service.notifyListeners(SUBSCRIPTION);
+                assertEquals(1, stream.messages().size(), "the stream got more while it still held its lease");
+                releaseAck.countDown();
+                ack.get(5, TimeUnit.SECONDS);
+            } finally {
+                releaseAck.countDown();
+            }
+        }
+
+        assertEquals(List.of(1, 1), responseSizes(stream));
+    }
+
+    @Test
+    void ackDuringAStreamPullMakesRoomInThatPull() throws Exception {
+        // The ack takes no lock. It removes its lease and then waits to wake the stream that is pulling.
+        Stream stream = duringAStreamPull(pulling -> ack(pulling, 1));
+
+        assertEquals(List.of(3, 2), responseSizes(stream));
+    }
+
+    @Test
+    void nackDuringAStreamPullWaitsAndThenMakesRoom() throws Exception {
+        Stream stream = duringAStreamPull(pulling -> controller.modifyAckDeadline(
+                ModifyAckDeadlineRequest.newBuilder().setSubscription(SUBSCRIPTION)
+                        .addAckIds(pulling.messages().get(1).getAckId()).setAckDeadlineSeconds(0).build(),
+                new Events<>(new ArrayList<>(), "nack")));
+
+        // The pull releases the lease lock after each message, so the nack makes room during it or after
+        // it. One ack and one nack let the stream of 3 have 5 messages either way.
+        assertEquals(5, stream.messages().size());
+    }
+
+    @Test
+    void leaseExpiryDuringAStreamPullWaitsAndThenMakesRoom() throws Exception {
+        Stream stream = duringAStreamPull(pulling -> {
+            clock.advance(Duration.ofSeconds(11));
+            service.expireLeases();
+        });
+
+        // As for the nack: one ack and two expired leases let the stream of 3 have 6 messages.
+        assertEquals(6, stream.messages().size());
+    }
+
+    @Test
+    void seekDuringAStreamPullWaitsAndThenMakesRoom() throws Exception {
+        Stream stream = duringAStreamPull(pulling -> service.seek(SUBSCRIPTION, null,
+                Timestamps.fromMillis(clock.instant().plusSeconds(60).toEpochMilli())));
+        assertEquals(List.of(3, 1), responseSizes(stream));
+
+        publish(4, 10);
+
+        assertEquals(List.of(3, 1, 1, 1, 1), responseSizes(stream));
+    }
+
+    @Test
     void orderedSubscriptionSendsOnlyToItsOldestStreamAndTheNextTakesOver() throws Exception {
         controller.createSubscription(Subscription.newBuilder().setName(ORDERED_SUBSCRIPTION).setTopic(TOPIC)
                 .setEnableMessageOrdering(true).build(), new Events<>(new ArrayList<>(), "create"));
@@ -249,6 +327,77 @@ class PubSubStreamingPullFlowControlTest {
         }
         assertEquals(List.of("m1", "m2"), next.messages().stream()
                 .map(received -> received.getMessage().getData().toStringUtf8()).toList());
+    }
+
+    /**
+     * A stream of 3 holds the first 3 of 6 messages. An ack of the first makes its pull go on, and the pull
+     * stops after it took the fourth message from the queue and before it leased it, with the lease lock
+     * held. {@code competing} then runs on another thread, and the pull goes on once that thread waits for
+     * a Pub/Sub lock.
+     */
+    private Stream duringAStreamPull(Consumer<Stream> competing) throws Exception {
+        publish(6, 10);
+        Stream stream = open(SUBSCRIPTION, 3, 0);
+        assertEquals(List.of(3), responseSizes(stream));
+        CountDownLatch pullTookAMessage = new CountDownLatch(1);
+        CountDownLatch releasePull = new CountDownLatch(1);
+        // The ack reads the clock, and the pull it wakes reads it next.
+        clock.onNextRead(() -> clock.onNextRead(() -> {
+            pullTookAMessage.countDown();
+            await(releasePull);
+        }));
+        AtomicReference<Thread> competingThread = new AtomicReference<>();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            try {
+                Future<?> pull = executor.submit(() -> ack(stream, 0));
+                assertTrue(pullTookAMessage.await(5, TimeUnit.SECONDS));
+                Future<?> other = executor.submit(() -> {
+                    competingThread.set(Thread.currentThread());
+                    competing.accept(stream);
+                });
+                awaitBlockedOnAPubSubLock(competingThread);
+                assertFalse(other.isDone());
+                releasePull.countDown();
+                pull.get(5, TimeUnit.SECONDS);
+                other.get(5, TimeUnit.SECONDS);
+            } finally {
+                releasePull.countDown();
+            }
+        }
+        assertNull(stream.error.get());
+        return stream;
+    }
+
+    private void ack(Stream stream, int index) {
+        controller.acknowledge(AcknowledgeRequest.newBuilder().setSubscription(SUBSCRIPTION)
+                .addAckIds(stream.messages().get(index).getAckId()).build(), new Events<>(new ArrayList<>(), "ack"));
+    }
+
+    private static void awaitBlockedOnAPubSubLock(AtomicReference<Thread> worker) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!isBlockedOnAPubSubLock(worker.get())) {
+            assertTrue(System.nanoTime() < deadline, "the competing call never waited for the pull");
+            Thread.onSpinWait();
+        }
+    }
+
+    private static boolean isBlockedOnAPubSubLock(Thread thread) {
+        if (thread == null || thread.getState() != Thread.State.BLOCKED) {
+            return false;
+        }
+        StackTraceElement[] stack = thread.getStackTrace();
+        return stack.length > 0 && (stack[0].getClassName().equals(PubSubService.class.getName())
+                || stack[0].getClassName().equals(PubSubSubscriberController.class.getName()));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
     }
 
     private static List<Integer> responseSizes(Stream stream) {

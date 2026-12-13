@@ -10,10 +10,13 @@ import java.util.Set;
  */
 final class StreamFlowControl {
 
+    private static final int FIRST_SWEEP = 1024;
+
     private final long maxMessages;
     private final long maxBytes;
     private final Map<String, Long> outstanding = new HashMap<>();
     private long outstandingBytes;
+    private int sweepAt = FIRST_SWEEP;
 
     // "If the value is <= 0, there is no limit to the number of outstanding messages" (pubsub.proto,
     // StreamingPullRequest.max_outstanding_messages, and the same for max_outstanding_bytes).
@@ -28,7 +31,7 @@ final class StreamFlowControl {
      * a seek) stops counting.
      */
     boolean hasRoomFor(long bytes, Set<String> leasedAckIds) {
-        if (fits(bytes)) {
+        if (outstanding.size() < sweepAt && fits(bytes)) {
             return true;
         }
         outstanding.entrySet().removeIf(sent -> {
@@ -38,7 +41,14 @@ final class StreamFlowControl {
             outstandingBytes -= sent.getValue();
             return true;
         });
+        // A stream that is never full would keep every ended lease. Sweeping again once the count has
+        // doubled bounds that at the cost of one pass per doubling.
+        sweepAt = Math.max(FIRST_SWEEP, 2 * outstanding.size());
         return fits(bytes);
+    }
+
+    int tracked() {
+        return outstanding.size();
     }
 
     void sent(String ackId, long bytes) {

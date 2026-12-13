@@ -2,8 +2,10 @@ package io.floci.gcp.services.pubsub;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +49,39 @@ class StreamFlowControlTest {
         assertTrue(flowControl.hasRoomFor(20, Set.of("b")));
         flowControl.sent("c", 20);
         assertFalse(flowControl.hasRoomFor(1, Set.of("b", "c")));
+    }
+
+    @Test
+    void streamThatIsNeverFullForgetsLeasesThatEnded() {
+        StreamFlowControl emptyMessages = new StreamFlowControl(0, 1);
+        StreamFlowControl farFromItsLimit = new StreamFlowControl(0, 1_000_000_000);
+
+        for (int i = 0; i < 100_000; i++) {
+            assertTrue(emptyMessages.hasRoomFor(0, Set.of()));
+            emptyMessages.sent("ack-" + i, 0);
+            assertTrue(farFromItsLimit.hasRoomFor(10, Set.of()));
+            farFromItsLimit.sent("ack-" + i, 10);
+        }
+
+        assertTrue(emptyMessages.tracked() <= 1024, "tracked " + emptyMessages.tracked());
+        assertTrue(farFromItsLimit.tracked() <= 1024, "tracked " + farFromItsLimit.tracked());
+    }
+
+    @Test
+    void sweepKeepsWhatIsStillLeased() {
+        StreamFlowControl flowControl = new StreamFlowControl(3000, 0);
+        Set<String> leased = new HashSet<>();
+        for (int i = 0; i < 3000; i++) {
+            assertTrue(flowControl.hasRoomFor(1, leased));
+            flowControl.sent("ack-" + i, 1);
+            leased.add("ack-" + i);
+        }
+        assertEquals(3000, flowControl.tracked());
+        assertFalse(flowControl.hasRoomFor(1, leased));
+
+        leased.remove("ack-7");
+        assertTrue(flowControl.hasRoomFor(1, leased));
+        assertEquals(2999, flowControl.tracked());
     }
 
     @Test

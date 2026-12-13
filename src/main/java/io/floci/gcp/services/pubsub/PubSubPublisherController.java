@@ -45,7 +45,9 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void createTopic(Topic request, StreamObserver<Topic> responseObserver) {
         LOG.infof("createTopic name=%s", request.getName());
         try {
-            requireValidMessageRetention(request);
+            if (request.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(request.getMessageRetentionDuration());
+            }
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
                             ? Durations.toString(request.getMessageRetentionDuration()) : null);
@@ -132,7 +134,6 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         LOG.infof("updateTopic name=%s", request.getTopic().getName());
         try {
             FieldMask mask = request.hasUpdateMask() ? request.getUpdateMask() : FieldMask.getDefaultInstance();
-            requireValidMessageRetention(request.getTopic());
             StoredTopic stored = service.updateTopic(request.getTopic().getName(), request.getTopic(), mask);
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
@@ -188,12 +189,6 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         } catch (Exception e) {
             LOG.warnf("detachSubscription failed: %s", e.getMessage());
             GcpGrpcController.grpcError(responseObserver, e);
-        }
-    }
-
-    private static void requireValidMessageRetention(Topic topic) {
-        if (topic.hasMessageRetentionDuration() && !Durations.isValid(topic.getMessageRetentionDuration())) {
-            throw GcpException.invalidArgument("Invalid message_retention_duration");
         }
     }
 

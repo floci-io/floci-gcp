@@ -975,6 +975,102 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void subscriptionMessageRetentionOutsideTheRangeIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-subscription-retention";
+        String topic = "projects/pubsub-rest-subscription-retention/topics/events";
+        String outOfBounds = "The value for message retention duration is out of bounds. You passed 5m in the"
+                + " request, but the value must be between 10m and 744h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400).body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\", \"labels\": {\"env\": \"ci\"}},"
+                        + " \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("ci"))
+                .body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/missing")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void messageRetentionThatIsNotADurationIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-retention-text";
+        String topic = "projects/pubsub-rest-retention-text/topics/events";
+        String invalidValue = " (type.googleapis.com/google.protobuf.Duration), Field 'messageRetentionDuration', ";
+        given().contentType("application/json").body("{\"messageRetentionDuration\": \"600.5s\"}")
+                .when().put(base + "/topics/events")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600.500s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"400000000000s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("Invalid value at 'message_retention_duration'" + invalidValue
+                        + "Duration value exceeds limits"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": 600}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'message_retention_duration'" + invalidValue
+                        + "Invalid data type for duration, value is 600"));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"600.5s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600.500s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"abc\"}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'subscription.message_retention_duration'"
+                        + invalidValue + "Illegal duration format; duration must end with 's'"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"abc\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/missing")
+                .then().statusCode(400);
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"400000000000s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/topics/events")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'topic.message_retention_duration'" + invalidValue
+                        + "Duration value exceeds limits"));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("messageRetentionDuration", equalTo("600.500s"));
+    }
+
+    @Test
     void topicMessageRetentionOutsideTheRangeIsRefusedOverRest() {
         String base = "/v1/projects/pubsub-rest-topic-retention";
 

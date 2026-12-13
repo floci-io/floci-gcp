@@ -11,6 +11,10 @@ import com.google.cloud.bigquery.storage.v1.BigQueryReadClient;
 import com.google.cloud.bigquery.storage.v1.BigQueryReadSettings;
 import com.google.cloud.bigquery.storage.v1.BigQueryWriteClient;
 import com.google.cloud.bigquery.storage.v1.BigQueryWriteSettings;
+import com.google.cloud.bigtable.admin.v2.BigtableTableAdminClient;
+import com.google.cloud.bigtable.admin.v2.BigtableTableAdminSettings;
+import com.google.cloud.bigtable.data.v2.BigtableDataClient;
+import com.google.cloud.bigtable.data.v2.BigtableDataSettings;
 import com.google.cloud.datastore.Datastore;
 import com.google.cloud.datastore.DatastoreOptions;
 import com.google.cloud.firestore.Firestore;
@@ -344,6 +348,26 @@ public final class TestFixtures {
                 .setCredentials(NoCredentials.getInstance())
                 .build()
                 .getService();
+    }
+
+    public static BigtableTableAdminClient bigtableTableAdminClient(String instanceId) throws IOException {
+        URI uri = URI.create(endpoint());
+        int port = uri.getPort() > 0 ? uri.getPort() : 4588;
+        return BigtableTableAdminClient.create(BigtableTableAdminSettings
+                .newBuilderForEmulator(uri.getHost(), port)
+                .setProjectId(projectId())
+                .setInstanceId(instanceId)
+                .build());
+    }
+
+    public static BigtableDataClient bigtableDataClient(String instanceId) throws IOException {
+        URI uri = URI.create(endpoint());
+        int port = uri.getPort() > 0 ? uri.getPort() : 4588;
+        return BigtableDataClient.create(BigtableDataSettings
+                .newBuilderForEmulator(uri.getHost(), port)
+                .setProjectId(projectId())
+                .setInstanceId(instanceId)
+                .build());
     }
 
     /**

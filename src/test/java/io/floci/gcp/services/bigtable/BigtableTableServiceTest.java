@@ -18,6 +18,7 @@ import com.google.bigtable.admin.v2.TieredStorageRule;
 import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.admin.v2.UpdateTableMetadata;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
+import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.Family;
 import com.google.bigtable.v2.FeatureFlags;
 import com.google.bigtable.v2.MutateRowRequest;
@@ -697,6 +698,10 @@ class BigtableTableServiceTest {
         data.mutateRow(MutateRowRequest.newBuilder().setTableName(name("t1")).setRowKey(ByteString.copyFromUtf8("r2"))
                 .addMutations(Mutation.newBuilder().setDeleteFromRow(Mutation.DeleteFromRow.getDefaultInstance()))
                 .build());
+        for (long ts = 2000; ts <= 4000; ts += 1000) {
+            data.mutateRow(MutateRowRequest.newBuilder().setTableName(name("t1"))
+                    .setRowKey(ByteString.copyFromUtf8("r1")).addMutations(setCell(ts, "v" + ts)).build());
+        }
         before.shutdownAll();
         before.releaseDataDirectory();
 
@@ -711,6 +716,9 @@ class BigtableTableServiceTest {
                 .map(key -> new String(key, StandardCharsets.UTF_8)).toList());
         assertEquals(token, token(reloaded, "t1"));
         assertEquals(List.of("r1"), readKeys(new BigtableDataService(reloaded, rows, new BigtableLocks()), "t1"));
+        // The table's max_num_versions(3) rule ran on the writes; the collected cell stays gone.
+        assertEquals(List.of(4000L, 3000L, 2000L), cellTimestamps(new BigtableDataService(reloaded, rows,
+                new BigtableLocks()), "t1"));
         after.shutdownAll();
     }
 
@@ -823,6 +831,14 @@ class BigtableTableServiceTest {
         data.readRows(ReadRowsRequest.newBuilder().setTableName(name(tableId)).build(),
                 FeatureFlags.getDefaultInstance(), observer).run();
         return ReadRowsAssembler.rows(observer.messages, false).stream().map(r -> r.getKey().toStringUtf8()).toList();
+    }
+
+    private static List<Long> cellTimestamps(BigtableDataService data, String tableId) {
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        data.readRows(ReadRowsRequest.newBuilder().setTableName(name(tableId)).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+        return ReadRowsAssembler.rows(observer.messages, false).getFirst().getFamilies(0).getColumns(0)
+                .getCellsList().stream().map(Cell::getTimestampMicros).toList();
     }
 
     private static StorageFactory storageFactory(String mode, Path dataDir) {

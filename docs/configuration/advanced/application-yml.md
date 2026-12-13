@@ -78,6 +78,7 @@ floci-gcp:
       enabled: true
     bigtable:
       enabled: true
+      gc-sweep-interval-seconds: 60                 # 0 disables the GC sweep
     iam:
       enabled: true
     iamcredentials:

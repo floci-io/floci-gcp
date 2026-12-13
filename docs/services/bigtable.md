@@ -1,0 +1,140 @@
+# Cloud Bigtable
+
+floci-gcp emulates Cloud Bigtable over gRPC: the data API (`google.bigtable.v2.Bigtable`) and table administration (`google.bigtable.admin.v2.BigtableTableAdmin`), on the shared port `4588`. Unlike the gcloud Bigtable emulator, it can keep tables and rows across restarts.
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_GCP_SERVICES_BIGTABLE_ENABLED` | `true` | Enable/disable Cloud Bigtable |
+| `FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS` | `60` | How often column-family GC rules are applied to rows nobody writes; `0` disables the sweep |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE` | unset (follows `FLOCI_GCP_STORAGE_MODE`) | Storage mode of Bigtable's tables and rows |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL` | unset (follows `FLOCI_GCP_STORAGE_HYBRID_FLUSH_INTERVAL`, 5 seconds) | How often Bigtable's hybrid stores write their files, as a duration (`PT5S`, `5s`, `500ms`) |
+| `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE` | `10485760` | Largest gRPC request message, in bytes, for every service (see [Limits](#limits)) |
+
+### Storage
+
+Bigtable can use its own storage mode, independent of the other services (see [Per-service Overrides](../configuration/storage.md#per-service-overrides)):
+
+- `memory`: nothing survives a restart. The fastest choice for CI.
+- `hybrid`: rows live in memory and are written to disk every flush interval. Writes since the last flush are lost if the emulator is killed.
+- `wal`: every write is appended to a log before it returns, so nothing acknowledged is lost. Use it when a test or a local application depends on data surviving a crash.
+- `persistent` works but rewrites the whole store file on every write, which gets slow as tables grow. Prefer `hybrid` or `wal`.
+
+```bash
+FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE=wal
+```
+
+Rows are held in memory in every mode, one serialized row per row key, so the heap must fit the data set.
+
+All tables share one rows file. In `hybrid` mode, each flush after a write rewrites the file with the rows of every table. `DropRowRange`, dropping a column family and deleting a table change their rows one at a time; like Bigtable's `DropRowRange`, they are not atomic, so a concurrent read can see some rows already gone. A crash part way through leaves the rest for a repeat of the call (`DropRowRange`, a family drop) or for the cleanup at the next start (a deleted table). `persistent` mode makes each of them one batch instead.
+
+### Limits
+
+floci-gcp accepts gRPC requests of up to 10 MiB by default. Bigtable clients send larger ones: the Java client batches bulk writes up to 20 MB, and Bigtable accepts cells of up to 100 MB. Raise the limit when a test writes large cells or large batches; a request over it fails with `RESOURCE_EXHAUSTED` before it reaches Bigtable:
+
+```bash
+FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE=268435456
+```
+
+256 MiB covers one mutation of Bigtable's largest size, 200 MB, and is the limit Google's Bigtable emulator (`gcloud beta emulators bigtable`) sets for requests and responses.
+
+## Emulator Variable
+
+```bash
+export BIGTABLE_EMULATOR_HOST=localhost:4588
+```
+
+Bigtable clients and `cbt` use this variable to connect to floci-gcp without TLS or credentials. Instances are implicit: any `projects/{project}/instances/{instance}` works without creating it first.
+
+## Quick Start
+
+=== "Java"
+
+    ```java
+    BigtableTableAdminClient admin = BigtableTableAdminClient.create(
+        BigtableTableAdminSettings.newBuilderForEmulator("localhost", 4588)
+            .setProjectId("floci-local").setInstanceId("local-instance").build());
+    BigtableDataClient data = BigtableDataClient.create(
+        BigtableDataSettings.newBuilderForEmulator("localhost", 4588)
+            .setProjectId("floci-local").setInstanceId("local-instance").build());
+
+    admin.createTable(CreateTableRequest.of("events")
+        .addFamily("cf", GCRules.GCRULES.maxVersions(1)));
+
+    data.mutateRow(RowMutation.create(TableId.of("events"), "user#1")
+        .setCell("cf", "name", "Ada"));
+
+    Row row = data.readRow(TableId.of("events"), "user#1");
+    System.out.println(row.getCells("cf", "name").get(0).getValue().toStringUtf8());
+    ```
+
+=== "Python"
+
+    ```python
+    import os
+    from google.cloud import bigtable
+    from google.cloud.bigtable import column_family
+
+    os.environ["BIGTABLE_EMULATOR_HOST"] = "localhost:4588"
+
+    client = bigtable.Client(project="floci-local", admin=True)
+    table = client.instance("local-instance").table("events")
+    table.create(column_families={"cf": column_family.MaxVersionsGCRule(1)})
+
+    row = table.direct_row(b"user#1")
+    row.set_cell("cf", b"name", b"Ada")
+    row.commit()
+
+    print(table.read_row(b"user#1").cells["cf"][b"name"][0].value)
+    ```
+
+=== "cbt"
+
+    ```bash
+    export BIGTABLE_EMULATOR_HOST=localhost:4588
+    cbt -project floci-local -instance local-instance createtable events
+    cbt -project floci-local -instance local-instance createfamily events cf
+    cbt -project floci-local -instance local-instance set events user#1 cf:name=Ada
+    cbt -project floci-local -instance local-instance read events
+    ```
+
+## Supported Operations
+
+### Data API
+
+| RPC | Notes |
+|---|---|
+| `MutateRow`, `MutateRows` | Each row's mutations apply atomically; `MutateRows` reports a status per entry. As on Bigtable, a malformed entry (no mutations, a bad row key or timestamp) fails the whole request, and a family the table lacks fails every entry. Timestamps the client library generates are truncated to the table's granularity; explicit ones must match it |
+| `ReadRows` | Row keys and ranges, row limits, reverse scans, request stats, `last_scanned_row_key`, values over 1 MiB split across chunks, flow control. Requests are limited to 512 KiB, like Bigtable's |
+| `CheckAndMutateRow` | Predicate filter and mutations run atomically on the row |
+| `ReadModifyWriteRow` | Append and 64-bit big-endian increment rules; an empty value increments from 0 |
+| `SampleRowKeys` | Initial split keys plus a key about every 64 MiB |
+| `PingAndWarm` | |
+
+All row filter types are supported, including chains, interleaves, conditions, sinks, labels and the value bitmask filter. Regular expressions use RE2 syntax and match bytes, like Bigtable. Interleaves and sinks copy cells; a read whose filter makes one row larger than Bigtable's 256 MB row read limit fails with `FAILED_PRECONDITION`. floci-gcp counts a family, qualifier and value plus 64 bytes per cell copy, and its message is its own.
+
+### Table Admin API
+
+| RPC | Notes |
+|---|---|
+| `CreateTable`, `GetTable`, `ListTables`, `DeleteTable` | Column families, GC rules, initial splits, timestamp granularity, deletion protection. A table with a change stream config cannot be deleted |
+| `UpdateTable` | Deletion protection, change stream config, row key schema, automated backup policy; returns a completed operation. As `table.proto` documents, a backup policy needs a retention period, cannot keep backups hot for longer than that or on a table with tiered storage, cannot be disabled, and names its locations as zones, `projects/{project}/locations/{zone}`. A row key schema can be added or removed but not changed; its fields need a name that is not a column family, `_key` or `_timestamp`, and a bytes, string, int64 or timestamp type |
+| `ModifyColumnFamilies` | Create, update and drop families, all or none; dropping a family deletes its cells |
+| `DropRowRange` | By row key prefix or the whole table |
+| `GenerateConsistencyToken`, `CheckConsistency` | Always consistent: floci runs a single cluster per instance |
+
+### Garbage Collection
+
+Column-family GC rules (`max_num_versions`, `max_age`, unions and intersections) are applied to a row on every write, and by a background sweep at startup and every `FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS`. The sweep only visits a table when its rules changed since the last sweep or when one of its cells can have passed `max_age`, so a sweep with nothing due costs next to nothing.
+
+Like on Bigtable, a read may still return a cell that a rule selects until a write or the sweep collects it. Reads never apply GC rules; to hide such cells, use a timestamp range filter for `max_age` and a cells per column limit filter for `max_num_versions`.
+
+Unlike Bigtable, whose GC runs some time later, a write applies the rules of the row's families at once: cells written already past `max_age`, or beyond `max_num_versions`, are never readable.
+
+## Not Supported
+
+- The instance admin API (`BigtableInstanceAdmin`): instances, clusters and app profiles.
+- Backups, snapshots, authorized views, materialized views, schema bundles and table undelete.
+- Aggregate column families (`AddToCell`, `MergeToCell`), change streams and `ExecuteQuery` (SQL).
+- Table IAM policies and IAM enforcement.

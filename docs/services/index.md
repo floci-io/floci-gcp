@@ -11,6 +11,7 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 | [Pub/Sub](pubsub.md) | gRPC + REST JSON | `google.pubsub.v1.Publisher`, `google.pubsub.v1.Subscriber`, `/v1/projects/{project}/topics` |
 | [Firestore](firestore.md) | gRPC | `google.firestore.v1.Firestore` |
 | [Datastore](datastore.md) | gRPC + HTTP/protobuf | `google.datastore.v1.Datastore`, `/v1/projects/{project}:{method}` |
+| [Cloud Bigtable](bigtable.md) | gRPC | `google.bigtable.v2.Bigtable`, `google.bigtable.admin.v2.BigtableTableAdmin` |
 | [Secret Manager](secret-manager.md) | gRPC + REST JSON | `google.cloud.secretmanager.v1.SecretManagerService`, `/v1/projects/{project}/secrets` |
 | [Cloud Logging](logging.md) | gRPC + REST JSON | `google.logging.v2.LoggingServiceV2`, sink methods of `ConfigServiceV2`, `/v2/entries:write`, `/v2/entries:list`, `/v2/{parent}/sinks`; filtered GCS JSON export |
 | [Cloud KMS](kms.md) | gRPC + REST JSON | `google.cloud.kms.v1.KeyManagementService`, `/v1/projects/{project}/locations/{location}/keyRings` |
@@ -52,6 +53,7 @@ Before calling any service, set the appropriate emulator environment variable:
 export PUBSUB_EMULATOR_HOST=localhost:4588
 export FIRESTORE_EMULATOR_HOST=localhost:4588
 export DATASTORE_EMULATOR_HOST=localhost:4588
+export BIGTABLE_EMULATOR_HOST=localhost:4588
 export STORAGE_EMULATOR_HOST=http://localhost:4588
 export SECRET_MANAGER_EMULATOR_HOST=localhost:4588
 ```

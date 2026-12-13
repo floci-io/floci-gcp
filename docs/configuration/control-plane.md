@@ -8,7 +8,7 @@ prefix, so one client works against all four. They are not Google APIs.
 
 | Endpoint | Answers |
 |---|---|
-| `GET /_floci/health` | `200` JSON: `status` (`UP`), `cloud` (`gcp`), `version`, and `services`, an object of every service as `running` or `available` |
+| `GET /_floci/health` | `200` JSON once startup loading and seeding complete (`status`: `UP`), or `503` JSON while startup seeding is pending (`STARTING`) or has failed (`DOWN`); also includes `cloud` (`gcp`), `version`, and `services`, an object of every service as `running` or `available` |
 | `GET /_floci/info` | `200` JSON: the emulator manifest (see below) |
 | `GET /_floci/init` | `200` JSON: init hook state, `{"completed": {"boot", "start", "ready", "shutdown"}, "scripts": {...}}`. `completed.ready` is the readiness signal for hook-aware waits |
 | `POST /_floci/state/reset` | `200` `{"status": "OK"}` after wiping all emulator state |
@@ -33,6 +33,8 @@ curl http://localhost:4588/_floci/health
   "version": "0.12.0"
 }
 ```
+
+Health checks never block on startup. While persisted state is loading or [startup resources](startup.md) are being seeded, `/_floci/health`, `/health` and `/_floci-gcp/health` answer `503` with `"status": "STARTING"`. If startup loading or seeding fails, they answer `503` with `"status": "DOWN"`. Once startup seeding completes, they answer `200` with `"status": "UP"` before `START` and `READY` init hooks run, so hook scripts that probe health do not deadlock. Use `completed.ready` on `/_floci/init` when you also need to wait for `START` and `READY` hooks.
 
 The Docker image's `HEALTHCHECK` probes `/_floci/health`.
 

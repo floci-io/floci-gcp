@@ -78,7 +78,7 @@ public class EmulatorInfoController {
     @GET
     @Path("/health")
     public Response health() {
-        return Response.ok(HealthController.body(serviceRegistry)).build();
+        return HealthController.response(serviceRegistry, initLifecycleState);
     }
 
     /**

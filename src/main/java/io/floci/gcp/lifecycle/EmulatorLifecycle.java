@@ -73,8 +73,10 @@ public class EmulatorLifecycle {
     void onStart(@Observes @Priority(Interceptor.Priority.LIBRARY_AFTER) StartupEvent ignored) {
         try {
             loadResources();
+            initLifecycleState.markStartupSeedingCompleted();
             resourcesLoaded.complete(null);
         } catch (RuntimeException | Error failure) {
+            initLifecycleState.markStartupSeedingFailed();
             resourcesLoaded.completeExceptionally(failure);
             throw failure;
         }

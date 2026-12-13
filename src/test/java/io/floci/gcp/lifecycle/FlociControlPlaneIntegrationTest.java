@@ -2,12 +2,17 @@ package io.floci.gcp.lifecycle;
 
 import io.floci.gcp.core.tls.TlsConfigSource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -26,6 +31,46 @@ class FlociControlPlaneIntegrationTest {
             + "MIIBdGVzdC1vbmx5LWNlcnRpZmljYXRl\n"
             + "-----END CERTIFICATE-----\n";
 
+    @Inject
+    InitLifecycleState initLifecycleState;
+
+    @Inject
+    HealthController healthController;
+
+    @Inject
+    FlociControlPlaneController controlPlaneController;
+
+    @Test
+    void injectedHealthControllersReflectStartupSeedingStateTransitions() {
+        assertTrue(initLifecycleState.isStartupSeedingCompleted());
+        assertControllerHealth(healthController.health(), 200, "UP");
+        assertControllerHealth(controlPlaneController.health(), 200, "UP");
+
+        InitLifecycleState.StartupSeedingState previous = initLifecycleState.getStartupSeedingState();
+        try {
+            initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.PENDING);
+            assertControllerHealth(healthController.health(), 503, "STARTING");
+            assertControllerHealth(controlPlaneController.health(), 503, "STARTING");
+
+            initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.FAILED);
+            assertControllerHealth(healthController.health(), 503, "DOWN");
+            assertControllerHealth(controlPlaneController.health(), 503, "DOWN");
+        } finally {
+            initLifecycleState.setStartupSeedingState(previous);
+        }
+
+        assertControllerHealth(healthController.health(), 200, "UP");
+        assertControllerHealth(controlPlaneController.health(), 200, "UP");
+    }
+
+    private static void assertControllerHealth(Response response, int expectedStatus, String expectedBodyStatus) {
+        assertEquals(expectedStatus, response.getStatus());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) response.getEntity();
+        assertEquals(expectedBodyStatus, body.get("status"));
+        assertEquals("gcp", body.get("cloud"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"/_floci/health", "/_floci-gcp/health", "/health"})
     void healthAnswersTheRequiredFields(String path) {
@@ -38,6 +83,61 @@ class FlociControlPlaneIntegrationTest {
                 .body("cloud", equalTo("gcp"))
                 .body("version", notNullValue())
                 .body("services.pubsub", equalTo("running"));
+
+        given()
+                .when().head(path)
+                .then()
+                .statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci/health", "/_floci-gcp/health", "/health"})
+    void healthAnswersServiceUnavailableWhileStartupSeedingIsPending(String path) {
+        InitLifecycleState.StartupSeedingState previous = initLifecycleState.getStartupSeedingState();
+        initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.PENDING);
+        try {
+            given()
+                    .when().get(path)
+                    .then()
+                    .statusCode(503)
+                    .contentType("application/json")
+                    .body("status", equalTo("STARTING"))
+                    .body("cloud", equalTo("gcp"))
+                    .body("version", notNullValue())
+                    .body("services.pubsub", equalTo("running"));
+
+            given()
+                    .when().head(path)
+                    .then()
+                    .statusCode(503);
+        } finally {
+            initLifecycleState.setStartupSeedingState(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/_floci/health", "/_floci-gcp/health", "/health"})
+    void healthAnswersServiceUnavailableWhenStartupSeedingFailed(String path) {
+        InitLifecycleState.StartupSeedingState previous = initLifecycleState.getStartupSeedingState();
+        initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.FAILED);
+        try {
+            given()
+                    .when().get(path)
+                    .then()
+                    .statusCode(503)
+                    .contentType("application/json")
+                    .body("status", equalTo("DOWN"))
+                    .body("cloud", equalTo("gcp"))
+                    .body("version", notNullValue())
+                    .body("services.pubsub", equalTo("running"));
+
+            given()
+                    .when().head(path)
+                    .then()
+                    .statusCode(503);
+        } finally {
+            initLifecycleState.setStartupSeedingState(previous);
+        }
     }
 
     @ParameterizedTest

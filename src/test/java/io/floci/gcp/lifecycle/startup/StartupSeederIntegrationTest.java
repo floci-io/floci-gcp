@@ -29,6 +29,9 @@ class StartupSeederIntegrationTest {
 
     @Test
     void bootCreatesResourcesAndReseedingOnlyCreatesMissingResources() {
+        for (String path : new String[] {"/_floci/health", "/_floci-gcp/health", "/health"}) {
+            given().get(path).then().statusCode(200).body("status", equalTo("UP"));
+        }
         assertTrue(projects.find("startup-project").isPresent());
         given().get(BUCKET).then().statusCode(200)
                 .body("labels.foo", equalTo("bar"))

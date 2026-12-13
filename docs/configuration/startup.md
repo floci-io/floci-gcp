@@ -51,7 +51,7 @@ Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and 
 
 ## What happens on restart
 
-After BOOT hooks run and persisted data loads, floci-gcp creates missing resources before START and READY hooks run. You can check `completed.ready` at [`/_floci/init`](control-plane.md).
+After BOOT hooks run and persisted data loads, floci-gcp creates missing resources before START and READY hooks run. While seeding is pending or if it fails, [`/_floci/health`](control-plane.md) (along with `/health` and `/_floci-gcp/health`) answers `503` (`STARTING` or `DOWN`) without blocking; it switches to `200` (`UP`) once seeding succeeds and before START and READY hooks run. To wait for START and READY hooks as well, check `completed.ready` at [`/_floci/init`](control-plane.md).
 
 Existing resources keep their settings. Editing a label or deadline in the file has no effect on an existing resource. Removing a declaration leaves the resource alone. Deleting a resource while keeping its declaration recreates it on the next boot.
 

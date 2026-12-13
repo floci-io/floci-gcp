@@ -55,6 +55,9 @@ class EmulatorLifecyclePortTest {
         order.verify(storage).loadAll();
         order.verify(seeder).seed();
         assertTrue(state.isBootCompleted());
+        assertFalse(state.isStartupSeedingCompleted());
+        assertTrue(state.isStartupSeedingFailed());
+        assertEquals(InitLifecycleState.StartupSeedingState.FAILED, state.getStartupSeedingState());
         assertFalse(state.isStartCompleted());
         assertFalse(state.isReadyCompleted());
     }

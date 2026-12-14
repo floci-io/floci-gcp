@@ -375,8 +375,9 @@ subscriptionAdminClient.seek(SeekRequest.newBuilder()
 ## Publish Request Size
 
 gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger
-one, like Pub/Sub. Past 10 MiB the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where
-Pub/Sub answers `INVALID_ARGUMENT`. REST `publish` has no such check.
+one, like Pub/Sub. Past the gRPC request limit (10 MiB by default, `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE`)
+the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where Pub/Sub answers
+`INVALID_ARGUMENT`. REST `publish` has no such check.
 
 ## IAM Policies
 

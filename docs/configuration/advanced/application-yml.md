@@ -34,6 +34,7 @@ The block below mirrors `src/main/resources/application.yml`.
 floci-gcp:
   port: 4588
   max-request-size: 512
+  max-grpc-message-size: 10485760     # Largest gRPC request message, in bytes
   base-url: "http://localhost:4588"  # Used to build GCS object URLs and pre-signed URLs
   # hostname: ""                     # When set, overrides the host in base-url for multi-container Docker
   default-project-id: floci-local

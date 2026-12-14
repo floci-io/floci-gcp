@@ -67,7 +67,8 @@ floci-gcp follows a layered design:
   `core/storage/` (`EmulatorStorageSettings`, `ProjectKeys`, `ProjectAwareStorageBackend`)
 - Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `GcpException` + `GcpExceptionMapper`
-- `GcpGrpcController`: shared gRPC error-mapping helper (static `grpcError`); not a base class
+- `GcpGrpcController`: shared gRPC helpers, static `grpcError` for error mapping and `respondBlocking` /
+  `orderedBlocking` for work that must leave the event loop; not a base class
 - `ProjectContextFilter`: extracts GCP project ID from request path or headers
 - `RequestContext`: `@RequestScoped` holder for the current project ID
 - `GcpResourceNames`: utilities for parsing and building GCP resource name strings

@@ -20,7 +20,7 @@ quarkus:
 
   grpc:
     server:
-      max-inbound-message-size: 10485760
+      max-inbound-message-size: ${floci-gcp.max-grpc-message-size}
 
   shutdown:
     delay-enabled: true
@@ -63,6 +63,7 @@ quarkus:
 floci-gcp:
   port: 4588
   max-request-size: 512
+  max-grpc-message-size: 10485760  # FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE, in bytes; Bigtable bulk writes need more
   base-url: "http://localhost:4588"
   tls:
     enabled: false     # FLOCI_GCP_TLS_ENABLED, serve HTTP+HTTPS on the same port via protocol-sniffing proxy

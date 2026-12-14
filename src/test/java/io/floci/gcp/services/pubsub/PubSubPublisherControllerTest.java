@@ -311,6 +311,43 @@ class PubSubPublisherControllerTest {
     }
 
     @Test
+    void maskPathUnderTheStoragePolicyThatNamesNoFieldIsRefused() {
+        MessageStoragePolicy other = MessageStoragePolicy.newBuilder().addAllowedPersistenceRegions("us-west1").build();
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(other))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy.bogus")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
+
+        createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(REGIONAL).build());
+        for (String path : List.of("message_storage_policy.bogus",
+                "message_storage_policy.allowed_persistence_regions.0")) {
+            Recorder<Topic> update = new Recorder<>();
+            controller.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(TOPIC)
+                            .setMessageStoragePolicy(MessageStoragePolicy.getDefaultInstance()))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy").addPaths(path))
+                    .build(), update);
+            assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+            assertEquals("Invalid update_mask provided in the UpdateTopicRequest: '" + path
+                    + "' is not a known Topic field. Note that field paths must be of the form 'push_config'"
+                    + " rather than 'pushConfig'.", update.description());
+        }
+
+        Recorder<Topic> retentionFirst = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(other)
+                        .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1)))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_storage_policy.bogus").addPaths("message_retention_duration")).build(),
+                retentionFirst);
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.", retentionFirst.description());
+        assertEquals(REGIONAL,
+                TopicMessageStoragePolicy.toProto(service.getTopic(TOPIC).getMessageStoragePolicy()));
+    }
+
+    @Test
     void messageStoragePolicyMaskReplacesThePolicyAndClearsItWhenNotSet() {
         createTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "local")
                 .setMessageStoragePolicy(REGIONAL).build());

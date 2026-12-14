@@ -75,7 +75,7 @@ public class PubSubRestController {
         LOG.infof("REST create Pub/Sub topic name=%s", name);
         StoredTopic topic = service.createTopic(name, stringMap(body, "labels"),
                 messageRetention(body, "message_retention_duration"),
-                TopicMessageStoragePolicy.toStored(messageStoragePolicy(body)));
+                TopicMessageStoragePolicy.fromRest(body, ""));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -112,7 +112,7 @@ public class PubSubRestController {
         Map<String, Object> topicBody = updateResource(body, "topic");
         StoredTopic topic = service.updateTopic(topicName(project, topicId),
                 stringMap(topicBody, "labels"), messageRetention(topicBody, "topic.message_retention_duration"),
-                messageStoragePolicy(topicBody), updateMaskPaths(updateMask(updateMask, body)));
+                TopicMessageStoragePolicy.fromRest(topicBody, "topic"), updateMaskPaths(updateMask(updateMask, body)));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -642,10 +642,6 @@ public class PubSubRestController {
     private static Map<String, Object> updateResource(Map<String, Object> body, String key) {
         Map<String, Object> nested = objectMap(body, key);
         return nested == null ? body : nested;
-    }
-
-    private static Map<?, ?> messageStoragePolicy(Map<String, Object> body) {
-        return value(body, "messageStoragePolicy") instanceof Map<?, ?> policy ? policy : null;
     }
 
     private static String pushEndpoint(Map<String, Object> body) {

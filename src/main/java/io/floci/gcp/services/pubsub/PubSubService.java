@@ -290,6 +290,7 @@ public class PubSubService {
                 && topicProto.hasMessageRetentionDuration()) {
             MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
         }
+        TopicMessageStoragePolicy.requireKnownPaths(updateMask.getPathsList());
         if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
             Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
             TopicMessageStoragePolicy.requireRegions(storagePolicy);
@@ -309,7 +310,7 @@ public class PubSubService {
     }
 
     public StoredTopic updateTopic(String name, Map<String, String> labels,
-            String messageRetentionDuration, Map<?, ?> messageStoragePolicy,
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
             List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
@@ -318,10 +319,14 @@ public class PubSubService {
         if (retentionMasked) {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }
-        boolean replacePolicy = replaceAll || masked(updateMaskPaths, "message_storage_policy");
-        Map<String, Object> storagePolicy = replacePolicy
-                ? TopicMessageStoragePolicy.toStored(messageStoragePolicy) : null;
-        TopicMessageStoragePolicy.requireRegions(storagePolicy);
+        // A request without a mask, which Pub/Sub refuses, leaves the policy alone.
+        List<String> protoMaskPaths = replaceAll ? List.of()
+                : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
+        TopicMessageStoragePolicy.requireKnownPaths(protoMaskPaths);
+        boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
+        if (replacePolicy) {
+            TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
+        }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
         }
@@ -329,7 +334,7 @@ public class PubSubService {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
         }
         if (replacePolicy) {
-            stored.setMessageStoragePolicy(storagePolicy);
+            stored.setMessageStoragePolicy(messageStoragePolicy);
         }
         topicStore.put(name, stored);
         return stored;

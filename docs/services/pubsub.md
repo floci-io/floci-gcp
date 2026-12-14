@@ -372,6 +372,20 @@ subscriptionAdminClient.seek(SeekRequest.newBuilder()
     .build());
 ```
 
+## Topic Message Storage Policy
+
+A topic keeps the `messageStoragePolicy` it is given. Create, get, list and update return it, with the
+regions sorted and without duplicates. A topic created without a policy has none. The policy does not
+change where floci keeps messages.
+
+Region names are not checked, so a name that Pub/Sub does not support is accepted. A policy that allows
+no region is `INVALID_ARGUMENT`.
+
+An update whose mask names `message_storage_policy` or one of its fields replaces the whole policy. When
+the request has no policy, such an update removes the stored one.
+`gcloud pubsub topics update --recompute-message-storage-policy` sends that request. Pub/Sub then
+recomputes the regions from the organization's resource location restriction, which floci does not have.
+
 ## Publish Request Size
 
 gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger

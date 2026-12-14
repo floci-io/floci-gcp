@@ -330,6 +330,36 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void topicEnforceInTransitTakesTheOtherSpellingsOfABoolean() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-enforce";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        // Each true spelling follows a false one, so that neither passes by leaving the policy alone.
+        List<String> falseSpellings = List.of("\"false\"", "\"no\"", "0", "false");
+        List<String> trueSpellings = List.of("\"yes\"", "1", "\"true\"", "true");
+        for (int i = 0; i < trueSpellings.size(); i++) {
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
+                            + " \"enforceInTransit\": " + trueSpellings.get(i) + "}},"
+                            + " \"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(200).body("messageStoragePolicy.enforceInTransit", equalTo(true));
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
+                            + " \"enforceInTransit\": " + falseSpellings.get(i) + "}},"
+                            + " \"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(200).body("messageStoragePolicy", not(hasKey("enforceInTransit")));
+        }
+        given().when().get(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")))
+                .body("messageStoragePolicy", not(hasKey("enforceInTransit")));
+    }
+
+    @Test
     void topicMessageStoragePolicyOfTheWrongShapeIsRefusedAndChangesNothing() {
         String base = "/v1/projects/pubsub-rest-storage-policy-shape";
         String policyType = "(type.googleapis.com/google.pubsub.v1.MessageStoragePolicy)";

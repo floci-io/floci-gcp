@@ -3052,6 +3052,10 @@ class SqlDialectTranslatorTest {
                         "a"},
                 {"SELECT COALESCE((SELECT s.a), 0) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
                 {"SELECT 1 + ((SELECT s.a)) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 UNION ALL SELECT (SELECT s.a) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT ARRAY(SELECT 0 FROM (SELECT STRUCT(3 AS a) AS s)"
+                        + " UNION ALL (SELECT COALESCE((SELECT s.a), 0))) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
+                        "a"},
                 {"SELECT (SELECT 1 FROM (SELECT 5 AS s)), COALESCE((SELECT s.a), 0)"
                         + " FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
                 {"SELECT STRUCT<a INT64, a INT64>(1, 2).a", "a"},
@@ -3099,6 +3103,9 @@ class SqlDialectTranslatorTest {
                         + " SELECT 1 AS k FROM t) SELECT t.s.a FROM t",
                 // The parenthesized first branch names the fields.
                 "SELECT s.a FROM ((SELECT STRUCT(1 AS a, 2 AS b) AS s) UNION ALL SELECT STRUCT(3 AS a, 4 AS a) AS s)",
+                // A set operation branch is not the query around the next branch: s is the outer query's.
+                "SELECT ARRAY(SELECT 0 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " UNION ALL (SELECT COALESCE((SELECT s.a), 0))) FROM (SELECT STRUCT(3 AS a) AS s)",
                 // A CTE's body reads no column of the query around it.
                 "SELECT (WITH c AS (SELECT s.a AS v) SELECT v FROM c) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
                 // An anonymous parent is a missing field, which the missing-field check reports.

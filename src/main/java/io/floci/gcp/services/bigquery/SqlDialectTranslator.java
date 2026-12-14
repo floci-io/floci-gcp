@@ -9963,7 +9963,15 @@ final class SqlDialectTranslator {
             int container = enclosingParenthesis(open);
             int depth = parenthesisDepth(open);
             for (int i = open - 1; i > container; i--) {
-                if (parenthesisDepth(i) == depth && tokens.get(i).isKeyword("SELECT")) {
+                if (parenthesisDepth(i) != depth) {
+                    continue;
+                }
+                if (tokens.get(i).isKeyword("UNION") || tokens.get(i).isKeyword("INTERSECT")
+                        || tokens.get(i).isKeyword("EXCEPT")) {
+                    // A set operation branch, ... UNION ALL (SELECT ...): the branch before is not around it.
+                    break;
+                }
+                if (tokens.get(i).isKeyword("SELECT")) {
                     return new int[] {i, open};
                 }
             }

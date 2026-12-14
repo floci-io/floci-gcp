@@ -9966,9 +9966,12 @@ final class SqlDialectTranslator {
                 if (parenthesisDepth(i) != depth) {
                     continue;
                 }
-                if (tokens.get(i).isKeyword("UNION") || tokens.get(i).isKeyword("INTERSECT")
-                        || tokens.get(i).isKeyword("EXCEPT")) {
-                    // A set operation branch, ... UNION ALL (SELECT ...): the branch before is not around it.
+                int quantifier = nextSignificant(i + 1, open);
+                if ((tokens.get(i).isKeyword("UNION") || tokens.get(i).isKeyword("INTERSECT")
+                        || tokens.get(i).isKeyword("EXCEPT")) && quantifier >= 0
+                        && (tokens.get(quantifier).isKeyword("ALL") || tokens.get(quantifier).isKeyword("DISTINCT"))) {
+                    // A set operation branch, ... UNION ALL (SELECT ...): the branch before is not around it. A set
+                    // operator takes ALL or DISTINCT, which the star modifier, SELECT * EXCEPT(k), does not.
                     break;
                 }
                 if (tokens.get(i).isKeyword("SELECT")) {

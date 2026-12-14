@@ -3053,6 +3053,7 @@ class SqlDialectTranslatorTest {
                 {"SELECT COALESCE((SELECT s.a), 0) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
                 {"SELECT 1 + ((SELECT s.a)) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
                 {"SELECT 1 UNION ALL SELECT (SELECT s.a) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT * EXCEPT(k), (SELECT s.a) AS v FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s, 1 AS k)", "a"},
                 {"SELECT ARRAY(SELECT 0 FROM (SELECT STRUCT(3 AS a) AS s)"
                         + " UNION ALL (SELECT COALESCE((SELECT s.a), 0))) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
                         "a"},

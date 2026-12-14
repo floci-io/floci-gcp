@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code floci-gcp.max-grpc-message-size} raised to 16 MiB, above the 10 MiB default: a 12 MiB request reaches the
- * service, so nothing else on the gRPC path still caps requests at 10 MiB.
+ * service instead of failing in the gRPC server, so the shared gRPC port no longer caps requests at the 10 MiB default.
  */
 @QuarkusTest
 @TestProfile(GrpcMessageSizeAboveDefaultIntegrationTest.RaisedLimitProfile.class)

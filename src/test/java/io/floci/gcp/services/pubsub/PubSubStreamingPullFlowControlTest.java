@@ -1,6 +1,7 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
@@ -9,6 +10,7 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
+import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.iam.IamServices;
 import io.grpc.Status;
@@ -22,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -42,6 +45,8 @@ class PubSubStreamingPullFlowControlTest {
     private static final String TOPIC = "projects/p1/topics/t1";
     private static final String SUBSCRIPTION = "projects/p1/subscriptions/s1";
     private static final String ORDERED_SUBSCRIPTION = "projects/p1/subscriptions/ordered";
+    private static final String SNAPSHOT = "projects/p1/snapshots/snap";
+    private static final int MAX_RESPONSE_BYTES = 4096;
 
     private PubSubService service;
     private PubSubSubscriberController controller;
@@ -124,6 +129,29 @@ class PubSubStreamingPullFlowControlTest {
     }
 
     @Test
+    void seekToATimeThatMakesLeasedMessagesUnackedAgainWakesTheStream() {
+        publish(8, 10);
+        Stream stream = open(SUBSCRIPTION, 3, 0);
+
+        service.seek(SUBSCRIPTION, null, Timestamps.fromMillis(clock.instant().toEpochMilli()));
+
+        assertEquals(List.of(3, 3), responseSizes(stream));
+        assertEquals(messageIds(stream).subList(0, 3), messageIds(stream).subList(3, 6));
+    }
+
+    @Test
+    void seekToASnapshotWakesTheStream() {
+        publish(8, 10);
+        service.createSnapshot(SNAPSHOT, SUBSCRIPTION, Map.of());
+        Stream stream = open(SUBSCRIPTION, 3, 0);
+
+        service.seek(SUBSCRIPTION, SNAPSHOT, null);
+
+        assertEquals(List.of(3, 3), responseSizes(stream));
+        assertEquals(messageIds(stream).subList(0, 3), messageIds(stream).subList(3, 6));
+    }
+
+    @Test
     void streamGoesOnAfterItsMessageIsDeadLettered() {
         String deadLetterTopic = "projects/p1/topics/dead";
         String subscription = "projects/p1/subscriptions/dead-lettering";
@@ -173,21 +201,47 @@ class PubSubStreamingPullFlowControlTest {
     }
 
     @Test
-    void streamWithoutFlowControlGetsABacklogOverOneResponse() {
+    void streamWithoutFlowControlGetsAWholeBacklog() {
         publish(2500, 1);
 
         Stream stream = open(SUBSCRIPTION, 0, 0);
 
-        assertEquals(List.of(1000, 1000, 500), responseSizes(stream));
+        assertEquals(2500, stream.messages().size());
+        assertTrue(largestResponse(stream) <= MAX_RESPONSE_BYTES, "largest response: " + largestResponse(stream));
     }
 
     @Test
-    void responsesStayUnderFourKilobytesOfMessages() {
+    void responseSerializesToFourKilobytesAtMost() {
         publish(10, 1000);
 
         Stream stream = open(SUBSCRIPTION, 0, 0);
 
-        assertEquals(List.of(4, 4, 2), responseSizes(stream));
+        assertEquals(List.of(3, 3, 3, 1), responseSizes(stream));
+        assertTrue(largestResponse(stream) <= MAX_RESPONSE_BYTES, "largest response: " + largestResponse(stream));
+    }
+
+    @Test
+    void responseOfMessagesThatAreMostlyOverheadSerializesToFourKilobytesAtMost() {
+        String deadLetterTopic = "projects/p1/topics/dead";
+        String subscription = "projects/p1/subscriptions/overhead";
+        service.createTopic(deadLetterTopic);
+        service.createSubscription(subscription, TOPIC, 60, null, false, null, null, null,
+                null, null, null, deadLetterTopic, 5, true, false);
+        List<PubsubMessage> messages = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            PubsubMessage.Builder message = PubsubMessage.newBuilder().setOrderingKey("k" + i % 7);
+            for (int attribute = 0; attribute < i % 12; attribute++) {
+                message.putAttributes("a" + attribute, "");
+            }
+            messages.add(message.build());
+        }
+        service.publish(TOPIC, messages);
+
+        Stream stream = open(subscription, 0, 0);
+
+        assertEquals(300, stream.messages().size());
+        assertTrue(stream.responses.size() < 60, "responses: " + responseSizes(stream));
+        assertTrue(largestResponse(stream) <= MAX_RESPONSE_BYTES, "largest response: " + largestResponse(stream));
     }
 
     @Test
@@ -219,6 +273,25 @@ class PubSubStreamingPullFlowControlTest {
         assertEquals(Status.Code.INVALID_ARGUMENT, error.getStatus().getCode());
         assertEquals("You must only set max_outstanding_messages and max_outstanding_bytes on the initial request.",
                 error.getStatus().getDescription());
+    }
+
+    @Test
+    void subscriptionOnALaterRequestAbortsTheStream() {
+        service.createSubscription("projects/p1/subscriptions/other", TOPIC, 10);
+        publish(8, 10);
+        for (String later : List.of(SUBSCRIPTION, "projects/p1/subscriptions/other")) {
+            Stream stream = open(SUBSCRIPTION, 3, 0);
+            int held = stream.messages().size();
+
+            stream.requests.onNext(StreamingPullRequest.newBuilder().setSubscription(later).build());
+
+            StatusRuntimeException error = (StatusRuntimeException) stream.error.get();
+            assertEquals(Status.Code.INVALID_ARGUMENT, error.getStatus().getCode());
+            assertEquals("You must only set the subscription on the initial request.",
+                    error.getStatus().getDescription());
+            assertEquals(held, stream.messages().size());
+        }
+        assertEquals(8, service.pull("projects/p1/subscriptions/other", 10).size());
     }
 
     @Test
@@ -321,10 +394,29 @@ class PubSubStreamingPullFlowControlTest {
 
         oldest.requests.onCompleted();
 
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (next.messages().size() < 2 && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+        awaitMessages(next, 2);
+        assertEquals(List.of("m1", "m2"), next.messages().stream()
+                .map(received -> received.getMessage().getData().toStringUtf8()).toList());
+    }
+
+    @Test
+    void streamOpenedBeforeOrderingWasTurnedOnStillHandsOverWhenItCloses() throws Exception {
+        Stream oldest = open(SUBSCRIPTION, 1, 0);
+        Stream next = open(SUBSCRIPTION, 0, 0);
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName(SUBSCRIPTION).setEnableMessageOrdering(true))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("enable_message_ordering"))
+                .build(), new Events<>(new ArrayList<>(), "update"));
+        for (int i = 0; i < 3; i++) {
+            service.publish(TOPIC, List.of(PubsubMessage.newBuilder()
+                    .setData(ByteString.copyFromUtf8("m" + i)).setOrderingKey("k").build()));
         }
+        assertEquals(1, oldest.messages().size());
+        assertTrue(next.messages().isEmpty());
+
+        oldest.requests.onCompleted();
+
+        awaitMessages(next, 2);
         assertEquals(List.of("m1", "m2"), next.messages().stream()
                 .map(received -> received.getMessage().getData().toStringUtf8()).toList());
     }
@@ -400,8 +492,24 @@ class PubSubStreamingPullFlowControlTest {
         }
     }
 
+    // The next stream is woken from the lease expiry executor, so its messages arrive a moment later.
+    private static void awaitMessages(Stream stream, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (stream.messages().size() < count && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+    }
+
     private static List<Integer> responseSizes(Stream stream) {
         return stream.responses.stream().map(StreamingPullResponse::getReceivedMessagesCount).toList();
+    }
+
+    private static int largestResponse(Stream stream) {
+        return stream.responses.stream().mapToInt(StreamingPullResponse::getSerializedSize).max().orElse(0);
+    }
+
+    private static List<String> messageIds(Stream stream) {
+        return stream.messages().stream().map(received -> received.getMessage().getMessageId()).toList();
     }
 
     private void publish(int count, int bytes) {

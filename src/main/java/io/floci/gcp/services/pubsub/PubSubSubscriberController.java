@@ -57,7 +57,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBase {
 
     private static final Logger LOG = Logger.getLogger(PubSubSubscriberController.class);
-    private static final int MAX_MESSAGES_PER_RESPONSE = 1000;
     // Netty holds back every stream of a connection while more bytes wait unsent than the connection window
     // allows, and a stream the client stopped reading takes only its own window of a response. Small
     // responses keep that unsent rest small.
@@ -244,10 +243,15 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         if (closed.get()) {
                             return;
                         }
-                        if (streamRef.get() != null
-                                && (request.getMaxOutstandingMessages() != 0 || request.getMaxOutstandingBytes() != 0)) {
-                            throw GcpException.invalidArgument("You must only set max_outstanding_messages and"
-                                    + " max_outstanding_bytes on the initial request.");
+                        if (streamRef.get() != null) {
+                            if (!request.getSubscription().isEmpty()) {
+                                throw GcpException.invalidArgument(
+                                        "You must only set the subscription on the initial request.");
+                            }
+                            if (request.getMaxOutstandingMessages() != 0 || request.getMaxOutstandingBytes() != 0) {
+                                throw GcpException.invalidArgument("You must only set max_outstanding_messages and"
+                                        + " max_outstanding_bytes on the initial request.");
+                            }
                         }
                         if (request.getStreamAckDeadlineSeconds() > 0) {
                             streamAckDeadlineSeconds.set(request.getStreamAckDeadlineSeconds());
@@ -262,11 +266,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                                     streamAckDeadlineSeconds.get(), streamRef.get());
                             streamRef.set(new StreamDelivery(listener, new StreamFlowControl(
                                     request.getMaxOutstandingMessages(), request.getMaxOutstandingBytes())));
-                            Runnable previous = unregisterRef.getAndSet(
-                                    service.registerMessageListener(sub, listener));
-                            if (previous != null) {
-                                previous.run();
-                            }
+                            unregisterRef.set(service.registerMessageListener(sub, listener));
                             LOG.infof("streamingPull opened subscription=%s", sub);
                         }
                     }
@@ -340,8 +340,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
                     while (true) {
-                        PubSubService.PullResult result = service.pullForStream(sub, MAX_MESSAGES_PER_RESPONSE,
-                                MAX_RESPONSE_BYTES, streamAckDeadlineSeconds, stream.listener(), stream.flowControl());
+                        PubSubService.PullResult result = service.pullForStream(sub, MAX_RESPONSE_BYTES,
+                                streamAckDeadlineSeconds, stream.listener(), stream.flowControl());
                         List<ReceivedMessage> messages = result.messages();
                         if (messages.isEmpty()) {
                             break;

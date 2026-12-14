@@ -285,7 +285,7 @@ class PubSubSubscriberControllerTest {
                     .addModifyDeadlineAckIds(ackId).addModifyDeadlineSeconds(0).build());
 
             assertEquals(Status.Code.PERMISSION_DENIED, Status.fromThrowable(responses.error.get()).getCode());
-            verify(observed, never()).acknowledge(eq(subscription), anyList());
+            verify(observed, never()).acknowledgeWithoutNotification(eq(subscription), anyList());
             verify(observed, never()).modifyAckDeadlineWithoutNotification(eq(subscription), anyList(), anyInt());
         } finally {
             context.detach(previous);

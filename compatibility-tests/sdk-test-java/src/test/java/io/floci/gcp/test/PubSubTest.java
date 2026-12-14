@@ -1191,14 +1191,13 @@ class PubSubTest {
     void streamingPullHoldsAStreamAtMaxOutstandingMessagesUntilAnAck() throws Exception {
         ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("flow-topic"));
         ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("flow-sub"));
-        topicAdminClient.createTopic(topicName);
-        subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
-
         SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
                 .setTransportChannelProvider(channelProvider)
                 .setCredentialsProvider(credentialsProvider)
                 .build();
         try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
             publishMany(topicName, 8);
             BidiStream<StreamingPullRequest, StreamingPullResponse> stream =
                     subscriberStub.streamingPullCallable().call();
@@ -1237,29 +1236,32 @@ class PubSubTest {
     void streamingSubscriberReceivesABacklogLargerThanItsFlowControl() throws Exception {
         ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-topic"));
         ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-sub"));
-        topicAdminClient.createTopic(topicName);
-        subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
-        int backlog = 2500;
-        publishMany(topicName, backlog);
-
-        Set<String> receivedIds = ConcurrentHashMap.newKeySet();
-        MessageReceiver receiver = (message, consumer) -> {
-            receivedIds.add(message.getMessageId());
-            consumer.ack();
-        };
-        Subscriber subscriber = Subscriber.newBuilder(subName.toString(), receiver)
-                .setChannelProvider(channelProvider)
-                .setCredentialsProvider(credentialsProvider)
-                .build();
-        subscriber.startAsync().awaitRunning();
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (receivedIds.size() < backlog && System.nanoTime() < deadline) {
-                Thread.sleep(50);
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            int backlog = 2500;
+            publishMany(topicName, backlog);
+
+            Set<String> receivedIds = ConcurrentHashMap.newKeySet();
+            MessageReceiver receiver = (message, consumer) -> {
+                receivedIds.add(message.getMessageId());
+                consumer.ack();
+            };
+            Subscriber subscriber = Subscriber.newBuilder(subName.toString(), receiver)
+                    .setChannelProvider(channelProvider)
+                    .setCredentialsProvider(credentialsProvider)
+                    .build();
+            subscriber.startAsync().awaitRunning();
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (receivedIds.size() < backlog && System.nanoTime() < deadline) {
+                    Thread.sleep(50);
+                }
+                assertThat(receivedIds).hasSize(backlog);
+            } finally {
+                subscriber.stopAsync().awaitTerminated(10, TimeUnit.SECONDS);
             }
-            assertThat(receivedIds).hasSize(backlog);
         } finally {
-            subscriber.stopAsync().awaitTerminated(10, TimeUnit.SECONDS);
             deleteQuietly(subName, topicName);
         }
     }

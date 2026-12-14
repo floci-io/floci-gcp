@@ -109,7 +109,7 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
                 return new IamOperation("streamingPull", subscription);
             }
             if (!subscription.isBlank()) {
-                throw GcpException.invalidArgument("StreamingPull subscription must only be set in the first request");
+                throw GcpException.invalidArgument("You must only set the subscription on the initial request.");
             }
             return previous;
         });

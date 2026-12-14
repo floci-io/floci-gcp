@@ -93,6 +93,10 @@ public class PubSubService {
 
     private static final Runnable NO_FOLLOW_UP = () -> { };
 
+    private static final int RESPONSE_BYTES_PER_MESSAGE = 96;
+
+    private static final int RESPONSE_BYTES_PER_ATTRIBUTE = 12;
+
     private final StorageBackend<String, StoredTopic> topicStore;
     private final StorageBackend<String, StoredSubscription> subStore;
     private final StorageBackend<String, StoredSnapshot> snapshotStore;
@@ -968,12 +972,12 @@ public class PubSubService {
         return pull(subName, maxMessages, 0, streamAckDeadlineSeconds, null, null);
     }
 
-    // A stream gets no more than its flow control allows, and one response holds maxBytes at most unless
-    // its first message is larger. Pub/Sub sends the messages of an ordering key down one stream: here
-    // the oldest open stream of a subscription with message ordering gets them all.
-    PullResult pullForStream(String subName, int maxMessages, long maxBytes, int streamAckDeadlineSeconds,
+    // A stream gets no more than its flow control allows, and one response serializes to maxBytes at most
+    // unless its first message is larger. Pub/Sub sends the messages of an ordering key down one stream:
+    // here the oldest open stream of a subscription with message ordering gets them all.
+    PullResult pullForStream(String subName, long maxBytes, int streamAckDeadlineSeconds,
             MessageListener stream, StreamFlowControl flowControl) {
-        return pull(subName, maxMessages, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
+        return pull(subName, Integer.MAX_VALUE, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
     }
 
     private PullResult pull(String subName, int maxMessages, long maxBytes, int streamAckDeadlineSeconds,
@@ -1006,13 +1010,14 @@ public class PubSubService {
                     break;
                 }
                 long bytes = flowControl == null && maxBytes == 0 ? 0 : flowControlBytes(queued.message());
-                if (maxBytes > 0 && count > 0 && resultBytes + bytes > maxBytes) {
+                long responseBytes = maxBytes == 0 ? 0 : bytes + responseOverheadBytes(queued.message());
+                if (maxBytes > 0 && count > 0 && resultBytes + responseBytes > maxBytes) {
                     break;
                 }
                 if (flowControl != null && !flowControl.hasRoomFor(bytes, deliveredMap.keySet())) {
                     break;
                 }
-                resultBytes += bytes;
+                resultBytes += responseBytes;
                 // Only holders of this lock change the head of the queue, so this takes the message peeked at.
                 queue.poll();
                 lease = new Lease(queued.message(), queued.deliveryCount() + 1,
@@ -1067,6 +1072,14 @@ public class PubSubService {
             }
         }
         return bytes + utf8Length(message.getOrderingKey());
+    }
+
+    // What a message takes in a response on top of its flow control bytes, rounded up: the ack ID, the
+    // message ID, the publish time, and the tag and length of each field and each attribute.
+    private static long responseOverheadBytes(StoredMessage message) {
+        int attributes = message.getAttributes() == null ? 0 : message.getAttributes().size();
+        return RESPONSE_BYTES_PER_MESSAGE + utf8Length(message.getMessageId())
+                + (long) RESPONSE_BYTES_PER_ATTRIBUTE * attributes;
     }
 
     private static int utf8Length(String value) {
@@ -1346,16 +1359,20 @@ public class PubSubService {
     }
 
     Runnable registerMessageListener(String subName, MessageListener listener) {
-        boolean ordered = getSubscription(subName).isEnableMessageOrdering();
+        getSubscription(subName);
         CopyOnWriteArrayList<MessageListener> subscriptionListeners =
                 listeners.computeIfAbsent(subName, k -> new CopyOnWriteArrayList<>());
         subscriptionListeners.add(listener);
         return () -> {
             // The next stream takes over an ordered subscription, so let it pull what is queued.
-            if (subscriptionListeners.remove(listener) && ordered) {
+            if (subscriptionListeners.remove(listener) && isOrdered(subName)) {
                 notifyListenersLater(subName);
             }
         };
+    }
+
+    private boolean isOrdered(String subName) {
+        return subStore.get(subName).filter(StoredSubscription::isEnableMessageOrdering).isPresent();
     }
 
     // For callers that hold a stream's lock: notifying wakes other streams, which take their own.

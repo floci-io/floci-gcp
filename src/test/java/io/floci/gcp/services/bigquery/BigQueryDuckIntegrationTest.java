@@ -3867,6 +3867,23 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aPathThroughARepeatedStructFieldNameIsAmbiguousLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s.x FROM (SELECT STRUCT<x INT64, x INT64>(1, 2) AS s)",
+                "SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Struct field name x is ambiguous"));
+        }
+        query(Map.of("query", "SELECT s.y FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("2"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

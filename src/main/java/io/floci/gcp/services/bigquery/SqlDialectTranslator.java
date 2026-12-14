@@ -266,6 +266,10 @@ final class SqlDialectTranslator {
     /** For the fields of a STRUCT select alias, the declared names of those renamed to {@code _field_N}, by path. */
     private final Map<Map<String, List<Token>>, Map<List<String>, String>> structDeclaredNames =
             new IdentityHashMap<>();
+    /** The names written more than once at one level of a STRUCT, lower-cased, by the fields that level has. */
+    private final Map<Map<String, List<Token>>, Set<String>> repeatedStructFieldNames = new IdentityHashMap<>();
+    /** The names a typed constructor's declared type repeats at its top level, keyed by the {@code {} of its literal. */
+    private final Map<Token, Set<String>> typedConstructorRepeatedNames = new IdentityHashMap<>();
 
     /** Decimal literals BigQuery types FLOAT64 here, rendered as DOUBLE; see {@link #typeDecimalLiterals}. */
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -9823,7 +9827,7 @@ final class SqlDialectTranslator {
         Map<String, Map<String, Integer>> aliasColumns = sourceAliasColumnCounts(select, depth);
         Set<Integer> implicitAliases = implicitAliasTokens(items);
         ReferenceScope scope = new ReferenceScope(select, written, generated, sources, sourceGenerated,
-                aliasColumns);
+                aliasColumns, sourceStructColumns(select, depth));
         for (ReferenceRange range : referenceRanges(select, items, depth, end)) {
             if (range.groupBy()) {
                 validateGroupByReferences(range, scope, depth);
@@ -9837,7 +9841,14 @@ final class SqlDialectTranslator {
     /** The names a query's select list and sources expose, as a reference in it resolves them. */
     private record ReferenceScope(int select, Map<String, Integer> written, Set<String> generated,
                                   Map<String, Integer> sources, Set<String> sourceGenerated,
-                                  Map<String, Map<String, Integer>> aliasColumns) {}
+                                  Map<String, Map<String, Integer>> aliasColumns,
+                                  List<SourceStructColumns> structColumns) {}
+
+    /**
+     * A source's alias, null for one a path cannot name (an UNNEST element is a value, not a range of columns),
+     * and the fields of each of its columns built by a STRUCT constructor, by column name.
+     */
+    private record SourceStructColumns(String alias, Map<String, Map<String, List<Token>>> columns) {}
 
     /**
      * Rejects a bare name in a clause that resolves against the query's sources when it names more than
@@ -9846,6 +9857,23 @@ final class SqlDialectTranslator {
     private void validateReferenceNames(int start, int end, boolean aliasesHidden, ReferenceScope scope,
                                         Set<Integer> implicitAliases) {
         for (int i = start; i < end; i++) {
+            if (tokens.get(i).isKeyword("STRUCT") && !isPrecededByDot(i)) {
+                // A path read straight off a constructor, STRUCT(1 AS a, 2 AS a).a, or off one in parentheses.
+                int constructorClose = structConstructorClose(i, end);
+                int wrapperClose = constructorClose;
+                for (int open = significantBefore(i); constructorClose >= 0 && open >= start
+                        && tokens.get(open).isPunct("(") && !isCallParenthesis(open); open = significantBefore(open)) {
+                    int close = nextSignificant(wrapperClose + 1, end);
+                    if (close < 0 || matchingParen(open) != close) {
+                        break;
+                    }
+                    wrapperClose = close;
+                }
+                List<Token> path = constructorClose < 0 ? List.of() : pathSegmentsAfter(wrapperClose, end);
+                if (!path.isEmpty()) {
+                    refuseAmbiguousStructPath(nestedStructFields(significant(i, constructorClose + 1)), path);
+                }
+            }
             if (tokens.get(i).isKeyword("STRUCT") || tokens.get(i).isKeyword("ARRAY")) {
                 // The field names of a type, STRUCT<n INT64>(x), are not references.
                 int angle = nextSignificant(i + 1, end);
@@ -9864,6 +9892,7 @@ final class SqlDialectTranslator {
             String key = name.toLowerCase(Locale.ROOT);
             int dot = nextSignificant(i + 1, end);
             if (dot >= 0 && tokens.get(dot).isPunct(".")) {
+                refuseAmbiguousSourceStructPath(scope, key, i, end);
                 if (ambiguousField(scope.aliasColumns(), key, dot, end)) {
                     continue;
                 }
@@ -9887,6 +9916,217 @@ final class SqlDialectTranslator {
                 throw invalidQuery("Unrecognized name: " + name);
             }
         }
+    }
+
+    /**
+     * Refuses a path through a source's STRUCT column whose field name repeats, as {@link #refuseAmbiguousStructPath}
+     * does: {@code t.s.x} reads column s of the source aliased t, and a bare {@code s.x} the column s of whichever
+     * source has it, unless a source is aliased s. A name the query's own sources do not have is a correlated
+     * reference, {@code (SELECT s.x)}, read from the enclosing query's sources the same way.
+     */
+    private void refuseAmbiguousSourceStructPath(ReferenceScope scope, String head, int index, int end) {
+        List<Token> path = pathSegmentsAfter(index, end);
+        if (resolveSourceStructPath(scope.structColumns(), head, path)) {
+            return;
+        }
+        int select = scope.select();
+        Map<String, Integer> visible = scope.sources();
+        boolean alias = scope.aliasColumns().containsKey(head);
+        while (visible != null && !visible.containsKey(head) && !alias) {
+            int[] enclosing = enclosingQuery(select);
+            if (enclosing == null || isFromSource(enclosing[0], parenthesisDepth(enclosing[1]), enclosing[1])) {
+                // The outermost query, a CTE, or a derived table, which reads no column of a query around it.
+                return;
+            }
+            select = enclosing[0];
+            int depth = parenthesisDepth(select);
+            if (resolveSourceStructPath(sourceStructColumns(select, depth), head, path)) {
+                return;
+            }
+            visible = sourceColumnCounts(select);
+            alias = sourceAliasColumnCounts(select, depth).containsKey(head);
+        }
+    }
+
+    /**
+     * The SELECT of the query a nested query at {@code select} sits in, and the outermost parenthesis between them,
+     * past any function or grouping parentheses: {@code COALESCE((SELECT s.a), 0)} is in the query around the call.
+     * Null for the outermost query and for a CTE's body, which sees only the CTEs before it.
+     */
+    private int[] enclosingQuery(int select) {
+        int open = enclosingParenthesis(select);
+        while (open >= 0) {
+            int before = significantBefore(open);
+            if (before >= 0 && tokens.get(before).isKeyword("AS")) {
+                return null;
+            }
+            int container = enclosingParenthesis(open);
+            int depth = parenthesisDepth(open);
+            for (int i = open - 1; i > container; i--) {
+                if (parenthesisDepth(i) != depth) {
+                    continue;
+                }
+                int quantifier = nextSignificant(i + 1, open);
+                if ((tokens.get(i).isKeyword("UNION") || tokens.get(i).isKeyword("INTERSECT")
+                        || tokens.get(i).isKeyword("EXCEPT")) && quantifier >= 0
+                        && (tokens.get(quantifier).isKeyword("ALL") || tokens.get(quantifier).isKeyword("DISTINCT"))) {
+                    // A set operation branch, ... UNION ALL (SELECT ...): the branch before is not around it. A set
+                    // operator takes ALL or DISTINCT, which the star modifier, SELECT * EXCEPT(k), does not.
+                    break;
+                }
+                if (tokens.get(i).isKeyword("SELECT")) {
+                    return new int[] {i, open};
+                }
+            }
+            open = container;
+        }
+        return null;
+    }
+
+    /** True when the parenthesis at {@code open} starts one of the FROM sources of the query at {@code select}. */
+    private boolean isFromSource(int select, int depth, int open) {
+        int from = namesFromClause(select, depth);
+        return from >= 0 && projectionSources(from, depth).stream().anyMatch(source -> source.startToken() == open);
+    }
+
+    /** True when {@code head} names one of the sources or a column of one; refuses its path when ambiguous. */
+    private boolean resolveSourceStructPath(List<SourceStructColumns> sources, String head, List<Token> path) {
+        for (SourceStructColumns source : sources) {
+            if (source.alias() != null && source.alias().equalsIgnoreCase(head)) {
+                Map<String, List<Token>> fields = path.isEmpty() ? null
+                        : source.columns().get(path.getFirst().identifierText().toLowerCase(Locale.ROOT));
+                if (fields != null) {
+                    refuseAmbiguousStructPath(fields, path.subList(1, path.size()));
+                }
+                return true;
+            }
+        }
+        for (SourceStructColumns source : sources) {
+            Map<String, List<Token>> fields = source.columns().get(head);
+            if (fields != null) {
+                refuseAmbiguousStructPath(fields, path);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Every source of the query at {@code select}, with the fields of the STRUCT constructors its columns are: the
+     * {@code STRUCT(...) AS s} items of a subquery or CTE, or the element of an {@code UNNEST([STRUCT(...)]) e}.
+     */
+    private List<SourceStructColumns> sourceStructColumns(int select, int depth) {
+        int from = namesFromClause(select, depth);
+        if (from < 0 || pivotInFrom(select, depth)) {
+            return List.of();
+        }
+        List<SourceStructColumns> sources = new ArrayList<>();
+        boolean any = false;
+        for (ProjectionSource source : projectionSources(from, depth)) {
+            int start = source.startToken();
+            if (tokens.get(start).isKeyword("UNNEST")) {
+                Map<String, List<Token>> element = unnestStructElementFields(start);
+                if (source.alias() != null && element != null) {
+                    sources.add(new SourceStructColumns(null,
+                            Map.of(source.alias().toLowerCase(Locale.ROOT), element)));
+                    any = true;
+                }
+                continue;
+            }
+            int body = tokens.get(start).isPunct("(") ? start
+                    : !source.directTable() && (tokens.get(start).kind == Kind.IDENT
+                    || tokens.get(start).kind == Kind.QIDENT)
+                    ? visibleCteBodyOpen(tokens.get(start).identifierText(), start)
+                    : -1;
+            Map<String, Map<String, List<Token>>> columns = body < 0 ? Map.of() : queryStructColumns(body);
+            any |= !columns.isEmpty();
+            sources.add(new SourceStructColumns(source.alias(), columns));
+        }
+        return any ? sources : List.of();
+    }
+
+    /** The fields of the STRUCT constructor each {@code ... AS name} item of a parenthesized query builds. */
+    private Map<String, Map<String, List<Token>>> queryStructColumns(int open) {
+        int close = matchingParen(open);
+        // The first set operation branch names the result, even in its own parentheses: ((SELECT ...) UNION ALL ...).
+        int first = nextSignificant(open + 1, close);
+        while (first >= 0 && tokens.get(first).isPunct("(")) {
+            first = nextSignificant(first + 1, close);
+        }
+        if (first < 0) {
+            return Map.of();
+        }
+        int depth = parenthesisDepth(first);
+        for (int i = first; i < close; i++) {
+            if (!tokens.get(i).isKeyword("SELECT") || parenthesisDepth(i) != depth) {
+                continue;
+            }
+            List<int[]> items = selectItems(i);
+            if (items == null) {
+                return Map.of();
+            }
+            Map<String, Map<String, List<Token>>> columns = new HashMap<>();
+            for (int[] item : items) {
+                int as = topLevelAs(item[0], item[1]);
+                int name = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
+                int expressionEnd = as >= 0 ? as : name;
+                int head = expressionEnd < 0 ? -1 : nextSignificant(item[0], expressionEnd);
+                if (name < 0 || head < 0 || !isName(tokens.get(name))
+                        || !(tokens.get(head).isKeyword("STRUCT") || tokens.get(head).isKeyword("CAST")
+                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("("))) {
+                    continue;
+                }
+                Map<String, List<Token>> fields = nestedStructFields(significant(item[0], expressionEnd));
+                if (fields != null) {
+                    columns.putIfAbsent(tokens.get(name).identifierText().toLowerCase(Locale.ROOT), fields);
+                }
+            }
+            return columns;
+        }
+        return Map.of();
+    }
+
+    /**
+     * The body of the CTE named {@code name} that a reference at {@code before} sees: the nearest declaration whose
+     * WITH scope holds the reference, not one private to another CTE's body. -1 when none does.
+     */
+    private int visibleCteBodyOpen(String name, int before) {
+        String normalized = name.toLowerCase(Locale.ROOT);
+        for (int at = before; at > 0; ) {
+            int open = cteBodyOpen(name, at);
+            if (open < 0) {
+                return -1;
+            }
+            int declaration = previousSignificant(previousSignificant(open - 1) - 1);
+            // The WITH that declares it is the innermost scope of that name around the declaration.
+            int[] declaring = null;
+            for (CteScope scope : cteScopes) {
+                int start = tokens.indexOf(scope.start());
+                int end = scope.end() == null ? tokens.size() : tokens.indexOf(scope.end());
+                if (scope.name().equals(normalized) && start < declaration && declaration < end
+                        && (declaring == null || start > declaring[0])) {
+                    declaring = new int[] {start, end};
+                }
+            }
+            if (declaring != null && declaring[0] < before && before < declaring[1]) {
+                return open;
+            }
+            at = declaration;
+        }
+        return -1;
+    }
+
+    /** The fields of the first element of {@code UNNEST([STRUCT(...), ...])}, or null for any other UNNEST. */
+    private Map<String, List<Token>> unnestStructElementFields(int unnest) {
+        int open = nextSignificant(unnest + 1, tokens.size());
+        int close = open < 0 || !tokens.get(open).isPunct("(") ? -1 : matchingParen(open);
+        if (close < 0 || !isExplicitStructArray(open, close)) {
+            return null;
+        }
+        int bracket = nextSignificant(open + 1, close);
+        int struct = nextSignificant(bracket + 1, close);
+        int constructorClose = structConstructorClose(struct, close);
+        return constructorClose < 0 ? null : nestedStructFields(significant(struct, constructorClose + 1));
     }
 
     /**
@@ -13282,6 +13522,11 @@ final class SqlDialectTranslator {
                 Token openBrace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
                 typedConstructorTypes.put(openBrace, constructorType);
             }
+            Set<String> repeated = repeatedDeclaredNames(declaredFields);
+            if (!repeated.isEmpty()) {
+                Token brace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
+                typedConstructorRepeatedNames.put(brace, Set.copyOf(repeated));
+            }
             if (!anonymous.isEmpty()) {
                 Token brace = literal.stream().filter(token -> token.isPunct("{")).findFirst().orElseThrow();
                 typedConstructorAnonymousFields.put(brace, Set.copyOf(anonymous));
@@ -15157,6 +15402,9 @@ final class SqlDialectTranslator {
                 continue;
             }
             Map<String, List<Token>> fields = aliases.get(alias.identifierText().toLowerCase(Locale.ROOT));
+            if (fields != null) {
+                refuseAmbiguousStructPath(fields, pathSegmentsAfter(i, end));
+            }
             String fieldKey = tokens.get(field).identifierText().toLowerCase(Locale.ROOT);
             Set<List<String>> anonymousFields = fields == null
                     ? Set.of()
@@ -15353,6 +15601,10 @@ final class SqlDialectTranslator {
                 return null;
             }
             fields = structFields(start, last);
+            Set<String> typedRepeated = typedConstructorRepeatedNames.get(tokens.get(start));
+            if (typedRepeated != null && !fields.isEmpty()) {
+                repeatedStructFieldNames.put(fields, typedRepeated);
+            }
             Map<String, String> remap = typedConstructorPathRemap.get(tokens.get(start));
             if (remap != null && !fields.isEmpty()) {
                 // A typed constructor nested in another value reads a declared name moved by a repeat, as the alias
@@ -15364,6 +15616,11 @@ final class SqlDialectTranslator {
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);
             if (open >= 0 && tokens.get(open).isPunct("<")) {
+                int constructor = typeConstructorParenthesis(open, last);
+                if (constructor >= 0 && matchingParen(constructor) != last) {
+                    // A typed constructor read further, STRUCT<a INT64, y STRUCT<b INT64>>(1, ...).y, is not it.
+                    return null;
+                }
                 fields = declaredStructFields(start);
             } else if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
                 return null;
@@ -15397,6 +15654,28 @@ final class SqlDialectTranslator {
             return null;
         }
         return fields.isEmpty() ? null : fields;
+    }
+
+    /**
+     * The {@code (} that opens the values of a typed constructor whose type opens at {@code angle}, or -1 for a type
+     * alone: {@code STRUCT<x INT64>(1)} has one, the {@code STRUCT<x INT64>} of a declaration does not. A {@code >>}
+     * closing this type and an outer one at once ends it.
+     */
+    private int typeConstructorParenthesis(int angle, int last) {
+        int depth = 0;
+        for (int i = angle; i <= last; i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("<")) {
+                depth++;
+            } else if (token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                depth -= token.text.length();
+            }
+            if (depth <= 0) {
+                int next = nextSignificant(i + 1, last + 1);
+                return next >= 0 && tokens.get(next).isPunct("(") ? next : -1;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -15445,7 +15724,23 @@ final class SqlDialectTranslator {
         if (!renames.isEmpty()) {
             declaredFieldRenames.put(fields, renames);
         }
+        Set<String> repeated = repeatedDeclaredNames(declared);
+        if (!repeated.isEmpty()) {
+            repeatedStructFieldNames.put(fields, repeated);
+        }
         return fields;
+    }
+
+    /** The declared names, lower-cased, that more than one field of a declared STRUCT level has. */
+    private static Set<String> repeatedDeclaredNames(List<DeclaredField> fields) {
+        Set<String> seen = new HashSet<>();
+        Set<String> repeated = new HashSet<>();
+        for (DeclaredField field : fields) {
+            if (field.declaredName() != null && !seen.add(field.declaredName().toLowerCase(Locale.ROOT))) {
+                repeated.add(field.declaredName().toLowerCase(Locale.ROOT));
+            }
+        }
+        return repeated;
     }
 
     /**
@@ -15606,6 +15901,10 @@ final class SqlDialectTranslator {
         if (tokens.get(open).isPunct("{")) {
             close = matchingBrace(open);
             fields = structFields(open, close);
+            Set<String> typedRepeated = typedConstructorRepeatedNames.get(tokens.get(open));
+            if (typedRepeated != null && !fields.isEmpty()) {
+                repeatedStructFieldNames.put(fields, typedRepeated);
+            }
             Map<String, String> remap = typedConstructorPathRemap.get(tokens.get(open));
             if (remap != null && !fields.isEmpty()) {
                 // A declared field stored under another name is read by its declared name, from the fields as stored,
@@ -15793,11 +16092,83 @@ final class SqlDialectTranslator {
         });
     }
 
+    /**
+     * Refuses a path into a STRUCT, one segment per level, whose segment names a field written more than once at
+     * that level: BigQuery names the repeat {@code _field_N} but still reports {@code s.x} through
+     * {@code STRUCT(x, x)} as ambiguous rather than reading the first {@code x}.
+     */
+    private void refuseAmbiguousStructPath(Map<String, List<Token>> fields, List<Token> segments) {
+        Map<String, List<Token>> level = fields;
+        for (Token segment : segments) {
+            if (level == null) {
+                return;
+            }
+            String key = segment.identifierText().toLowerCase(Locale.ROOT);
+            if (repeatedStructFieldNames.getOrDefault(level, Set.of()).contains(key)) {
+                throw invalidQuery("Struct field name " + segment.identifierText() + " is ambiguous");
+            }
+            if (anonymousStructFields.getOrDefault(level, Set.of()).contains(List.of(key))
+                    && !structPathRemap.getOrDefault(level, Map.of()).containsKey(key)) {
+                // A _field_N no path can name: the missing-field check reports it, not a field below it.
+                return;
+            }
+            level = nestedStructFields(level.get(key));
+        }
+    }
+
+    /** Keywords a parenthesized value can follow; after any other name, a parenthesis is a call's or a type's. */
+    private static final Set<String> GROUPING_PARENTHESIS_AFTER = Set.of("SELECT", "WHERE", "AND", "OR", "NOT", "ON",
+            "WHEN", "THEN", "ELSE", "BY", "HAVING", "QUALIFY", "DISTINCT", "ALL");
+
+    /**
+     * True when the parenthesis at {@code open} holds a call's arguments, {@code COALESCE(...)} or
+     * {@code STRUCT(...)}, not one value: {@code (STRUCT(...)).a} reads the constructor, {@code STRUCT(STRUCT(...)).a}
+     * the outer STRUCT.
+     */
+    private boolean isCallParenthesis(int open) {
+        int before = significantBefore(open);
+        return before >= 0 && (tokens.get(before).kind == Kind.QIDENT || tokens.get(before).kind == Kind.IDENT
+                && !GROUPING_PARENTHESIS_AFTER.contains(tokens.get(before).upper()));
+    }
+
+    /** The names of a path after the token at {@code head}: {@code s.t.x} gives t and x for the {@code s}. */
+    private List<Token> pathSegmentsAfter(int head, int end) {
+        List<Token> segments = new ArrayList<>();
+        int dot = nextSignificant(head + 1, end);
+        int name = dot < 0 ? -1 : nextSignificant(dot + 1, end);
+        while (name >= 0 && tokens.get(dot).isPunct(".")
+                && (tokens.get(name).kind == Kind.IDENT || tokens.get(name).kind == Kind.QIDENT)) {
+            segments.add(tokens.get(name));
+            dot = nextSignificant(name + 1, end);
+            name = dot < 0 ? -1 : nextSignificant(dot + 1, end);
+        }
+        return segments;
+    }
+
+    /**
+     * The closing parenthesis of the STRUCT constructor whose keyword is at {@code keyword}, typed
+     * ({@code STRUCT<x INT64>(1)}) or not ({@code STRUCT(1 AS x)}), or -1 when no constructor starts there.
+     */
+    private int structConstructorClose(int keyword, int end) {
+        int open = nextSignificant(keyword + 1, end);
+        if (open >= 0 && tokens.get(open).isPunct("<")) {
+            int angle = matchingTypeAngle(open);
+            open = angle < 0 ? -1 : nextSignificant(angle + 1, end);
+        }
+        if (open < 0 || !tokens.get(open).isPunct("(")) {
+            return -1;
+        }
+        int close = matchingParen(open);
+        return close < end ? close : -1;
+    }
+
     private Map<String, List<Token>> googleSqlStructFields(int open, int close) {
         Map<String, List<Token>> fields = new HashMap<>();
         int position = 1;
         Set<List<String>> anonymous = new HashSet<>();
         Map<List<String>, String> declared = new HashMap<>();
+        Set<String> written = new HashSet<>();
+        Set<String> repeated = new HashSet<>();
         int start = nextSignificant(open + 1, close);
         while (start >= 0 && start < close) {
             int end = structArgumentEnd(start, close);
@@ -15837,6 +16208,10 @@ final class SqlDialectTranslator {
             }
             String name = as < 0 ? pathSegments(tokens.get(field)).getLast() : tokens.get(field).identifierText();
             String key = name.toLowerCase(Locale.ROOT);
+            if (!written.add(key)) {
+                // Written twice, the name is ambiguous to a path; a _field_N it collides with is not.
+                repeated.add(key);
+            }
             if (fields.containsKey(key)) {
                 // A repeated name, STRUCT(x, x), is BigQuery's _field_N, as renderStruct names it; no path reads it,
                 // and the message writes it as declared.
@@ -15854,6 +16229,9 @@ final class SqlDialectTranslator {
         }
         if (!declared.isEmpty()) {
             structDeclaredNames.put(fields, declared);
+        }
+        if (!repeated.isEmpty()) {
+            repeatedStructFieldNames.put(fields, repeated);
         }
         return fields;
     }

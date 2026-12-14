@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -109,11 +110,11 @@ public class CredentialAccessBoundaryParser {
 	}
 
 	private static List<CredentialAccessBoundaryCondition> parseConditions(String bucket, String expression) {
-		List<CredentialAccessBoundaryCondition> conditions = new ArrayList<>();
+		Set<CredentialAccessBoundaryCondition> conditions = new LinkedHashSet<>();
 		for (String part : splitOrExpression(expression)) {
 			conditions.add(parseSingleExpression(bucket, part.trim()));
 		}
-		return conditions;
+		return new ArrayList<>(conditions);
 	}
 
 	private static List<String> splitOrExpression(String expression) {

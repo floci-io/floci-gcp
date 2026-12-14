@@ -11,8 +11,10 @@ public class CredentialAccessBoundaryRule {
 
 	private String bucket;
 	/**
-	 * Read only from tokens stored before conditions kept their alternatives: one object prefix that
-	 * stood for both a {@code resource.name} and an {@code objectListPrefix} test.
+	 * {@code ""} on a rule without a condition, as earlier versions stored it, so they can still
+	 * evaluate it. A non-empty value is read only from tokens stored before conditions kept their
+	 * alternatives: one object prefix that stood for both a {@code resource.name} and an
+	 * {@code objectListPrefix} test. A rule with {@link #conditions} has none.
 	 */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	private String objectPrefix;
@@ -26,12 +28,14 @@ public class CredentialAccessBoundaryRule {
 
 	public CredentialAccessBoundaryRule(String bucket, List<String> availablePermissions) {
 		this.bucket = bucket;
+		this.objectPrefix = "";
 		this.availablePermissions = new ArrayList<>(availablePermissions);
 	}
 
 	public CredentialAccessBoundaryRule(String bucket, List<String> availablePermissions,
 			List<CredentialAccessBoundaryCondition> conditions) {
-		this(bucket, availablePermissions);
+		this.bucket = bucket;
+		this.availablePermissions = new ArrayList<>(availablePermissions);
 		this.conditions = new ArrayList<>(conditions);
 	}
 

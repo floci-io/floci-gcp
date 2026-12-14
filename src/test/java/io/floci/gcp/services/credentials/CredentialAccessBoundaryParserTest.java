@@ -116,6 +116,7 @@ class CredentialAccessBoundaryParserTest {
 
 		assertEquals("bucket", rules.getFirst().getBucket());
 		assertNull(rules.getFirst().getConditions());
+		assertEquals("", rules.getFirst().getObjectPrefix());
 		assertEquals(List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER),
 				rules.getFirst().getAvailablePermissions());
 	}
@@ -162,7 +163,7 @@ class CredentialAccessBoundaryParserTest {
 
 			for (int i = 0; i < rules.size(); i++) {
 				assertEquals(rules.get(i).getBucket(), read.get(i).getBucket());
-				assertNull(read.get(i).getObjectPrefix());
+				assertEquals(rules.get(i).getObjectPrefix(), read.get(i).getObjectPrefix());
 				assertEquals(rules.get(i).getAvailablePermissions(), read.get(i).getAvailablePermissions());
 				assertEquals(rules.get(i).getConditions(), read.get(i).getConditions());
 			}
@@ -175,9 +176,26 @@ class CredentialAccessBoundaryParserTest {
 						  "conditions": [
 							{"kind": "RESOURCE_NAME", "prefix": "projects/_/buckets/bucket/objects/data/"},
 							{"kind": "LIST_PREFIX", "prefix": "data/"}]},
-						 {"bucket": "bucket", "availablePermissions": ["inRole:roles/storage.objectViewer"]}]
+						 {"bucket": "bucket", "objectPrefix": "",
+						  "availablePermissions": ["inRole:roles/storage.objectViewer"]}]
 						"""),
 				json.readTree(json.writeValueAsString(rules)));
+	}
+
+	@Test
+	void collapsesRepeatedAlternativesButKeepsEachAttribute() {
+		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_VIEWER,
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/data/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data/')"
+						+ " || resource.name.startsWith(\"projects/_/buckets/bucket/objects/data/\")"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data/')"));
+
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/data/"),
+						CredentialAccessBoundaryCondition.listPrefix("data/")),
+				rules.getFirst().getConditions());
 	}
 
 	@Test

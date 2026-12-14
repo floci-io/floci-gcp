@@ -91,7 +91,7 @@ class StsRestIntegrationTest {
     void downscopedSubjectTokenReturnsInvalidGrant() {
         String downscopedToken = tokenService.mintDownscopedToken("external-token",
                 List.of(new CredentialAccessBoundaryRule(
-                        "bucket", "", List.of("inRole:roles/storage.objectViewer"))))
+                        "bucket", List.of("inRole:roles/storage.objectViewer"))))
                 .token().getTokenValue();
 
         given()

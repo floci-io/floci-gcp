@@ -134,11 +134,29 @@ The CAB parser supports Cloud Storage bucket resources and these permissions:
 - `inRole:roles/storage.legacyBucketWriter`
 
 `availabilityCondition` is optional. Without it, the rule applies to the whole
-bucket. When present, the condition can restrict access to one object prefix
-using `resource.name.startsWith(...)`,
-`api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith(...)`,
-or both expressions joined with `||`. Both expressions must identify the same
-prefix.
+bucket. When present, the condition is one or more of these expressions joined
+with `||`, and the rule applies when any of them holds:
+
+- `resource.name.startsWith('<prefix>')`. For object reads, writes and deletes,
+  `resource.name` is `projects/_/buckets/<bucket>/objects/<object>`. For object
+  lists it is the bucket, `projects/_/buckets/<bucket>`, so an object-level
+  prefix such as `projects/_/buckets/<bucket>/objects/data/` does not allow
+  listing. A prefix of the bucket's own name, such as `''` or
+  `projects/_/buckets/<bucket>`, holds for every request on the bucket.
+- `api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('<prefix>')`.
+  The attribute is the list request's `prefix`, or `''` for an unprefixed list
+  and for every other request, so a non-empty prefix allows only listing.
+
+To allow both object access and listing under one prefix, join the two forms
+with `||`. Each alternative can use its own prefix. Prefixes are compared as
+plain strings, and no `/` is added:
+`resource.name.startsWith('projects/_/buckets/<bucket>/objects/data')` also
+matches the object `data1/file`.
+
+`&&` and other CEL operators are rejected with `invalid_grant`, as is a
+`resource.name` prefix that can only match another bucket, such as
+`projects/_/buckets/<otherBucket>/objects/`. Google STS may accept such a
+prefix and never match it; floci-gcp rejects it.
 
 ## Token lifetime
 

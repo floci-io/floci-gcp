@@ -1,13 +1,16 @@
 package io.floci.gcp.services.credentials;
 
+import io.floci.core.storage.StorageJson;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CredentialAccessBoundaryParserTest {
@@ -23,7 +26,8 @@ class CredentialAccessBoundaryParserTest {
 
 		assertEquals(1, rules.size());
 		assertEquals("bucket", rules.getFirst().getBucket());
-		assertEquals("data/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/data/")),
+				rules.getFirst().getConditions());
 		assertEquals(List.of(CredentialAccessBoundaryParser.LEGACY_OBJECT_READER),
 				rules.getFirst().getAvailablePermissions());
 	}
@@ -35,7 +39,7 @@ class CredentialAccessBoundaryParserTest {
 				CredentialAccessBoundaryParser.OBJECT_VIEWER,
 				"api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data/')"));
 
-		assertEquals("data/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(CredentialAccessBoundaryCondition.listPrefix("data/")), rules.getFirst().getConditions());
 		assertEquals(List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER),
 				rules.getFirst().getAvailablePermissions());
 	}
@@ -47,18 +51,62 @@ class CredentialAccessBoundaryParserTest {
 				CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER,
 				"resource.name.startsWith('projects/_/buckets/bucket/objects/out')"));
 
-		assertEquals("out/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/out")),
+				rules.getFirst().getConditions());
 	}
 
 	@Test
-	void parsesOrExpressionWithSamePrefix() {
+	void keepsEachOrAlternativeWithItsAttribute() {
 		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
 				"bucket",
 				CredentialAccessBoundaryParser.OBJECT_VIEWER,
 				"resource.name.startsWith('projects/_/buckets/bucket/objects/data/')"
 						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data/')"));
 
-		assertEquals("data/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/data/"),
+						CredentialAccessBoundaryCondition.listPrefix("data/")),
+				rules.getFirst().getConditions());
+	}
+
+	@Test
+	void parsesOrAlternativesWithDifferentPrefixes() {
+		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_VIEWER,
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/data/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('other/')"));
+
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/data/"),
+						CredentialAccessBoundaryCondition.listPrefix("other/")),
+				rules.getFirst().getConditions());
+	}
+
+	@Test
+	void acceptsEmptyAndBucketLevelPrefixes() {
+		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_VIEWER,
+				"resource.name.startsWith('')"
+						+ " || resource.name.startsWith('projects/_/buckets/bucket')"
+						+ " || resource.name.startsWith('projects/_/buckets/bucket/objects/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('')"));
+
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName(""),
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket"),
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/"),
+						CredentialAccessBoundaryCondition.listPrefix("")),
+				rules.getFirst().getConditions());
+	}
+
+	@Test
+	void rejectsResourceNamePrefixOfAnotherBucket() {
+		assertInvalidGrant(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
+				"resource.name.startsWith('projects/_/buckets/bucket-other/objects/data/')"));
 	}
 
 	@Test
@@ -67,19 +115,23 @@ class CredentialAccessBoundaryParserTest {
 				"bucket", CredentialAccessBoundaryParser.OBJECT_VIEWER));
 
 		assertEquals("bucket", rules.getFirst().getBucket());
-		assertEquals("", rules.getFirst().getObjectPrefix());
+		assertNull(rules.getFirst().getConditions());
 		assertEquals(List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER),
 				rules.getFirst().getAvailablePermissions());
 	}
 
 	@Test
-	void preservesPrefixBoundaries() {
+	void keepsPrefixesWithoutAddingASeparator() {
 		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
 				"bucket",
 				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
-				"resource.name.startsWith('projects/_/buckets/bucket/objects/data')"));
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/data')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data')"));
 
-		assertEquals("data/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/data"),
+						CredentialAccessBoundaryCondition.listPrefix("data")),
+				rules.getFirst().getConditions());
 	}
 
 	@Test
@@ -89,7 +141,52 @@ class CredentialAccessBoundaryParserTest {
 				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
 				"resource.name.startsWith('projects/_/buckets/bucket/objects/dir\\\\quoted\\'/')"));
 
-		assertEquals("dir\\quoted'/", rules.getFirst().getObjectPrefix());
+		assertEquals(List.of(CredentialAccessBoundaryCondition.resourceName(
+						"projects/_/buckets/bucket/objects/dir\\quoted'/")),
+				rules.getFirst().getConditions());
+	}
+
+	@Test
+	void parsedRulesRoundTripThroughStoredFormats() {
+		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_VIEWER,
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/data/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('data/')"));
+		rules = List.of(rules.getFirst(), new CredentialAccessBoundaryRule("bucket",
+				List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER)));
+
+		for (ObjectMapper mapper : List.of(StorageJson.mapper(), StorageJson.cborMapper())) {
+			List<CredentialAccessBoundaryRule> read = mapper.readValue(mapper.writeValueAsBytes(rules),
+					new TypeReference<List<CredentialAccessBoundaryRule>>() {});
+
+			for (int i = 0; i < rules.size(); i++) {
+				assertEquals(rules.get(i).getBucket(), read.get(i).getBucket());
+				assertNull(read.get(i).getObjectPrefix());
+				assertEquals(rules.get(i).getAvailablePermissions(), read.get(i).getAvailablePermissions());
+				assertEquals(rules.get(i).getConditions(), read.get(i).getConditions());
+			}
+		}
+
+		ObjectMapper json = StorageJson.mapper();
+		assertEquals(json.readTree("""
+						[{"bucket": "bucket",
+						  "availablePermissions": ["inRole:roles/storage.objectViewer"],
+						  "conditions": [
+							{"kind": "RESOURCE_NAME", "prefix": "projects/_/buckets/bucket/objects/data/"},
+							{"kind": "LIST_PREFIX", "prefix": "data/"}]},
+						 {"bucket": "bucket", "availablePermissions": ["inRole:roles/storage.objectViewer"]}]
+						"""),
+				json.readTree(json.writeValueAsString(rules)));
+	}
+
+	@Test
+	void rejectsConjunctionOfConditions() {
+		assertInvalidGrant(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/a')"
+						+ " && resource.name.startsWith('projects/_/buckets/bucket/objects/b')"));
 	}
 
 	@Test
@@ -128,15 +225,6 @@ class CredentialAccessBoundaryParserTest {
 	@Test
 	void rejectsMalformedJson() {
 		assertInvalidGrant("{not-json");
-	}
-
-	@Test
-	void rejectsExpressionsWithDifferentPrefixes() {
-		assertInvalidGrant(cab(
-				"bucket",
-				CredentialAccessBoundaryParser.OBJECT_VIEWER,
-				"resource.name.startsWith('projects/_/buckets/bucket/objects/data/')"
-						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('other/')"));
 	}
 
 	private static void assertInvalidGrant(String options) {

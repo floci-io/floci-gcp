@@ -201,7 +201,7 @@ class FirebaseAuthIamEnforceIntegrationTest {
     void downscopedTokenIsDenied() {
         grant("roles/firebaseauth.admin", null);
         String downscoped = tokens.mintDownscopedToken(caller.substring("Bearer ".length()), List.of(
-                new CredentialAccessBoundaryRule("bucket", "", List.of("inRole:roles/storage.objectViewer"))))
+                new CredentialAccessBoundaryRule("bucket", List.of("inRole:roles/storage.objectViewer"))))
                 .token().getTokenValue();
 
         denied(batchGet("Bearer " + downscoped));

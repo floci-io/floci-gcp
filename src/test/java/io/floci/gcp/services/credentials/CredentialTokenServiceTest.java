@@ -282,7 +282,7 @@ class CredentialTokenServiceTest {
     private static List<CredentialAccessBoundaryRule> rules() {
         return List.of(new CredentialAccessBoundaryRule(
                 "bucket",
-                "data/",
-                List.of(CredentialAccessBoundaryParser.LEGACY_OBJECT_READER)));
+                List.of(CredentialAccessBoundaryParser.LEGACY_OBJECT_READER),
+                List.of(CredentialAccessBoundaryCondition.objectName("bucket", "data/"))));
     }
 }

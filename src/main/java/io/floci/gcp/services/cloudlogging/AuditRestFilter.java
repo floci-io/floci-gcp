@@ -1,6 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
 import com.google.rpc.Code;
+import io.floci.gcp.core.common.ClientAddress;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.RequestBody;
 import io.floci.gcp.services.iam.authorization.AuditRequest;
@@ -93,10 +94,8 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
             LOG.debugf(e, "No audit mapping for %s", resourceMethod);
             return;
         }
-        String callerIp = httpRequest == null || httpRequest.remoteAddress() == null
-                ? null : httpRequest.remoteAddress().hostAddress();
         recorder.begin(adapter.get(), operation, new AuditRequest(context.getMethod(), body, query, false),
-                        context.getHeaderString(HttpHeaders.AUTHORIZATION), callerIp,
+                        context.getHeaderString(HttpHeaders.AUTHORIZATION), ClientAddress.of(httpRequest),
                         context.getHeaderString(HttpHeaders.USER_AGENT))
                 .ifPresent(call -> context.setProperty(PROPERTY, call));
     }

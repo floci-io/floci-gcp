@@ -1,6 +1,7 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.ClientAddress;
 import io.floci.gcp.core.common.ProjectContextGrpcInterceptor;
 import io.floci.gcp.core.common.ProjectNumberGrpcInterceptor;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -92,7 +93,8 @@ public class GrpcServerManager {
                 long start = System.currentTimeMillis();
                 String remoteAddr = ctx.request().remoteAddress() != null ? ctx.request().remoteAddress().host() : "-";
                 // The Vert.x gRPC bridge forwards stream resets, but not a closed TCP connection.
-                Context.CancellableContext callContext = Context.current().withCancellation();
+                Context.CancellableContext callContext = Context.current()
+                        .withValue(ClientAddress.GRPC, ClientAddress.of(ctx.request())).withCancellation();
                 ctx.request().response().closeHandler(v ->
                         callContext.cancel(Status.CANCELLED.withDescription("HTTP connection closed").asException()));
                 ctx.request().response().endHandler(v -> {

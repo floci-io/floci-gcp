@@ -548,6 +548,25 @@ Method names and their log type follow the [IAM](https://docs.cloud.google.com/i
 [Cloud Logging](https://docs.cloud.google.com/logging/docs/audit-logging) audit logging pages; field
 shapes follow `google/cloud/audit/audit_log.proto` and entries captured from Google Cloud.
 
+### Caller address
+
+`requestMetadata.callerIp` is "the IP address of the caller"
+([AuditLog](https://docs.cloud.google.com/logging/docs/reference/audit/auditlog/rest/Shared.Types/AuditLog)):
+the peer of the connection floci-gcp received the call on, over REST and gRPC. An `X-Forwarded-For` header is
+not read on its own, since any client can send one. Behind a reverse proxy, Quarkus's proxy settings make the
+address it forwards the caller's, from the proxies they name only:
+
+```bash
+QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING=true
+QUARKUS_HTTP_PROXY_ALLOW_X_FORWARDED=true
+QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
+```
+
+Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address of its own
+client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). With
+[TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
+peer is the loopback address.
+
 ### Data Access
 
 Data Access entries go to `{parent}/logs/cloudaudit.googleapis.com%2Fdata_access`, only when the
@@ -579,8 +598,8 @@ Deviations: `insertId` is a UUID; `authorizationInfo` lists each permission once
 SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy; IAM requests carry the
 request's name and, for CreateServiceAccount, its account fields, not every field; `requestAttributes`
 always has `time`; IAM Credentials entries have no `operation`; `callerIp` is the client's address as the
-emulator sees it, never `private` or `gce-internal-ip`; entries are written synchronously; `principalEmail` is
-never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,
+emulator sees it ([Caller address](#caller-address)), never `private` or `gce-internal-ip`; entries are written
+synchronously; `principalEmail` is never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,
 and audit entries of other services, are not written.
 
 ## Not Yet Supported

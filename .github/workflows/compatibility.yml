@@ -144,6 +144,10 @@ jobs:
           g floci-gcp-compat-tools gcplocal secrets list --format='value(name)' | grep -x compat-smoke >/dev/null
           g floci-gcp-compat-tools gcplocal kms keyrings create compat-smoke --location=global
           g floci-gcp-compat-tools gcplocal kms keyrings list --location=global --format='value(name)' | grep 'keyRings/compat-smoke$' >/dev/null
+          g floci-gcp-compat-tools gcplocal pubsub topics create compat-smoke
+          g floci-gcp-compat-tools gcplocal pubsub topics list --format='value(name)' | grep 'topics/compat-smoke$' >/dev/null
+          g floci-gcp-compat-tools gcplocal dns managed-zones create compat-smoke --dns-name=compat-smoke.test. --description=smoke
+          g floci-gcp-compat-tools gcplocal dns managed-zones list --format='value(name)' | grep -x compat-smoke >/dev/null
           g floci-gcp-compat-tools bq version
           ! g floci-gcp-compat-tools sh -c 'command -v gsutil'
 

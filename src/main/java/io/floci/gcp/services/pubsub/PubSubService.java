@@ -374,7 +374,8 @@ public class PubSubService {
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
-        MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        String retention = blankToNull(messageRetentionDuration);
+        MessageRetention.requireInRange(retention);
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -389,7 +390,8 @@ public class PubSubService {
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
-        sub.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        sub.setMessageRetentionDuration(
+                retention != null ? retention : MessageRetention.subscriptionDefault(expirationPolicy));
         sub.setFilter(blankToNull(filter));
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
@@ -472,6 +474,11 @@ public class PubSubService {
                 }
             }
         }
+        // After the loop, so that the default follows an expiration policy from the same request.
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && !subProto.hasMessageRetentionDuration()) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
         subStore.put(subProto.getName(), stored);
         return stored;
     }
@@ -540,9 +547,6 @@ public class PubSubService {
                 stored.setRetainAckedMessages(retainAckedMessages);
             }
         }
-        if (retentionMasked) {
-            stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
-        }
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
@@ -552,6 +556,12 @@ public class PubSubService {
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
             stored.setExpirationPolicy(copyOrNull(expirationPolicy));
+        }
+        // After the expiration policy, so that the default follows a policy from the same request.
+        if (retentionMasked) {
+            String retention = blankToNull(messageRetentionDuration);
+            stored.setMessageRetentionDuration(retention != null
+                    ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
         }
         if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
             stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));

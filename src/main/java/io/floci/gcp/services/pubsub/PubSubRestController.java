@@ -532,9 +532,8 @@ public class PubSubRestController {
         if (subscription.getLabels() != null) {
             response.put("labels", subscription.getLabels());
         }
-        if (subscription.getMessageRetentionDuration() != null) {
-            response.put("messageRetentionDuration", subscription.getMessageRetentionDuration());
-        }
+        response.put("messageRetentionDuration", MessageRetention.ofSubscription(
+                subscription.getMessageRetentionDuration(), subscription.getExpirationPolicy()));
         if (subscription.getFilter() != null) {
             response.put("filter", subscription.getFilter());
         }

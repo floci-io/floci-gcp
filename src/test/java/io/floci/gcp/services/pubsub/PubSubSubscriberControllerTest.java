@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -1134,14 +1135,16 @@ class PubSubSubscriberControllerTest {
                 + " but the value must be between 10m and 744h.",
                 Status.fromThrowable(update.error.get()).getDescription());
         assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
 
         RecordingObserver<Subscription> relabelled = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
                 .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), relabelled);
         assertNull(relabelled.error.get());
         assertEquals(Map.of("env", "ci"), relabelled.values.get(0).getLabelsMap());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
 
         RecordingObserver<Subscription> missing = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
@@ -1160,6 +1163,76 @@ class PubSubSubscriberControllerTest {
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(malformed)
                 .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), ignored);
         assertNull(ignored.error.get());
+    }
+
+    @Test
+    void subscriptionWithoutAMessageRetentionGetsSevenDaysOrItsShorterTtl() {
+        service.createTopic("projects/p1/topics/t1");
+        Subscription named = Subscription.newBuilder().setTopic("projects/p1/topics/t1").build();
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/bare").build(), created);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/three-days")
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3))).build(), created);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/never")
+                .setExpirationPolicy(ExpirationPolicy.getDefaultInstance()).build(), created);
+        assertNull(created.error.get());
+        assertEquals(Durations.fromDays(7), created.values.get(0).getMessageRetentionDuration());
+        assertEquals(Durations.fromDays(3), created.values.get(1).getMessageRetentionDuration());
+        assertEquals(Durations.fromDays(7), created.values.get(2).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> longerTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/three-days"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy")).build(), longerTtl);
+        assertFalse(longerTtl.values.get(0).hasExpirationPolicy());
+        assertEquals(Durations.fromDays(3), longerTtl.values.get(0).getMessageRetentionDuration());
+    }
+
+    @Test
+    void updateSubscriptionThatNamesTheMessageRetentionWithoutAValueRestoresTheDefault() {
+        service.createTopic("projects/p1/topics/t1");
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder()
+                .setName("projects/p1/subscriptions/s1").setTopic("projects/p1/topics/t1")
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3)))
+                .setMessageRetentionDuration(Durations.fromDays(1)).build(), created);
+        assertEquals(Durations.fromDays(1), created.values.get(0).getMessageRetentionDuration());
+        Subscription.Builder unset = Subscription.newBuilder().setName("projects/p1/subscriptions/s1");
+
+        RecordingObserver<Subscription> underTheTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(unset)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), underTheTtl);
+        assertEquals(Durations.fromDays(3), underTheTtl.values.get(0).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> shorterTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(unset.clone()
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(2))))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_retention_duration").addPaths("expiration_policy")).build(), shorterTtl);
+        assertEquals(Durations.fromDays(2), shorterTtl.values.get(0).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> bothUnset = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(unset)
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_retention_duration").addPaths("expiration_policy")).build(), bothUnset);
+        assertEquals(Durations.fromDays(7), bothUnset.values.get(0).getMessageRetentionDuration());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionStoredWithoutAMessageRetentionIsServedWithTheDefault() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        // A release before the default was stored left the field empty.
+        service.getSubscription("projects/p1/subscriptions/s1").setMessageRetentionDuration(null);
+
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/s1").build(), read);
+        assertEquals(Durations.fromDays(7), read.values.get(0).getMessageRetentionDuration());
     }
 
     @Test

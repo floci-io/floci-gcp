@@ -1021,6 +1021,50 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void subscriptionWithoutAMessageRetentionGetsTheDefaultOverRest() {
+        String base = "/v1/projects/pubsub-rest-default-retention";
+        String topic = "projects/pubsub-rest-default-retention/topics/events";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200).body("$", not(hasKey("messageRetentionDuration")));
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/bare")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        given().when().get(base + "/subscriptions/bare")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {}}")
+                .when().put(base + "/subscriptions/never")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"}}")
+                .when().put(base + "/subscriptions/three-days")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("259200s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/three-days")
+                .then().statusCode(200)
+                .body("$", not(hasKey("expirationPolicy")))
+                .body("messageRetentionDuration", equalTo("259200s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"},"
+                        + " \"messageRetentionDuration\": \"86400s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("86400s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("259200s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": null},"
+                        + " \"updateMask\": \"messageRetentionDuration,expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+    }
+
+    @Test
     void messageRetentionThatIsNotADurationIsRefusedOverRest() {
         String base = "/v1/projects/pubsub-rest-retention-text";
         String topic = "projects/pubsub-rest-retention-text/topics/events";

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -120,8 +121,9 @@ class CloudLoggingListFilterIntegrationTest {
         String log = "log_id(\"" + logId + "\") AND ";
 
         assertEquals(List.of("valid"), textPayloads(listGrpc(log + "severity>=WARNING")));
-        assertEquals(List.of("bad-severity", "valid"),
-                listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\""));
+        // Both carry one timestamp and a generated insertId, which orders them: compared without order.
+        assertEquals(Set.of("bad-severity", "valid"),
+                Set.copyOf(listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\"")));
         assertEquals(List.of(), textPayloads(listGrpc("log_id(\"other-" + logId + "\")")));
         assertEquals(List.of(), listRest("log_id(\"other-" + logId + "\")"));
     }

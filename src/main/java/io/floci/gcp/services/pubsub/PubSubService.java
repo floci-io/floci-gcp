@@ -248,15 +248,22 @@ public class PubSubService {
     }
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration) {
+        return createTopic(name, labels, messageRetentionDuration, null);
+    }
+
+    public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
+            Map<String, Object> messageStoragePolicy) {
         LOG.infof("createTopic name=%s", name);
         MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (topicStore.get(name).isPresent()) {
             LOG.warnf("createTopic failed: topic already exists name=%s", name);
             throw GcpException.alreadyExists("Topic already exists: " + name);
         }
+        TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
         StoredTopic topic = new StoredTopic(name);
         topic.setLabels(emptyToNull(labels));
         topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        topic.setMessageStoragePolicy(messageStoragePolicy);
         topicStore.put(name, topic);
         return topic;
     }
@@ -283,6 +290,12 @@ public class PubSubService {
                 && topicProto.hasMessageRetentionDuration()) {
             MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
         }
+        TopicMessageStoragePolicy.requireKnownPaths(updateMask.getPathsList());
+        if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
+            Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
+            TopicMessageStoragePolicy.requireRegions(storagePolicy);
+            stored.setMessageStoragePolicy(storagePolicy);
+        }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
                 case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
@@ -297,7 +310,8 @@ public class PubSubService {
     }
 
     public StoredTopic updateTopic(String name, Map<String, String> labels,
-            String messageRetentionDuration, List<String> updateMaskPaths) {
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
+            List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
@@ -305,11 +319,22 @@ public class PubSubService {
         if (retentionMasked) {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }
+        // A request without a mask, which Pub/Sub refuses, leaves the policy alone.
+        List<String> protoMaskPaths = replaceAll ? List.of()
+                : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
+        TopicMessageStoragePolicy.requireKnownPaths(protoMaskPaths);
+        boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
+        if (replacePolicy) {
+            TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
+        }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
         }
         if (retentionMasked) {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        }
+        if (replacePolicy) {
+            stored.setMessageStoragePolicy(messageStoragePolicy);
         }
         topicStore.put(name, stored);
         return stored;

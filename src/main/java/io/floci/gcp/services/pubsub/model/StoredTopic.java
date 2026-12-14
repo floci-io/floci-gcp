@@ -12,6 +12,7 @@ public class StoredTopic {
     private String name;
     private Map<String, String> labels;
     private String messageRetentionDuration;
+    private Map<String, Object> messageStoragePolicy;
 
     public StoredTopic() {}
 
@@ -28,5 +29,10 @@ public class StoredTopic {
     public String getMessageRetentionDuration() { return messageRetentionDuration; }
     public void setMessageRetentionDuration(String messageRetentionDuration) {
         this.messageRetentionDuration = messageRetentionDuration;
+    }
+
+    public Map<String, Object> getMessageStoragePolicy() { return messageStoragePolicy; }
+    public void setMessageStoragePolicy(Map<String, Object> messageStoragePolicy) {
+        this.messageStoragePolicy = messageStoragePolicy;
     }
 }

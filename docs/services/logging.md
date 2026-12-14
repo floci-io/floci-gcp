@@ -363,9 +363,33 @@ An evaluated caller's organization policy read or write through the mixin retain
 
 Folder and billing-account sink CRUD remain available when enforcement is disabled, but
 emulator-issued service-account requests for those parents fail closed in enforce mode because
-their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods and Logging entry
-ingestion/read APIs are not IAM-enforced. Local tests do not establish equivalence with real
+their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods, and the entry methods other
+than `ListLogEntries` ([Entry listing IAM](#entry-listing-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
 GCP IAM Conditions or Organization Policy enforcement.
+
+### Entry listing IAM
+
+With enforcement on, `ListLogEntries` (REST `entries.list` and gRPC) checks emulator-issued service-account
+credentials on each of its `resourceNames`, as
+[entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) requires "one or
+more of the following IAM permissions on the specified resource resourceNames": `logging.logEntries.list`,
+`logging.privateLogEntries.list` or `logging.views.access`. A caller without one of them on one of the resources
+gets HTTP 403 or gRPC `PERMISSION_DENIED`. The policy evaluated is the resource container's (a project, which
+inherits its recorded organization's policy, an organization, a folder or a billing account; for a log view, its
+container's). Anonymous and external credentials keep the emulator's bypass.
+
+Data Access audit entries (`cloudaudit.googleapis.com%2Fdata_access`) are listed only to callers with
+`logging.privateLogEntries.list` on their resource: the
+[Logs Viewer role](https://docs.cloud.google.com/logging/docs/access-control) "lets a principal access all log
+data stored in the `_Required` and `_Default` log buckets, except for data access logs", which need the Private
+Logs Viewer role. They are left out of the results, not refused.
+
+Roles, from the [Logging roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/logging):
+`roles/logging.viewer` grants `logging.logEntries.list`; `roles/logging.privateLogViewer` and
+`roles/logging.admin` grant the three permissions; `roles/logging.viewAccessor` grants
+`logging.views.access`. Among the basic roles, owner grants the three, editor and viewer
+`logging.logEntries.list` (Editor "doesn't let users [...] read Data Access audit logs that are in the
+`_Default` bucket").
 
 The wire contracts follow the [ConfigServiceV2 proto](https://github.com/googleapis/googleapis/blob/master/google/logging/v2/logging_config.proto),
 the [Logging v2 REST sink methods](https://cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.sinks),

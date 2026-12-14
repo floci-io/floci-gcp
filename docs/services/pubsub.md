@@ -383,8 +383,9 @@ no region is `INVALID_ARGUMENT`.
 
 An update whose mask names `message_storage_policy` or one of its fields replaces the whole policy. When
 the request has no policy, such an update removes the stored one.
-`gcloud pubsub topics update --recompute-message-storage-policy` sends that request. Pub/Sub then
-recomputes the regions from the organization's resource location restriction, which floci does not have.
+`gcloud pubsub topics update --recompute-message-storage-policy` sends that request, so against floci it
+removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
+organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.
 
 ## Publish Request Size
 

@@ -151,6 +151,15 @@ public class IamGrpcAuthorizationInterceptor implements ServerInterceptor {
                         super.onCancel();
                     }
                 }
+
+                // A rejected call's handler already got onCancel; closing the call completes it, often before
+                // close returns, and a second terminal callback would run after the request context ended.
+                @Override
+                public void onComplete() {
+                    if (!rejected) {
+                        super.onComplete();
+                    }
+                }
             };
         });
     }

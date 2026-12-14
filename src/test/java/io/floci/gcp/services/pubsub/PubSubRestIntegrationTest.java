@@ -1036,6 +1036,11 @@ class PubSubRestIntegrationTest {
                 .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {}}")
                 .when().put(base + "/subscriptions/never")
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        // Pub/Sub refuses a TTL under 24 hours. The emulator takes it, and it must not become the retention.
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"300s\"}}")
+                .when().put(base + "/subscriptions/five-minutes")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
 
         given().contentType("application/json")
                 .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"}}")

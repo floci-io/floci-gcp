@@ -1223,6 +1223,30 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void subscriptionStoredWithoutAMessageRetentionKeepsItsDefaultWhenTheTtlChanges() {
+        service.createTopic("projects/p1/topics/t1");
+        for (String name : List.of("projects/p1/subscriptions/grpc", "projects/p1/subscriptions/rest")) {
+            controller.createSubscription(Subscription.newBuilder().setName(name).setTopic("projects/p1/topics/t1")
+                    .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3))).build(),
+                    new RecordingObserver<>());
+            // A release before the default was stored left the field empty.
+            service.getSubscription(name).setMessageRetentionDuration(null);
+        }
+
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(31))))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy")).build(), updated);
+        assertEquals(Durations.fromDays(3), updated.values.get(0).getMessageRetentionDuration());
+
+        service.updateSubscription("projects/p1/subscriptions/rest", 0, null, null, null, null, null, null,
+                Map.of("ttl", "2678400s"), null, null, null, null, null, List.of("expirationPolicy"));
+        assertEquals("259200s",
+                service.getSubscription("projects/p1/subscriptions/rest").getMessageRetentionDuration());
+    }
+
+    @Test
     void subscriptionStoredWithoutAMessageRetentionIsServedWithTheDefault() {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);

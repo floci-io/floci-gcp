@@ -12,6 +12,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -3027,6 +3028,58 @@ class SqlDialectTranslatorTest {
                         + " AS \"_expanded\" GROUP BY ALL",
                 grouped);
         assertFalse(grouped.contains("_floci_duplicate_names"), grouped);
+    }
+
+    @Test
+    void aPathThroughARepeatedStructFieldNameIsAmbiguous() {
+        String[][] refused = {
+                {"SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)", "x"},
+                {"SELECT s.x FROM (SELECT STRUCT<x INT64, x INT64>(1, 2) AS s)", "x"},
+                {"SELECT s.A FROM (SELECT STRUCT(1 AS a, 2 AS A) AS s)", "A"},
+                {"SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) WHERE s.a = 1", "a"},
+                {"SELECT COUNT(*) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) GROUP BY s.a", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s) SELECT s.a FROM t", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s) SELECT t.s.a FROM t", "a"},
+                {"SELECT t.s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) t", "a"},
+                {"SELECT s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s UNION ALL SELECT STRUCT(3, 4))", "a"},
+                {"SELECT STRUCT(1 AS a, 2 AS a).a", "a"},
+                {"SELECT STRUCT<a INT64, a INT64>(1, 2).a", "a"},
+                {"SELECT e.a FROM UNNEST([STRUCT(1 AS a, 2 AS a)]) e", "a"},
+                {"SELECT s.t.x FROM (SELECT STRUCT(STRUCT(1 AS x, 2 AS x) AS t) AS s)", "x"},
+                {"SELECT s.t.x FROM (SELECT STRUCT<t STRUCT<x INT64, x INT64>>(STRUCT(1, 2)) AS s)", "x"},
+                {"SELECT (SELECT s.a) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS v) WHERE v = s.a)", "a"},
+                {"SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x", "x"},
+                {"SELECT STRUCT<x INT64, x INT64>(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x", "x"},
+                {"SELECT STRUCT(STRUCT(x, x) AS t) AS s FROM UNNEST([1, 2]) x ORDER BY s.t.x", "x"},
+                {"SELECT STRUCT(STRUCT<x INT64, x INT64>(x, x) AS t) AS s FROM UNNEST([1, 2]) x ORDER BY s.t.x", "x"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s, COUNT(*) AS c FROM UNNEST([1]) GROUP BY 1 HAVING s.a = 1", "a"},
+                {"SELECT STRUCT(x AS a, x AS a) AS s FROM UNNEST([1, 2]) x"
+                        + " QUALIFY ROW_NUMBER() OVER (ORDER BY s.a) = 1", "a"},
+        };
+        for (String[] row : refused) {
+            assertEquals("Struct field name " + row[1] + " is ambiguous", invalid(row[0]).getMessage(), row[0]);
+        }
+        // Not refused: a name written once, at this level or another; a _field_N a repeat's stored name collides
+        // with; a repeat only a later set operation branch has, whose names the first branch sets; a source alias,
+        // or an inner query's own column, that hides the column s; and a derived table, which cannot see s at all.
+        for (String query : new String[] {
+                "SELECT s.y FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s.x FROM (SELECT STRUCT(1 AS x, STRUCT(2 AS x, 3 AS x) AS t) AS s)",
+                "SELECT s._field_2 FROM (SELECT STRUCT(x, x, 3 AS _field_2) AS s FROM UNNEST([1]) x)",
+                "SELECT s.a FROM (SELECT STRUCT(1 AS a, 2 AS b) AS s UNION ALL SELECT STRUCT(3 AS a, 4 AS a))",
+                "SELECT s.k FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s) z, (SELECT 5 AS k) s",
+                "SELECT (SELECT s.k FROM (SELECT STRUCT(7 AS k) AS s)) FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT (SELECT s.k FROM (SELECT t AS s FROM (SELECT STRUCT(7 AS k) AS t)))"
+                        + " FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT (SELECT s.k FROM (SELECT 7 AS k) s) FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s), (SELECT s.a FROM (SELECT 1 AS v))",
+                "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) JOIN (SELECT s.a FROM (SELECT 1 AS v)) ON TRUE",
+                "SELECT STRUCT(x, x + 1 AS y) AS s FROM UNNEST([2, 1]) x ORDER BY s.x"}) {
+            assertNotNull(sql(query), query);
+        }
     }
 
     @Test

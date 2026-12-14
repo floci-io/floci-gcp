@@ -27,7 +27,7 @@ class RestFieldNamesTest {
                 "ack_deadline_seconds", 33,
                 "retainAckedMessages", true,
                 "message_retention_duration", "1200s",
-                "expiration_policy", map("ttl", "172800s"),
+                "retry_policy", map("minimum_backoff", "20s"),
                 "push_config", map("push_endpoint", "https://example.com/hook",
                         "oidc_token", map("service_account_email", "sa@example.com", "audience", "a")),
                 "dead_letter_policy", map("dead_letter_topic", "projects/p/topics/d", "max_delivery_attempts", 7),
@@ -38,7 +38,7 @@ class RestFieldNamesTest {
                 "ackDeadlineSeconds", 33,
                 "retainAckedMessages", true,
                 "messageRetentionDuration", "1200s",
-                "expirationPolicy", map("ttl", "172800s"),
+                "retryPolicy", map("minimumBackoff", "20s"),
                 "pushConfig", map("pushEndpoint", "https://example.com/hook",
                         "oidcToken", map("serviceAccountEmail", "sa@example.com", "audience", "a")),
                 "deadLetterPolicy", map("deadLetterTopic", "projects/p/topics/d", "maxDeliveryAttempts", 7),
@@ -160,6 +160,19 @@ class RestFieldNamesTest {
                 RestFieldNames.toJsonNames(
                         map("topic", map("message_storage_policy", policy), "update_mask", "message_storage_policy"),
                         UpdateTopicRequest.getDescriptor()));
+    }
+
+    @Test
+    void expirationPolicyOfASubscriptionIsLeftAsSent() {
+        Map<String, Object> policy = map("ttl", "864000s");
+
+        assertEquals(map("expiration_policy", policy, "ackDeadlineSeconds", 20),
+                RestFieldNames.toJsonNames(
+                        map("expiration_policy", policy, "ack_deadline_seconds", 20), Subscription.getDescriptor()));
+        assertEquals(map("subscription", map("expiration_policy", policy), "updateMask", "expiration_policy"),
+                RestFieldNames.toJsonNames(
+                        map("subscription", map("expiration_policy", policy), "update_mask", "expiration_policy"),
+                        UpdateSubscriptionRequest.getDescriptor()));
     }
 
     private static Map<String, Object> map(Object... pairs) {

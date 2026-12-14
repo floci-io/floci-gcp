@@ -1187,8 +1187,237 @@ class PubSubSubscriberControllerTest {
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/three-days"))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy")).build(), longerTtl);
-        assertFalse(longerTtl.values.get(0).hasExpirationPolicy());
+        assertEquals(Durations.fromDays(31), longerTtl.values.get(0).getExpirationPolicy().getTtl());
         assertEquals(Durations.fromDays(3), longerTtl.values.get(0).getMessageRetentionDuration());
+    }
+
+    private static final String EXPIRING_SUB = "projects/p1/subscriptions/expiring";
+    private static final String TTL_TOO_SMALL = "The value for expiration duration is too small. You passed %s in"
+            + " the request, but the minimum value is 24h.";
+    private static final String RETENTION_ABOVE_TTL = "The subscription's message retention duration (%d seconds)"
+            + " cannot be greater than the TTL in the subscription's expiration policy (%d seconds), since messages"
+            + " cannot be retained past subscription expiration.";
+
+    private static ExpirationPolicy.Builder ttlSeconds(long seconds) {
+        return ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(seconds));
+    }
+
+    private static ExpirationPolicy.Builder ttlDays(long days) {
+        return ttlSeconds(days * 86400);
+    }
+
+    private static ExpirationPolicy.Builder ttlThatIsNotADuration() {
+        return ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(90000).toBuilder().setNanos(-5));
+    }
+
+    private RecordingObserver<Subscription> createExpiring(Subscription.Builder subscription) {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        if (subscription.getName().isEmpty()) {
+            subscription.setName(EXPIRING_SUB);
+        }
+        if (subscription.getTopic().isEmpty()) {
+            subscription.setTopic("projects/p1/topics/t1");
+        }
+        controller.createSubscription(subscription.build(), created);
+        return created;
+    }
+
+    private RecordingObserver<Subscription> updateExpiring(Subscription.Builder subscription, String... paths) {
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription.getName().isEmpty() ? subscription.setName(EXPIRING_SUB) : subscription)
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
+    }
+
+    private static void assertRefused(RecordingObserver<?> observer, String description) {
+        Status status = Status.fromThrowable(observer.error.get());
+        assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+        assertEquals(description, status.getDescription());
+    }
+
+    @Test
+    void subscriptionWithoutAnExpirationPolicyIsServedWithThirtyOneDays() {
+        service.createTopic("projects/p1/topics/t1");
+        Subscription created = createExpiring(Subscription.newBuilder()).values.get(0);
+        assertEquals(ttlDays(31).build(), created.getExpirationPolicy());
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(EXPIRING_SUB).build(), read);
+        assertEquals(ttlDays(31).build(), read.values.get(0).getExpirationPolicy());
+
+        Subscription tenDays = updateExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ttlDays(10)), "expiration_policy.ttl").values.get(0);
+        assertEquals(ttlDays(10).build(), tenDays.getExpirationPolicy());
+        // The TTL alone is unset, so the subscription never expires.
+        Subscription never = updateExpiring(Subscription.newBuilder(), "expiration_policy.ttl").values.get(0);
+        assertTrue(never.hasExpirationPolicy());
+        assertFalse(never.getExpirationPolicy().hasTtl());
+        Subscription back = updateExpiring(Subscription.newBuilder(), "expiration_policy").values.get(0);
+        assertEquals(ttlDays(31).build(), back.getExpirationPolicy());
+        updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(10)), "expiration_policy");
+        // The whole policy wins over the TTL alone, in either order.
+        Subscription both = updateExpiring(Subscription.newBuilder(),
+                "expiration_policy.ttl", "expiration_policy").values.get(0);
+        assertEquals(ttlDays(31).build(), both.getExpirationPolicy());
+        updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(10)), "expiration_policy");
+        Subscription bothReversed = updateExpiring(Subscription.newBuilder(),
+                "expiration_policy", "expiration_policy.ttl").values.get(0);
+        assertEquals(ttlDays(31).build(), bothReversed.getExpirationPolicy());
+        Subscription eightDays = updateExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ttlDays(8)), "expiration_policy.ttl.seconds").values.get(0);
+        assertEquals(ttlDays(8).build(), eightDays.getExpirationPolicy());
+        updateExpiring(Subscription.newBuilder(), "expiration_policy");
+
+        assertRefused(updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(10)).putLabels("a", "b"),
+                "labels", "expiration_policy.bogus"),
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'expiration_policy.bogus' is not a"
+                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
+                        + " than 'pushConfig'.");
+        StoredSubscription stored = service.getSubscription(EXPIRING_SUB);
+        assertNull(stored.getExpirationPolicy());
+        assertNull(stored.getLabels());
+    }
+
+    @Test
+    void expirationTtlUnderADayIsRefusedBeforeTheOtherChecksOfACreate() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/t1", 10);
+        Subscription.Builder hour = Subscription.newBuilder().setExpirationPolicy(ttlSeconds(3600));
+        String refused = TTL_TOO_SMALL.formatted("1h");
+
+        assertRefused(createExpiring(hour.clone()), refused);
+        assertRefused(createExpiring(hour.clone().setName("projects/p1/subscriptions/taken")), refused);
+        assertRefused(createExpiring(hour.clone().setTopic("projects/p1/topics/missing")), refused);
+        assertRefused(createExpiring(hour.clone().setMessageRetentionDuration(Durations.fromSeconds(1))), refused);
+        assertRefused(createExpiring(hour.clone().setMessageRetentionDuration(Durations.fromDays(2))), refused);
+        assertRefused(createExpiring(hour.clone().setRetryPolicy(
+                RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromMinutes(11)))), refused);
+        assertRefused(createExpiring(hour.clone().setFilter("((")), refused);
+
+        assertRefused(createExpiring(Subscription.newBuilder().setExpirationPolicy(ttlSeconds(86399))),
+                TTL_TOO_SMALL.formatted("23h59m59s"));
+        assertRefused(createExpiring(Subscription.newBuilder().setExpirationPolicy(ttlSeconds(0))),
+                TTL_TOO_SMALL.formatted("0"));
+        assertRefused(createExpiring(Subscription.newBuilder().setExpirationPolicy(ttlSeconds(-5))),
+                TTL_TOO_SMALL.formatted("-5s"));
+        Subscription.Builder notADuration = Subscription.newBuilder().setExpirationPolicy(ttlThatIsNotADuration());
+        assertRefused(createExpiring(notADuration.clone().setMessageRetentionDuration(Durations.fromSeconds(1))),
+                "You have passed an invalid argument to the service (argument=expiration_duration).");
+        assertThrows(GcpException.class, () -> service.getSubscription(EXPIRING_SUB));
+
+        Subscription day = createExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ttlDays(1))).values.get(0);
+        assertEquals(Durations.fromHours(24), day.getExpirationPolicy().getTtl());
+        assertEquals(Durations.fromHours(24), day.getMessageRetentionDuration());
+    }
+
+    @Test
+    void messageRetentionAboveTheExpirationTtlIsRefusedOnCreate() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/t1", 10);
+        Subscription.Builder twoDaysUnderOne = Subscription.newBuilder()
+                .setExpirationPolicy(ttlDays(1)).setMessageRetentionDuration(Durations.fromDays(2));
+        String refused = RETENTION_ABOVE_TTL.formatted(172800, 86400);
+
+        assertRefused(createExpiring(twoDaysUnderOne.clone()), refused);
+        assertRefused(createExpiring(twoDaysUnderOne.clone().setName("projects/p1/subscriptions/taken")), refused);
+        assertRefused(createExpiring(twoDaysUnderOne.clone().setTopic("projects/p1/topics/missing")), refused);
+        assertRefused(createExpiring(twoDaysUnderOne.clone().setFilter("((")), refused);
+        assertRefused(createExpiring(twoDaysUnderOne.clone().setRetryPolicy(
+                RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromMinutes(11)))), refused);
+        // The range of the retention comes first.
+        assertRefused(createExpiring(twoDaysUnderOne.clone().setMessageRetentionDuration(Durations.fromHours(800))),
+                "The value for message retention duration is out of bounds. You passed 800h in the request, "
+                        + "but the value must be between 10m and 744h.");
+        // Parts of a second count, and the text drops them.
+        assertRefused(createExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromMillis(86_400_500)))
+                .setMessageRetentionDuration(Durations.fromMillis(86_400_600))),
+                RETENTION_ABOVE_TTL.formatted(86400, 86400));
+        assertThrows(GcpException.class, () -> service.getSubscription(EXPIRING_SUB));
+
+        Subscription never = createExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ExpirationPolicy.getDefaultInstance())
+                .setMessageRetentionDuration(Durations.fromDays(31))).values.get(0);
+        assertEquals(Durations.fromDays(31), never.getMessageRetentionDuration());
+        Subscription defaulted = createExpiring(Subscription.newBuilder().setName(EXPIRING_SUB + "-default")
+                .setMessageRetentionDuration(Durations.fromDays(31))).values.get(0);
+        assertEquals(Durations.fromDays(31), defaulted.getMessageRetentionDuration());
+    }
+
+    @Test
+    void updateChecksTheExpirationTtlAndTheRetentionAgainstItOnlyWhenTheMaskNamesThem() {
+        service.createTopic("projects/p1/topics/t1");
+        createExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(3))
+                .setMessageRetentionDuration(Durations.fromDays(1)));
+        Subscription.Builder hour = Subscription.newBuilder().setExpirationPolicy(ttlSeconds(3600));
+
+        RecordingObserver<Subscription> missing = updateExpiring(
+                hour.clone().setName("projects/p1/subscriptions/missing"), "expiration_policy");
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertRefused(updateExpiring(hour.clone(), "expiration_policy"), TTL_TOO_SMALL.formatted("1h"));
+        assertRefused(updateExpiring(hour.clone(), "expiration_policy.ttl"), TTL_TOO_SMALL.formatted("1h"));
+        // The TTL comes before the range of the retention, and the retry policy before both.
+        assertRefused(updateExpiring(hour.clone().setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "expiration_policy", "message_retention_duration"), TTL_TOO_SMALL.formatted("1h"));
+        assertRefused(updateExpiring(hour.clone().setRetryPolicy(RetryPolicy.newBuilder()
+                .setMinimumBackoff(Durations.fromMinutes(11))), "expiration_policy", "retry_policy"),
+                "The value for minimum_backoff is out of bounds. You passed 11m in the request, "
+                        + "but the value must be between 0 and 10m.");
+        assertRefused(updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlThatIsNotADuration()),
+                "expiration_policy"),
+                "You have passed an invalid argument to the service (argument=expiration_duration).");
+
+        assertRefused(updateExpiring(Subscription.newBuilder().setMessageRetentionDuration(Durations.fromDays(5)),
+                "message_retention_duration"), RETENTION_ABOVE_TTL.formatted(432000, 259200));
+        assertRefused(updateExpiring(Subscription.newBuilder().setMessageRetentionDuration(Durations.fromHours(800)),
+                "message_retention_duration"),
+                "The value for message retention duration is out of bounds. You passed 800h in the request, "
+                        + "but the value must be between 10m and 744h.");
+        Subscription labelsOnly = updateExpiring(hour.clone().setMessageRetentionDuration(Durations.fromDays(5))
+                .putLabels("a", "b"), "labels").values.get(0);
+        assertEquals(Durations.fromDays(3), labelsOnly.getExpirationPolicy().getTtl());
+        assertEquals(Durations.fromDays(1), labelsOnly.getMessageRetentionDuration());
+
+        Subscription both = updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(5))
+                .setMessageRetentionDuration(Durations.fromDays(4)),
+                "expiration_policy", "message_retention_duration").values.get(0);
+        assertEquals(Durations.fromDays(4), both.getMessageRetentionDuration());
+        assertRefused(updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(2)),
+                "expiration_policy"), RETENTION_ABOVE_TTL.formatted(345600, 172800));
+        StoredSubscription stored = service.getSubscription(EXPIRING_SUB);
+        assertEquals(Map.of("ttl", "432000s"), stored.getExpirationPolicy());
+        assertEquals("345600s", stored.getMessageRetentionDuration());
+
+        // An unset retention follows the TTL of the same request, and no TTL means no limit.
+        Subscription shorter = updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(2)),
+                "expiration_policy", "message_retention_duration").values.get(0);
+        assertEquals(Durations.fromDays(2), shorter.getMessageRetentionDuration());
+        Subscription never = updateExpiring(Subscription.newBuilder()
+                .setExpirationPolicy(ExpirationPolicy.getDefaultInstance())
+                .setMessageRetentionDuration(Durations.fromDays(31)),
+                "expiration_policy", "message_retention_duration").values.get(0);
+        assertFalse(never.getExpirationPolicy().hasTtl());
+        assertEquals(Durations.fromDays(31), never.getMessageRetentionDuration());
+        Subscription back = updateExpiring(Subscription.newBuilder(), "expiration_policy").values.get(0);
+        assertEquals(Durations.fromDays(31), back.getExpirationPolicy().getTtl());
+    }
+
+    @Test
+    void subscriptionStoredWithATtlUnderADayIsServedAndTakesOtherUpdates() {
+        service.createTopic("projects/p1/topics/t1");
+        createExpiring(Subscription.newBuilder());
+        // An earlier release took any TTL.
+        service.getSubscription(EXPIRING_SUB).setExpirationPolicy(Map.of("ttl", "3600s"));
+
+        Subscription labelled = updateExpiring(Subscription.newBuilder().putLabels("a", "b"), "labels").values.get(0);
+        assertEquals(Durations.fromHours(1), labelled.getExpirationPolicy().getTtl());
+        assertEquals(Durations.fromDays(7), labelled.getMessageRetentionDuration());
+        assertRefused(updateExpiring(Subscription.newBuilder().setMessageRetentionDuration(Durations.fromDays(2)),
+                "message_retention_duration"), RETENTION_ABOVE_TTL.formatted(172800, 3600));
+        Subscription day = updateExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(8)),
+                "expiration_policy").values.get(0);
+        assertEquals(Durations.fromDays(8), day.getExpirationPolicy().getTtl());
     }
 
     @Test

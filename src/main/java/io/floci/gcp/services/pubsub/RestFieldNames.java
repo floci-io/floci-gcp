@@ -15,8 +15,10 @@ import java.util.Set;
  */
 final class RestFieldNames {
 
-    // TopicMessageStoragePolicy reads both spellings itself, because its error texts print the name as sent.
-    private static final Set<String> READ_AS_SENT = Set.of("google.pubsub.v1.Topic.message_storage_policy");
+    // TopicMessageStoragePolicy and SubscriptionExpiration read both spellings themselves, because their error
+    // texts print the name as sent.
+    private static final Set<String> READ_AS_SENT = Set.of(
+            "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Subscription.expiration_policy");
     private static final String FIELD_MASK = "google.protobuf.FieldMask";
 
     private RestFieldNames() {}

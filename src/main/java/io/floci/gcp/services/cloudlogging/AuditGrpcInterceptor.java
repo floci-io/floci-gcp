@@ -14,7 +14,6 @@ import io.grpc.ForwardingServerCall.SimpleForwardingServerCall;
 import io.grpc.ForwardingServerCallListener.SimpleForwardingServerCallListener;
 import io.grpc.Context;
 import io.grpc.Contexts;
-import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -26,8 +25,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -65,7 +62,7 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
         }
         String service = call.getMethodDescriptor().getServiceName();
         String method = call.getMethodDescriptor().getBareMethodName();
-        String callerIp = callerIp(call);
+        String callerIp = ClientAddress.GRPC.get();
         AtomicReference<AuditLogRecorder.Call> audited = new AtomicReference<>();
         ServerCall<ReqT, RespT> recording = new SimpleForwardingServerCall<>(call) {
             @Override
@@ -119,18 +116,5 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
             LOG.debugf(e, "No audit mapping for gRPC %s/%s", service, method);
             return Optional.empty();
         }
-    }
-
-    /** The client address the server recorded from the HTTP request, else the connection's peer. */
-    private static String callerIp(ServerCall<?, ?> call) {
-        String forwarded = ClientAddress.GRPC.get();
-        if (forwarded != null) {
-            return forwarded;
-        }
-        SocketAddress address = call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR);
-        if (address instanceof InetSocketAddress inet && inet.getAddress() != null) {
-            return inet.getAddress().getHostAddress();
-        }
-        return null;
     }
 }

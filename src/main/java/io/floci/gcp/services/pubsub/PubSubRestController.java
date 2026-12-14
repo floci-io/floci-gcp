@@ -153,6 +153,7 @@ public class PubSubRestController {
                 stringValue(body, "filter"),
                 pushEndpoint(body),
                 pushOidcToken(body),
+                pushAttributes(body),
                 objectMap(body, "bigqueryConfig"),
                 expirationPolicy(body),
                 retryPolicy(body),
@@ -160,7 +161,7 @@ public class PubSubRestController {
                 maxDeliveryAttempts(body),
                 booleanValue(body, "enableMessageOrdering"),
                 booleanValue(body, "enableExactlyOnceDelivery"));
-        return Response.ok(subscriptionResponse(subscription)).build();
+        return Response.ok(subscriptionResponse(subscription, PushAttributes.ofCreated(subscription))).build();
     }
 
     @GET
@@ -195,6 +196,8 @@ public class PubSubRestController {
                                        @QueryParam("updateMask") String updateMask,
                                        Map<String, Object> body) {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
+        List<String> maskPaths = updateMaskPaths(updateMask(updateMask, body));
+        Map<String, String> pushAttributes = pushAttributes(subscriptionBody);
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 intValue(subscriptionBody, "ackDeadlineSeconds"),
@@ -204,6 +207,7 @@ public class PubSubRestController {
                 stringValue(subscriptionBody, "filter"),
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
+                pushAttributes,
                 objectMap(subscriptionBody, "bigqueryConfig"),
                 expirationPolicy(subscriptionBody),
                 retryPolicy(subscriptionBody),
@@ -211,8 +215,11 @@ public class PubSubRestController {
                 maxDeliveryAttempts(subscriptionBody) == 0 ? null : maxDeliveryAttempts(subscriptionBody),
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
-                updateMaskPaths(updateMask(updateMask, body)));
-        return Response.ok(subscriptionResponse(subscription)).build();
+                maskPaths);
+        // A request without a mask replaces the whole subscription here.
+        boolean attributesMasked = maskPaths.isEmpty() || PushAttributes.masked(maskPaths);
+        return Response.ok(subscriptionResponse(subscription,
+                PushAttributes.ofUpdated(attributesMasked, pushAttributes, subscription))).build();
     }
 
     @DELETE
@@ -279,7 +286,8 @@ public class PubSubRestController {
         if (endpoint == null && value(body, "pushConfig") instanceof Map<?, ?>) {
             endpoint = "";
         }
-        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body));
+        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body),
+                pushAttributes(body));
         return Response.ok(Map.of()).build();
     }
 
@@ -525,6 +533,11 @@ public class PubSubRestController {
     }
 
     private static Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
+        return subscriptionResponse(subscription, null);
+    }
+
+    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription,
+            Map<String, String> pushAttributes) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", subscription.getName());
         response.put("topic", subscription.getTopic());
@@ -552,9 +565,12 @@ public class PubSubRestController {
                 }
                 pushConfig.put("oidcToken", oidcToken);
             }
+            if (pushAttributes != null) {
+                pushConfig.put("attributes", pushAttributes);
+            }
             response.put("pushConfig", pushConfig);
         } else if (subscription.getBigQueryConfig() == null) {
-            response.put("pushConfig", Map.of());
+            response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
         }
         if (subscription.getBigQueryConfig() != null) {
             Map<String, Object> bigQueryConfig = new LinkedHashMap<>(subscription.getBigQueryConfig());
@@ -647,6 +663,11 @@ public class PubSubRestController {
     private static String pushEndpoint(Map<String, Object> body) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
         return pushConfig == null ? null : stringValue(pushConfig, "pushEndpoint");
+    }
+
+    private static Map<String, String> pushAttributes(Map<String, Object> body) {
+        Map<String, Object> pushConfig = objectMap(body, "pushConfig");
+        return pushConfig == null ? null : stringMap(pushConfig, "attributes");
     }
 
     private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body) {

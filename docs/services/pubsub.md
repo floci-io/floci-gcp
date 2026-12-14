@@ -341,6 +341,12 @@ publish its public key, so a receiver has to skip signature verification locally
 floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
 rejects restricted callers configuring OIDC targets in enforce mode.
 
+`PushConfig.attributes` can name the endpoint version as `x-goog-version`: `v1`, `v1beta1` or `v1beta2`. Any
+other value is `INVALID_ARGUMENT`. As in Pub/Sub, a push subscription keeps its version, the responses of
+`CreateSubscription` and `UpdateSubscription` show it in `push_config.attributes`, and a get or a list
+leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
+the request, for a pull subscription too. floci-gcp sends the same request body for every version.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message

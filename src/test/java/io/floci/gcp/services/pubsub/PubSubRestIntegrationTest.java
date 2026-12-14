@@ -1796,13 +1796,113 @@ class PubSubRestIntegrationTest {
                         {
                           "subscription": {"ackDeadlineSeconds": 55,
                                            "pushConfig": {"pushEndpoint": "http://127.0.0.1:1/other"}},
-                          "updateMask": "ackDeadlineSeconds,pushConfig.attributes"
+                          "updateMask": "ackDeadlineSeconds,pushConfig.bogus"
                         }
                         """)
                 .when().patch(oidcSub).then().statusCode(400);
 
         assertOidcSubscriptionIntact();
         given().when().get(oidcSub).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+    }
+
+    private static void patchSubscription(String path, String subscription, String updateMask, int status,
+            String attributesPath, Object attributes) {
+        given().contentType("application/json")
+                .body("{\"subscription\": " + subscription + ", \"updateMask\": \"" + updateMask + "\"}")
+                .when().patch(path).then().statusCode(status).body(attributesPath, equalTo(attributes));
+    }
+
+    @Test
+    void pushAttributesMaskIsAcceptedAndTheUpdateResponseCarriesTheAttributes() {
+        String project = "pubsub-push-attributes";
+        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/t\", "
+                        + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().put(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+
+        given().contentType("application/json")
+                .body("""
+                        {
+                          "subscription": {"labels": {"foo": "bar", "bat": "baz"},
+                                           "pushConfig": {"attributes": {"x-goog-version": "v1beta1"}}},
+                          "updateMask": "labels,pushConfig.attributes"
+                        }
+                        """)
+                .when().patch(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("foo", "bar", "bat", "baz")))
+                .body("pushConfig", equalTo(Map.of("attributes", Map.of("x-goog-version", "v1beta1"))));
+        given().when().get(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("foo", "bar", "bat", "baz")))
+                .body("pushConfig", anEmptyMap());
+
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"foo\": \"bar\"}}}", "push_config.attributes",
+                200, "pushConfig.attributes", Map.of("foo", "bar", "x-goog-version", "v1"));
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"V1BETA2\"}}}",
+                "pushConfig", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta2"));
+        // A mask that leaves the attributes alone reads none from the request.
+        patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}, "
+                + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                "labels", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1"));
+
+        for (String mask : List.of("pushConfig.attributes", "pushConfig")) {
+            patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}, "
+                    + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                    "labels," + mask, 400, "error.message",
+                    "Invalid push endpoint version given in push config (version=v9).");
+        }
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("Invalid push endpoint version given in push config (version=v9)."));
+        given().when().get(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("a", "b")))
+                .body("pushConfig", anEmptyMap());
+    }
+
+    @Test
+    void pushSubscriptionKeepsItsEndpointVersionAndShowsItOnCreateAndUpdateOnly() {
+        String project = "pubsub-push-version";
+        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        String topic = "\"topic\": \"projects/" + project + "/topics/t\"";
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"v9\"}}}")
+                .when().put(sub).then().statusCode(400)
+                .body("error.message", equalTo("Invalid push endpoint version given in push config (version=v9)."));
+        given().when().get(sub).then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"V1BETA2\", \"foo\": \"bar\"}}}")
+                .when().put(sub).then().statusCode(200)
+                .body("pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook",
+                        "attributes", Map.of("x-goog-version", "v1beta2"))));
+        given().when().get(sub).then().statusCode(200)
+                .body("pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook")));
+        given().when().get("/v1/projects/" + project + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook")));
+
+        patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}}", "labels",
+                200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta2"));
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/other\"}}",
+                "pushConfig.pushEndpoint", 200, "pushConfig",
+                Map.of("pushEndpoint", "http://127.0.0.1:1/other", "attributes", Map.of("x-goog-version", "v1beta2")));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(200);
+        patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}}", "labels",
+                200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta1"));
+        // The whole push config is replaced, so the version goes back to the default.
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}",
+                "pushConfig", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1"));
     }
 
     @Test

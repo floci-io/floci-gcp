@@ -1336,6 +1336,44 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(33)
+    void subscriptionUpdateTakesThePushAttributesMaskAndReturnsTheAttributes() {
+        ProjectTopicName topicName =
+                ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("push-attributes-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("push-attributes"));
+        Subscription.Builder named = Subscription.newBuilder().setName(subName.toString());
+        FieldMask mask = FieldMask.newBuilder().addPaths("labels").addPaths("push_config.attributes").build();
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 10);
+
+            Subscription updated = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(named.clone().putLabels("team", "data")
+                            .setPushConfig(PushConfig.newBuilder().putAttributes("x-goog-version", "v1beta1")))
+                    .setUpdateMask(mask)
+                    .build());
+            assertThat(updated.getLabelsMap()).containsExactly(Map.entry("team", "data"));
+            assertThat(updated.getPushConfig().getAttributesMap())
+                    .containsExactly(Map.entry("x-goog-version", "v1beta1"));
+            assertThat(subscriptionAdminClient.getSubscription(subName).getPushConfig().getAttributesMap()).isEmpty();
+
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(
+                    UpdateSubscriptionRequest.newBuilder()
+                            .setSubscription(named.clone().putLabels("team", "other")
+                                    .setPushConfig(PushConfig.newBuilder().putAttributes("x-goog-version", "v9")))
+                            .setUpdateMask(mask)
+                            .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("Invalid push endpoint version given in push config (version=v9).");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getLabelsMap())
+                    .containsExactly(Map.entry("team", "data"));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void updateSubscriptionPreservesPushConfigPresence(boolean explicitConfig) throws Exception {
@@ -1378,7 +1416,9 @@ class PubSubTest {
     private static void createPushSubscription(ProjectTopicName topic, ProjectSubscriptionName sub) {
         topicAdminClient.createTopic(topic);
         PushConfig push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
-        assertThat(subscriptionAdminClient.createSubscription(sub, topic, push, 10).getPushConfig()).isEqualTo(push);
+        // The create response adds the endpoint version, which a get leaves out.
+        assertThat(subscriptionAdminClient.createSubscription(sub, topic, push, 10).getPushConfig())
+                .isEqualTo(push.toBuilder().putAttributes("x-goog-version", "v1").build());
     }
 
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,

@@ -3043,6 +3043,17 @@ class SqlDialectTranslatorTest {
                 {"SELECT t.s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) t", "a"},
                 {"SELECT s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s UNION ALL SELECT STRUCT(3, 4))", "a"},
                 {"SELECT STRUCT(1 AS a, 2 AS a).a", "a"},
+                {"SELECT (STRUCT(1 AS a, 2 AS a)).a", "a"},
+                {"SELECT 1 + ((STRUCT<a INT64, a INT64>(1, 2))).a", "a"},
+                {"SELECT s.x FROM (SELECT STRUCT(x, x) s FROM UNNEST([1]) x)", "x"},
+                {"SELECT t.s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) s) t", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) s) SELECT s.a FROM t", "a"},
+                {"SELECT s.a FROM ((SELECT STRUCT(1 AS a, 2 AS a) AS s) UNION ALL SELECT STRUCT(3 AS a, 4 AS b) AS s)",
+                        "a"},
+                {"SELECT COALESCE((SELECT s.a), 0) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 + ((SELECT s.a)) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT (SELECT 1 FROM (SELECT 5 AS s)), COALESCE((SELECT s.a), 0)"
+                        + " FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
                 {"SELECT STRUCT<a INT64, a INT64>(1, 2).a", "a"},
                 {"SELECT e.a FROM UNNEST([STRUCT(1 AS a, 2 AS a)]) e", "a"},
                 {"SELECT s.t.x FROM (SELECT STRUCT(STRUCT(1 AS x, 2 AS x) AS t) AS s)", "x"},
@@ -3077,7 +3088,21 @@ class SqlDialectTranslatorTest {
                 "SELECT (SELECT s.k FROM (SELECT 7 AS k) s) FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
                 "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s), (SELECT s.a FROM (SELECT 1 AS v))",
                 "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) JOIN (SELECT s.a FROM (SELECT 1 AS v)) ON TRUE",
-                "SELECT STRUCT(x, x + 1 AS y) AS s FROM UNNEST([2, 1]) x ORDER BY s.x"}) {
+                "SELECT STRUCT(x, x + 1 AS y) AS s FROM UNNEST([2, 1]) x ORDER BY s.x",
+                // A field read off the constructor is that field, not the constructor.
+                "SELECT s.a FROM (SELECT STRUCT<a INT64, a INT64, y STRUCT<a INT64>>(1, 2, STRUCT(3 AS a)).y AS s)",
+                "SELECT s.t.a FROM (SELECT STRUCT(STRUCT<a INT64, a INT64, y STRUCT<a INT64>>(1, 2, STRUCT(3 AS a)).y"
+                        + " AS t) AS s)",
+                "SELECT STRUCT(STRUCT(1 AS a, 2 AS a)).a",
+                // A CTE private to another CTE's body is not the one the statement reads.
+                "WITH t AS (SELECT STRUCT(1 AS a) AS s), u AS (WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " SELECT 1 AS k FROM t) SELECT t.s.a FROM t",
+                // The parenthesized first branch names the fields.
+                "SELECT s.a FROM ((SELECT STRUCT(1 AS a, 2 AS b) AS s) UNION ALL SELECT STRUCT(3 AS a, 4 AS a) AS s)",
+                // A CTE's body reads no column of the query around it.
+                "SELECT (WITH c AS (SELECT s.a AS v) SELECT v FROM c) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
+                // An anonymous parent is a missing field, which the missing-field check reports.
+                "SELECT STRUCT(STRUCT(1 AS a, 2 AS a)) AS s FROM UNNEST([1]) ORDER BY s._field_1.a"}) {
             assertNotNull(sql(query), query);
         }
     }

@@ -9858,11 +9858,20 @@ final class SqlDialectTranslator {
                                         Set<Integer> implicitAliases) {
         for (int i = start; i < end; i++) {
             if (tokens.get(i).isKeyword("STRUCT") && !isPrecededByDot(i)) {
-                // A path read straight off a constructor, STRUCT(1 AS a, 2 AS a).a.
+                // A path read straight off a constructor, STRUCT(1 AS a, 2 AS a).a, or off one in parentheses.
                 int constructorClose = structConstructorClose(i, end);
-                if (constructorClose >= 0) {
-                    refuseAmbiguousStructPath(nestedStructFields(significant(i, constructorClose + 1)),
-                            pathSegmentsAfter(constructorClose, end));
+                int wrapperClose = constructorClose;
+                for (int open = significantBefore(i); constructorClose >= 0 && open >= start
+                        && tokens.get(open).isPunct("(") && !isCallParenthesis(open); open = significantBefore(open)) {
+                    int close = nextSignificant(wrapperClose + 1, end);
+                    if (close < 0 || matchingParen(open) != close) {
+                        break;
+                    }
+                    wrapperClose = close;
+                }
+                List<Token> path = constructorClose < 0 ? List.of() : pathSegmentsAfter(wrapperClose, end);
+                if (!path.isEmpty()) {
+                    refuseAmbiguousStructPath(nestedStructFields(significant(i, constructorClose + 1)), path);
                 }
             }
             if (tokens.get(i).isKeyword("STRUCT") || tokens.get(i).isKeyword("ARRAY")) {
@@ -9924,19 +9933,43 @@ final class SqlDialectTranslator {
         Map<String, Integer> visible = scope.sources();
         boolean alias = scope.aliasColumns().containsKey(head);
         while (visible != null && !visible.containsKey(head) && !alias) {
-            int open = enclosingParenthesis(select);
-            int depth = open < 0 ? -1 : parenthesisDepth(open);
-            select = open < 0 ? -1 : precedingSelect(open, depth);
-            if (select < 0 || isFromSource(select, depth, open)) {
-                // The outermost query, or a derived table, which reads no column of a query around it.
+            int[] enclosing = enclosingQuery(select);
+            if (enclosing == null || isFromSource(enclosing[0], parenthesisDepth(enclosing[1]), enclosing[1])) {
+                // The outermost query, a CTE, or a derived table, which reads no column of a query around it.
                 return;
             }
+            select = enclosing[0];
+            int depth = parenthesisDepth(select);
             if (resolveSourceStructPath(sourceStructColumns(select, depth), head, path)) {
                 return;
             }
             visible = sourceColumnCounts(select);
             alias = sourceAliasColumnCounts(select, depth).containsKey(head);
         }
+    }
+
+    /**
+     * The SELECT of the query a nested query at {@code select} sits in, and the outermost parenthesis between them,
+     * past any function or grouping parentheses: {@code COALESCE((SELECT s.a), 0)} is in the query around the call.
+     * Null for the outermost query and for a CTE's body, which sees only the CTEs before it.
+     */
+    private int[] enclosingQuery(int select) {
+        int open = enclosingParenthesis(select);
+        while (open >= 0) {
+            int before = significantBefore(open);
+            if (before >= 0 && tokens.get(before).isKeyword("AS")) {
+                return null;
+            }
+            int container = enclosingParenthesis(open);
+            int depth = parenthesisDepth(open);
+            for (int i = open - 1; i > container; i--) {
+                if (parenthesisDepth(i) == depth && tokens.get(i).isKeyword("SELECT")) {
+                    return new int[] {i, open};
+                }
+            }
+            open = container;
+        }
+        return null;
     }
 
     /** True when the parenthesis at {@code open} starts one of the FROM sources of the query at {@code select}. */
@@ -9991,7 +10024,8 @@ final class SqlDialectTranslator {
             }
             int body = tokens.get(start).isPunct("(") ? start
                     : !source.directTable() && (tokens.get(start).kind == Kind.IDENT
-                    || tokens.get(start).kind == Kind.QIDENT) ? cteBodyOpen(tokens.get(start).identifierText(), start)
+                    || tokens.get(start).kind == Kind.QIDENT)
+                    ? visibleCteBodyOpen(tokens.get(start).identifierText(), start)
                     : -1;
             Map<String, Map<String, List<Token>>> columns = body < 0 ? Map.of() : queryStructColumns(body);
             any |= !columns.isEmpty();
@@ -10003,8 +10037,16 @@ final class SqlDialectTranslator {
     /** The fields of the STRUCT constructor each {@code ... AS name} item of a parenthesized query builds. */
     private Map<String, Map<String, List<Token>>> queryStructColumns(int open) {
         int close = matchingParen(open);
-        int depth = parenthesisDepth(open) + 1;
-        for (int i = open + 1; i < close; i++) {
+        // The first set operation branch names the result, even in its own parentheses: ((SELECT ...) UNION ALL ...).
+        int first = nextSignificant(open + 1, close);
+        while (first >= 0 && tokens.get(first).isPunct("(")) {
+            first = nextSignificant(first + 1, close);
+        }
+        if (first < 0) {
+            return Map.of();
+        }
+        int depth = parenthesisDepth(first);
+        for (int i = first; i < close; i++) {
             if (!tokens.get(i).isKeyword("SELECT") || parenthesisDepth(i) != depth) {
                 continue;
             }
@@ -10015,14 +10057,15 @@ final class SqlDialectTranslator {
             Map<String, Map<String, List<Token>>> columns = new HashMap<>();
             for (int[] item : items) {
                 int as = topLevelAs(item[0], item[1]);
-                int name = as < 0 ? -1 : nextSignificant(as + 1, item[1]);
-                int first = nextSignificant(item[0], as < 0 ? item[1] : as);
-                if (name < 0 || first < 0 || !isName(tokens.get(name))
-                        || !(tokens.get(first).isKeyword("STRUCT") || tokens.get(first).isKeyword("CAST")
-                        || tokens.get(first).isKeyword("SAFE_CAST") || tokens.get(first).isPunct("("))) {
+                int name = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
+                int expressionEnd = as >= 0 ? as : name;
+                int head = expressionEnd < 0 ? -1 : nextSignificant(item[0], expressionEnd);
+                if (name < 0 || head < 0 || !isName(tokens.get(name))
+                        || !(tokens.get(head).isKeyword("STRUCT") || tokens.get(head).isKeyword("CAST")
+                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("("))) {
                     continue;
                 }
-                Map<String, List<Token>> fields = nestedStructFields(significant(item[0], as));
+                Map<String, List<Token>> fields = nestedStructFields(significant(item[0], expressionEnd));
                 if (fields != null) {
                     columns.putIfAbsent(tokens.get(name).identifierText().toLowerCase(Locale.ROOT), fields);
                 }
@@ -10030,6 +10073,36 @@ final class SqlDialectTranslator {
             return columns;
         }
         return Map.of();
+    }
+
+    /**
+     * The body of the CTE named {@code name} that a reference at {@code before} sees: the nearest declaration whose
+     * WITH scope holds the reference, not one private to another CTE's body. -1 when none does.
+     */
+    private int visibleCteBodyOpen(String name, int before) {
+        String normalized = name.toLowerCase(Locale.ROOT);
+        for (int at = before; at > 0; ) {
+            int open = cteBodyOpen(name, at);
+            if (open < 0) {
+                return -1;
+            }
+            int declaration = previousSignificant(previousSignificant(open - 1) - 1);
+            // The WITH that declares it is the innermost scope of that name around the declaration.
+            int[] declaring = null;
+            for (CteScope scope : cteScopes) {
+                int start = tokens.indexOf(scope.start());
+                int end = scope.end() == null ? tokens.size() : tokens.indexOf(scope.end());
+                if (scope.name().equals(normalized) && start < declaration && declaration < end
+                        && (declaring == null || start > declaring[0])) {
+                    declaring = new int[] {start, end};
+                }
+            }
+            if (declaring != null && declaring[0] < before && before < declaring[1]) {
+                return open;
+            }
+            at = declaration;
+        }
+        return -1;
     }
 
     /** The fields of the first element of {@code UNNEST([STRUCT(...), ...])}, or null for any other UNNEST. */
@@ -15532,6 +15605,11 @@ final class SqlDialectTranslator {
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);
             if (open >= 0 && tokens.get(open).isPunct("<")) {
+                int constructor = typeConstructorParenthesis(open, last);
+                if (constructor >= 0 && matchingParen(constructor) != last) {
+                    // A typed constructor read further, STRUCT<a INT64, y STRUCT<b INT64>>(1, ...).y, is not it.
+                    return null;
+                }
                 fields = declaredStructFields(start);
             } else if (open < 0 || !tokens.get(open).isPunct("(") || matchingParen(open) != last) {
                 return null;
@@ -15565,6 +15643,28 @@ final class SqlDialectTranslator {
             return null;
         }
         return fields.isEmpty() ? null : fields;
+    }
+
+    /**
+     * The {@code (} that opens the values of a typed constructor whose type opens at {@code angle}, or -1 for a type
+     * alone: {@code STRUCT<x INT64>(1)} has one, the {@code STRUCT<x INT64>} of a declaration does not. A {@code >>}
+     * closing this type and an outer one at once ends it.
+     */
+    private int typeConstructorParenthesis(int angle, int last) {
+        int depth = 0;
+        for (int i = angle; i <= last; i++) {
+            Token token = tokens.get(i);
+            if (token.isPunct("<")) {
+                depth++;
+            } else if (token.kind == Kind.PUNCT && token.text.matches(">+")) {
+                depth -= token.text.length();
+            }
+            if (depth <= 0) {
+                int next = nextSignificant(i + 1, last + 1);
+                return next >= 0 && tokens.get(next).isPunct("(") ? next : -1;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -15996,8 +16096,28 @@ final class SqlDialectTranslator {
             if (repeatedStructFieldNames.getOrDefault(level, Set.of()).contains(key)) {
                 throw invalidQuery("Struct field name " + segment.identifierText() + " is ambiguous");
             }
+            if (anonymousStructFields.getOrDefault(level, Set.of()).contains(List.of(key))
+                    && !structPathRemap.getOrDefault(level, Map.of()).containsKey(key)) {
+                // A _field_N no path can name: the missing-field check reports it, not a field below it.
+                return;
+            }
             level = nestedStructFields(level.get(key));
         }
+    }
+
+    /** Keywords a parenthesized value can follow; after any other name, a parenthesis is a call's or a type's. */
+    private static final Set<String> GROUPING_PARENTHESIS_AFTER = Set.of("SELECT", "WHERE", "AND", "OR", "NOT", "ON",
+            "WHEN", "THEN", "ELSE", "BY", "HAVING", "QUALIFY", "DISTINCT", "ALL");
+
+    /**
+     * True when the parenthesis at {@code open} holds a call's arguments, {@code COALESCE(...)} or
+     * {@code STRUCT(...)}, not one value: {@code (STRUCT(...)).a} reads the constructor, {@code STRUCT(STRUCT(...)).a}
+     * the outer STRUCT.
+     */
+    private boolean isCallParenthesis(int open) {
+        int before = significantBefore(open);
+        return before >= 0 && (tokens.get(before).kind == Kind.QIDENT || tokens.get(before).kind == Kind.IDENT
+                && !GROUPING_PARENTHESIS_AFTER.contains(tokens.get(before).upper()));
     }
 
     /** The names of a path after the token at {@code head}: {@code s.t.x} gives t and x for the {@code s}. */

@@ -1,8 +1,8 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.services.kafka.model.ClusterState;
 import io.floci.gcp.services.kafka.model.ConnectorState;
 import io.floci.gcp.services.kafka.model.StoredCluster;

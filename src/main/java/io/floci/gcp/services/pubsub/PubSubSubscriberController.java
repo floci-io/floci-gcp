@@ -68,6 +68,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            if (request.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(request.getMessageRetentionDuration());
+            }
             DeadLetterPolicy deadLetterPolicy = request.getDeadLetterPolicy();
             StoredSubscription stored = service.createSubscription(
                     request.getName(), request.getTopic(), request.getAckDeadlineSeconds(),
@@ -76,6 +79,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                             ? Durations.toString(request.getMessageRetentionDuration()) : null,
                     request.getFilter(),
                     request.hasPushConfig() ? request.getPushConfig().getPushEndpoint() : null,
+                    PubSubService.PushOidcToken.of(request.getPushConfig()),
                     storedBigQueryConfig(request), storedExpirationPolicy(request),
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
@@ -184,7 +188,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void modifyPushConfig(ModifyPushConfigRequest request, StreamObserver<Empty> responseObserver) {
         LOG.infof("modifyPushConfig subscription=%s", request.getSubscription());
         try {
-            service.modifyPushConfig(request.getSubscription(), request.getPushConfig());
+            service.modifyPushConfig(request.getSubscription(), request.hasPushConfig() ? request.getPushConfig() : null);
             responseObserver.onNext(Empty.getDefaultInstance());
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -318,11 +322,16 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     if (request.getModifyDeadlineAckIdsCount() > 0 || request.getModifyDeadlineSecondsCount() > 0) {
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
-                    List<ReceivedMessage> messages = service.pull(sub, 1000, streamAckDeadlineSeconds);
+                    PubSubService.PullResult result = service.pull(sub, 1000, streamAckDeadlineSeconds);
+                    List<ReceivedMessage> messages = result.messages();
                     if (!messages.isEmpty()) {
                         LOG.debugf("streamingPull deliver subscription=%s messages=%d", sub, messages.size());
-                        responseObserver.onNext(StreamingPullResponse.newBuilder()
-                                .addAllReceivedMessages(messages).build());
+                        StreamingPullResponse.Builder response = StreamingPullResponse.newBuilder()
+                                .addAllReceivedMessages(messages);
+                        if (result.messageOrderingEnabled()) {
+                            response.getSubscriptionPropertiesBuilder().setMessageOrderingEnabled(true);
+                        }
+                        responseObserver.onNext(response.build());
                     }
                 }
             };
@@ -508,15 +517,24 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             builder.setFilter(stored.getFilter());
         }
         if (stored.getPushEndpoint() != null) {
-            builder.setPushConfig(PushConfig.newBuilder().setPushEndpoint(stored.getPushEndpoint()).build());
-        }
-        if (stored.getMessageRetentionDuration() != null) {
-            try {
-                builder.setMessageRetentionDuration(Durations.parse(stored.getMessageRetentionDuration()));
-            } catch (ParseException e) {
-                LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
-                        stored.getName(), stored.getMessageRetentionDuration());
+            PushConfig.Builder pushConfig = PushConfig.newBuilder().setPushEndpoint(stored.getPushEndpoint());
+            if (stored.getPushOidcServiceAccountEmail() != null) {
+                PushConfig.OidcToken.Builder oidc = PushConfig.OidcToken.newBuilder()
+                        .setServiceAccountEmail(stored.getPushOidcServiceAccountEmail());
+                if (stored.getPushOidcAudience() != null) {
+                    oidc.setAudience(stored.getPushOidcAudience());
+                }
+                pushConfig.setOidcToken(oidc);
             }
+            builder.setPushConfig(pushConfig);
+        }
+        String retention = MessageRetention.ofSubscription(
+                stored.getMessageRetentionDuration(), stored.getExpirationPolicy());
+        try {
+            builder.setMessageRetentionDuration(Durations.parse(retention));
+        } catch (ParseException e) {
+            LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
+                    stored.getName(), retention);
         }
         if (stored.getBigQueryConfig() != null) {
             Map<String, Object> config = stored.getBigQueryConfig();
@@ -542,17 +560,17 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             builder.setBigqueryConfig(bigQuery.build());
         }
         if (stored.getExpirationPolicy() != null) {
+            ExpirationPolicy.Builder policy = ExpirationPolicy.newBuilder();
             Object ttl = stored.getExpirationPolicy().get("ttl");
             if (ttl != null) {
                 try {
-                    builder.setExpirationPolicy(ExpirationPolicy.newBuilder()
-                            .setTtl(Durations.parse(ttl.toString()))
-                            .build());
+                    policy.setTtl(Durations.parse(ttl.toString()));
                 } catch (ParseException e) {
                     LOG.debugf(e, "Ignoring invalid expiration TTL for subscription %s: %s",
                             stored.getName(), ttl);
                 }
             }
+            builder.setExpirationPolicy(policy.build());
         }
         if (stored.getDeadLetterTopic() != null) {
             builder.setDeadLetterPolicy(DeadLetterPolicy.newBuilder()
@@ -595,10 +613,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     }
 
     private static Map<String, Object> storedExpirationPolicy(Subscription request) {
-        if (!request.hasExpirationPolicy() || !request.getExpirationPolicy().hasTtl()) {
-            return null;
-        }
-        return Map.of("ttl", Durations.toString(request.getExpirationPolicy().getTtl()));
+        return request.hasExpirationPolicy()
+                ? PubSubService.storedExpirationPolicy(request.getExpirationPolicy()) : null;
     }
 
     private static String stringValue(Map<String, Object> values, String key) {

@@ -13,13 +13,13 @@ import com.google.monitoring.v3.TimeSeries;
 import com.google.monitoring.v3.TypedValue;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
-import io.floci.gcp.core.storage.InMemoryStorage;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import io.floci.gcp.services.cloudmonitoring.model.StoredTimeSeriesPoint;
 import io.grpc.Status;
-import io.floci.gcp.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

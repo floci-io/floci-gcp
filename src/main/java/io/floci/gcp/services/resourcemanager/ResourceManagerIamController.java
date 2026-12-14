@@ -1,5 +1,6 @@
 package io.floci.gcp.services.resourcemanager;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -9,7 +10,6 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.List;
@@ -17,7 +17,7 @@ import java.util.Map;
 
 @Path("/v1/projects")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ResourceManagerIamController {
 
     private final IamService iamService;

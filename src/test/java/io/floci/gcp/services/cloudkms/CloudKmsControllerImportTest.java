@@ -6,7 +6,7 @@ import com.google.cloud.kms.v1.ImportJob;
 import com.google.cloud.kms.v1.ListImportJobsRequest;
 import com.google.cloud.kms.v1.ListImportJobsResponse;
 import com.google.cloud.kms.v1.ProtectionLevel;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.cloudkms.model.StoredImportJob;
 import io.grpc.stub.StreamObserver;
 import io.vertx.core.Context;

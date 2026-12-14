@@ -1,13 +1,13 @@
 package io.floci.gcp.services.gke;
 
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 /**
@@ -17,7 +17,7 @@ import jakarta.ws.rs.core.Response;
  */
 @Path("/container/v1/projects/{project}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class KubernetesProjectController {
 
     private final GkeService gkeService;

@@ -219,6 +219,10 @@ status queries and chunks need only the session URL and may omit the `Authorizat
 header. Keep session URLs secret and share them only with clients that may complete
 the upload.
 
+A browser that receives the session URL sends a CORS preflight (`OPTIONS`) before its
+first chunk. The session URL is a JSON API route, so the preflight gets the JSON API
+defaults described under [CORS](#cors), whatever the bucket's `cors` configuration says.
+
 Session behavior matches GCS:
 
 | Request to the session URL | Response |
@@ -228,8 +232,23 @@ Session behavior matches GCS:
 | Status query (`Content-Range: bytes */<total>` or `bytes */*`) | `308` with the received range, or `200` with the object metadata once complete |
 | Chunk already received in full | `308` with the unchanged received range, without appending it again |
 | Chunk starting past the received bytes | `503` with a `text/plain` body, matching GCS |
-| Any request after completion | `200` with the stored object metadata |
+| Any chunk or status query after completion | `200` with the stored object metadata |
+| `DELETE` on an unfinished session | `499`, and the session is cancelled without creating the object |
+| Any request after cancellation | `404` |
 | Unknown or expired `upload_id` | `404` |
+| Chunk, status query or `DELETE` on a path naming another bucket than the session's | `404`, and the session is left untouched |
+
+A `DELETE` on a session that has already completed answers `404` and leaves the object in
+place. How GCS answers that case is not documented, so this behavior is not verified
+against it.
+
+Clients send every request to the session URL exactly as `Location` returned it, so the
+path always names the session's bucket. GCS does not document a session URL edited to name
+another bucket; floci-gcp answers it like an unknown session, and Service Usage checks the
+project that owns the bucket in the path, as on every other JSON API route. With Service
+Usage enforcement on and Storage disabled for that project, the request answers `403` before
+the session is looked up. A malformed `Content-Range` answers `400` before the session is
+looked up, so it does not tell a session on another bucket apart from an unknown one.
 
 The offset gap is the one session error GCS does not serve as JSON. Its body is the bare
 message as `text/plain`, and the Java SDK sniffs that content type to tell a client-side
@@ -306,6 +325,32 @@ http://my-bucket.localhost.floci.io:4588/hello.txt
 
 The embedded DNS server resolves `*.localhost.floci.io` to floci-gcp's container IP when running inside Docker, so virtual-hosted URLs work from sidecar containers without extra DNS configuration.
 
+## CORS
+
+As in GCS, the JSON API and the XML API answer cross-origin requests differently.
+
+The JSON API routes (`/storage/v1/...`, `/upload/storage/v1/...`, `/download/storage/v1/...`
+and `/batch/storage/v1`) always allow CORS requests and ignore the bucket's `cors`
+configuration:
+
+| Request | Response headers |
+|---|---|
+| Preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) | `200` with `Access-Control-Allow-Origin` set to the request's origin, `Access-Control-Allow-Methods: DELETE, GET, HEAD, PATCH, POST, PUT`, `Access-Control-Allow-Headers` set to the request's `Access-Control-Request-Headers` (omitted when the request sends none) and `Access-Control-Max-Age: 3600` |
+| Preflight without `Access-Control-Request-Method` | `404` with `Access-Control-Allow-Credentials: true` |
+| Any other request with `Origin` | `Access-Control-Allow-Origin` set to the request's origin and `Access-Control-Allow-Credentials: true` |
+
+The XML API path-style routes (`/{bucket}` and `/{bucket}/{object}`) evaluate the bucket's
+`cors` rules. A preflight gets CORS headers only when a rule lists the origin and the
+requested method, and a request gets them only when a rule lists its origin and method.
+Without a match the response carries no CORS headers.
+
+The JSON API rules follow the
+[GCS CORS documentation](https://cloud.google.com/storage/docs/cross-origin). Points it
+leaves open are not verified against GCS: whether a JSON API preflight carries
+`Access-Control-Allow-Credentials`, the body of the `404` answer to a preflight without a
+method, and `Access-Control-Expose-Headers` on JSON API responses, which floci-gcp does
+not send. floci-gcp also sends `Vary: Origin` whenever it echoes the request's origin.
+
 ## Supported Operations
 
 **Cloud Storage gRPC v2:**
@@ -315,7 +360,15 @@ The embedded DNS server resolves `*.localhost.floci.io` to floci-gcp's container
   `RewriteObject`; object system metadata (`cacheControl`, `contentDisposition`, `contentEncoding`,
   `contentLanguage`, `customTime`, `storageClass`) round-trips with the REST path
 - Data path: `ReadObject`, `WriteObject`, `BidiWriteObject`
-- Resumable writes: `StartResumableWrite`, `QueryWriteStatus`
+- Resumable writes: `StartResumableWrite`, `QueryWriteStatus`, `CancelResumableWrite`
+
+`CancelResumableWrite` drops the session and answers an empty response. Later
+`WriteObject`, `BidiWriteObject` or `QueryWriteStatus` calls on that `upload_id`, and
+a cancel of an unknown or already cancelled `upload_id`, answer `NOT_FOUND`. Unlike a
+`DELETE` on a JSON API session URI, a cancel of a finished upload succeeds: the session
+is dropped and the object stays. This follows Google's
+[storage testbench](https://github.com/googleapis/storage-testbench) and has not been
+checked against live GCS.
 
 Bucket responses use `projects/{projectNumber}`, matching the REST bucket's
 `projectNumber`. The number is derived from the project ID and is the same one
@@ -328,8 +381,8 @@ older emulator versions, which did not record it, are assigned to
 `floci-gcp.default-project-id` and report that project's number.
 
 The v2 MVP does not implement IAM policy RPCs, retention locking,
-move, restore, resumable cancellation, bidi reads, appendable objects, write
-handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
+move, restore, bidi reads, appendable objects, write handles, or redirection.
+Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 
 **Bucket management (REST JSON):**
 
@@ -356,6 +409,9 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
 - `GetBucketAcl` / `UpdateBucketAcl` / `DeleteBucketAcl`
 - `ListDefaultObjectAcl` / `CreateDefaultObjectAcl`
 - `GetDefaultObjectAcl` / `UpdateDefaultObjectAcl` / `DeleteDefaultObjectAcl`
+- A new bucket's default object ACL is `projectPrivate`: `project-owners-<number>` and
+  `project-editors-<number>` with `OWNER`, `project-viewers-<number>` with `READER`, each with its
+  `projectTeam`. Buckets created before this default existed keep the default object ACL they had
 
 **Project resources (REST JSON):**
 
@@ -411,7 +467,9 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   cleared, and once the object has a `customTime` the body must carry one that is equal or
   later, or the request fails with `400` / `INVALID_ARGUMENT`. A body-less `PUT` is a `400`.
   `temporaryHold` and `eventBasedHold` left out of the body are kept; that choice is not
-  verified against GCS. `acl` in the body is not applied on `PUT` or `PATCH` (use the
+  verified against GCS. Each custom `metadata` value on `PUT`, `PATCH` and JSON uploads must be a
+  string (or `null`, which removes the key on `PATCH`); a number, boolean, object or array is a
+  `400` / `INVALID_ARGUMENT` and leaves the object unchanged. `acl` in the body is not applied on `PUT` or `PATCH` (use the
   `objectAccessControls` endpoints), and object `retention` and `contexts` are not modelled.
   gRPC `UpdateObject` with the mask `*` follows the same rules: unset content fields and
   metadata are cleared, an unset `custom_time` on an object that has one is
@@ -435,9 +493,15 @@ handles, or redirection. Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   deleted one is; with versioning it becomes noncurrent. `effectiveTime` is
   set by the server and moves forward when the retention grows. Buckets saved by older emulator
   versions keep the policy they had. `objects.restore` creates a new live generation with
-  `metageneration: "1"` and `timeCreated` set to the restore time, publishes `OBJECT_FINALIZE`,
+  `metageneration: "1"`, `storageClass: "STANDARD"` and `timeCreated` set to the restore time, publishes `OBJECT_FINALIZE`,
   and leaves the soft-deleted generation listed until it expires. A restore over a live object
-  is notified as a replace (`overwroteGeneration` / `overwrittenByGeneration`). Once its
+  is notified as a replace (`overwroteGeneration` / `overwrittenByGeneration`). The
+  `ifGenerationMatch`, `ifGenerationNotMatch`, `ifMetagenerationMatch` and
+  `ifMetagenerationNotMatch` preconditions apply to the live object, so `ifGenerationMatch=0`
+  restores only when nothing is live, and a failed one returns `412 conditionNotMet` without
+  changing anything. Restoring a live or noncurrent generation returns `412 objectNotSoftDeleted`,
+  and restoring in a bucket whose policy is `0` returns `400 SoftDeletePolicyRequired`.
+  `copySourceAcl` is described under Object ACLs. Once its
   `hardDeleteTime` passes, a soft-deleted object leaves the listing and can no longer be restored, and a background sweep frees its bytes
 - Pre-signed GET/PUT URLs (V4 signature via IAM `SignBlob`)
 - Batch requests (`/batch/storage/v1`), including when the container's published port
@@ -455,8 +519,21 @@ Object names containing `/`, spaces, `+`, or percent-encoded sequences round-tri
 **Object ACLs (REST JSON):**
 
 - `ListObjectAcl` / `CreateObjectAcl`
-
 - `GetObjectAcl` / `UpdateObjectAcl` / `DeleteObjectAcl`
+- Each generation has its own ACL. The `generation` parameter selects a noncurrent version (the
+  live one by default), and a generation that does not exist is `404`. A noncurrent or
+  soft-deleted generation keeps its ACL; it is dropped once the generation is permanently deleted
+- Every new object generation (upload, copy, rewrite, compose, move) starts with a copy of the
+  bucket's default object ACL. The uploader is not added as `OWNER`, because the emulator has no
+  caller identity by default
+- `objects.restore` gives the restored object the bucket's default object ACL, or the
+  soft-deleted generation's ACL with `copySourceAcl=true`; `copySourceAcl` is ignored on a bucket
+  with uniform bucket-level access
+- On a bucket with `iamConfiguration.uniformBucketLevelAccess.enabled: true`, every bucket ACL,
+  default object ACL and object ACL method returns `400` with reason `badRequest`, and so does an
+  `objects.update` or `objects.patch` that carries a non-empty `acl` or a `predefinedAcl`
+  parameter (nothing on the object changes). An empty `acl` is accepted. Elsewhere `predefinedAcl`
+  is not applied yet
 
 ## IAM allow-policy enforcement
 

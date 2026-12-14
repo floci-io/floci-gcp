@@ -179,7 +179,7 @@ flowchart LR
         end
 
         subgraph REST ["HTTP API services"]
-            B["Cloud Storage\nPub/Sub\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Scheduler\nCloud Monitoring\nIAM and IAM Credentials\nSTS\nDatastore\nManaged Kafka\nCloud Run and Functions\nCloud SQL\nGKE\nBigQuery\nEventarc\nService Usage and Resource Manager\nFirebase Auth"]
+            B["Cloud Storage\nPub/Sub\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Tasks\nCloud Scheduler\nCloud Monitoring\nIAM and IAM Credentials\nSTS\nDatastore\nManaged Kafka\nCloud Run and Functions\nCloud SQL\nGKE\nBigQuery\nEventarc\nService Usage and Resource Manager\nFirebase Auth"]
         end
 
         subgraph DockerControl ["Docker-backed control planes"]
@@ -217,6 +217,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | Databases | Cloud SQL for PostgreSQL and MySQL |
 | Analytics | BigQuery |
 | Observability | Cloud Logging, Cloud Monitoring |
+| DNS | Cloud DNS managed zones, record sets and changes |
 | API management | Service Usage, Cloud Resource Manager v1 projects (create/get/list/update/delete, IAM policy mixins), Cloud Billing project billing info, Cloud Billing budgets |
 
 <details>
@@ -241,14 +242,15 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | **Eventarc** | REST JSON | Trigger CRUD (`eventarc.googleapis.com` v1); delivers CloudEvents from Pub/Sub publishes and GCS object events to Cloud Run and HTTP endpoint destinations |
 | **Cloud Functions** | REST JSON | Functions (including masked updates), IAM policies, source upload URL generation, long-running operations; control plane only, no runtime invocation |
 | **Cloud SQL for PostgreSQL and MySQL** | REST JSON | Instance, database, and user lifecycle (PostgreSQL 15 to 18, MySQL 8.0 and 8.4); long-running operations; Docker-backed data plane by default, with mock mode for control-plane-only use |
-| **Cloud Tasks** | gRPC | Queues (rate limits, retry config, pause/resume/purge), tasks (HTTP and App Engine targets, schedule time), `RunTask`; control plane only, tasks are tracked but not dispatched |
+| **Cloud Tasks** | gRPC + REST JSON | Queues (rate limits, retry config, logging config, HTTP target and App Engine routing override, masked updates, pause/resume/purge), tasks (HTTP and App Engine targets, schedule time), `RunTask`; control plane only, tasks are tracked but not dispatched |
 | **Cloud Scheduler** | gRPC + REST JSON | Cron jobs with Pub/Sub, HTTP, and App Engine targets; `Pause`/`Resume`/`RunJob`; unix-cron + time zones; background tick fires due jobs (Pub/Sub publishes into the local backend) |
 | **Cloud Monitoring** | gRPC + REST JSON | Metric descriptors (create/get/list/delete), monitored resource descriptors, time series write (`CreateTimeSeries` with GCP validation rules) and read (`ListTimeSeries` with alignment/reduction subset and pagination) |
 | **Service Usage** | REST JSON | Enable/disable/list a project's services (`serviceusage.googleapis.com` v1) with done LROs; accept-and-succeed state store for Terraform `google_project_service`, Pulumi, and `gcloud services` |
 | **Resource Manager** | REST JSON | Cloud Resource Manager v1 projects: create (done LRO), get by ID or number, filtered list, update, delete/undelete, `getAncestry`, project IAM policy mixins; projects are registered on first use, or only when created with `FLOCI_GCP_PROJECTS_STRICT=true` |
 | **Cloud Billing** | REST JSON | Project billing info get/update and billing-account `testIamPermissions` stub for Terraform `google_project` |
 | **Cloud Billing Budgets** | REST JSON | Budget create, get, list, update and delete under a billing account; no spend tracking or threshold notifications |
-| **Firebase Auth (Identity Platform)** | REST JSON | Identity Toolkit v1 wire-compatible with the official Auth emulator: email/password, anonymous and custom-token sign-in, unsigned emulator JWTs `firebase-admin` verifies, token refresh + revocation, admin user CRUD/list via `FIREBASE_AUTH_EMULATOR_HOST` |
+| **Cloud DNS** | REST JSON | Managed zones (by name or numeric ID), resource record sets, atomic changes and the per-record `rrsets` API; records are stored, not served over DNS |
+| **Firebase Auth (Identity Platform)** | REST JSON | Identity Toolkit v1 wire-compatible with the official Auth emulator: email/password, anonymous and custom-token sign-in, unsigned emulator JWTs `firebase-admin` verifies, token refresh + revocation, admin user CRUD/list/import via `FIREBASE_AUTH_EMULATOR_HOST` |
 | **BigQuery** | REST JSON | Datasets and tables CRUD with schema normalization, schema-validated `tabledata.insertAll`/`tabledata.list`, query jobs (`jobs.query`, `jobs.insert`, `getQueryResults`) running GoogleSQL (joins, aggregation, window functions, CTEs, `UNNEST`, parameters, dry runs) on a DuckDB sidecar |
 
 </details>
@@ -259,11 +261,11 @@ floci-gcp uses real Docker containers when in-process emulation would reduce fid
 
 | Service | Default image | What is real | Mock flag |
 |---|---|---|---|
-| Managed Kafka | `redpandadata/redpanda:latest`, `apache/kafka:4.3.1` (Connect) | Kafka-compatible broker via Redpanda; a Kafka Connect worker per Connect cluster | `FLOCI_GCP_SERVICES_KAFKA_MOCK` |
+| Managed Kafka | `redpandadata/redpanda:v26.3.1`, `apache/kafka:4.3.1` (Connect) | Kafka-compatible broker via Redpanda; a Kafka Connect worker per Connect cluster | `FLOCI_GCP_SERVICES_KAFKA_MOCK` |
 | Cloud SQL for PostgreSQL and MySQL | `postgres:15.18-alpine` (15-18), `mysql:8.0.46` / `mysql:8.4.11` | PostgreSQL or MySQL engine, JDBC-compatible access | `FLOCI_GCP_SERVICES_CLOUDSQL_MOCK` |
 | Cloud Run | User-specified container image | Service and instance request serving, job tasks run to completion, worker pool replicas | `FLOCI_GCP_SERVICES_CLOUDRUN_MOCK` |
-| GKE (Kubernetes Engine) | `rancher/k3s:latest` | Real k3s Kubernetes clusters reachable via kubectl | `FLOCI_GCP_SERVICES_GKE_MOCK` |
-| BigQuery | `floci/floci-duck:latest` | GoogleSQL queries executed on a DuckDB engine | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` |
+| GKE (Kubernetes Engine) | `rancher/k3s:v1.37.2-k3s1` | Real k3s Kubernetes clusters reachable via kubectl | `FLOCI_GCP_SERVICES_GKE_MOCK` |
+| BigQuery | `floci/floci-duck:0.4.3` | GoogleSQL queries executed on a DuckDB engine | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` |
 
 Docker-backed services require the Docker socket:
 
@@ -278,7 +280,7 @@ docker run -d --name floci-gcp \
 
 | Variable | Default |
 |---|---|
-| `FLOCI_GCP_SERVICES_KAFKA_DEFAULT_IMAGE` | `redpandadata/redpanda:latest` |
+| `FLOCI_GCP_SERVICES_KAFKA_DEFAULT_IMAGE` | `redpandadata/redpanda:v26.3.1` |
 | `FLOCI_GCP_SERVICES_KAFKA_CONNECT_IMAGE` | `apache/kafka:4.3.1` |
 | `FLOCI_GCP_SERVICES_CLOUDSQL_POSTGRES15_IMAGE` | `postgres:15.18-alpine` |
 | `FLOCI_GCP_SERVICES_CLOUDSQL_POSTGRES16_IMAGE` | `postgres:16.14-alpine` |
@@ -286,8 +288,8 @@ docker run -d --name floci-gcp \
 | `FLOCI_GCP_SERVICES_CLOUDSQL_POSTGRES18_IMAGE` | `postgres:18.4-alpine` |
 | `FLOCI_GCP_SERVICES_CLOUDSQL_MYSQL80_IMAGE` | `mysql:8.0.46` |
 | `FLOCI_GCP_SERVICES_CLOUDSQL_MYSQL84_IMAGE` | `mysql:8.4.11` |
-| `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:latest` |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:latest` |
+| `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:v1.37.2-k3s1` |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` |
 
 ## Persistence and Storage Modes
 
@@ -532,7 +534,7 @@ gcloud secrets versions access latest --secret=my-secret
 
 Use `GenericContainer` to start an isolated floci-gcp instance directly from your tests. This avoids shared state, manual daemon setup, and port conflicts.
 
-The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), and `POST /_floci/state/reset` (wipe all emulator state between tests without a restart). `GET /health` and the `/_floci-gcp/*` paths keep working. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
+The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), `POST /_floci/state/reset` (wipe all emulator state between tests without a restart), and `GET /_floci/ca.pem` (the TLS trust anchor). `GET /health` keeps working. The older `/_floci-gcp/*` paths are deprecated: they still answer, log a deprecation warning naming the `/_floci` replacement, and will be removed in a future release. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
 
 <details>
 <summary><strong>Java</strong></summary>
@@ -680,14 +682,16 @@ service-account tokens. This enforces Resource Manager v1 project metadata/polic
 Cloud Run v2 service and revision REST operations and service policies, Secret
 Manager REST and gRPC operations, Pub/Sub REST and gRPC operations, Cloud Scheduler job
 REST and gRPC operations, Cloud Logging project and organization sink management over
-REST and gRPC, IAM service-account, key, credential, and custom-role management,
+REST and gRPC, Firebase Auth account and session-cookie REST operations,
+IAM service-account, key, credential, and custom-role management,
 and supported GCS REST bucket and object operations through one shared evaluator.
 Bindings to API-created custom roles grant their stored permissions within the role's
 project or organization; custom-role bindings in GCS bucket policies grant nothing.
 Project and Cloud Run service policies also use the shared IAM gRPC API.
 Resource Manager, Cloud Run, Secret Manager,
-Pub/Sub, Cloud Scheduler, Cloud Logging sinks, and IAM bypass anonymous/external
-credentials; GCS evaluates them as anonymous so `allUsers` bindings work.
+Pub/Sub, Cloud Scheduler, Cloud Logging sinks, Firebase Auth, and IAM bypass anonymous/external
+credentials, including the `Bearer owner` that Firebase Admin SDKs send;
+GCS evaluates them as anonymous so `allUsers` bindings work.
 Cloud Run jobs, worker pools, instances,
 invocation and operations, GCS ACLs, GCS gRPC, and all other services remain
 unenforced. Read the
@@ -780,7 +784,7 @@ Logo in the emulator READMEs and on floci.io, plus a mention in release notes.
 
 Name in the emulator READMEs, a sponsor badge on GitHub, and our sincere thanks.
 
-[AutoScout24](https://www.autoscout24.com) · [Nexxion AI](https://nexxion.ai/)
+[AutoScout24](https://www.autoscout24.com) · [Nexxion AI](https://nexxion.ai/) · [Rod Jenkins](https://github.com/scriptmonkey) · [RangeWX](https://rangewx.com) · [Kris Monsen](https://github.com/N35N0M)
 
 Every sponsor, including the Friends of the Flock who support Floci outside these
 tiers, is listed in [THANKS.md](https://github.com/floci-io/.github/blob/main/THANKS.md).

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -23,13 +24,17 @@ import java.util.Map;
  * by default). This is what makes the native {@code gcloud get-credentials} + {@code kubectl} flow
  * authenticate against a floci-gcp GKE cluster, mirroring the EKS token-webhook in the AWS emulator.
  *
- * <p>This is floci-gcp plumbing under the {@code _floci-gcp/...} namespace, not a GCP API.
+ * <p>This is floci-gcp plumbing under the {@code /_floci/<service>} namespace, not a GCP API. {@link LegacyGkeTokenWebhookController} keeps the old path answering for
+ * clusters whose kubeconfig already names it.
  */
 @ApplicationScoped
-@Path("_floci-gcp/gke/token-webhook")
-@Produces(MediaType.APPLICATION_JSON)
+@Path(GkeTokenWebhookController.PATH)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class GkeTokenWebhookController {
+
+    /** The webhook path {@link GkeClusterManager} writes into a new cluster's webhook kubeconfig. */
+    static final String PATH = "/_floci/gke/token-webhook";
 
     private static final Logger LOG = Logger.getLogger(GkeTokenWebhookController.class);
 

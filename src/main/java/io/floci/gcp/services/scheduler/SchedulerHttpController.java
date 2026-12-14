@@ -4,6 +4,7 @@ import com.google.cloud.scheduler.v1.Job;
 import com.google.cloud.scheduler.v1.ListJobsResponse;
 import com.google.protobuf.MessageOrBuilder;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.scheduler.model.StoredJob;
@@ -34,7 +35,7 @@ import java.util.List;
  */
 @Path("/v1/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SchedulerHttpController {
 

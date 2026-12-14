@@ -48,7 +48,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * scheme and the transport credentials differ.
  *
  * <p>Trust is bootstrapped at runtime: the emulator's certificate is fetched from
- * {@code /_floci-gcp/tls-cert} over plain HTTP, so nothing is bundled with the suite and
+ * {@code /_floci/tls-cert} over plain HTTP, so nothing is bundled with the suite and
  * certificates are never verified with checks disabled. The whole class is skipped when the
  * emulator under test is not serving TLS.
  */

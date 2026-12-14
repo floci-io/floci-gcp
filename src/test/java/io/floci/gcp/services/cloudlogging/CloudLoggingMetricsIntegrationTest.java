@@ -189,6 +189,40 @@ class CloudLoggingMetricsIntegrationTest {
         }
     }
 
+    /**
+     * "If an attempted conversion fails, then the comparison fails"
+     * (https://cloud.google.com/logging/docs/view/logging-query-language): an entry whose stored severity or log name
+     * cannot be converted is not counted, and the other entries of the write are.
+     */
+    @Test
+    void storedValuesThatFailConversionAreNotCountedAndTheRestOfTheWriteIs() {
+        String id = "unreadable_" + UUID.randomUUID().toString().replace("-", "");
+        String log = PARENT + "/logs/" + id;
+        given().contentType("application/json")
+                .body(Map.of("name", id, "filter", "log_id(\"" + id + "\") AND severity>=WARNING"))
+                .post("/v2/" + PARENT + "/metrics").then().statusCode(200);
+        Instant start = Instant.now().minusSeconds(120);
+        try {
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body(Map.of("resource", Map.of("type", "global"), "entries", List.of(
+                            Map.of("logName", log, "severity", "bogus", "textPayload", "unreadable"),
+                            Map.of("logName", log + "%2", "severity", "ERROR", "textPayload", "malformed log"),
+                            Map.of("logName", log, "severity", "ERROR", "textPayload", "counted"))))
+                    .post("/v2/entries:write").then().statusCode(200);
+
+            JsonPath series = given()
+                    .queryParam("filter", "metric.type=\"logging.googleapis.com/user/" + id + "\"")
+                    .queryParam("interval.startTime", start.toString())
+                    .queryParam("interval.endTime", Instant.now().plusSeconds(60).toString())
+                    .get("/v3/" + PARENT + "/timeSeries").then().statusCode(200).extract().jsonPath();
+            assertEquals(1, series.getList("timeSeries").size(), series.prettify());
+            assertEquals(1L, Long.parseLong(series.getString("timeSeries[0].points[0].value.int64Value")),
+                    series.prettify());
+        } finally {
+            given().delete("/v2/" + PARENT + "/metrics/" + id).then().statusCode(200);
+        }
+    }
+
     private static long total(JsonPath series, String method) {
         List<Map<String, Object>> all = series.getList("timeSeries");
         long total = 0;

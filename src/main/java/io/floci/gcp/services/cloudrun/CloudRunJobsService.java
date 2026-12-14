@@ -1,6 +1,5 @@
 package io.floci.gcp.services.cloudrun;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.LaunchStage;
 import com.google.cloud.run.v2.CancelExecutionRequest;
 import com.google.cloud.run.v2.Condition;
@@ -21,14 +20,14 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Timestamp;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ContainerTeardown;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoJson;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.cloudrun.CloudRunExecutionCoordinator.Events;
 import io.floci.gcp.services.cloudrun.CloudRunExecutionCoordinator.TaskHandle;
 import io.floci.gcp.services.cloudrun.CloudRunExecutionCoordinator.TaskOutcome;
@@ -43,6 +42,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;

@@ -1,7 +1,7 @@
 quarkus:
   grpc:
     server:
-      max-inbound-message-size: 4194304
+      max-inbound-message-size: ${floci-gcp.max-grpc-message-size}
   log:
     level: WARN
     category:
@@ -10,6 +10,7 @@ quarkus:
 
 floci-gcp:
   port: 4588
+  max-grpc-message-size: 10485760
   default-project-id: test-project
   locations:
     strict: false
@@ -29,6 +30,7 @@ floci-gcp:
       enabled: true
     sts:
       enabled: true
+      allow-private-oidc-discovery: false
     datastore:
       enabled: true
     kafka:
@@ -79,6 +81,8 @@ floci-gcp:
     cloudbilling:
       enabled: true
     billingbudgets:
+      enabled: true
+    clouddns:
       enabled: true
     firebaseauth:
       enabled: true

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.secretmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.google.cloud.audit.AuthorizationInfo.PermissionType;
 import com.google.cloud.secretmanager.v1.AccessSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.CreateSecretRequest;
@@ -17,20 +17,28 @@ import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.Message;
+import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.authorization.AuditRequest;
+import io.floci.gcp.services.iam.authorization.AuditedMethod;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static final String SERVICE = "secretmanager.googleapis.com";
+    private static final Pattern REGIONAL = Pattern.compile("projects/[^/]+/locations/[^/]+(/secrets/[^/]+(/versions/[^/]+)?)?");
     private static final Set<String> POLICY_METHODS = Set.of("GetIamPolicy", "SetIamPolicy", "TestIamPermissions");
     private static final Set<String> VIEWER = Set.of(
             "secretmanager.secrets.get", "secretmanager.secrets.getIamPolicy",
@@ -79,11 +87,11 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
     @Override
     public IamOperation grpcOperation(String method, JsonNode request) {
         String target = switch (method) {
-            case "CreateSecret", "ListSecrets" -> request.path("parent").asText();
-            case "AddSecretVersion", "ListSecretVersions" -> request.path("parent").asText();
-            case "UpdateSecret" -> request.path("secret").path("name").asText();
-            case "GetIamPolicy", "SetIamPolicy", "TestIamPermissions" -> request.path("resource").asText();
-            default -> request.path("name").asText();
+            case "CreateSecret", "ListSecrets" -> JsonNodes.text(request.path("parent"));
+            case "AddSecretVersion", "ListSecretVersions" -> JsonNodes.text(request.path("parent"));
+            case "UpdateSecret" -> JsonNodes.text(request.path("secret").path("name"));
+            case "GetIamPolicy", "SetIamPolicy", "TestIamPermissions" -> JsonNodes.text(request.path("resource"));
+            default -> JsonNodes.text(request.path("name"));
         };
         return new IamOperation(method, target);
     }
@@ -113,8 +121,53 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
         return new IamOperation(method, target);
     }
 
+    /**
+     * The Data Access methods of https://docs.cloud.google.com/secret-manager/docs/audit-logging, with their
+     * permission types: AccessSecretVersion is DATA_READ, the metadata reads ADMIN_READ. Entries name an
+     * {@code audited_resource} with {@code method}, {@code project_id} and {@code service}, as captured
+     * AccessSecretVersion entries do; the secret payload is never recorded.
+     */
+    @Override
+    public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
+        PermissionType permissionType = switch (operation.name()) {
+            case "AccessSecretVersion" -> PermissionType.DATA_READ;
+            case "GetSecret", "GetSecretVersion", "ListSecrets", "ListSecretVersions", "GetIamPolicy" ->
+                    PermissionType.ADMIN_READ;
+            default -> null;
+        };
+        if (permissionType == null || !operation.resource().startsWith("projects/")) {
+            return Optional.empty();
+        }
+        String project = operation.resource().split("/")[1];
+        String methodName = "google.cloud.secretmanager.v1.SecretManagerService." + operation.name();
+        // GetIamPolicy takes google.iam.v1.GetIamPolicyRequest (google/cloud/secretmanager/v1/service.proto).
+        Map<String, Object> audited = AuditedMethod.request("GetIamPolicy".equals(operation.name())
+                ? "google.iam.v1.GetIamPolicyRequest"
+                : "google.cloud.secretmanager.v1." + operation.name() + "Request", null);
+        audited.put(switch (operation.name()) {
+            case "ListSecrets", "ListSecretVersions" -> "parent";
+            case "GetIamPolicy" -> "resource";
+            default -> "name";
+        }, operation.resource());
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("method", methodName);
+        labels.put("project_id", project);
+        labels.put("service", SERVICE);
+        return Optional.of(new AuditedMethod(SERVICE, methodName, operation.resource(), "projects/" + project,
+                "audited_resource", labels, audited, null, permissionType));
+    }
+
+    @Override
+    public Set<String> auditedOperations() {
+        return Set.of("AccessSecretVersion", "GetSecret", "GetSecretVersion", "ListSecrets", "ListSecretVersions",
+                "GetIamPolicy");
+    }
+
     @Override
     public List<IamPermissionCheck> checks(IamOperation operation) {
+        if (operation.resource() != null && REGIONAL.matcher(operation.resource()).matches()) {
+            throw GcpException.unimplemented(SecretManagerController.REGIONAL_UNSUPPORTED);
+        }
         if (POLICY_METHODS.contains(operation.name())) {
             IamResource policyTarget = requireResource(operation.resource());
             if (!policyTarget.name().equals(policyTarget.policyResource())) {

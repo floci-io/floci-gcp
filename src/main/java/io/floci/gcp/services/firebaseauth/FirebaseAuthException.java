@@ -30,6 +30,11 @@ public class FirebaseAuthException extends RuntimeException {
         return new FirebaseAuthException(400, null, message);
     }
 
+    /** Mirrors the emulator's InvalidArgumentError, thrown for a body that does not fit the API schema. */
+    public static FirebaseAuthException invalidArgument(String message) {
+        return new FirebaseAuthException(400, "INVALID_ARGUMENT", message);
+    }
+
     public static FirebaseAuthException permissionDenied(String message) {
         return new FirebaseAuthException(403, "PERMISSION_DENIED", message);
     }

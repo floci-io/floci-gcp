@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class GcsResumableSessionRestIntegrationTest {
 
     private static final String BUCKET = "resumable-session-bucket";
+    private static final String OTHER_BUCKET = "resumable-session-other-bucket";
 
     private static void ensureBucket() {
         given()
@@ -326,6 +327,119 @@ class GcsResumableSessionRestIntegrationTest {
                 .when().post("/upload/storage/v1/b/" + BUCKET + "/o?uploadType=resumable&name=stray-chunk-obj")
                 .then().statusCode(400)
                 .body("error.message", equalTo("Unsupported content with type: application/octet-stream"));
+    }
+
+    @Test
+    void deleteCancelsTheSessionWith499() {
+        ensureBucket();
+        String uploadId = startUpload("cancelled-session-obj");
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 0-3/6")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(308);
+
+        given()
+                .header("Content-Length", "0")
+                .when().delete(sessionPath(uploadId))
+                .then().statusCode(499);
+
+        given()
+                .header("Content-Range", "bytes */6")
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(404);
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 4-5/6")
+                .body("ok".getBytes(StandardCharsets.UTF_8))
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(404);
+
+        given()
+                .when().get("/storage/v1/b/" + BUCKET + "/o/cancelled-session-obj")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void chunkAndCancelOnAnotherBucketsPathAreNotFoundAndLeaveTheSessionAlone() {
+        ensureBucket();
+        given()
+                .contentType("application/json")
+                .body(Map.of("name", OTHER_BUCKET))
+                .when().post("/storage/v1/b?project=test-project");
+        String uploadId = startUpload("other-path-obj");
+        String otherPath = "/upload/storage/v1/b/" + OTHER_BUCKET + "/o?uploadType=resumable&upload_id=" + uploadId;
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 0-3/6")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put(otherPath)
+                .then().statusCode(404);
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 0-3/6")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().post(otherPath)
+                .then().statusCode(404);
+
+        given()
+                .header("Content-Length", "0")
+                .when().delete(otherPath)
+                .then().statusCode(404);
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes oops")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put(otherPath)
+                .then().statusCode(400);
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes oops")
+                .body("test".getBytes(StandardCharsets.UTF_8))
+                .when().put("/upload/storage/v1/b/" + OTHER_BUCKET + "/o?uploadType=resumable&upload_id=no-such-upload")
+                .then().statusCode(400);
+
+        given()
+                .header("Content-Range", "bytes */6")
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(308)
+                .header("Range", equalTo(null));
+
+        given()
+                .contentType("application/octet-stream")
+                .header("Content-Range", "bytes 0-5/6")
+                .body("testok".getBytes(StandardCharsets.UTF_8))
+                .when().put(sessionPath(uploadId))
+                .then().statusCode(200)
+                .body("bucket", equalTo(BUCKET));
+
+        given()
+                .header("Content-Range", "bytes */6")
+                .when().put(otherPath)
+                .then().statusCode(404);
+
+        given()
+                .when().get("/storage/v1/b/" + OTHER_BUCKET + "/o/other-path-obj")
+                .then().statusCode(404);
+        given()
+                .when().get("/storage/v1/b/" + BUCKET + "/o/other-path-obj?alt=media")
+                .then().statusCode(200)
+                .body(equalTo("testok"));
+    }
+
+    @Test
+    void deleteOnAnUnknownSessionIsNotFound() {
+        ensureBucket();
+        given()
+                .header("Content-Length", "0")
+                .when().delete(sessionPath("does-not-exist"))
+                .then().statusCode(404);
     }
 
     @Test

@@ -13,14 +13,26 @@ quarkus:
     http2: true
     limits:
       max-body-size: ${floci-gcp.max-request-size}M
+      # One form field, such as a /token assertion or an STS subject_token. Quarkus's 2048-byte default answers 413
+      # to a service account JWT that requests many scopes; Google's token endpoint reads at least 2 MiB. Fixed rather
+      # than tied to max-request-size, which can exceed the int this limit must fit in.
+      max-form-attribute-size: 8M
 
   grpc:
     server:
-      use-separate-server: false
-      max-inbound-message-size: 4194304
+      max-inbound-message-size: ${floci-gcp.max-grpc-message-size}
 
   shutdown:
     delay-enabled: true
+
+  jackson:
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
 
   native:
     # Classpath resources read at run time; native image bundles only what is listed here.
@@ -51,6 +63,7 @@ quarkus:
 floci-gcp:
   port: 4588
   max-request-size: 512
+  max-grpc-message-size: 10485760  # FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE, in bytes; Bigtable bulk writes need more
   base-url: "http://localhost:4588"
   tls:
     enabled: false     # FLOCI_GCP_TLS_ENABLED, serve HTTP+HTTPS on the same port via protocol-sniffing proxy
@@ -109,6 +122,7 @@ floci-gcp:
       enabled: true
     sts:
       enabled: true
+      allow-private-oidc-discovery: false
     secretmanager:
       enabled: true
     logging:
@@ -118,7 +132,7 @@ floci-gcp:
     kafka:
       enabled: true
       mock: false
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
       connect-image: "apache/kafka:4.3.1"
     cloudsql:
       enabled: true
@@ -164,7 +178,7 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800
       upload-session-sweep-interval-seconds: 3600
       duck:
-        default-image: "floci/floci-duck:latest"
+        default-image: "floci/floci-duck:0.4.3"
         # Point at an already running floci-duck; empty starts one per emulator.
         url:
         # Only needed when `url` points at a sidecar that cannot reach floci-gcp through the
@@ -173,7 +187,7 @@ floci-gcp:
     gke:
       enabled: true
       mock: false
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.37.2-k3s1"
       api-server-base-port: 6550
       api-server-max-port: 6599
       keep-running-on-shutdown: false
@@ -215,6 +229,8 @@ floci-gcp:
     cloudbilling:
       enabled: true
     billingbudgets:
+      enabled: true
+    clouddns:
       enabled: true
     firebaseauth:
       enabled: true

@@ -11,11 +11,11 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The handlers act on each document a request names ({@code BatchGetDocuments} {@code documents},
- * the {@code writes} of {@code Commit}, {@code Write} and {@code BatchWrite}, a {@code Listen}
- * target) without requiring it to be a child of the request's {@code database}, so every project
- * those names carry is checked, not only the database's. Only fields that name a resource are
- * read.
+ * The handlers reject a {@code BatchGetDocuments} document or a {@code Listen} documents target
+ * outside the request's {@code database}, but act on the {@code writes} of {@code Commit},
+ * {@code Write} and {@code BatchWrite} and on a query target's {@code parent} without that check,
+ * so every project those names carry is checked, not only the database's. Only fields that name a
+ * resource are read.
  */
 final class FirestoreServiceUsageAdapter implements ServiceUsageAdapter {
 

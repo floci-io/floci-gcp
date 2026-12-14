@@ -33,13 +33,14 @@ public class ProjectContextFilter implements ContainerRequestFilter {
      * A project in the path sits right after the API prefix: {@code /projects/p}, up to two
      * segments and a version ({@code /v1/projects/p}, {@code /storage/v1/projects/p},
      * {@code /upload/bigquery/v2/projects/p}), or a Floci internal route
-     * ({@code /_floci-gcp/bigquery/projects/p}). Anchoring it keeps a {@code projects/} deeper in a
-     * path from being read as the request's project; {@code _floci-gcp} cannot be a bucket name,
-     * which must start with a letter or digit. GCS object routes skip the path entirely
+     * ({@code /_floci/bigquery/projects/p}, or the deprecated {@code /_floci-gcp/bigquery/projects/p}).
+     * Anchoring it keeps a {@code projects/} deeper in a path from being read as the request's project;
+     * neither {@code _floci} nor {@code _floci-gcp} can be a bucket name, which must start with a letter
+     * or digit. GCS object routes skip the path entirely
      * ({@link #projectPath}), since an object name can imitate any prefix.
      */
     private static final Pattern PATH_PROJECT = Pattern.compile(
-            "^(?:/_floci-gcp/[^/]+|(?:/[^/]+){0,2}/v\\d+[a-z0-9]*)?/projects/([^/]+)");
+            "^(?:/_floci(?:-gcp)?/[^/]+|(?:/[^/]+){0,2}/v\\d+[a-z0-9]*)?/projects/([^/]+)");
     private static final Pattern PARAM_PROJECT = Pattern.compile("(?:^|&)project=([^&]+)");
     private static final String OBJECT_PATH_PARAMETER = "object";
 

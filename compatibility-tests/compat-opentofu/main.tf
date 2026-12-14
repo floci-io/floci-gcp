@@ -491,7 +491,7 @@ resource "google_monitoring_uptime_check_config" "health" {
   period       = "300s"
 
   http_check {
-    path         = "/_floci-gcp/health"
+    path         = "/_floci/health"
     port         = 4588
     use_ssl      = false
     validate_ssl = false
@@ -509,4 +509,63 @@ resource "google_monitoring_uptime_check_config" "health" {
     content = "status"
     matcher = "CONTAINS_STRING"
   }
+}
+
+# Cloud Tasks is reached over its v2 REST API (cloud_tasks_custom_endpoint in provider.tf).
+resource "google_cloud_tasks_queue" "compat" {
+  name     = "floci-compat-queue-tofu"
+  location = var.region
+
+  rate_limits {
+    max_dispatches_per_second = 100
+    max_concurrent_dispatches = 50
+  }
+
+  retry_config {
+    max_attempts       = -1
+    max_retry_duration = "3024000s"
+    max_backoff        = "86400s"
+    min_backoff        = "1s"
+    max_doublings      = 17
+  }
+
+  app_engine_routing_override {
+    service = "payment"
+    version = "test"
+  }
+
+  stackdriver_logging_config {
+    sampling_ratio = 0.5
+  }
+}
+
+# ── Cloud DNS ─────────────────────────────────────────────────────────────────
+resource "google_dns_managed_zone" "compat" {
+  name        = "floci-compat-zone-tofu"
+  dns_name    = "floci-compat-tofu.example.com."
+  description = "floci-gcp compat zone"
+
+  labels = {
+    env = "compat-test"
+  }
+}
+
+resource "google_dns_record_set" "www" {
+  managed_zone = google_dns_managed_zone.compat.name
+  name         = "www.${google_dns_managed_zone.compat.dns_name}"
+  type         = "A"
+  ttl          = 300
+  rrdatas      = ["10.0.0.1", "10.0.0.2"]
+}
+
+resource "google_dns_record_set" "txt" {
+  managed_zone = google_dns_managed_zone.compat.name
+  name         = "txt.${google_dns_managed_zone.compat.dns_name}"
+  type         = "TXT"
+  ttl          = 60
+  rrdatas      = ["\"v=spf1 -all\""]
+}
+
+output "dns_zone_name_servers" {
+  value = google_dns_managed_zone.compat.name_servers
 }

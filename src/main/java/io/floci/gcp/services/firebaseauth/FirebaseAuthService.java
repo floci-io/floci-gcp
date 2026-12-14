@@ -1,35 +1,43 @@
 package io.floci.gcp.services.firebaseauth;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.firebaseauth.model.ProviderUserInfo;
 import io.floci.gcp.services.firebaseauth.model.StoredUser;
+import io.floci.gcp.services.firebaseauth.model.UploadAccountRequest;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.badRequest;
 import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.check;
+import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.invalidArgument;
 
 /**
  * Identity Toolkit v1 emulation, wire-compatible with the official Firebase Auth emulator
@@ -41,11 +49,13 @@ import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.check;
 public class FirebaseAuthService {
 
     private static final Logger LOG = Logger.getLogger(FirebaseAuthService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int PASSWORD_MIN_LENGTH = 6;
+    /** Base64 of {@code REDACTED}. */
+    private static final String REDACTED_PASSWORD_HASH = "UkVEQUNURUQ=";
     private static final long TOKEN_EXPIRES_IN_SECONDS = 3600;
     private static final long SESSION_COOKIE_MIN_VALID_DURATION = 5 * 60;
     private static final long SESSION_COOKIE_MAX_VALID_DURATION = 14 * 24 * 60 * 60;
@@ -165,7 +175,6 @@ public class FirebaseAuthService {
         }
         if (password != null) {
             setPassword(user, password);
-            upsertPasswordProvider(user);
         }
         putUser(project, user);
         LOG.debugf("firebaseauth signUp project=%s localId=%s provider=%s", project, user.getLocalId(), provider);
@@ -263,7 +272,8 @@ public class FirebaseAuthService {
 
     // ── lookup ────────────────────────────────────────────────────────────────
 
-    public Map<String, Object> lookup(String project, Map<String, Object> body, boolean privileged) {
+    public Map<String, Object> lookup(String project, Map<String, Object> body, boolean privileged,
+            boolean redactPasswords) {
         List<StoredUser> users = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         if (privileged) {
@@ -276,6 +286,11 @@ public class FirebaseAuthService {
             for (String phone : strList(body.get("phoneNumber"))) {
                 addUser(users, seen, findByPhoneNumber(project, phone));
             }
+            for (ProviderUserInfo federatedUserId : parseFederatedUserIds(body.get("federatedUserId"))) {
+                if (hasText(federatedUserId.getProviderId()) && hasText(federatedUserId.getRawId())) {
+                    addUser(users, seen, findByProvider(project, federatedUserId));
+                }
+            }
         } else {
             String idToken = str(body.get("idToken"));
             check(idToken != null, "MISSING_ID_TOKEN");
@@ -285,14 +300,32 @@ public class FirebaseAuthService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "identitytoolkit#GetAccountInfoResponse");
         if (!users.isEmpty()) {
-            response.put("users", users);
+            response.put("users", redactPasswords ? redact(users) : users);
         }
         return response;
     }
 
+    private static List<ProviderUserInfo> parseFederatedUserIds(Object value) {
+        if (value == null) {
+            return List.of();
+        }
+        List<ProviderUserInfo> federatedUserIds;
+        try {
+            federatedUserIds = MAPPER.convertValue(value, new TypeReference<List<ProviderUserInfo>>() {});
+        } catch (JacksonException e) {
+            LOG.debugf(e, "firebaseauth lookup federatedUserId is malformed");
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        if (federatedUserIds.stream().anyMatch(Objects::isNull)) {
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        return federatedUserIds;
+    }
+
     // ── update (setAccountInfo) ───────────────────────────────────────────────
 
-    public Map<String, Object> update(String project, Map<String, Object> body, boolean privileged) {
+    public Map<String, Object> update(String project, Map<String, Object> body, boolean privileged,
+            boolean redactPasswords) {
         String idToken = str(body.get("idToken"));
         StoredUser user;
         String signInProvider = null;
@@ -305,6 +338,8 @@ public class FirebaseAuthService {
             check(idToken != null, "INVALID_REQ_TYPE : Unsupported request parameters.");
             check(body.get("customAttributes") == null, "INSUFFICIENT_PERMISSION");
             check(body.get("disableUser") == null, "OPERATION_NOT_ALLOWED");
+            check(body.get("linkProviderUserInfo") == null,
+                    "UNEXPECTED_PARAMETER : link_provider_user_info is not allowed with ID token.");
             user = parseIdToken(project, idToken);
             signInProvider = user.getPasswordHash() != null ? "password"
                     : Boolean.TRUE.equals(user.getCustomAuth()) ? "custom" : "anonymous";
@@ -329,7 +364,6 @@ public class FirebaseAuthService {
             check(password.length() >= PASSWORD_MIN_LENGTH,
                     "WEAK_PASSWORD : Password should be at least 6 characters");
             setPassword(user, password);
-            upsertPasswordProvider(user);
             signInProvider = "password";
             revokesTokens = true;
         }
@@ -360,10 +394,9 @@ public class FirebaseAuthService {
                 user.setCustomAttributes(serialized);
             }
             String phoneNumber = str(body.get("phoneNumber"));
-            if (phoneNumber != null) {
+            if (phoneNumber != null && !phoneNumber.equals(user.getPhoneNumber())) {
                 check(phoneNumber.startsWith("+"), "INVALID_PHONE_NUMBER : Invalid format.");
-                StoredUser byPhone = findByPhoneNumber(project, phoneNumber);
-                check(byPhone == null || byPhone.getLocalId().equals(user.getLocalId()), "PHONE_NUMBER_EXISTS");
+                check(findByPhoneNumber(project, phoneNumber) == null, "PHONE_NUMBER_EXISTS");
                 user.setPhoneNumber(phoneNumber);
             }
             if (body.get("validSince") != null) {
@@ -396,6 +429,9 @@ public class FirebaseAuthService {
                         .toList());
             }
         }
+        if (body.get("linkProviderUserInfo") != null) {
+            linkProvider(project, user, parseProviderLink(body.get("linkProviderUserInfo")));
+        }
         putUser(project, user);
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -413,16 +449,48 @@ public class FirebaseAuthService {
         if (user.getEmailVerified() != null) {
             response.put("emailVerified", user.getEmailVerified());
         }
-        if (user.getProviderUserInfo() != null && !user.getProviderUserInfo().isEmpty()) {
+        if (user.getProviderUserInfo() != null) {
             response.put("providerUserInfo", user.getProviderUserInfo());
         }
         if (user.getPasswordHash() != null) {
-            response.put("passwordHash", user.getPasswordHash());
+            response.put("passwordHash", redactPasswords ? REDACTED_PASSWORD_HASH : user.getPasswordHash());
         }
         if (revokesTokens && signInProvider != null) {
             response.putAll(issueTokens(project, user, signInProvider, Map.of()));
         }
         return response;
+    }
+
+    private static ProviderUserInfo parseProviderLink(Object value) {
+        try {
+            return MAPPER.convertValue(value, ProviderUserInfo.class);
+        } catch (JacksonException e) {
+            LOG.debugf(e, "firebaseauth update linkProviderUserInfo is malformed");
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+    }
+
+    private void linkProvider(String project, StoredUser user, ProviderUserInfo link) {
+        check(hasText(link.getProviderId()) && hasText(link.getRawId()),
+                "MISSING_IDENTIFIER : providerId & rawId are both required for provider linking");
+        check(!isPasswordOrPhone(link), "INVALID_PROVIDER_ID");
+        StoredUser owner = findByProvider(project, link);
+        check(owner == null || owner.getLocalId().equals(user.getLocalId()), "FEDERATED_USER_ID_ALREADY_LINKED");
+        link.setFederatedId(link.getRawId());
+
+        List<ProviderUserInfo> providers = new ArrayList<>(
+                user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
+        addOrReplaceProvider(providers, link);
+        user.setProviderUserInfo(providers);
+    }
+
+    private static void addOrReplaceProvider(List<ProviderUserInfo> providers, ProviderUserInfo info) {
+        int index = providers.stream().map(ProviderUserInfo::getProviderId).toList().indexOf(info.getProviderId());
+        if (index < 0) {
+            providers.add(info);
+        } else {
+            providers.set(index, info);
+        }
     }
 
     // ── delete ────────────────────────────────────────────────────────────────
@@ -442,9 +510,184 @@ public class FirebaseAuthService {
         return Map.of("kind", "identitytoolkit#DeleteAccountResponse");
     }
 
+    // ── batchCreate (uploadAccount) ───────────────────────────────────────────
+
+    public Map<String, Object> batchCreate(String project, Map<String, Object> body) {
+        UploadAccountRequest request = parseUploadRequest(body);
+        List<UploadAccountRequest.Account> uploads = request.users();
+        check(!uploads.isEmpty(), "MISSING_USER_ACCOUNT");
+        checkUploadDuplicates(request);
+
+        Map<String, StoredUser> accounts = new HashMap<>();
+        listUsers(project).forEach(user -> accounts.put(user.getLocalId(), user));
+        List<Map<String, Object>> errors = new ArrayList<>();
+        for (int i = 0; i < uploads.size(); i++) {
+            try {
+                StoredUser user = importAccount(uploads.get(i), request, accounts);
+                putUser(project, user);
+                accounts.put(user.getLocalId(), user);
+            } catch (FirebaseAuthException e) {
+                errors.add(Map.of("index", i, "message", uploadErrorMessage(e.getMessage())));
+            }
+        }
+        LOG.debugf("firebaseauth batchCreate project=%s users=%d errors=%d",
+                project, uploads.size(), errors.size());
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("kind", "identitytoolkit#UploadAccountResponse");
+        response.put("error", errors);
+        return response;
+    }
+
+    private static UploadAccountRequest parseUploadRequest(Map<String, Object> body) {
+        UploadAccountRequest request;
+        try {
+            request = MAPPER.convertValue(body, UploadAccountRequest.class);
+        } catch (JacksonException e) {
+            LOG.debugf(e, "firebaseauth batchCreate body does not fit UploadAccountRequest");
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        boolean hasNullEntry = request.users().stream()
+                .anyMatch(upload -> upload == null || upload.providerUserInfo().stream().anyMatch(Objects::isNull));
+        if (hasNullEntry) {
+            throw invalidArgument("Invalid JSON payload received.");
+        }
+        return request;
+    }
+
+    /** Duplicates inside the request fail the whole request, unlike duplicates of stored accounts. */
+    private static void checkUploadDuplicates(UploadAccountRequest request) {
+        if (request.sanityCheck()) {
+            Set<String> emails = new HashSet<>();
+            for (UploadAccountRequest.Account upload : request.users()) {
+                check(!hasText(upload.email()) || emails.add(upload.email()),
+                        "DUPLICATE_EMAIL : " + upload.email());
+            }
+            Set<List<String>> rawIds = new HashSet<>();
+            for (UploadAccountRequest.Account upload : request.users()) {
+                for (ProviderUserInfo info : upload.providerUserInfo()) {
+                    check(rawIds.add(Arrays.asList(info.getProviderId(), info.getRawId())),
+                            "DUPLICATE_RAW_ID : Provider id(" + info.getProviderId()
+                                    + "), Raw id(" + info.getRawId() + ")");
+                }
+            }
+        }
+        if (!request.allowOverwrite()) {
+            Set<String> localIds = new HashSet<>();
+            for (UploadAccountRequest.Account upload : request.users()) {
+                String localId = upload.localId() == null ? "" : upload.localId();
+                check(localIds.add(localId), "DUPLICATE_LOCAL_ID : " + localId);
+            }
+        }
+    }
+
+    private StoredUser importAccount(UploadAccountRequest.Account upload, UploadAccountRequest request,
+                                     Map<String, StoredUser> accounts) {
+        check(hasText(upload.localId()), "localId is missing");
+        check(!hasText(upload.tenantId()), "Tenant id in userInfo does not match the tenant id in request.");
+        Instant uploadTime = Instant.now();
+        StoredUser user = new StoredUser();
+        user.setLocalId(upload.localId());
+        user.setDisplayName(upload.displayName());
+        user.setPhotoUrl(upload.photoUrl());
+        user.setEmailVerified(upload.emailVerified());
+        user.setDisabled(upload.disabled());
+        user.setValidSince(String.valueOf(uploadTime.getEpochSecond()));
+        user.setCreatedAt(isEpochMillis(upload.createdAt())
+                ? upload.createdAt() : String.valueOf(uploadTime.toEpochMilli()));
+        user.setLastLoginAt(isEpochMillis(upload.lastLoginAt()) ? upload.lastLoginAt() : null);
+
+        if (hasText(upload.passwordHash())) {
+            user.setPasswordHash(upload.passwordHash());
+            user.setSalt(upload.salt());
+            user.setPasswordUpdatedAt(uploadTime.toEpochMilli());
+        } else if (hasText(upload.rawPassword())) {
+            user.setSalt(hasText(upload.salt()) ? upload.salt() : randomSalt());
+            user.setPasswordHash(hashPassword(upload.rawPassword(), user.getSalt()));
+            user.setPasswordUpdatedAt(uploadTime.toEpochMilli());
+        }
+
+        if (hasText(upload.customAttributes())) {
+            validateSerializedCustomClaims(upload.customAttributes());
+            user.setCustomAttributes(upload.customAttributes());
+        }
+
+        List<ProviderUserInfo> providers = importProviders(upload, accounts);
+
+        if (hasText(upload.phoneNumber())) {
+            check(upload.phoneNumber().startsWith("+"), "phone number format is invalid");
+            user.setPhoneNumber(upload.phoneNumber());
+        }
+
+        if (hasText(upload.email())) {
+            check(isValidEmail(upload.email()), "email is invalid");
+            String email = canonicalizeEmail(upload.email());
+            check(accounts.values().stream().noneMatch(other -> email.equals(other.getEmail())
+                            && !other.getLocalId().equals(upload.localId())),
+                    request.sanityCheck()
+                            ? "email exists in other account in database"
+                            : "((Auth Emulator does not support importing duplicate email: "
+                                    + upload.email() + "))");
+            user.setEmail(email);
+        }
+        check(upload.mfaInfo().isEmpty(), "Second factor not supported.");
+        check(request.allowOverwrite() || !accounts.containsKey(upload.localId()),
+                "localId belongs to an existing account - can not overwrite.");
+
+        user.setProviderUserInfo(providers);
+        return user;
+    }
+
+    private static List<ProviderUserInfo> importProviders(UploadAccountRequest.Account upload,
+                                                          Map<String, StoredUser> accounts) {
+        List<ProviderUserInfo> providers = new ArrayList<>();
+        for (ProviderUserInfo info : upload.providerUserInfo()) {
+            if (isPasswordOrPhone(info)) {
+                continue;
+            }
+            if (!hasText(info.getProviderId()) || !hasText(info.getRawId())) {
+                throw badRequest(hasText(info.getFederatedId())
+                        ? "((Parsing federatedId is not implemented in Auth Emulator; "
+                                + "please specify providerId AND rawId as a workaround.))"
+                        : "federatedId or (providerId & rawId) is required");
+            }
+            check(accounts.values().stream().noneMatch(other -> hasProvider(other, info)
+                            && !other.getLocalId().equals(upload.localId())),
+                    "raw id exists in other account in database");
+            addOrReplaceProvider(providers, info);
+        }
+        return providers;
+    }
+
+    private static boolean isPasswordOrPhone(ProviderUserInfo info) {
+        return "password".equals(info.getProviderId()) || "phone".equals(info.getProviderId());
+    }
+
+    private static boolean hasProvider(StoredUser user, ProviderUserInfo wanted) {
+        return user.getProviderUserInfo() != null && user.getProviderUserInfo().stream()
+                .anyMatch(info -> wanted.getProviderId().equals(info.getProviderId())
+                        && wanted.getRawId().equals(info.getRawId()));
+    }
+
+    private static String uploadErrorMessage(String message) {
+        if (message.startsWith("FORBIDDEN_CLAIM")) {
+            return "Custom claims provided include a reserved claim.";
+        }
+        return switch (message) {
+            case "INVALID_CLAIMS" -> "Invalid custom claims provided.";
+            case "CLAIMS_TOO_LARGE" -> "Custom claims provided are too large.";
+            default -> message;
+        };
+    }
+
+    private static boolean isEpochMillis(String value) {
+        return value != null && value.matches("\\d{1,18}");
+    }
+
     // ── batchGet / batchDelete ────────────────────────────────────────────────
 
-    public Map<String, Object> batchGet(String project, int maxResults, String nextPageToken) {
+    public Map<String, Object> batchGet(String project, int maxResults, String nextPageToken,
+            boolean redactPasswords) {
         int effectiveMax = maxResults <= 0 ? 20 : Math.min(maxResults, 1000);
         List<StoredUser> all = listUsers(project).stream()
                 .filter(u -> nextPageToken == null || nextPageToken.isEmpty()
@@ -455,12 +698,21 @@ public class FirebaseAuthService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "identitytoolkit#DownloadAccountResponse");
         if (!page.isEmpty()) {
-            response.put("users", page);
+            response.put("users", redactPasswords ? redact(page) : page);
         }
         if (page.size() >= effectiveMax) {
             response.put("nextPageToken", page.get(page.size() - 1).getLocalId());
         }
         return response;
+    }
+
+    private static List<StoredUser> redact(List<StoredUser> users) {
+        return users.stream().map(user -> {
+            StoredUser redacted = MAPPER.convertValue(user, StoredUser.class);
+            redacted.setPasswordHash(user.getPasswordHash() == null ? null : REDACTED_PASSWORD_HASH);
+            redacted.setSalt(null);
+            return redacted;
+        }).toList();
     }
 
     public Map<String, Object> batchDelete(String project, Map<String, Object> body) {
@@ -706,6 +958,7 @@ public class FirebaseAuthService {
     }
 
     private void putUser(String project, StoredUser user) {
+        syncPasswordAndPhoneProviders(user);
         try {
             userStore.put(userKey(project, user.getLocalId()), MAPPER.writeValueAsString(user));
         } catch (Exception e) {
@@ -723,6 +976,13 @@ public class FirebaseAuthService {
     private StoredUser findByPhoneNumber(String project, String phoneNumber) {
         return listUsers(project).stream()
                 .filter(u -> phoneNumber.equals(u.getPhoneNumber()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private StoredUser findByProvider(String project, ProviderUserInfo wanted) {
+        return listUsers(project).stream()
+                .filter(u -> hasProvider(u, wanted))
                 .findFirst()
                 .orElse(null);
     }
@@ -750,22 +1010,28 @@ public class FirebaseAuthService {
     // ── small helpers ─────────────────────────────────────────────────────────
 
     private void setPassword(StoredUser user, String password) {
-        String salt = "fakeSalt" + randomId(20);
+        String salt = randomSalt();
         user.setSalt(salt);
         user.setPasswordHash(hashPassword(password, salt));
         user.setPasswordUpdatedAt(Instant.now().toEpochMilli());
         user.setValidSince(String.valueOf(Instant.now().getEpochSecond()));
     }
 
-    private void upsertPasswordProvider(StoredUser user) {
-        if (user.getEmail() == null) {
-            return;
-        }
+    private static void syncPasswordAndPhoneProviders(StoredUser user) {
         List<ProviderUserInfo> providers = new ArrayList<>(
                 user.getProviderUserInfo() == null ? List.of() : user.getProviderUserInfo());
-        providers.removeIf(p -> "password".equals(p.getProviderId()));
-        providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
-        user.setProviderUserInfo(providers);
+        providers.removeIf(FirebaseAuthService::isPasswordOrPhone);
+        if (user.getEmail() != null && user.getPasswordHash() != null) {
+            providers.add(ProviderUserInfo.password(user.getEmail(), user.getDisplayName(), user.getPhotoUrl()));
+        }
+        if (user.getPhoneNumber() != null) {
+            providers.add(ProviderUserInfo.phone(user.getPhoneNumber()));
+        }
+        user.setProviderUserInfo(providers.isEmpty() ? null : providers);
+    }
+
+    private static String randomSalt() {
+        return "fakeSalt" + randomId(20);
     }
 
     private static String hashPassword(String password, String salt) {
@@ -802,6 +1068,10 @@ public class FirebaseAuthService {
         if (user != null && seen.add(user.getLocalId())) {
             users.add(user);
         }
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isEmpty();
     }
 
     private static String str(Object value) {

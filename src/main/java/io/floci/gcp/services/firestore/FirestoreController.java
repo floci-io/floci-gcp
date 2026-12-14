@@ -109,6 +109,7 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
             StreamObserver<BatchGetDocumentsResponse> responseObserver) {
         LOG.debugf("batchGetDocuments database=%s docs=%d", request.getDatabase(), request.getDocumentsCount());
         try {
+            service.requireInDatabase(request.getDatabase(), request.getDocumentsList());
             Instant readTime = Instant.now();
             ByteString txId = request.getTransaction();
             boolean newTransaction = request.hasNewTransaction();
@@ -406,7 +407,13 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
             public void onNext(ListenRequest req) {
                 try {
                     switch (req.getTargetChangeCase()) {
-                        case ADD_TARGET -> service.addListenTarget(stream, req.getAddTarget());
+                        case ADD_TARGET -> {
+                            if (req.getAddTarget().hasDocuments()) {
+                                service.requireInDatabase(req.getDatabase(),
+                                        req.getAddTarget().getDocuments().getDocumentsList());
+                            }
+                            service.addListenTarget(stream, req.getAddTarget());
+                        }
                         case REMOVE_TARGET -> service.removeListenTarget(stream, req.getRemoveTarget());
                         case TARGETCHANGE_NOT_SET -> {}
                     }

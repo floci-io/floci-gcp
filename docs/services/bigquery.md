@@ -11,7 +11,7 @@ the Discovery document define): datasets, tables with schemas, `tabledata.insert
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_ENABLED` | `true` | Enable/disable BigQuery |
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a small built-in SQL subset and no Docker container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:latest` | Image of the SQL engine sidecar |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` | Image of the SQL engine sidecar |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck instead of starting one. The host may contain an underscore, as in Docker Compose's `floci-duck.<project>_default` |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows from. Only needed when `DUCK_URL` points somewhere the resolved docker host cannot reach, such as another machine |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable load-job upload is dropped with its buffered bytes. Lower it on long-lived instances |
@@ -338,7 +338,7 @@ Queries are translated to DuckDB SQL and executed on the sidecar, so most of Goo
   `APPROX_COUNT_DISTINCT`, `APPROX_QUANTILES`, `SPLIT`, `FORMAT`, `LENGTH`, `BYTE_LENGTH`,
   `FARM_FINGERPRINT`, `TO_HEX`, `MD5`, `SHA1`, `SHA256`, `TO_JSON_STRING`,
   `JSON_VALUE`/`JSON_EXTRACT_SCALAR`,
-  `JSON_QUERY`/`JSON_EXTRACT`, `REGEXP_CONTAINS`, `REGEXP_EXTRACT`, `REGEXP_EXTRACT_ALL`, `REGEXP_REPLACE`,
+  `JSON_QUERY`/`JSON_EXTRACT`, `JSON_QUERY_ARRAY`/`JSON_EXTRACT_ARRAY`, `REGEXP_CONTAINS`, `REGEXP_EXTRACT`, `REGEXP_EXTRACT_ALL`, `REGEXP_REPLACE`,
   `CURRENT_TIMESTAMP`/`CURRENT_DATE`/`CURRENT_DATETIME`, `UNIX_SECONDS`/`UNIX_MILLIS`/`UNIX_MICROS`/`UNIX_DATE`,
   `TIMESTAMP_SECONDS`/`TIMESTAMP_MILLIS`/`TIMESTAMP_MICROS`, `TIMESTAMP_ADD`/`TIMESTAMP_SUB`,
   `DATE_ADD`/`DATE_SUB`, `*_DIFF`, `*_TRUNC`, `FORMAT_TIMESTAMP`/`FORMAT_DATETIME`/`FORMAT_DATE`/`FORMAT_TIME`,
@@ -562,8 +562,9 @@ Not supported: column default values
 flushed, is kept in the configured storage mode, so with persistent storage a PENDING or BUFFERED
 stream survives a restart. The table also records how many of each stream's rows it holds, in the
 same write as the rows, so an append, flush or commit retried after a crash is not applied twice.
-`POST /_floci-gcp/state/reset` drops every write stream. The emulator's gRPC request limit is 4 MiB, below
-BigQuery's 10 MB `AppendRows` limit.
+`POST /_floci/state/reset` drops every write stream. The emulator's gRPC request limit is 10 MiB by
+default (`FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE`), and it does not check BigQuery's own 10 MB `AppendRows`
+limit.
 
 ## Load jobs
 
@@ -615,7 +616,8 @@ Not supported: `AVRO`, `ORC` and `DATASTORE_BACKUP` sources, Hive partitioning,
 | `CREATE [OR REPLACE] [MATERIALIZED] VIEW [IF NOT EXISTS] v AS SELECT ...` | |
 | `DROP TABLE / VIEW / MATERIALIZED VIEW [IF EXISTS]` | Dropping a view with `DROP TABLE` (or the reverse) is rejected |
 | `ALTER TABLE / VIEW [IF EXISTS] t SET OPTIONS(...)` | Sets `description`, `friendly_name`, `labels` and `expiration_timestamp`, or clears one with `NULL`. `expiration_timestamp` accepts a timestamp literal or a timestamp-valued SQL expression, evaluated by the configured SQL engine. Only the listed options change, and `labels` replaces the old labels. Any other option fails with `Unknown option`. Altering a view with `ALTER TABLE` (or the reverse) is rejected, and `IF EXISTS` skips a missing or expired table |
-| `CREATE SCHEMA [IF NOT EXISTS] d`, `DROP SCHEMA [IF EXISTS] d [CASCADE \| RESTRICT]` | Datasets; a non-empty dataset needs `CASCADE`. `CASCADE`/`RESTRICT` are rejected on `DROP TABLE`/`VIEW` |
+| `CREATE SCHEMA [IF NOT EXISTS] d [DEFAULT COLLATE '...'] [OPTIONS(...)]` | Creates a dataset. `location` picks the dataset's location (see [Job locations](#job-locations)); `description`, `friendly_name`, `labels`, `default_table_expiration_days`, `default_partition_expiration_days`, `max_time_travel_hours`, `is_case_insensitive`, `storage_billing_model`, `default_rounding_mode`, `default_kms_key_name` and `DEFAULT COLLATE` are stored on the dataset as `datasets.insert` stores them. Values the DDL reference rules out fail the job: `max_time_travel_hours` other than a multiple of 24 from 48 to 168, a `default_rounding_mode` other than `ROUND_HALF_AWAY_FROM_ZERO` or `ROUND_HALF_EVEN`, and a negative or out-of-range expiration. `failover_reservation`, `is_primary`, `primary_replica` and `tags` are accepted and ignored. Any other option fails with `Unknown option` |
+| `DROP SCHEMA [IF EXISTS] d [CASCADE \| RESTRICT]` | A non-empty dataset needs `CASCADE`. `CASCADE`/`RESTRICT` are rejected on `DROP TABLE`/`VIEW` |
 
 DDL jobs report `statistics.query.statementType`, `ddlOperationPerformed` (`CREATE`, `REPLACE`,
 `ALTER`, `SKIP`, `DROP`) and `ddlTargetTable` / `ddlTargetDataset`. DML and DDL results have no rows, so
@@ -662,9 +664,11 @@ A job runs in one location, and every dataset it reads or writes must live there
     - Copy jobs: the source datasets. A destination in another location is a cross-region copy.
 - A dataset that does not exist has nothing to compare, so the statement's own error applies, or
   its `IF EXISTS` skip.
-- `CREATE SCHEMA` is not compared with anything: it creates the dataset in the job's location. It
-  ignores `OPTIONS`, including `location`. `IF NOT EXISTS` skips an existing dataset in any
-  location.
+- `CREATE SCHEMA` creates the dataset in the job's location, or in its `OPTIONS(location=...)`
+  when given (a blank `location` counts as not given). With that option a job without a
+  location yet runs there; a job whose location is explicit, or was already inferred by an
+  earlier statement of the script, fails with reason `invalidQuery` when it differs and creates
+  nothing. `IF NOT EXISTS` skips an existing dataset in any location, without reading its options.
 - A job that fails in `jobs.insert` is recorded in the location it had resolved to, so the
   failed job is found there.
 - A dataset-qualified INFORMATION_SCHEMA view (`eu_ds.INFORMATION_SCHEMA.TABLES`) is checked like a
@@ -792,6 +796,10 @@ literal   := 'string' | "string" | integer | float | TRUE | FALSE
   `+0000` and `+00:00`. `PARSE_DATE`, `PARSE_DATETIME` and `PARSE_TIMESTAMP` need a constant
   format (a literal or a query parameter): DuckDB's `strptime` takes no format read from a column.
   `FORMAT_*` accepts a format read from a column.
+- A JSONPath reaches DuckDB as written. The double-quoted key form of `JSON_QUERY_ARRAY` and
+  `JSON_QUERY` (`$."a.b"`) works, but the bracket escaping documented for `JSON_EXTRACT_ARRAY`,
+  `JSON_EXTRACT` and `JSON_EXTRACT_SCALAR` (`$['a.b']`, `$[fruits]`) is not supported: it fails with
+  DuckDB's `JSON path error`.
 - A bare subscript `[i]` on an `ARRAY` reached through a field path, such as
   `CAST(STRUCT([1, 2] AS a) AS STRUCT<a ARRAY<INT64>>).a[1]`, is read as DuckDB's one-based subscript (`1`
   here, where BigQuery returns `2`): the translator does not know the field is an array. Write `[OFFSET(i)]`

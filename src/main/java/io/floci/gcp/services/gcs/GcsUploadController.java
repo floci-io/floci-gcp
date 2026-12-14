@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.RequestBaseUrl;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
 import io.floci.gcp.services.gcs.model.GcsContentRange;
@@ -13,6 +13,8 @@ import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
@@ -23,18 +25,19 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 @ApplicationScoped
 @Path("/upload/storage/v1/b/{bucket}/o")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsUploadController {
 
     private static final Charset ISO = StandardCharsets.ISO_8859_1;
+    private static final int RESUMABLE_UPLOAD_CANCELLED = 499;
 
     private final GcsService service;
     private final EmulatorConfig config;
@@ -52,6 +55,13 @@ public class GcsUploadController {
         this.iamAuthorizationService = iamAuthorizationService;
     }
 
+    // GcsCorsFilter only sees requests matched to a resource method, so without this the
+    // framework's default OPTIONS reply answers a browser preflight on a session URI.
+    @OPTIONS
+    public Response options() {
+        return Response.ok().build();
+    }
+
     @POST
     @Consumes(MediaType.WILDCARD)
     public Response upload(
@@ -67,7 +77,7 @@ public class GcsUploadController {
             @jakarta.ws.rs.core.Context UriInfo uriInfo,
             byte[] body) {
         if (uploadId != null && !uploadId.isBlank()) {
-            return resumableChunk(uploadId, headers, uriInfo, body);
+            return resumableChunk(bucket, uploadId, headers, uriInfo, body);
         }
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
@@ -93,14 +103,26 @@ public class GcsUploadController {
         if (uploadId == null || uploadId.isBlank()) {
             throw GcpException.invalidArgument("missing upload_id query parameter");
         }
-        return resumableChunk(uploadId, headers, uriInfo, body);
+        return resumableChunk(bucket, uploadId, headers, uriInfo, body);
     }
 
-    private Response resumableChunk(String uploadId, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+    @DELETE
+    public Response cancelResumable(@PathParam("bucket") String bucket, @QueryParam("upload_id") String uploadId) {
+        if (uploadId == null || uploadId.isBlank()) {
+            throw GcpException.invalidArgument("missing upload_id query parameter");
+        }
+        service.requireResumableUploadBucket(bucket, uploadId);
+        service.cancelResumableUpload(uploadId);
+        return Response.status(RESUMABLE_UPLOAD_CANCELLED).build();
+    }
+
+    private Response resumableChunk(String bucket, String uploadId, HttpHeaders headers, UriInfo uriInfo,
+            byte[] body) {
         String contentRange = headers.getHeaderString("Content-Range");
         GcsContentRange range = contentRange != null && !contentRange.isBlank()
                 ? parseContentRange(contentRange, body.length)
                 : null;
+        service.requireResumableUploadBucket(bucket, uploadId);
         ResumableChunkOutcome outcome = service.applyResumableChunk(
                 uploadId, range, body, requestBaseUrl(headers, uriInfo));
         if (outcome.completed() != null) {
@@ -250,7 +272,7 @@ public class GcsUploadController {
         if (objectContentType == null) {
             objectContentType = extractPartHeader(rawParts[1], "content-type");
         }
-        Map<String, String> userMetadata = extractUserMetadata(metadata);
+        Map<String, String> userMetadata = GcsUserMetadata.fromResource(metadata);
         // The metadata part wins over the query string when both carry a field.
         GcsObjectMeta system = mergeSystemMetadata(systemMetadata, metadata);
         byte[] dataBytes = extractPartBody(rawParts[1]).getBytes(ISO);
@@ -290,7 +312,7 @@ public class GcsUploadController {
                 if (contentType == null && meta.get("contentType") instanceof String bodyContentType) {
                     contentType = bodyContentType;
                 }
-                userMetadata = extractUserMetadata(meta);
+                userMetadata = GcsUserMetadata.fromResource(meta);
                 systemMetadata = mergeSystemMetadata(systemMetadata, meta);
             }
         }
@@ -342,29 +364,6 @@ public class GcsUploadController {
 
     private String requestBaseUrl(HttpHeaders headers, UriInfo uriInfo) {
         return RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
-    }
-
-    private static Map<String, String> extractUserMetadata(Map<?, ?> requestMetadata) {
-        Object value = requestMetadata.get("metadata");
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?> entries)) {
-            throw GcpException.invalidArgument("metadata must be an object with string values");
-        }
-        Map<String, String> userMetadata = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : entries.entrySet()) {
-            Object entryValue = entry.getValue();
-            if (entryValue == null) {
-                continue;
-            }
-            if (!(entryValue instanceof String stringValue)) {
-                throw GcpException.invalidArgument(
-                        "metadata value for key " + entry.getKey() + " must be a string");
-            }
-            userMetadata.put(String.valueOf(entry.getKey()), stringValue);
-        }
-        return userMetadata;
     }
 
     private static String[] parseMultipartRaw(String contentType, String bodyStr) {

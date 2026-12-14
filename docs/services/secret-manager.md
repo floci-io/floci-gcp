@@ -50,8 +50,9 @@ Version 3 bindings can condition grants on `resource.service`, `resource.type`,
 Create checks the parent project, so its `resource.name` is
 `projects/{project}`. Version checks use the full version name.
 
-Regional `projects/*/locations/*` paths, v1beta1, and rotation methods are
-not implemented. Organization and folder policies are not evaluated.
+Regional `projects/*/locations/*` secret paths answer `UNIMPLEMENTED` before
+the Secret Manager permission check. v1beta1 and rotation methods are not
+implemented. Organization and folder policies are not evaluated.
 
 ## Quick Start
 
@@ -235,11 +236,31 @@ emulator resources.
 - `SetIamPolicy`
 - `TestIamPermissions`
 
+## Secret metadata
+
+`CreateSecret` keeps a secret's `labels`, `annotations` and expiration, and every read returns them. The
+expiration may be sent as `expireTime` or as `ttl`, which is input only and sets `expireTime` from the time of the
+request; it must be at least a minute away and no later than the year 9999, and a request that sends both is
+refused. A secret takes at most 64 labels, whose keys and values must be lowercase and at most 128 bytes in UTF-8, as
+Google requires, and annotation keys must match `[a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*` and be shorter than 64
+characters.
+
+`UpdateSecret` requires `update_mask` (`updateMask` over REST, in either `expire_time` or `expireTime` spelling) and
+applies only the fields it names: `labels`, `annotations`, and `ttl` or `expire_time`. A named field the request
+leaves out is cleared, and the expiration is read only from the member the mask names. `create_time` is output only and ignored. Changing `replication` is refused, as Google
+refuses it. A mask that is empty, has an empty path (`labels,`), names an unknown path, a map key (`labels.team`) or `*` answers
+`INVALID_ARGUMENT`, and so does a path for a field the emulator does not store (`topics`, `rotation`,
+`version_aliases`, `version_destroy_ttl`, `customer_managed_encryption`, `tags`). A refused update changes nothing.
+
 ## Limitations
 
+- A secret is not deleted when its `expireTime` passes; the expiration is stored and returned only.
+- Secrets carry no `etag` or `state`, which Google returns.
 - Regional secrets (`projects/{project}/locations/{location}/secrets/...`) are not
-  supported. gRPC calls that use a regional parent or name return `UNIMPLEMENTED`,
-  and the REST API only serves the global `/v1/projects/{project}/secrets/...` paths.
+  supported. Calls that use a regional parent or name return `UNIMPLEMENTED` over
+  gRPC and HTTP 501 with status `UNIMPLEMENTED` over REST
+  (`/v1/projects/{project}/locations/{location}/secrets/...`), including when IAM
+  enforcement is on.
 - gRPC parents and names must match `projects/{project}`,
   `projects/{project}/secrets/{secret}` or
   `projects/{project}/secrets/{secret}/versions/{version}`; anything else returns

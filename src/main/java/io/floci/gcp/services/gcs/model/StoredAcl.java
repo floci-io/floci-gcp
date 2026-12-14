@@ -3,6 +3,9 @@ package io.floci.gcp.services.gcs.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.List;
+import java.util.Map;
+
 @RegisterForReflection
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class StoredAcl {
@@ -12,11 +15,14 @@ public class StoredAcl {
     private String selfLink;
     private String bucket;
     private String object;
+    private String generation;
     private String entity;
     private String entityId;
     private String role;
     private String email;
+    private Map<String, String> projectTeam;
     private String etag;
+    private List<StoredAcl> entries;
 
     public StoredAcl() {}
 
@@ -35,6 +41,9 @@ public class StoredAcl {
     public String getObject() { return object; }
     public void setObject(String object) { this.object = object; }
 
+    public String getGeneration() { return generation; }
+    public void setGeneration(String generation) { this.generation = generation; }
+
     public String getEntity() { return entity; }
     public void setEntity(String entity) { this.entity = entity; }
 
@@ -47,6 +56,13 @@ public class StoredAcl {
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }
 
+    public Map<String, String> getProjectTeam() { return projectTeam; }
+    public void setProjectTeam(Map<String, String> projectTeam) { this.projectTeam = projectTeam; }
+
     public String getEtag() { return etag; }
     public void setEtag(String etag) { this.etag = etag; }
+
+    /** A generation's whole object ACL, stored as one record; null on a single access control. */
+    public List<StoredAcl> getEntries() { return entries; }
+    public void setEntries(List<StoredAcl> entries) { this.entries = entries; }
 }

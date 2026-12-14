@@ -1,5 +1,7 @@
 package io.floci.gcp.services.firestore;
 
+import com.google.firestore.v1.BatchGetDocumentsRequest;
+import com.google.firestore.v1.BatchGetDocumentsResponse;
 import com.google.firestore.v1.Document;
 import com.google.firestore.v1.DocumentMask;
 import com.google.firestore.v1.ListDocumentsRequest;
@@ -16,7 +18,7 @@ import com.google.firestore.v1.Value;
 import com.google.firestore.v1.Write;
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -453,5 +455,51 @@ class FirestoreControllerTest {
                 .setName(name)
                 .putFields(field, Value.newBuilder().setStringValue(value).build())
                 .build();
+    }
+
+    @Test
+    void batchGetDocumentsRejectsADocumentOutsideTheRequestsDatabase() {
+        seedDocument(PARENT + "/col/doc1");
+        List<BatchGetDocumentsRequest> invalidRequests = List.of(
+                BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
+                        .addDocuments(PARENT + "/col/doc1")
+                        .addDocuments("projects/p1/databases/other/documents/col/doc1").build(),
+                BatchGetDocumentsRequest.newBuilder().setDatabase(DB)
+                        .addDocuments(PARENT + "/col/doc1")
+                        .addDocuments("projects/p2/databases/(default)/documents/col/doc1").build(),
+                BatchGetDocumentsRequest.newBuilder()
+                        .addDocuments(PARENT + "/col/doc1").build());
+        for (BatchGetDocumentsRequest request : invalidRequests) {
+            CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+            controller.batchGetDocuments(request, observer);
+            assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(observer.error).getCode(),
+                    request::toString);
+            assertEquals(List.of(), observer.messages, request::toString);
+        }
+    }
+
+    @Test
+    void batchGetDocumentsReadsDocumentsOfTheRequestsDatabase() {
+        String named = "projects/p1/databases/other";
+        seedDocument(named + "/documents/col/doc1");
+        CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+        controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder().setDatabase(named)
+                .addDocuments(named + "/documents/col/doc1").build(), observer);
+        assertNull(observer.error);
+        assertEquals(named + "/documents/col/doc1", observer.messages.get(0).getFound().getName());
+    }
+
+    @Test
+    void batchGetDocumentsComparesTheDatabaseAfterMappingAProjectNumber() {
+        service = new FirestoreService(new InMemoryStorage<String, StoredDocument>(),
+                name -> name.replace("projects/123456789012/", "projects/p1/"));
+        controller = new FirestoreController(service);
+        seedDocument(PARENT + "/col/doc1");
+        CapturingObserver<BatchGetDocumentsResponse> observer = new CapturingObserver<>();
+        controller.batchGetDocuments(BatchGetDocumentsRequest.newBuilder()
+                .setDatabase("projects/123456789012/databases/(default)")
+                .addDocuments(PARENT + "/col/doc1").build(), observer);
+        assertNull(observer.error);
+        assertTrue(observer.messages.get(0).hasFound());
     }
 }

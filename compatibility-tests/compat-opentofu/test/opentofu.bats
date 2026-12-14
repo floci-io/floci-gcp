@@ -468,6 +468,29 @@ setup() {
     assert_success
 }
 
+# ── Cloud Tasks Spot Checks ───────────────────────────────────────────────────
+
+@test "OpenTofu: Cloud Tasks queue stores every configured field" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v2/projects/${FLOCI_PROJECT}/locations/${FLOCI_REGION:-us-central1}/queues/floci-compat-queue-tofu")
+    [[ "$result" == *'"maxDispatchesPerSecond":100'* ]]
+    [[ "$result" == *'"maxConcurrentDispatches":50'* ]]
+    [[ "$result" == *'"maxAttempts":-1'* ]]
+    [[ "$result" == *'"maxRetryDuration":"3024000s"'* ]]
+    [[ "$result" == *'"minBackoff":"1s"'* ]]
+    [[ "$result" == *'"maxBackoff":"86400s"'* ]]
+    [[ "$result" == *'"maxDoublings":17'* ]]
+    [[ "$result" == *'"service":"payment"'* ]]
+    [[ "$result" == *'"samplingRatio":0.5'* ]]
+}
+
+@test "OpenTofu: Cloud Tasks queue plans no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_cloud_tasks_queue.compat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # ── State Integrity ───────────────────────────────────────────────────────────
 
 # ── Pub/Sub Spot Checks ───────────────────────────────────────────────────────
@@ -578,6 +601,31 @@ setup() {
 @test "OpenTofu: Monitoring uptime check plans no changes after apply" {
     run tofu plan -detailed-exitcode \
         -target=google_monitoring_uptime_check_config.health \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
+@test "OpenTofu: Cloud DNS zone created with name servers and default record sets" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone-tofu"
+    assert_success
+    assert_output --partial '"dnsName":"floci-compat-tofu.example.com."'
+    assert_output --partial '"visibility":"public"'
+    assert_output --partial 'ns-cloud-a1.googledomains.com.'
+}
+
+@test "OpenTofu: Cloud DNS record sets created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone-tofu/rrsets"
+    assert_success
+    assert_output --partial '"name":"www.floci-compat-tofu.example.com.","type":"A","ttl":300,"rrdatas":["10.0.0.1","10.0.0.2"]'
+    assert_output --partial '"name":"txt.floci-compat-tofu.example.com.","type":"TXT","ttl":60'
+    assert_output --partial '"type":"SOA"'
+}
+
+@test "OpenTofu: Cloud DNS plans no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_dns_managed_zone.compat \
+        -target=google_dns_record_set.www -target=google_dns_record_set.txt \
         -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
         -input=false -no-color
     assert_success

@@ -1,6 +1,7 @@
 package io.floci.gcp.services.iam;
 
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -51,7 +52,7 @@ public class IamBucketLifecycleService {
     }
 
     public void validateIamConfiguration(String bucket, Map<String, Object> iamConfiguration) {
-        if (!IamBucketPolicyService.uniformBucketLevelAccessEnabled(iamConfiguration)
+        if (!GcsBucket.uniformBucketLevelAccessEnabled(iamConfiguration)
                 && hasConditionalBindings(bucket, iamService.getPolicy(policyResource(bucket)))) {
             throw GcpException.invalidArgument(
                     "Cannot disable uniform bucket-level access while IAM Conditions are configured");

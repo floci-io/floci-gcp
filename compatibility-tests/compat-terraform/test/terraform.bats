@@ -516,6 +516,29 @@ setup() {
     assert_success
 }
 
+# ── Cloud Tasks Spot Checks ───────────────────────────────────────────────────
+
+@test "Terraform: Cloud Tasks queue stores every configured field" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v2/projects/${FLOCI_PROJECT}/locations/${FLOCI_REGION:-us-central1}/queues/floci-compat-queue")
+    [[ "$result" == *'"maxDispatchesPerSecond":100'* ]]
+    [[ "$result" == *'"maxConcurrentDispatches":50'* ]]
+    [[ "$result" == *'"maxAttempts":-1'* ]]
+    [[ "$result" == *'"maxRetryDuration":"3024000s"'* ]]
+    [[ "$result" == *'"minBackoff":"1s"'* ]]
+    [[ "$result" == *'"maxBackoff":"86400s"'* ]]
+    [[ "$result" == *'"maxDoublings":17'* ]]
+    [[ "$result" == *'"service":"payment"'* ]]
+    [[ "$result" == *'"samplingRatio":0.5'* ]]
+}
+
+@test "Terraform: Cloud Tasks queue plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_cloud_tasks_queue.compat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # ── State Integrity ───────────────────────────────────────────────────────────
 
 @test "Terraform: all managed resources tracked in state" {
@@ -580,6 +603,31 @@ setup() {
 @test "Terraform: Monitoring uptime check plans no changes after apply" {
     run terraform plan -detailed-exitcode \
         -target=google_monitoring_uptime_check_config.health \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
+@test "Terraform: Cloud DNS zone created with name servers and default record sets" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone"
+    assert_success
+    assert_output --partial '"dnsName":"floci-compat.example.com."'
+    assert_output --partial '"visibility":"public"'
+    assert_output --partial 'ns-cloud-a1.googledomains.com.'
+}
+
+@test "Terraform: Cloud DNS record sets created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/dns/v1/projects/${FLOCI_PROJECT}/managedZones/floci-compat-zone/rrsets"
+    assert_success
+    assert_output --partial '"name":"www.floci-compat.example.com.","type":"A","ttl":300,"rrdatas":["10.0.0.1","10.0.0.2"]'
+    assert_output --partial '"name":"txt.floci-compat.example.com.","type":"TXT","ttl":60'
+    assert_output --partial '"type":"SOA"'
+}
+
+@test "Terraform: Cloud DNS plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_dns_managed_zone.compat \
+        -target=google_dns_record_set.www -target=google_dns_record_set.txt \
         -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
         -input=false -no-color
     assert_success

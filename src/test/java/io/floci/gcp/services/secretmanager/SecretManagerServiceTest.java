@@ -3,9 +3,9 @@ package io.floci.gcp.services.secretmanager;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.StorageException;
 import io.floci.gcp.services.iam.IamPolicyGrpcController;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.IamResourceHierarchy;
@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -269,6 +270,23 @@ class SecretManagerServiceTest {
     }
 
     @Test
+    void anUpdatePublishesANewSecretAndLeavesOneAlreadyReadAsItWas() {
+        service.createSecret("p1", "my-secret",
+                new SecretFields("automatic", Map.of("team", "a"), Map.of("note", "x"), null, null));
+        StoredSecret before = service.getSecret("projects/p1/secrets/my-secret");
+
+        StoredSecret after = service.updateSecret("projects/p1/secrets/my-secret", List.of("labels", "annotations"),
+                new SecretFields(null, Map.of("team", "b"), null, null, null));
+
+        assertNotSame(before, after);
+        assertEquals(Map.of("team", "a"), before.getLabels());
+        assertEquals(Map.of("note", "x"), before.getAnnotations());
+        assertEquals(Map.of("team", "b"), after.getLabels());
+        assertNull(after.getAnnotations());
+        assertEquals(before.getCreateTime(), after.getCreateTime());
+    }
+
+    @Test
     void createSecretDuplicateThrowsAlreadyExists() {
         service.createSecret("p1", "my-secret", "automatic");
 
@@ -354,6 +372,32 @@ class SecretManagerServiceTest {
         StoredSecretVersion version = service.accessSecretVersion(
                 "projects/p1/secrets/s1/versions/1");
         assertArrayEquals(payload, version.getPayload());
+    }
+
+    @Test
+    void enableDestroyedVersionThrowsFailedPreconditionAndKeepsItDestroyed() {
+        service.createSecret("p1", "s1", "automatic");
+        service.addSecretVersion("projects/p1/secrets/s1", new byte[]{1}, null);
+        service.destroySecretVersion("projects/p1/secrets/s1/versions/1");
+
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.enableSecretVersion("projects/p1/secrets/s1/versions/1"));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+        assertEquals("Secret Version [projects/p1/secrets/s1/versions/1] is in DESTROYED state.", ex.getMessage());
+        assertEquals("DESTROYED", service.getSecretVersion("projects/p1/secrets/s1/versions/1").getState());
+    }
+
+    @Test
+    void disableDestroyedVersionThrowsFailedPreconditionAndKeepsItDestroyed() {
+        service.createSecret("p1", "s1", "automatic");
+        service.addSecretVersion("projects/p1/secrets/s1", new byte[]{1}, null);
+        service.destroySecretVersion("projects/p1/secrets/s1/versions/1");
+
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.disableSecretVersion("projects/p1/secrets/s1/versions/1"));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+        assertEquals("Secret Version [projects/p1/secrets/s1/versions/1] is in DESTROYED state.", ex.getMessage());
+        assertEquals("DESTROYED", service.getSecretVersion("projects/p1/secrets/s1/versions/1").getState());
     }
 
     @Test
@@ -516,7 +560,8 @@ class SecretManagerServiceTest {
             assertTrue(deletions.awaitCheckpoint());
             List<Future<?>> blocked = List.of(
                     executor.submit(() -> tested.getSecret(resource)),
-                    executor.submit(() -> tested.updateSecret(resource)),
+                    executor.submit(() -> tested.updateSecret(resource, List.of("labels"),
+                            new SecretFields(null, Map.of("k", "v"), null, null, null))),
                     executor.submit(() -> tested.addSecretVersion(resource, new byte[]{2}, null)),
                     executor.submit(() -> tested.getSecretVersion(version)),
                     executor.submit(() -> tested.listSecretVersions(resource)),

@@ -1,10 +1,11 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -47,13 +48,13 @@ final class IamRoleResponses {
         JsonNode request;
         try {
             request = body == null || body.isBlank() ? mapper.createObjectNode() : mapper.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid JSON request body");
         }
         JsonNode etag = request.path("etag");
-        if (!etag.isMissingNode() && !etag.isNull() && !etag.isTextual()) {
+        if (!etag.isMissingNode() && !etag.isNull() && !etag.isString()) {
             throw GcpException.invalidArgument("Invalid value at 'etag' (TYPE_BYTES), " + etag);
         }
-        return Response.ok(service.undelete(name, etag.isTextual() ? etag.asText() : null)).build();
+        return Response.ok(service.undelete(name, etag.isString() ? JsonNodes.text(etag) : null)).build();
     }
 }

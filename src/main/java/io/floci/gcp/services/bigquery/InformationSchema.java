@@ -1,12 +1,13 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.bigquery.model.Dataset;
 import io.floci.gcp.services.bigquery.model.StoredTableData;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -38,7 +39,7 @@ final class InformationSchema {
     static final String SCHEMA = "_floci_information_schema";
 
     private static final Map<String, List<TableFieldSchema>> VIEWS = new LinkedHashMap<>();
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TIMESTAMP_OPTION_FORMAT = DateTimeFormatter
             .ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
@@ -253,7 +254,7 @@ final class InformationSchema {
         for (Map<String, Object> row : rows) {
             try {
                 bytes += JSON.writeValueAsBytes(row).length;
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Could not size partition row data", e);
             }
         }

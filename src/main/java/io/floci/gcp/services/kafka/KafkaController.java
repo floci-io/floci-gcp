@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.kafka.model.AclEntry;
 import io.floci.gcp.services.kafka.model.StoredAcl;
@@ -34,7 +35,7 @@ import java.util.Map;
  */
 @Path("/v1/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KafkaController {
 

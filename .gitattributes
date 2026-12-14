@@ -30,3 +30,6 @@ mvnw.cmd -text
 *.otf binary
 *.svg binary
 *.pdf binary
+
+# Golden storage fixtures are compared byte for byte.
+src/test/resources/storage/** binary

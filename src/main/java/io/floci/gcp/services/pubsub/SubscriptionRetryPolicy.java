@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.RetryPolicy;
+import io.floci.gcp.core.common.GcpException;
 
 import java.text.ParseException;
 import java.util.LinkedHashMap;
@@ -23,27 +24,147 @@ final class SubscriptionRetryPolicy {
     private static final String MAXIMUM_BACKOFF = "maximumBackoff";
     private static final Duration DEFAULT_MINIMUM_BACKOFF = Durations.fromSeconds(10);
     private static final Duration DEFAULT_MAXIMUM_BACKOFF = Durations.fromSeconds(600);
+    private static final Duration LONGEST_BACKOFF = Durations.fromMinutes(10);
+    // Pub/Sub's push backoff, which applies to every push alongside any retry policy.
+    private static final Duration PUSH_BACKOFF_MINIMUM = Durations.fromMillis(100);
+    private static final Duration PUSH_BACKOFF_MAXIMUM = Durations.fromSeconds(60);
 
     private SubscriptionRetryPolicy() {}
+
+    // As in Pub/Sub, the larger of the push backoff and the retry policy's backoff, so a 0s minimum never spins.
+    static long pushBackoffNanos(Map<String, Object> stored, int attempt) {
+        long pushBackoff = exponentialNanos(saturatedNanos(PUSH_BACKOFF_MINIMUM),
+                saturatedNanos(PUSH_BACKOFF_MAXIMUM), attempt);
+        RetryPolicy policy = toProto(stored);
+        if (policy == null) {
+            return pushBackoff;
+        }
+        long min = saturatedNanos(policy.hasMinimumBackoff() ? policy.getMinimumBackoff() : DEFAULT_MINIMUM_BACKOFF);
+        long max = saturatedNanos(policy.hasMaximumBackoff() ? policy.getMaximumBackoff() : DEFAULT_MAXIMUM_BACKOFF);
+        return Math.max(pushBackoff, exponentialNanos(min, max, attempt));
+    }
+
+    // Nanoseconds, so a sub-millisecond minimum still grows.
+    private static long exponentialNanos(long min, long max, int attempt) {
+        long delay = min;
+        for (int i = 1; i < attempt && delay < max; i++) {
+            delay = delay > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : delay * 2;
+        }
+        return Math.min(delay, max);
+    }
+
+    // The proto allows durations of centuries, which overflow a long of nanoseconds.
+    private static long saturatedNanos(Duration duration) {
+        try {
+            return Durations.toNanos(duration);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
 
     /** Returns the stored form of a gRPC retry policy, or null when the request has none. */
     static Map<String, Object> toStored(boolean present, RetryPolicy policy) {
         if (!present) {
             return null;
         }
+        requireValid(policy);
         Map<String, Object> stored = new LinkedHashMap<>();
         stored.put(MINIMUM_BACKOFF, Durations.toString(
-                policy.hasMinimumBackoff() ? policy.getMinimumBackoff() : DEFAULT_MINIMUM_BACKOFF));
+                policy.hasMinimumBackoff() ? policy.getMinimumBackoff() : defaultMinimumBackoff(policy)));
         stored.put(MAXIMUM_BACKOFF, Durations.toString(
                 policy.hasMaximumBackoff() ? policy.getMaximumBackoff() : DEFAULT_MAXIMUM_BACKOFF));
         return stored;
     }
 
-    /** Returns the gRPC retry policy for a stored one, or null when none is stored. */
-    static RetryPolicy toProto(Map<String, Object> stored) {
+    /** Refuses a backoff outside 0 to 10 minutes, and a maximum below the minimum. */
+    static void requireValid(RetryPolicy policy) {
+        if (policy.hasMinimumBackoff()) {
+            requireInRange("minimum_backoff", policy.getMinimumBackoff());
+        }
+        if (policy.hasMaximumBackoff()) {
+            requireInRange("maximum_backoff", policy.getMaximumBackoff());
+        }
+        if (policy.hasMinimumBackoff() && policy.hasMaximumBackoff()
+                && Durations.compare(policy.getMaximumBackoff(), policy.getMinimumBackoff()) < 0) {
+            throw GcpException.invalidArgument("The specified maximum_backoff "
+                    + DurationText.format(policy.getMaximumBackoff()) + " cannot be smaller than minimum_backoff "
+                    + DurationText.format(policy.getMinimumBackoff()) + ".");
+        }
+    }
+
+    private static void requireInRange(String field, Duration backoff) {
+        if (!Durations.isValid(backoff)) {
+            throw GcpException.invalidArgument(
+                    "You have passed an invalid argument to the service (argument=" + field + ").");
+        }
+        if (Durations.isNegative(backoff) || Durations.compare(backoff, LONGEST_BACKOFF) > 0) {
+            throw GcpException.invalidArgument("The value for " + field + " is out of bounds. You passed "
+                    + DurationText.format(backoff) + " in the request, but the value must be between 0 and 10m.");
+        }
+    }
+
+    // Pub/Sub lowers the default minimum to a maximum that is below it.
+    private static Duration defaultMinimumBackoff(RetryPolicy policy) {
+        return policy.hasMaximumBackoff() && Durations.compare(policy.getMaximumBackoff(), DEFAULT_MINIMUM_BACKOFF) < 0
+                ? policy.getMaximumBackoff() : DEFAULT_MINIMUM_BACKOFF;
+    }
+
+    /** Returns the stored form of a REST retry policy, with the defaults for the fields it leaves unset. */
+    static Map<String, Object> toStored(Map<?, ?> policy) {
+        Map<String, Object> sent = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : policy.entrySet()) {
+            String name = jsonName(String.valueOf(entry.getKey()));
+            if (!name.equals(MINIMUM_BACKOFF) && !name.equals(MAXIMUM_BACKOFF)) {
+                throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \""
+                        + entry.getKey() + "\" at 'retry_policy': Cannot find field.");
+            }
+            if (entry.getValue() != null) {
+                sent.put(name, entry.getValue());
+            }
+        }
+        // A value that is not a duration is skipped here and stored as sent.
+        RetryPolicy parsed = parse(sent);
+        requireValid(parsed);
+        Map<String, Object> stored = new LinkedHashMap<>();
+        stored.put(MINIMUM_BACKOFF, sent.containsKey(MINIMUM_BACKOFF)
+                ? sent.get(MINIMUM_BACKOFF) : Durations.toString(defaultMinimumBackoff(parsed)));
+        stored.put(MAXIMUM_BACKOFF, sent.getOrDefault(MAXIMUM_BACKOFF, Durations.toString(DEFAULT_MAXIMUM_BACKOFF)));
+        return stored;
+    }
+
+    // Pub/Sub REST takes the proto field names too and answers with the JSON names.
+    private static String jsonName(String key) {
+        return switch (key) {
+            case "minimum_backoff" -> MINIMUM_BACKOFF;
+            case "maximum_backoff" -> MAXIMUM_BACKOFF;
+            default -> key;
+        };
+    }
+
+    /**
+     * Returns a stored policy as it is served. Older builds stored the 10 second default minimum above a
+     * smaller maximum, a pair that is refused when a client sends it back.
+     */
+    static Map<String, Object> served(Map<String, Object> stored) {
         if (stored == null) {
             return null;
         }
+        RetryPolicy policy = parse(stored);
+        if (!policy.hasMaximumBackoff() || !DEFAULT_MINIMUM_BACKOFF.equals(policy.getMinimumBackoff())
+                || Durations.compare(policy.getMaximumBackoff(), DEFAULT_MINIMUM_BACKOFF) >= 0) {
+            return stored;
+        }
+        Map<String, Object> lowered = new LinkedHashMap<>(stored);
+        lowered.put(MINIMUM_BACKOFF, stored.get(MAXIMUM_BACKOFF));
+        return lowered;
+    }
+
+    /** Returns the gRPC retry policy for a stored one, or null when none is stored. */
+    static RetryPolicy toProto(Map<String, Object> stored) {
+        return stored == null ? null : parse(served(stored));
+    }
+
+    private static RetryPolicy parse(Map<String, Object> stored) {
         RetryPolicy.Builder builder = RetryPolicy.newBuilder();
         setIfParseable(stored.get(MINIMUM_BACKOFF), builder, true);
         setIfParseable(stored.get(MAXIMUM_BACKOFF), builder, false);

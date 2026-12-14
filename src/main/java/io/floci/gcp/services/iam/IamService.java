@@ -1,18 +1,17 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.ProtoJsonBytes;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.core.storage.InMemoryStorage;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.credentials.CredentialAuthenticationException;
 import io.floci.gcp.services.credentials.CredentialTokenService;
@@ -29,6 +28,8 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -58,9 +59,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -78,6 +79,8 @@ public class IamService {
             Pattern.compile("(projects|folders|organizations|billingAccounts)/[^/]+");
     private static final Pattern WORKLOAD_IDENTITY_POOL_POLICY =
             Pattern.compile("projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+");
+
+    private static final String PLATFORM_SIGNING_KEY = "signing-key:platform";
 
     private final StorageBackend<String, StoredServiceAccount> saStore;
     private final StorageBackend<String, StoredServiceAccountKey> keyStore;
@@ -415,6 +418,9 @@ public class IamService {
             policy.setEtag(newEtag());
             policyStore.put(key, policy.copy());
             numberKeyedPolicy(resource).ifPresent(policyStore::delete);
+            // Read under the same lock as the write, so an audit entry describes this write and no other.
+            StoredPolicy before = current.orElseGet(IamService::emptyPolicy);
+            IamPolicyWriteCapture.current().ifPresent(capture -> capture.record(before, policy));
             return policy;
         }
     }
@@ -709,7 +715,7 @@ public class IamService {
 
         String jsonKeyStr;
         try {
-            jsonKeyStr = new ObjectMapper().writeValueAsString(jsonKey);
+            jsonKeyStr = JacksonConfig.jsonMapper().writeValueAsString(jsonKey);
         } catch (Exception e) {
             throw GcpException.internal("JSON serialization failed: " + e.getMessage());
         }
@@ -875,7 +881,26 @@ public class IamService {
             }
             key = signingKey(ref);
         }
-        byte[] data = input.apply(account, key.getKeyId());
+        return sign(key, input.apply(account, key.getKeyId()));
+    }
+
+    /**
+     * Signs with the emulator's own key rather than a service account's, for tokens the emulator
+     * issues on behalf of an account that need not exist here. {@code input} gets the key id.
+     */
+    public SignedBytes signWithPlatformKey(Function<String, byte[]> input) {
+        StoredSigningKey key;
+        synchronized (signingKeyLock) {
+            key = signingKeyStore.get(PLATFORM_SIGNING_KEY).orElseGet(() -> {
+                StoredSigningKey created = newSigningKey();
+                signingKeyStore.put(PLATFORM_SIGNING_KEY, created);
+                return created;
+            });
+        }
+        return sign(key, input.apply(key.getKeyId()));
+    }
+
+    private static SignedBytes sign(StoredSigningKey key, byte[] data) {
         try {
             PrivateKey privateKey = KeyFactory.getInstance("RSA")
                     .generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(key.getPrivateKey())));
@@ -903,22 +928,26 @@ public class IamService {
             if (existing.isPresent()) {
                 return existing.get();
             }
-            KeyPairGenerator generator;
-            try {
-                generator = KeyPairGenerator.getInstance("RSA");
-            } catch (NoSuchAlgorithmException e) {
-                throw GcpException.internal("Key generation failed: " + e.getMessage());
-            }
-            generator.initialize(2048);
-            KeyPair keyPair = generator.generateKeyPair();
-            byte[] keyIdBytes = new byte[20];
-            ThreadLocalRandom.current().nextBytes(keyIdBytes);
-            StoredSigningKey created = new StoredSigningKey(HexFormat.of().formatHex(keyIdBytes),
-                    Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
+            StoredSigningKey created = newSigningKey();
             signingKeyStore.put(storageKey, created);
             LOG.debugf("created signing key project=%s email=%s keyId=%s", ref.project(), ref.email(), created.getKeyId());
             return created;
         }
+    }
+
+    private static StoredSigningKey newSigningKey() {
+        KeyPairGenerator generator;
+        try {
+            generator = KeyPairGenerator.getInstance("RSA");
+        } catch (NoSuchAlgorithmException e) {
+            throw GcpException.internal("Key generation failed: " + e.getMessage());
+        }
+        generator.initialize(2048);
+        KeyPair keyPair = generator.generateKeyPair();
+        byte[] keyIdBytes = new byte[20];
+        ThreadLocalRandom.current().nextBytes(keyIdBytes);
+        return new StoredSigningKey(HexFormat.of().formatHex(keyIdBytes),
+                Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
     }
 
     private static String signingKeyStorageKey(String project, String email) {

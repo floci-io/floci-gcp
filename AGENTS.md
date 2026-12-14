@@ -15,10 +15,10 @@ floci-gcp acts as an open-source alternative to the GCP-provided emulators, unif
 - Port: 4588
 - Stack:
   - Java 25
-  - Quarkus 3.39.5
+  - Quarkus 4.0.1
   - JUnit 5
   - RestAssured
-  - Jackson
+  - Jackson 3 (every mapper from `JacksonConfig`, on Jackson 2 defaults)
   - quarkus-grpc (gRPC + HTTP/2 via ALPN on the same port)
 
 Sources of truth: `src/main/resources/application.yml` for the port, `pom.xml` for versions. Update this list when you change either.
@@ -63,9 +63,12 @@ floci-gcp follows a layered design:
 
 - `EmulatorConfig`: `@ConfigMapping(prefix = "floci-gcp")` SmallRye Config interface
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: from floci-core (`io.floci.core.storage`); floci-gcp keeps its side in
+  `core/storage/` (`EmulatorStorageSettings`, `ProjectKeys`, `ProjectAwareStorageBackend`)
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `GcpException` + `GcpExceptionMapper`
-- `GcpGrpcController`: shared gRPC error-mapping helper (static `grpcError`); not a base class
+- `GcpGrpcController`: shared gRPC helpers, static `grpcError` for error mapping and `respondBlocking` /
+  `orderedBlocking` for work that must leave the event loop; not a base class
 - `ProjectContextFilter`: extracts GCP project ID from request path or headers
 - `RequestContext`: `@RequestScoped` holder for the current project ID
 - `GcpResourceNames`: utilities for parsing and building GCP resource name strings
@@ -108,7 +111,7 @@ Before changing resource lifecycles, parent deletion, concurrency, locking, or s
 | Protocol | Services | Transport | Implementation |
 |----------|----------|-----------|----------------|
 | gRPC | Pub/Sub, Firestore, Datastore, Secret Manager, Cloud Tasks, Cloud Scheduler, Cloud KMS, Cloud Logging, Cloud Monitoring, IAM, GCS, BigQuery (Storage Read and Write APIs), Locations (`google.cloud.location.Locations` mixin) | HTTP/2 + proto3 | Generated `*Grpc.*ImplBase` subclass (Datastore and Locations implement `BindableService` directly) + `GcpGrpcController.grpcError` |
-| REST JSON | 23 services under `src/main/java/io/floci/gcp/services/`; of the gRPC services above, only Firestore and Cloud Tasks have no JAX-RS controller | HTTP/1.1 or HTTP/2 | JAX-RS |
+| REST JSON | 24 services under `src/main/java/io/floci/gcp/services/`; of the gRPC services above, only Firestore has no JAX-RS controller | HTTP/1.1 or HTTP/2 | JAX-RS |
 | HTTP/protobuf | Datastore | HTTP/1.1 or HTTP/2 | JAX-RS, `application/x-protobuf` |
 | REST XML | GCS (object operations) | HTTP/1.1 or HTTP/2 | JAX-RS + `XmlBuilder` |
 
@@ -128,7 +131,7 @@ Source of truth: `src/main/resources/application.yml`. Update this section when 
 ### Auth bypass
 
 GCP SDKs skip credential checks when `*_EMULATOR_HOST` environment variables are set. With the default `iam.authorization-mode=disabled`, floci-gcp does not cryptographically validate credentials: requests with no credential, external credentials, and emulator-issued OAuth or impersonated tokens are accepted. Floci-issued downscoped GCS tokens are always constrained by their Credential Access Boundary (CAB).
-Opt-in `floci-gcp.services.iam.authorization-mode=enforce` also evaluates stored allow policies for Resource Manager v1 project metadata/policies, project policies through the shared IAM gRPC mixin, Cloud Run v2 service and revision REST operations, Cloud Run service-policy methods over REST and the shared IAM gRPC API, Secret Manager REST and gRPC secret and version operations, Pub/Sub REST and gRPC methods, Cloud Scheduler job REST and gRPC operations, Cloud Logging project and organization sink REST and gRPC operations, IAM service-account and key REST operations, direct IAM Credentials access-token and ID-token issuance and blob/JWT signing, service-account policies over REST and the shared IAM gRPC API, IAM project and organization custom-role REST management, and supported GCS REST bucket and object operations. Bindings to API-created custom roles grant the role's stored `includedPermissions` within their project, or for organization roles in projects whose recorded parent is that organization; custom-role bindings in GCS bucket policies grant nothing. GCS applies CAB before IAM and retains the source principal for valid downscoped credentials. Anonymous/external credentials bypass Resource Manager, Cloud Run, Secret Manager, Pub/Sub, Cloud Scheduler, Cloud Logging sink management, and IAM enforcement; GCS evaluates them as anonymous so `allUsers` bindings work. Cloud Run jobs, worker pools, instances, invocation and operations, GCS ACLs, GCS gRPC, Cloud Logging entry methods, and other services remain unenforced. Cloud Logging folder and billing-account sinks fail closed for evaluated callers. See [IAM enforcement](docs/services/iam.md#opt-in-enforcement) and the [service extension contract](docs/iam-enforcement.md).
+Opt-in `floci-gcp.services.iam.authorization-mode=enforce` also evaluates stored allow policies for Resource Manager v1 project metadata/policies, project policies through the shared IAM gRPC mixin, Cloud Run v2 service and revision REST operations, Cloud Run service-policy methods over REST and the shared IAM gRPC API, Secret Manager REST and gRPC secret and version operations, Firebase Auth account REST operations, Pub/Sub REST and gRPC methods, Cloud Scheduler job REST and gRPC operations, Cloud Logging project and organization sink REST and gRPC operations, Cloud Logging entry listing over REST and gRPC (Data Access audit entries only with `logging.privateLogEntries.list`), IAM service-account and key REST operations, direct IAM Credentials access-token and ID-token issuance and blob/JWT signing, service-account policies over REST and the shared IAM gRPC API, IAM project and organization custom-role REST management, and supported GCS REST bucket and object operations. Bindings to API-created custom roles grant the role's stored `includedPermissions` within their project, or for organization roles in projects whose recorded parent is that organization; custom-role bindings in GCS bucket policies grant nothing. GCS applies CAB before IAM and retains the source principal for valid downscoped credentials. Anonymous/external credentials bypass Resource Manager, Cloud Run, Secret Manager, Firebase Auth, Pub/Sub, Cloud Scheduler, Cloud Logging sink management and entry listing, and IAM enforcement; GCS evaluates them as anonymous so `allUsers` bindings work. Cloud Run jobs, worker pools, instances, invocation and operations, GCS ACLs, GCS gRPC, the other Cloud Logging entry methods, and other services remain unenforced. Cloud Logging folder and billing-account sinks fail closed for evaluated callers. See [IAM enforcement](docs/services/iam.md#opt-in-enforcement) and the [service extension contract](docs/iam-enforcement.md).
 
 ### Project ID as multi-tenancy key
 
@@ -166,7 +169,7 @@ Supported storage modes:
 - `hybrid`
 - `wal`
 
-Source of truth: `StorageFactory` and `EmulatorConfig`. Update this list when you add or remove a mode.
+Source of truth: floci-core's `StorageFactory` and `EmulatorConfig`. Update this list when you add or remove a mode.
 
 Rules:
 
@@ -268,8 +271,8 @@ Every suite receives the same endpoint variables: `FLOCI_GCP_ENDPOINT`, `FLOCI_E
 The Java job additionally starts an isolated native emulator with IAM enforcement on and runs
 `IamEnforcementTest`, `IamServiceAccountIamEnforcementTest`, `IamCustomRoleIamEnforcementTest`,
 `CloudRunIamEnforcementTest`, `PubSubIamEnforcementTest`, `LoggingExportIamEnforcementTest`,
-`LoggingSinkIamEnforcementTest`, `LoggingSinkRestIamEnforcementTest`, and
-`SchedulerIamEnforcementTest` with
+`LoggingSinkIamEnforcementTest`, `LoggingSinkRestIamEnforcementTest`,
+`SchedulerIamEnforcementTest`, and `FirebaseAuthIamEnforcementTest` with
 `FLOCI_GCP_IAM_TEST_ENFORCEMENT=true`. Its JUnit XML is stored
 under `/results` in a separate `test-results/iam` host directory. The ordinary Java suite
 still runs with enforcement disabled.

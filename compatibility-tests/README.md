@@ -135,7 +135,7 @@ On top of that, `sdk-test-java`'s `TlsTest` exercises TLS directly: HTTPS throug
 client, gRPC-over-TLS through Pub/Sub and Secret Manager, and a plaintext gRPC call to
 prove the plaintext path still works while TLS is on. It derives `https://` from
 `FLOCI_GCP_ENDPOINT` itself and fetches the emulator's certificate from
-`GET /_floci-gcp/tls-cert` over plain HTTP, so trust is established at runtime. Nothing is
+`GET /_floci/tls-cert` over plain HTTP, so trust is established at runtime. Nothing is
 bundled with the suite and no verification is disabled.
 
 `TlsTest` skips itself when that endpoint returns 404, so running against a plaintext

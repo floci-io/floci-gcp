@@ -1,9 +1,5 @@
 package io.floci.gcp.services.cloudkms;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.cloud.kms.v1.CryptoKey;
 import com.google.cloud.kms.v1.CryptoKeyVersion;
 import com.google.cloud.kms.v1.ImportJob;
@@ -13,6 +9,8 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ProtoJsonEnums;
 import io.floci.gcp.services.cloudkms.model.StoredCryptoKey;
@@ -33,6 +31,10 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -58,7 +60,7 @@ import java.util.zip.CRC32C;
  */
 @Path("/v1/projects/{project}/locations")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class CloudKmsHttpController {
 
@@ -66,8 +68,9 @@ public class CloudKmsHttpController {
     /** The JCA hash of each {@code Digest} field an AsymmetricSign request may carry. */
     private static final Map<String, String> DIGEST_HASHES =
             Map.of("sha256", "SHA-256", "sha384", "SHA-384", "sha512", "SHA-512");
-    private static final ObjectMapper EXACT_NUMBERS = new ObjectMapper()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper EXACT_NUMBERS = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     @Inject
     CloudKmsService service;
@@ -771,7 +774,7 @@ public class CloudKmsHttpController {
         }
         try {
             return EXACT_NUMBERS.readValue(rawBody, new TypeReference<Map<String, Object>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid JSON payload received: " + e.getOriginalMessage());
         }
     }

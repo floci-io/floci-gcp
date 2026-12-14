@@ -1,14 +1,13 @@
 package io.floci.gcp.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.api.serviceusage.v1beta1.ServiceIdentity;
+import com.google.cloud.audit.AuditLog;
 import com.google.cloud.kms.v1.LocationMetadata;
 import com.google.cloud.run.v2.Execution;
 import com.google.cloud.run.v2.Instance;
 import com.google.cloud.run.v2.Job;
 import com.google.cloud.run.v2.WorkerPool;
+import com.google.iam.v1.logging.AuditData;
 import com.google.longrunning.ListOperationsResponse;
 import com.google.longrunning.Operation;
 import com.google.monitoring.v3.CreateTimeSeriesSummary;
@@ -17,6 +16,9 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.util.JsonFormat;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -51,6 +53,9 @@ public final class ProtoJson {
             .add(com.google.api.serviceusage.v1.OperationMetadata.getDescriptor())
             .add(ServiceIdentity.getDescriptor())
             .add(CreateTimeSeriesSummary.getDescriptor())
+            // Cloud Logging stores audit log payloads; IAM and Cloud Storage audit entries carry AuditData.
+            .add(AuditLog.getDescriptor())
+            .add(AuditData.getDescriptor())
             .build();
 
     private static final JsonFormat.Printer PRINTER = JsonFormat.printer()
@@ -61,7 +66,7 @@ public final class ProtoJson {
             .usingTypeRegistry(TYPE_REGISTRY)
             .ignoringUnknownFields();
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ProtoJson() {}
 
@@ -75,9 +80,22 @@ public final class ProtoJson {
 
     /** The proto3 JSON form as a map, for embedding a message in a response built without protobuf. */
     public static Map<String, Object> printAsMap(MessageOrBuilder message) {
+        return readMap(print(message));
+    }
+
+    /**
+     * {@link #printAsMap} for a message the caller sent, whose nested {@code Any} values may not resolve or parse;
+     * the caller of this method reports that as a client error.
+     */
+    public static Map<String, Object> printReceivedAsMap(MessageOrBuilder message)
+            throws InvalidProtocolBufferException {
+        return readMap(PRINTER.print(message));
+    }
+
+    private static Map<String, Object> readMap(String json) {
         try {
-            return MAPPER.readValue(print(message), new TypeReference<>() {});
-        } catch (JsonProcessingException e) {
+            return MAPPER.readValue(json, new TypeReference<>() {});
+        } catch (JacksonException e) {
             throw GcpException.internal("Failed to read protobuf JSON: " + e.getMessage());
         }
     }

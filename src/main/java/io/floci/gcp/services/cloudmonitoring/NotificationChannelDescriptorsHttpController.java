@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudmonitoring;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,7 +17,7 @@ import jakarta.ws.rs.core.Response;
 /** Monitoring v3 REST {@code projects.notificationChannelDescriptors}. */
 @Path("/v3/projects/{project}/notificationChannelDescriptors")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class NotificationChannelDescriptorsHttpController {
 

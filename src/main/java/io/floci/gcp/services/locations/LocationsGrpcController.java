@@ -7,6 +7,7 @@ import com.google.cloud.location.Location;
 import com.google.cloud.location.LocationsProto;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.ProtoMethodSchema;
+import io.floci.gcp.core.common.ProtoServiceSchema;
 import io.grpc.BindableService;
 import io.grpc.MethodDescriptor;
 import io.grpc.ServerServiceDefinition;
@@ -52,7 +53,8 @@ public class LocationsGrpcController implements BindableService {
 
     @Override
     public ServerServiceDefinition bindService() {
-        return ServerServiceDefinition.builder(SERVICE_NAME)
+        return ServerServiceDefinition.builder(ProtoServiceSchema.of(LocationsProto.getDescriptor(), "Locations")
+                        .descriptor(SERVICE_NAME, LIST_LOCATIONS, GET_LOCATION))
                 .addMethod(LIST_LOCATIONS, ServerCalls.asyncUnaryCall(this::listLocations))
                 .addMethod(GET_LOCATION, ServerCalls.asyncUnaryCall(this::getLocation))
                 .build();

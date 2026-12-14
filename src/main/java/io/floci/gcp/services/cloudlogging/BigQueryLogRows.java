@@ -1,6 +1,8 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -17,13 +19,32 @@ import java.util.Optional;
 /**
  * The BigQuery shape of exported log entries. LogEntry field names are kept as they are; the keys
  * of labels, resource labels and JSON payloads are lowercased, unsupported characters become
- * {@code _}, leading underscores are removed and names are capped at 128 characters. Schemas are
- * plain maps in the BigQuery REST {@code TableFieldSchema} shape.
+ * {@code _}, leading underscores are removed and names are capped at 128 characters. An AuditLog
+ * {@code protoPayload} becomes the {@code protopayload_auditlog} column, its fields keeping their
+ * names, as the "Audit Logs fields" section of
+ * https://docs.cloud.google.com/logging/docs/export/bigquery names them. Schemas are plain maps in
+ * the BigQuery REST {@code TableFieldSchema} shape.
  */
 final class BigQueryLogRows {
     static final String ERRORS_TABLE = "export_errors";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("uuuuMMdd").withZone(ZoneOffset.UTC);
     private static final int MAX_NAME = 128;
+    private static final String TYPE_PREFIX = "type.googleapis.com/";
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+
+    /** The documented "Original [TYPE]" to "Modified [TYPE]" shortenings for audit log payloads. */
+    private static final Map<String, String> AUDIT_TYPES = Map.ofEntries(
+            Map.entry("google.cloud.audit.AuditLog", "AuditLog"),
+            Map.entry("google.appengine.legacy.AuditData", "legacy.appengine"),
+            Map.entry("google.appengine.v1alpha.AuditData", "v1alpha.appengine"),
+            Map.entry("google.appengine.v1beta.AuditData", "v1beta.appengine"),
+            Map.entry("google.appengine.v1beta4.AuditData", "v1beta4.appengine"),
+            Map.entry("google.appengine.v1beta5.AuditData", "v1beta5.appengine"),
+            Map.entry("google.appengine.v1.AuditData", "v1.appengine"),
+            Map.entry("google.cloud.bigquery.logging.v1.AuditData", "v1.bigquery"),
+            Map.entry("google.iam.v1.logging.AuditData", "v1.iam"),
+            Map.entry("google.iam.admin.v1.AuditData", "v1.iam.admin"),
+            Map.entry("google.type.Money", "money"));
 
     private BigQueryLogRows() {}
 
@@ -57,7 +78,53 @@ final class BigQueryLogRows {
         if (entry.getJsonPayload() instanceof Map<?, ?> json) {
             putIfPresent(row, "jsonPayload", json);
         }
+        if (entry.getProtoPayload() instanceof Map<?, ?> proto) {
+            putKept(row, "protopayload_" + normalizeName(auditType(proto.get("@type"))), auditLog(proto));
+        }
+        if (entry.getOperation() != null) {
+            putKept(row, "operation", value(entry.getOperation(), false));
+        }
         return row;
+    }
+
+    /** {@code protoPayload.serviceData}'s column: {@code servicedata_v1_iam} for IAM's AuditData. */
+    static String serviceDataColumn(Object type) {
+        return "servicedata_" + normalizeName(auditType(type));
+    }
+
+    private static String auditType(Object type) {
+        String name = String.valueOf(type);
+        String unprefixed = name.startsWith(TYPE_PREFIX) ? name.substring(TYPE_PREFIX.length()) : name;
+        return AUDIT_TYPES.getOrDefault(unprefixed, unprefixed);
+    }
+
+    /**
+     * The {@code @type} is carried by the column name; {@code request}, {@code response} and {@code metadata}
+     * "are treated as JSON data" in {@code requestJson}, {@code responseJson} and {@code metadataJson}; a typed
+     * {@code serviceData} gets its shortened type appended, like the payload.
+     */
+    private static Map<String, Object> auditLog(Map<?, ?> payload) {
+        Map<String, Object> audit = new LinkedHashMap<>();
+        payload.forEach((key, value) -> {
+            String name = String.valueOf(key);
+            switch (name) {
+                case "@type" -> { }
+                case "request", "response", "metadata" -> {
+                    if (value != null) {
+                        audit.put(name + "Json", JSON.writeValueAsString(value));
+                    }
+                }
+                case "serviceData" -> {
+                    if (value instanceof Map<?, ?> data) {
+                        Map<Object, Object> fields = new LinkedHashMap<>(data);
+                        fields.remove("@type");
+                        putKept(audit, serviceDataColumn(data.get("@type")), value(fields, false));
+                    }
+                }
+                default -> putKept(audit, fieldName(name), value(value, false));
+            }
+        });
+        return audit.isEmpty() ? null : audit;
     }
 
     /**
@@ -122,16 +189,21 @@ final class BigQueryLogRows {
     }
 
     static String normalizeName(String name) {
-        String normalized = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_").replaceFirst("^_+", "");
+        return fieldName(name.toLowerCase(Locale.ROOT));
+    }
+
+    /** The character rules alone, for LogEntry and AuditLog fields, whose names are kept. */
+    private static String fieldName(String name) {
+        String normalized = name.replaceAll("[^A-Za-z0-9_]", "_").replaceFirst("^_+", "");
         return normalized.length() > MAX_NAME ? normalized.substring(0, MAX_NAME) : normalized;
     }
 
     /** Nulls, empty objects and empty arrays cannot define a column, so the row leaves them out. */
-    private static Map<String, Object> normalizeKeys(Map<?, ?> value) {
+    private static Map<String, Object> keys(Map<?, ?> value, boolean lowercase) {
         Map<String, Object> normalized = new LinkedHashMap<>();
         value.forEach((key, child) -> {
-            String name = normalizeName(String.valueOf(key));
-            Object kept = normalizeValue(child);
+            String name = lowercase ? normalizeName(String.valueOf(key)) : fieldName(String.valueOf(key));
+            Object kept = value(child, lowercase);
             if (!name.isEmpty() && kept != null) {
                 normalized.put(name, kept);
             }
@@ -139,15 +211,15 @@ final class BigQueryLogRows {
         return normalized;
     }
 
-    private static Object normalizeValue(Object value) {
+    private static Object value(Object value, boolean lowercase) {
         if (value instanceof Map<?, ?> map) {
-            Map<String, Object> normalized = normalizeKeys(map);
+            Map<String, Object> normalized = keys(map, lowercase);
             return normalized.isEmpty() ? null : normalized;
         }
         if (value instanceof List<?> list) {
             List<Object> normalized = new ArrayList<>();
             for (Object item : list) {
-                Object kept = normalizeValue(item);
+                Object kept = value(item, lowercase);
                 if (kept != null) {
                     normalized.add(kept);
                 }
@@ -254,9 +326,15 @@ final class BigQueryLogRows {
         }
     }
 
+    private static void putKept(Map<String, Object> row, String name, Object value) {
+        if (!name.isEmpty() && value != null) {
+            row.put(name, value);
+        }
+    }
+
     private static void putIfPresent(Map<String, Object> row, String name, Map<?, ?> value) {
         if (value != null) {
-            Map<String, Object> normalized = normalizeKeys(value);
+            Map<String, Object> normalized = keys(value, true);
             if (!normalized.isEmpty()) {
                 row.put(name, normalized);
             }

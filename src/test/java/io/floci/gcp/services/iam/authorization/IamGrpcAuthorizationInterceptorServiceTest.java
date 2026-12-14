@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -56,7 +57,14 @@ class IamGrpcAuthorizationInterceptorServiceTest {
         when(handler.startCall(any(), any())).thenReturn(downstream);
         Metadata headers = new Metadata();
         headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer example");
+        // Like the server transport, closing the call completes it before close returns.
+        AtomicReference<ServerCall.Listener<GetIamPolicyRequest>> transport = new AtomicReference<>();
+        doAnswer(invocation -> {
+            transport.get().onComplete();
+            return null;
+        }).when(call).close(any(), any());
         ServerCall.Listener<GetIamPolicyRequest> listener = interceptor.interceptCall(call, headers, handler);
+        transport.set(listener);
         GetIamPolicyRequest request = GetIamPolicyRequest.newBuilder().setResource(operation.resource()).build();
         listener.onMessage(request);
         listener.onHalfClose();
@@ -66,7 +74,9 @@ class IamGrpcAuthorizationInterceptorServiceTest {
             verify(call).close(argThat(status -> status.getCode() == Status.Code.PERMISSION_DENIED), any());
             verify(downstream, never()).onMessage(any());
             verify(downstream, never()).onHalfClose();
+            // The handler sees one terminal callback, as gRPC promises: the cancel, not the transport's completion.
             verify(downstream).onCancel();
+            verify(downstream, never()).onComplete();
         } else {
             verify(downstream).onMessage(request);
             verify(downstream).onHalfClose();

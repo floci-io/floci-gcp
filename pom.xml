@@ -6,7 +6,7 @@
 
     <groupId>io.floci</groupId>
     <artifactId>floci-gcp</artifactId>
-    <version>0.13.0</version>
+    <version>0.14.0</version>
     <packaging>jar</packaging>
 
     <name>floci-gcp</name>
@@ -15,11 +15,22 @@
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <quarkus.platform.version>3.40.1.1</quarkus.platform.version>
+        <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <floci-core.version>0.1.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- floci-core and the versions every Floci emulator builds against (Jackson 3, docker-java,
+                 BouncyCastle). Imported before the Quarkus BOM so its pins win over the platform's; floci-gcp's
+                 own pins below are declared directly, so they win over every imported BOM. -->
+            <dependency>
+                <groupId>io.floci</groupId>
+                <artifactId>floci-bom</artifactId>
+                <version>${floci-core.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>io.quarkus.platform</groupId>
                 <artifactId>quarkus-bom</artifactId>
@@ -41,7 +52,7 @@
             <dependency>
                 <groupId>com.google.cloud</groupId>
                 <artifactId>libraries-bom</artifactId>
-                <version>26.90.0</version>
+                <version>26.94.0</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -67,10 +78,15 @@
     </dependencyManagement>
 
     <dependencies>
+        <!-- Shared Floci storage and Docker labels (a Quarkus extension) -->
+        <dependency>
+            <groupId>io.floci</groupId>
+            <artifactId>floci-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.ibm.icu</groupId>
             <artifactId>icu4j</artifactId>
-            <version>78.3</version>
+            <version>79.1</version>
         </dependency>
         <!-- Quarkus REST (RESTEasy Reactive) -->
         <dependency>
@@ -130,7 +146,7 @@
         <dependency>
             <groupId>com.google.api.grpc</groupId>
             <artifactId>proto-google-common-protos</artifactId>
-            <version>2.78.0</version>
+            <version>2.82.0</version>
         </dependency>
 
         <!-- Protobuf JSON support for REST services backed by Google proto contracts -->
@@ -171,7 +187,7 @@
         <dependency>
             <groupId>com.google.api.grpc</groupId>
             <artifactId>grpc-google-cloud-pubsub-v1</artifactId>
-            <version>1.157.0</version>
+            <version>1.161.0</version>
         </dependency>
 
         <!-- google.iam.v1.IAMPolicy gRPC stub (IAMPolicyGrpc ImplBase) -->
@@ -256,20 +272,16 @@
 
         <!-- Jackson -->
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
+            <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-annotations</artifactId>
         </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
-        </dependency>
         <!-- CBOR used internally by WalStorage for binary WAL entries -->
         <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <groupId>tools.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-cbor</artifactId>
         </dependency>
 
@@ -277,12 +289,12 @@
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcprov-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcpkix-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
 
         <!-- Testing -->
@@ -341,6 +353,16 @@
     </dependencies>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <!-- Pinned so `mvn versions:set` (nightly.yml, .releaserc.json) never looks the version up on Maven Central. -->
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>versions-maven-plugin</artifactId>
+                    <version>2.21.0</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
         <plugins>
             <plugin>
                 <groupId>io.quarkus.platform</groupId>
@@ -394,7 +416,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-enforcer-plugin</artifactId>
-                <version>3.6.3</version>
+                <version>3.7.0</version>
                 <executions>
                     <execution>
                         <id>enforce-java</id>

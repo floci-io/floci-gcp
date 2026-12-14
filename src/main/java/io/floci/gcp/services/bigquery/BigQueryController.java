@@ -1,9 +1,9 @@
 package io.floci.gcp.services.bigquery;
 
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.bigquery.model.Dataset;
-import io.floci.gcp.services.bigquery.model.UpdateMode;
 import io.floci.gcp.services.bigquery.model.ErrorProto;
 import io.floci.gcp.services.bigquery.model.Job;
 import io.floci.gcp.services.bigquery.model.JobReference;
@@ -13,6 +13,7 @@ import io.floci.gcp.services.bigquery.model.StoredJob;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableReference;
 import io.floci.gcp.services.bigquery.model.TableRow;
+import io.floci.gcp.services.bigquery.model.UpdateMode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -43,7 +44,7 @@ import java.util.Set;
  */
 @ApplicationScoped
 @Path("/bigquery/v2/projects")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class BigQueryController {
 
     private final BigQueryService service;

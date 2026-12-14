@@ -1,14 +1,18 @@
 package io.floci.gcp.services.resourcemanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.google.cloud.audit.AuthorizationInfo.PermissionType;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamBinding;
 import io.floci.gcp.services.iam.IamPolicy;
 import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.authorization.AuditRequest;
+import io.floci.gcp.services.iam.authorization.AuditedMethod;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
 import java.util.List;
@@ -45,12 +49,40 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             return new IamOperation(name, "projects/" + path.get("operation").substring("cp.".length()));
         }
         return new IamOperation(name, "CreateProject".equals(name)
-                ? "projects/" + body.path("projectId").asText("") : "projects");
+                ? "projects/" + JsonNodes.text(body.path("projectId"), "") : "projects");
     }
 
     @Override
     public IamOperation grpcOperation(String method, JsonNode request) {
         throw unsupported("gRPC operation " + method);
+    }
+
+    /**
+     * SetIamPolicy and GetIamPolicy on a project, over REST and the shared IAM policy gRPC mixin, as real entries record SetIamPolicy:
+     * method {@code SetIamPolicy}, a {@code project} resource, and the request's bare project ID.
+     */
+    @Override
+    public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
+        boolean set = "SetIamPolicy".equals(operation.name());
+        if (!set && !"GetIamPolicy".equals(operation.name()) || !operation.resource().matches("projects/[^/]+")) {
+            return Optional.empty();
+        }
+        String project = operation.resource().substring("projects/".length());
+        Map<String, Object> audited = AuditedMethod.request(
+                "google.iam.v1." + operation.name() + "Request", null);
+        audited.put("resource", project);
+        if (set) {
+            audited.put("policy", AuditedMethod.value(request.body().path("policy")));
+        }
+        // getIamPolicy is a Data Access (ADMIN_READ) method in https://docs.cloud.google.com/resource-manager/docs/audit-logging.
+        return Optional.of(new AuditedMethod("cloudresourcemanager.googleapis.com", operation.name(),
+                operation.resource(), operation.resource(), "project", Map.of("project_id", project), audited,
+                set ? operation.resource() : null, set ? PermissionType.ADMIN_WRITE : PermissionType.ADMIN_READ));
+    }
+
+    @Override
+    public Set<String> auditedOperations() {
+        return Set.of("SetIamPolicy", "GetIamPolicy");
     }
 
     @Override

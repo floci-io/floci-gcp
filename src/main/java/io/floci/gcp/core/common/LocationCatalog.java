@@ -1,10 +1,11 @@
 package io.floci.gcp.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,7 +51,7 @@ public class LocationCatalog {
         this.multiRegions = stringLists(root.path("multiRegions"));
         this.predefinedDualRegions = stringLists(root.path("predefinedDualRegions"));
         Map<String, String> locations = new LinkedHashMap<>();
-        root.path("regionLocations").properties().forEach(e -> locations.put(e.getKey(), e.getValue().asText()));
+        root.path("regionLocations").properties().forEach(e -> locations.put(e.getKey(), JsonNodes.text(e.getValue())));
         this.regionLocations = Collections.unmodifiableMap(locations);
         Map<String, String> byZone = new LinkedHashMap<>();
         zonesByRegion.forEach((region, zones) -> zones.forEach(zone -> byZone.put(zone, region)));
@@ -163,9 +164,11 @@ public class LocationCatalog {
             if (in == null) {
                 throw new IllegalStateException("Missing classpath resource " + RESOURCE);
             }
-            return new ObjectMapper().readTree(in);
+            return JacksonConfig.jsonMapper().readTree(in);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Malformed classpath resource " + RESOURCE, e);
         }
     }
 
@@ -173,7 +176,7 @@ public class LocationCatalog {
         Map<String, List<String>> result = new LinkedHashMap<>();
         node.properties().forEach(e -> {
             List<String> values = new ArrayList<>();
-            e.getValue().forEach(v -> values.add(v.asText()));
+            e.getValue().forEach(v -> values.add(JsonNodes.text(v)));
             result.put(e.getKey(), List.copyOf(values));
         });
         return Collections.unmodifiableMap(result);

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.credentials;
 
+import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,7 +17,7 @@ import java.util.Map;
 
 @ApplicationScoped
 @Path("/token")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class OAuthTokenController {
 
     private final OAuthTokenService tokens;

@@ -1,6 +1,6 @@
 package io.floci.gcp.core.common;
 
-import io.floci.gcp.core.storage.StorageException;
+import io.floci.core.storage.StorageException;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;

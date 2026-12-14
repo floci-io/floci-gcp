@@ -24,6 +24,10 @@ public interface EmulatorConfig {
     @WithDefault("512")
     int maxRequestSize();
 
+    /** The largest gRPC request message, in bytes; the default covers Pub/Sub's 10 MB publish requests. */
+    @WithDefault("10485760")
+    int maxGrpcMessageSize();
+
     default String effectiveBaseUrl() {
         return hostname()
                 .map(h -> baseUrl().replaceFirst("://[^:/]+(:\\d+)?", "://" + h + "$1"))
@@ -48,9 +52,9 @@ public interface EmulatorConfig {
 
     InitHooksConfig initHooks();
 
-    Locations locations();
+    LocationsConfig locations();
 
-    interface Locations {
+    interface LocationsConfig {
         /**
          * When true, reject locations that are not in the bundled GCP location catalog on regional
          * create/list calls, and location combinations that cannot exist (such as a Cloud SQL zone
@@ -262,6 +266,8 @@ public interface EmulatorConfig {
 
         BillingBudgetsServiceConfig billingbudgets();
 
+        CloudDnsServiceConfig clouddns();
+
         FirebaseAuthServiceConfig firebaseauth();
 
         BigQueryServiceConfig bigquery();
@@ -325,7 +331,7 @@ public interface EmulatorConfig {
          */
         Optional<String> callbackUrl();
 
-        @WithDefault("floci/floci-duck:latest")
+        @WithDefault("floci/floci-duck:0.4.3")
         String defaultImage();
     }
 
@@ -340,6 +346,11 @@ public interface EmulatorConfig {
     }
 
     interface BillingBudgetsServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface CloudDnsServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -360,7 +371,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("rancher/k3s:latest")
+        @WithDefault("rancher/k3s:v1.37.2-k3s1")
         String defaultImage();
 
         @WithDefault("6550")
@@ -437,10 +448,13 @@ public interface EmulatorConfig {
         boolean enabled();
     }
 
-	interface StsServiceConfig {
-		@WithDefault("true")
-		boolean enabled();
-	}
+    interface StsServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+
+        @WithDefault("false")
+        boolean allowPrivateOidcDiscovery();
+    }
 
     interface SecretManagerServiceConfig {
         @WithDefault("true")
@@ -464,7 +478,7 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("redpandadata/redpanda:latest")
+        @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
 
         /** Kafka Connect worker image; the Apache Kafka distribution layout under {@code /opt/kafka}. */
@@ -617,7 +631,7 @@ public interface EmulatorConfig {
         /**
          * Optional registry/repository base for every Docker image floci-gcp launches.
          * When set, images such as {@code postgres:16.14-alpine} and
-         * {@code redpandadata/redpanda:latest} resolve under this base before the
+         * {@code redpandadata/redpanda:v26.3.1} resolve under this base before the
          * container is created.
          */
         Optional<String> imageRegistryBase();

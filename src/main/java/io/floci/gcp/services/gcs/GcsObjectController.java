@@ -1,8 +1,8 @@
 package io.floci.gcp.services.gcs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.RequestBaseUrl;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
@@ -32,6 +32,8 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -45,7 +47,7 @@ import java.util.TreeSet;
 
 @ApplicationScoped
 @Path("/storage/v1/b/{bucket}/o")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsObjectController {
 
     // Injected per request rather than threaded through every method signature: the
@@ -207,9 +209,10 @@ public class GcsObjectController {
     @Path("/{object: .+}/acl")
     public Response listObjectAcls(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathParam("object") String objectPath) {
+            @PathParam("object") String objectPath,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        List<StoredAcl> items = service.listObjectAcls(bucket, objectPath);
+        List<StoredAcl> items = service.listObjectAcls(bucket, objectPath, generation);
         return Response.ok(Map.of("kind", "storage#objectAccessControls", "items", items)).build();
     }
 
@@ -218,11 +221,12 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response insertObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
-            @PathParam("object") String objectPath, Map<String, Object> body) {
+            @PathParam("object") String objectPath,
+            @QueryParam("generation") String generation, Map<String, Object> body) {
         authorizationService.rejectDownscopedToken(authorization);
         String entity = body != null ? (String) body.get("entity") : null;
         String role = body != null ? (String) body.get("role") : "READER";
-        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, entity, role);
+        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, generation, entity, role);
         return Response.ok(acl).build();
     }
 
@@ -231,9 +235,10 @@ public class GcsObjectController {
     public Response getObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        return Response.ok(service.getObjectAcl(bucket, objectPath, entity)).build();
+        return Response.ok(service.getObjectAcl(bucket, objectPath, generation, entity)).build();
     }
 
     @PUT
@@ -242,10 +247,11 @@ public class GcsObjectController {
     public Response updateObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity, Map<String, Object> body) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation, Map<String, Object> body) {
         authorizationService.rejectDownscopedToken(authorization);
         String role = body != null ? (String) body.get("role") : "READER";
-        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, entity, role);
+        StoredAcl acl = service.upsertObjectAcl(bucket, objectPath, generation, entity, role);
         return Response.ok(acl).build();
     }
 
@@ -254,9 +260,10 @@ public class GcsObjectController {
     public Response deleteObjectAcl(@PathParam("bucket") String bucket,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             @PathParam("object") String objectPath,
-            @PathParam("entity") String entity) {
+            @PathParam("entity") String entity,
+            @QueryParam("generation") String generation) {
         authorizationService.rejectDownscopedToken(authorization);
-        service.deleteObjectAcl(bucket, objectPath, entity);
+        service.deleteObjectAcl(bucket, objectPath, generation, entity);
         return Response.noContent().build();
     }
 
@@ -355,6 +362,7 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response patchObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -362,6 +370,7 @@ public class GcsObjectController {
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             Map<String, Object> body) {
         iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+        service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
         return Response.ok(service.patchObject(bucket, objectPath, body, preconditions)).build();
@@ -372,6 +381,7 @@ public class GcsObjectController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response updateObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -379,6 +389,7 @@ public class GcsObjectController {
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
             Map<String, Object> body) {
         iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+        service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
         GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                 ifMetagenerationMatch, ifMetagenerationNotMatch);
         return Response.ok(service.updateObject(bucket, objectPath, body, preconditions)).build();
@@ -390,6 +401,7 @@ public class GcsObjectController {
     public Response postObjectMethodOverride(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
             @HeaderParam("X-HTTP-Method-Override") String methodOverride,
+            @QueryParam("predefinedAcl") String predefinedAcl,
             @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
             @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
             @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
@@ -398,6 +410,7 @@ public class GcsObjectController {
             Map<String, Object> body) {
         if ("PATCH".equalsIgnoreCase(methodOverride)) {
             iamAuthorizationService.requireObjectWrite(authorization, bucket, objectPath, "storage.objects.update");
+            service.requireNoObjectAclsOnUniformBucket(bucket, body, predefinedAcl);
             GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
                     ifMetagenerationMatch, ifMetagenerationNotMatch);
             return Response.ok(service.patchObject(bucket, objectPath, body, preconditions)).build();
@@ -439,11 +452,22 @@ public class GcsObjectController {
     public Response restoreObject(@PathParam("bucket") String bucket,
             @PathParam("object") String objectPath,
             @QueryParam("generation") String generation,
-			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+            @QueryParam("copySourceAcl") boolean copySourceAcl,
+            @QueryParam("ifGenerationMatch") Long ifGenerationMatch,
+            @QueryParam("ifGenerationNotMatch") Long ifGenerationNotMatch,
+            @QueryParam("ifMetagenerationMatch") Long ifMetagenerationMatch,
+            @QueryParam("ifMetagenerationNotMatch") Long ifMetagenerationNotMatch,
+            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+        GcsObjectPreconditions preconditions = new GcsObjectPreconditions(ifGenerationMatch, ifGenerationNotMatch,
+                ifMetagenerationMatch, ifMetagenerationNotMatch);
+        boolean copiesSourceAcl = copySourceAcl && service.findBucket(bucket)
+                .map(found -> !found.isUniformBucketLevelAccessEnabled())
+                .orElse(false);
         return iamAuthorizationService.authorizeObjectRestore(
-                authorization, bucket, objectPath,
-                requireOverwritePermission -> Response.ok(
-                        service.restoreObject(bucket, objectPath, generation, requireOverwritePermission)).build());
+                authorization, bucket, objectPath, copiesSourceAcl,
+                requireOverwritePermission -> Response.ok(service.restoreObject(
+                        bucket, objectPath, generation, copiesSourceAcl, preconditions,
+                        requireOverwritePermission)).build());
     }
 
     @POST
@@ -584,7 +608,7 @@ public class GcsObjectController {
             Map<?, ?> metadata = objectMapper.readValue(body, Map.class);
             return metadata.get("storageClass") instanceof String storageClass && !storageClass.isBlank()
                     ? storageClass : null;
-        } catch (java.io.IOException e) {
+        } catch (JacksonException e) {
             throw GcpException.invalidArgument("invalid rewrite request body");
         }
     }

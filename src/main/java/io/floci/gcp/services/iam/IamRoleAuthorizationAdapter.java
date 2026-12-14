@@ -1,10 +1,10 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;

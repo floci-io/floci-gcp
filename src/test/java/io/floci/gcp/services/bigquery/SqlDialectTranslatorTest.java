@@ -12,6 +12,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,6 +44,39 @@ class SqlDialectTranslatorTest {
         assertTrue(translated.contains("struct_pack(*COLUMNS(*)) FROM (SELECT unnest(["), translated);
         assertTrue(translated.contains("max_depth := 2"), translated);
         assertFalse(translated.contains(").*"), translated);
+    }
+
+    @Test
+    void aMissingStructFieldInANestedOrderByCarriesItsQueryWithoutTheOrderBy() {
+        SqlDialectTranslator.MissingStructField nested = translate("SELECT * FROM (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)").missingStructFields().getFirst();
+        assertFalse(nested.outermost());
+        assertTrue(nested.nestedSql().startsWith("SELECT "), nested.nestedSql());
+        assertFalse(nested.nestedSql().contains("ORDER BY"), nested.nestedSql());
+        assertTrue(nested.nestedSql().endsWith("LIMIT 1"), nested.nestedSql());
+
+        // The query a CTE reads from comes with the CTEs before it, and one in the body with all of them.
+        String inCte = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x), t AS (SELECT STRUCT(x + 1 AS a) AS s"
+                + " FROM u ORDER BY s.a.zz) SELECT * FROM t").missingStructFields().getFirst().nestedSql();
+        assertTrue(inCte.startsWith("WITH u AS ("), inCte);
+        assertFalse(inCte.contains(" t AS ("), inCte);
+        String inBody = translate("WITH u AS (SELECT x FROM UNNEST([2, 1]) x) SELECT * FROM (SELECT STRUCT(x + 1 AS a)"
+                + " AS s FROM u ORDER BY s.a.zz)").missingStructFields().getFirst().nestedSql();
+        assertTrue(inBody.startsWith("WITH u AS ("), inBody);
+        assertFalse(inBody.contains("ORDER BY"), inBody);
+
+        assertNull(translate("(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)")
+                .missingStructFields().getFirst().nestedSql());
+
+        // A later set operation branch is rendered by position, so it is left undescribed; the first one is not.
+        String branch = "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz LIMIT 1)";
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL " + branch)
+                .missingStructFields().getFirst().nestedSql());
+        assertNull(translate("SELECT STRUCT(5 AS a) AS s UNION ALL (" + branch + ")")
+                .missingStructFields().getFirst().nestedSql());
+        String first = translate(branch + " UNION ALL SELECT STRUCT(5 AS a) AS s")
+                .missingStructFields().getFirst().nestedSql();
+        assertTrue(first.endsWith("LIMIT 1"), first);
     }
 
     private static SqlDialectTranslator.Translation translate(String sql) {
@@ -900,8 +934,11 @@ class SqlDialectTranslatorTest {
 
     @Test
     void retainsDeclaredNamesForPositionalTypedStructArrayElements() {
-        assertEquals("SELECT CAST([(item_category, owner_id)] AS STRUCT(\"category\" VARCHAR, \"owner_id\" BIGINT)[]) AS records",
-                sql("SELECT ARRAY<STRUCT<category STRING, owner_id INT64>>[(item_category, owner_id)] AS records"));
+        // Each element is rebuilt by position under the declared names (#826).
+        String records = sql("SELECT ARRAY<STRUCT<category STRING, owner_id INT64>>[(item_category, owner_id)]"
+                + " AS records");
+        assertTrue(records.contains("\"category\" := CAST(struct_extract_at("), records);
+        assertTrue(records.contains("\"owner_id\" := CAST(struct_extract_at("), records);
     }
 
     @Test
@@ -1154,6 +1191,30 @@ class SqlDialectTranslatorTest {
                 "CREATE SCHEMA `job-project.other`", "data-project", "job-project", "ds").datasetTarget());
         assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
                 "CREATE SCHEMA `data-project.other`", "data-project", "job-project", "ds"));
+    }
+
+    @Test
+    void createSchemaReadsDefaultCollateAndOptions() {
+        Map<String, Object> options = SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA IF NOT EXISTS d DEFAULT COLLATE 'und:ci' OPTIONS(location='us',"
+                        + " default_table_expiration_days=3.75, is_primary=TRUE)", "p", "p", "ds").options();
+        assertEquals("und:ci", options.get("default_collate"));
+        assertEquals("us", options.get("location"));
+        assertEquals(new BigDecimal("3.75"), options.get("default_table_expiration_days"));
+        assertFalse(options.containsKey("is_primary"));
+        assertNull(SqlDialectTranslator.parseStatement("CREATE SCHEMA d", "p", "p", "ds").options());
+
+        assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d GARBAGE", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(location=1)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(default_table_expiration_days=1e)", "p", "p", "ds"));
+        assertThrows(GcpException.class, () -> SqlDialectTranslator.parseStatement(
+                "CREATE SCHEMA d OPTIONS(max_time_travel_hours=1e)", "p", "p", "ds"));
+        assertEquals("'location' is specified more than once in schema OPTIONS", assertThrows(GcpException.class,
+                () -> SqlDialectTranslator.parseStatement("CREATE SCHEMA d OPTIONS(location='us', location='eu')",
+                        "p", "p", "ds")).getMessage());
     }
 
     @Test
@@ -1427,11 +1488,16 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
-    void aNestedSetOperationBranchOrderedByAStructFieldIsNotWrapped() {
-        // Wrapping it would lose the unnamed ROW the outer UNION ALL matches by position (#723).
+    void aLaterNestedSetOperationBranchOrderedByAStructFieldIsWrappedWithRows() {
+        // The wrapper keeps the branch's own names for its ORDER BY and rebuilds each STRUCT as a ROW, which the
+        // outer UNION ALL matches by position (#723).
         String nested = sql("SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT STRUCT(2 AS q) AS s UNION ALL"
                 + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)");
-        assertFalse(nested.contains("_floci_set_operation"), nested);
+        assertTrue(nested.contains("_floci_set_operation_branch"), nested);
+        assertTrue(nested.contains("ROW(struct_extract_at("), nested);
+        String unknown = sql("SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT ANY_VALUE(t.s) AS s FROM ds.t UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)");
+        assertFalse(unknown.contains("_floci_set_operation"), unknown);
         String top = sql("SELECT STRUCT(2 AS n) AS s UNION ALL SELECT STRUCT(1 AS n) ORDER BY s.n");
         assertTrue(top.contains("_floci_set_operation"), top);
     }
@@ -1579,9 +1645,10 @@ class SqlDialectTranslatorTest {
 
     @Test
     void safeArraySubscriptsBecomeOneBasedIndexes() {
-        assertEquals("SELECT (list_transform([struct_pack(a := a, i := i)], lambda _s: CASE WHEN _s.i >= 0 AND _s.i < len(_s.a)"
-                + " THEN _s.a[_s.i + 1] END)[1]) AS f0_, (list_transform([struct_pack(a := a, i := 2)], lambda _s: CASE"
-                + " WHEN _s.i >= 1 AND _s.i < len(_s.a) + 1 THEN _s.a[_s.i] END)[1]) AS f1_ FROM \"ds\".\"t\"",
+        assertEquals("SELECT (list_transform([struct_pack(a := a, i := i)], lambda _s: CASE"
+                + " WHEN _s['i'] >= 0 AND _s['i'] < len(_s['a'])"
+                + " THEN _s['a'][_s['i'] + 1] END)[1]) AS f0_, (list_transform([struct_pack(a := a, i := 2)], lambda _s: CASE"
+                + " WHEN _s['i'] >= 1 AND _s['i'] < len(_s['a']) + 1 THEN _s['a'][_s['i']] END)[1]) AS f1_ FROM \"ds\".\"t\"",
                 sql("SELECT a[SAFE_OFFSET(i)], a[SAFE_ORDINAL(2)] FROM ds.t"));
         assertTrue(sql("SELECT ARRAY_AGG(x ORDER BY x)[SAFE_OFFSET(0)] AS top FROM ds.t")
                 .startsWith("SELECT (list_transform([struct_pack(a := ARRAY_AGG(x ORDER BY x), i := 0)]"));
@@ -1626,25 +1693,26 @@ class SqlDialectTranslatorTest {
     @Test
     void plainArraySubscriptsCheckTheirBounds() {
         String offset = sql("SELECT a[OFFSET(i)] AS v FROM ds.t");
-        assertTrue(offset.contains("WHEN _s.i < 0 THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (underflow)')"), offset);
-        assertTrue(offset.contains("WHEN _s.i >= len(_s.a) THEN error('Array index ' || CAST(_s.i AS VARCHAR) || ' is out of bounds (overflow)')"), offset);
-        assertTrue(offset.contains("ELSE _s.a[_s.i + 1] END)[1]) AS v"), offset);
+        assertTrue(offset.contains("WHEN _s['i'] < 0 THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (underflow)')"), offset);
+        assertTrue(offset.contains("WHEN _s['i'] >= len(_s['a']) THEN error('Array index ' || CAST(_s['i'] AS VARCHAR) || ' is out of bounds (overflow)')"), offset);
+        assertTrue(offset.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), offset);
         assertEquals("SELECT a[i] AS v, j['a'] AS f FROM \"ds\".\"t\"", sql("SELECT a[i] AS v, j['a'] AS f FROM ds.t"),
                 "a bare subscript is left as it is: it is also the JSON subscript operator");
         String ordinal = sql("SELECT a[ORDINAL(i)] AS v FROM ds.t");
-        assertTrue(ordinal.contains("WHEN _s.i < 1 THEN") && ordinal.contains("WHEN _s.i >= len(_s.a) + 1 THEN")
-                && ordinal.contains("ELSE _s.a[_s.i] END)[1]) AS v"), ordinal);
+        assertTrue(ordinal.contains("WHEN _s['i'] < 1 THEN") && ordinal.contains("WHEN _s['i'] >= len(_s['a']) + 1 THEN")
+                && ordinal.contains("ELSE _s['a'][_s['i']] END)[1]) AS v"), ordinal);
         assertEquals("SELECT [1, 2] AS a", sql("SELECT [1, 2] AS a"), "an array literal is not a subscript");
         String literal = sql("SELECT [10, 20, 30][2] AS v");
         assertTrue(literal.startsWith("SELECT (list_transform([struct_pack(a := [10, 20, 30], i := 2)], lambda _s:")
-                && literal.contains("ELSE _s.a[_s.i + 1] END)[1]) AS v"), literal);
+                && literal.contains("ELSE _s['a'][_s['i'] + 1] END)[1]) AS v"), literal);
         for (String visible : List.of("([10, 20, 30])[1]", "((SPLIT(s)))[1]", "ARRAY_AGG(x) OVER (ORDER BY x)[0]", "SPLIT(s)[1]", "ARRAY(SELECT 1)[0]", "GENERATE_ARRAY(1, 5)[0]",
                 "ARRAY_AGG(x ORDER BY x)[1]", "ARRAY_CONCAT_AGG(a)[0]", "ARRAY<INT64>[1, 2, 3][1]",
-                "ARRAY<STRUCT<n INT64>>[(1)][0]", "ARRAY<INT64>[][0]",
+                "ARRAY<STRUCT<n INT64>>[STRUCT(1)][0]", "ARRAY<INT64>[][0]",
                 "CAST([1, 2, 3] AS ARRAY<INT64>)[1]", "SAFE_CAST([1, 2] AS ARRAY<INT64>)[0]",
-                "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]")) {
+                "REGEXP_EXTRACT_ALL(x, '[0-9]')[0]", "ARRAY_SLICE([1, 2, 3], 1, 2)[0]",
+                "JSON_QUERY_ARRAY(j)[0]", "JSON_EXTRACT_ARRAY(j, '$.a')[0]")) {
             String rendered = sql("SELECT " + visible + " AS v FROM ds.t");
-            assertTrue(rendered.startsWith("SELECT (list_transform([struct_pack(a := ") && rendered.contains("_s.a[_s.i + 1]"),
+            assertTrue(rendered.startsWith("SELECT (list_transform([struct_pack(a := ") && rendered.contains("_s['a'][_s['i'] + 1]"),
                     visible + " -> " + rendered);
         }
         assertEquals("SELECT (SELECT [1] AS \"$col1\")[0] AS v FROM \"ds\".\"t\"", sql("SELECT (SELECT [1])[0] AS v FROM ds.t"),
@@ -1697,6 +1765,10 @@ class SqlDialectTranslatorTest {
                 && !subscript.contains(".*"), subscript);
         String difference = sql("SELECT STRUCT(1 AS a).* EXCEPT DISTINCT SELECT 1 AS a");
         assertTrue(difference.startsWith("SELECT unnest(") && difference.contains(" EXCEPT "), difference);
+        // DuckDB cannot unnest a scalar subquery itself, so it is unnested as a one-element list.
+        String subquery = sql("SELECT (SELECT AS STRUCT u.a FROM ds.u WHERE u.id = t.id).* FROM ds.t t");
+        assertTrue(subquery.startsWith("SELECT unnest([(SELECT ") && subquery.contains("], max_depth := 2)"),
+                subquery);
     }
 
     @Test
@@ -2959,6 +3031,91 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void aPathThroughARepeatedStructFieldNameIsAmbiguous() {
+        String[][] refused = {
+                {"SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)", "x"},
+                {"SELECT s.x FROM (SELECT STRUCT<x INT64, x INT64>(1, 2) AS s)", "x"},
+                {"SELECT s.A FROM (SELECT STRUCT(1 AS a, 2 AS A) AS s)", "A"},
+                {"SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) WHERE s.a = 1", "a"},
+                {"SELECT COUNT(*) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) GROUP BY s.a", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s) SELECT s.a FROM t", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s) SELECT t.s.a FROM t", "a"},
+                {"SELECT t.s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) t", "a"},
+                {"SELECT s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s UNION ALL SELECT STRUCT(3, 4))", "a"},
+                {"SELECT STRUCT(1 AS a, 2 AS a).a", "a"},
+                {"SELECT (STRUCT(1 AS a, 2 AS a)).a", "a"},
+                {"SELECT 1 + ((STRUCT<a INT64, a INT64>(1, 2))).a", "a"},
+                {"SELECT s.x FROM (SELECT STRUCT(x, x) s FROM UNNEST([1]) x)", "x"},
+                {"SELECT t.s.a FROM (SELECT STRUCT(1 AS a, 2 AS a) s) t", "a"},
+                {"WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) s) SELECT s.a FROM t", "a"},
+                {"SELECT s.a FROM ((SELECT STRUCT(1 AS a, 2 AS a) AS s) UNION ALL SELECT STRUCT(3 AS a, 4 AS b) AS s)",
+                        "a"},
+                {"SELECT COALESCE((SELECT s.a), 0) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 + ((SELECT s.a)) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 UNION ALL SELECT (SELECT s.a) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT * EXCEPT(k), (SELECT s.a) AS v FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s, 1 AS k)", "a"},
+                {"SELECT ARRAY(SELECT 0 FROM (SELECT STRUCT(3 AS a) AS s)"
+                        + " UNION ALL (SELECT COALESCE((SELECT s.a), 0))) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
+                        "a"},
+                {"SELECT (SELECT 1 FROM (SELECT 5 AS s)), COALESCE((SELECT s.a), 0)"
+                        + " FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT STRUCT<a INT64, a INT64>(1, 2).a", "a"},
+                {"SELECT e.a FROM UNNEST([STRUCT(1 AS a, 2 AS a)]) e", "a"},
+                {"SELECT s.t.x FROM (SELECT STRUCT(STRUCT(1 AS x, 2 AS x) AS t) AS s)", "x"},
+                {"SELECT s.t.x FROM (SELECT STRUCT<t STRUCT<x INT64, x INT64>>(STRUCT(1, 2)) AS s)", "x"},
+                {"SELECT (SELECT s.a) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)", "a"},
+                {"SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS v) WHERE v = s.a)", "a"},
+                {"SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x", "x"},
+                {"SELECT STRUCT<x INT64, x INT64>(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x", "x"},
+                {"SELECT STRUCT(STRUCT(x, x) AS t) AS s FROM UNNEST([1, 2]) x ORDER BY s.t.x", "x"},
+                {"SELECT STRUCT(STRUCT<x INT64, x INT64>(x, x) AS t) AS s FROM UNNEST([1, 2]) x ORDER BY s.t.x", "x"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s, COUNT(*) AS c FROM UNNEST([1]) GROUP BY 1 HAVING s.a = 1", "a"},
+                {"SELECT STRUCT(x AS a, x AS a) AS s FROM UNNEST([1, 2]) x"
+                        + " QUALIFY ROW_NUMBER() OVER (ORDER BY s.a) = 1", "a"},
+        };
+        for (String[] row : refused) {
+            assertEquals("Struct field name " + row[1] + " is ambiguous", invalid(row[0]).getMessage(), row[0]);
+        }
+        // Not refused: a name written once, at this level or another; a _field_N a repeat's stored name collides
+        // with; a repeat only a later set operation branch has, whose names the first branch sets; a source alias,
+        // or an inner query's own column, that hides the column s; and a derived table, which cannot see s at all.
+        for (String query : new String[] {
+                "SELECT s.y FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s.x FROM (SELECT STRUCT(1 AS x, STRUCT(2 AS x, 3 AS x) AS t) AS s)",
+                "SELECT s._field_2 FROM (SELECT STRUCT(x, x, 3 AS _field_2) AS s FROM UNNEST([1]) x)",
+                "SELECT s.a FROM (SELECT STRUCT(1 AS a, 2 AS b) AS s UNION ALL SELECT STRUCT(3 AS a, 4 AS a))",
+                "SELECT s.k FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s) z, (SELECT 5 AS k) s",
+                "SELECT (SELECT s.k FROM (SELECT STRUCT(7 AS k) AS s)) FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT (SELECT s.k FROM (SELECT t AS s FROM (SELECT STRUCT(7 AS k) AS t)))"
+                        + " FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT (SELECT s.k FROM (SELECT 7 AS k) s) FROM (SELECT STRUCT(1 AS k, 2 AS k) AS s)",
+                "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s), (SELECT s.a FROM (SELECT 1 AS v))",
+                "SELECT 1 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s) JOIN (SELECT s.a FROM (SELECT 1 AS v)) ON TRUE",
+                "SELECT STRUCT(x, x + 1 AS y) AS s FROM UNNEST([2, 1]) x ORDER BY s.x",
+                // A field read off the constructor is that field, not the constructor.
+                "SELECT s.a FROM (SELECT STRUCT<a INT64, a INT64, y STRUCT<a INT64>>(1, 2, STRUCT(3 AS a)).y AS s)",
+                "SELECT s.t.a FROM (SELECT STRUCT(STRUCT<a INT64, a INT64, y STRUCT<a INT64>>(1, 2, STRUCT(3 AS a)).y"
+                        + " AS t) AS s)",
+                "SELECT STRUCT(STRUCT(1 AS a, 2 AS a)).a",
+                // A CTE private to another CTE's body is not the one the statement reads.
+                "WITH t AS (SELECT STRUCT(1 AS a) AS s), u AS (WITH t AS (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " SELECT 1 AS k FROM t) SELECT t.s.a FROM t",
+                // The parenthesized first branch names the fields.
+                "SELECT s.a FROM ((SELECT STRUCT(1 AS a, 2 AS b) AS s) UNION ALL SELECT STRUCT(3 AS a, 4 AS a) AS s)",
+                // A set operation branch is not the query around the next branch: s is the outer query's.
+                "SELECT ARRAY(SELECT 0 FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)"
+                        + " UNION ALL (SELECT COALESCE((SELECT s.a), 0))) FROM (SELECT STRUCT(3 AS a) AS s)",
+                // A CTE's body reads no column of the query around it.
+                "SELECT (WITH c AS (SELECT s.a AS v) SELECT v FROM c) FROM (SELECT STRUCT(1 AS a, 2 AS a) AS s)",
+                // An anonymous parent is a missing field, which the missing-field check reports.
+                "SELECT STRUCT(STRUCT(1 AS a, 2 AS a)) AS s FROM UNNEST([1]) ORDER BY s._field_1.a"}) {
+            assertNotNull(sql(query), query);
+        }
+    }
+
+    @Test
     void orderByRejectsANameTwoSelectOutputsWereWrittenWith() {
         assertEquals("Column name b is ambiguous",
                 invalid("SELECT 5 AS b, 6 AS b FROM (SELECT 1 AS c) ORDER BY b").getMessage());
@@ -3771,6 +3928,21 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void jsonQueryArrayReadsTheExtractedValueOnceAndKeepsTheInputType() {
+        String expected = "SELECT cast_to_type(list_extract(list_transform([json_extract(j, '$.a')],"
+                + " lambda _floci_json_array: CASE WHEN json_type(_floci_json_array) = 'ARRAY'"
+                + " THEN json_extract(_floci_json_array, '$[*]') END), 1), [j]) AS a FROM \"ds\".\"t\"";
+        assertEquals(expected, sql("SELECT JSON_QUERY_ARRAY(j, '$.a') AS a FROM ds.t"));
+        assertEquals(expected, sql("SELECT JSON_EXTRACT_ARRAY(j, '$.a') AS a FROM ds.t"));
+        assertTrue(sql("SELECT JSON_QUERY_ARRAY(j) AS a FROM ds.t").contains("[json_extract(j, '$')]"),
+                "the path defaults to $");
+        for (String call : List.of("JSON_QUERY_ARRAY()", "JSON_EXTRACT_ARRAY(j, '$', 1)")) {
+            GcpException e = assertThrows(GcpException.class, () -> sql("SELECT " + call + " AS a FROM ds.t"), call);
+            assertTrue(e.getMessage().startsWith("No matching signature for function JSON_"), e.getMessage());
+        }
+    }
+
+    @Test
     void implicitSelectAliasesBecomeQuotedAsAliases() {
         assertEquals("SELECT 1 AS \"sample\", x AS \"name\", COUNT(*) AS \"value\" FROM \"ds\".\"t\"",
                 sql("SELECT 1 sample, x name, COUNT(*) value FROM ds.t"));
@@ -3979,7 +4151,7 @@ class SqlDialectTranslatorTest {
     @Test
     void selectAsStructAppliesOffsetBoundsBeforeRenderingItsFields() {
         String safe = sql("SELECT AS STRUCT ['zero'][SAFE_OFFSET(-1)] AS value");
-        assertTrue(safe.contains("CASE WHEN _s.i >= 0"), safe);
+        assertTrue(safe.contains("CASE WHEN _s['i'] >= 0"), safe);
         assertFalse(safe.contains("[SAFE_OFFSET("), safe);
 
         String ordinary = sql("SELECT AS STRUCT ['zero'][OFFSET(1)] AS value");
@@ -4152,6 +4324,16 @@ class SqlDialectTranslatorTest {
                 SqlDialectTranslator.QueryParameters.none()).orderByFieldPaths());
         assertNull(SqlDialectTranslator.translate("SELECT STRUCT(x AS n) AS s FROM ds.t ORDER BY s.n", "test-project",
                 null, SqlDialectTranslator.QueryParameters.none()).orderByFieldPaths());
+    }
+
+    @Test
+    void anOrderByPathThroughARenamedAliasIsTypedByTheAlias() {
+        SqlDialectTranslator.OrderByTypes orderBy = SqlDialectTranslator.translate(
+                "SELECT t.s AS r, 0 AS t FROM (SELECT STRUCT(STRUCT(1 AS n) AS m) AS s) t ORDER BY r.m",
+                "test-project", null, SqlDialectTranslator.QueryParameters.none()).orderByTypes();
+        assertEquals(List.of(new SqlDialectTranslator.OrderByItem(0, List.of("r", "m"), "_floci_order_1")),
+                orderBy.items());
+        assertTrue(orderBy.typingSql().contains("t.s.m AS \"_floci_order_1\""), orderBy.typingSql());
     }
 
     @Test

@@ -1,16 +1,22 @@
 package io.floci.gcp.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.google.cloud.audit.AuthorizationInfo.PermissionType;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.floci.gcp.services.iam.authorization.AuditRequest;
+import io.floci.gcp.services.iam.authorization.AuditedMethod;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
+import io.floci.gcp.services.iam.model.StoredServiceAccount;
 import io.floci.gcp.services.iamcredentials.IamCredentialsController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,6 +29,7 @@ import java.util.stream.Stream;
 public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAdapter {
 
     private static final String SERVICE = "iam.googleapis.com";
+    private static final String CREDENTIALS_SERVICE = "iamcredentials.googleapis.com";
     private static final Set<String> SERVICE_ACCOUNT_ADMIN = Set.of(
             "iam.serviceAccounts.create", "iam.serviceAccounts.delete", "iam.serviceAccounts.disable",
             "iam.serviceAccounts.enable", "iam.serviceAccounts.get", "iam.serviceAccounts.getIamPolicy",
@@ -36,6 +43,9 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
     private static final Set<String> SERVICE_ACCOUNT_TOKEN_CREATOR = Set.of(
             "iam.serviceAccounts.getAccessToken", "iam.serviceAccounts.getOpenIdToken",
             "iam.serviceAccounts.signBlob", "iam.serviceAccounts.signJwt",
+            "iam.serviceAccounts.get", "iam.serviceAccounts.list");
+    private static final Set<String> WORKLOAD_IDENTITY_USER = Set.of(
+            "iam.serviceAccounts.getAccessToken", "iam.serviceAccounts.getOpenIdToken",
             "iam.serviceAccounts.get", "iam.serviceAccounts.list");
     private static final String WORKLOAD_IDENTITY = "iam.googleapis.com/workloadIdentityPools.";
     private static final String WORKLOAD_IDENTITY_PROVIDER =
@@ -57,6 +67,10 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "getPoolIamPolicy", "setPoolIamPolicy", "testPoolIamPermissions",
             "createProvider", "getProvider", "listProviders", "patchProvider", "deleteProvider",
             "undeleteProvider", "getPoolOperation", "getProviderOperation");
+    private static final Set<String> AUDITED = Set.of("CreateServiceAccount", "DeleteServiceAccount",
+            "DisableServiceAccount", "EnableServiceAccount", "CreateServiceAccountKey", "DeleteServiceAccountKey",
+            "UpdateServiceAccount", "SetIamPolicy", "GetServiceAccount", "GetServiceAccountKey",
+            "ListServiceAccountKeys", "GenerateAccessToken", "SignJwt", "GetIamPolicy");
 
     private final Instance<IamService> iamService;
     private final ProjectRegistry projects;
@@ -246,6 +260,141 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         return List.of(new IamPermissionCheck(permission, resource));
     }
 
+    /**
+     * The audited methods of https://docs.cloud.google.com/iam/docs/audit-logging for the operations this
+     * adapter maps, with their permission types (ADMIN_WRITE: Admin Activity; ADMIN_READ: Data Access), and the
+     * IAM Credentials GenerateAccessToken and SignJwt calls, Data Access entries of
+     * {@code iamcredentials.googleapis.com} as captured from Google Cloud. {@code resource} is a {@code service_account} with the account's
+     * {@code email_id}, {@code project_id} and {@code unique_id}, and CreateServiceAccount names its
+     * project, as real entries do. Their {@code authorizationInfo} names the account or key type, without a
+     * service, and no name for CreateServiceAccount. SetIamPolicy and GetIamPolicy on a workload identity pool
+     * are not among these methods.
+     */
+    @Override
+    public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
+        String method = switch (operation.name()) {
+            case "CreateServiceAccount", "DeleteServiceAccount", "DisableServiceAccount", "EnableServiceAccount",
+                    "CreateServiceAccountKey", "DeleteServiceAccountKey" -> operation.name();
+            case "UpdateServiceAccount" -> "PATCH".equalsIgnoreCase(request.transportMethod())
+                    ? "PatchServiceAccount" : "UpdateServiceAccount";
+            case "SetIamPolicy" -> "SetIAMPolicy";
+            case "GetServiceAccount", "GetServiceAccountKey", "ListServiceAccountKeys", "GenerateAccessToken",
+                    "SignJwt" -> operation.name();
+            case "GetIamPolicy" -> "GetIAMPolicy";
+            default -> null;
+        };
+        if (method == null || (Set.of("SetIAMPolicy", "GetIAMPolicy").contains(method)
+                && !operation.resource().matches("projects/[^/:]+/serviceAccounts/[^/:]+"))) {
+            return Optional.empty();
+        }
+        boolean credentials = Set.of("GenerateAccessToken", "SignJwt").contains(method);
+        String methodName = credentials ? method : "google.iam.admin.v1." + method;
+        PermissionType permissionType = switch (method) {
+            case "GetServiceAccount", "GetServiceAccountKey", "ListServiceAccountKeys", "GetIAMPolicy" ->
+                    PermissionType.ADMIN_READ;
+            case "GenerateAccessToken", "SignJwt" -> PermissionType.DATA_READ;
+            default -> PermissionType.ADMIN_WRITE;
+        };
+        if ("CreateServiceAccount".equals(method)) {
+            String project = operation.resource().substring("projects/".length());
+            String email = JsonNodes.text(request.body().path("accountId"), "") + "@" + project + ".iam.gserviceaccount.com";
+            Map<String, Object> created = AuditedMethod.request("google.iam.admin.v1.CreateServiceAccountRequest", null);
+            created.put("name", operation.resource());
+            created.put("account_id", JsonNodes.text(request.body().path("accountId"), ""));
+            Map<String, Object> account = new LinkedHashMap<>();
+            putText(account, "display_name", request.body().path("serviceAccount").path("displayName"));
+            putText(account, "description", request.body().path("serviceAccount").path("description"));
+            created.put("service_account", account);
+            return Optional.of(new AuditedMethod(SERVICE, methodName, operation.resource(), operation.resource(),
+                    "service_account", accountLabels(project, email), created, null,
+                    Map.of("type", SERVICE + "/ServiceAccount"), PermissionType.ADMIN_WRITE));
+        }
+        String name = operation.resource();
+        int keyMarker = name.indexOf("/keys/");
+        String accountName = keyMarker >= 0 ? name.substring(0, keyMarker) : name;
+        String[] parts = canonicalAccount(accountName).split("/", 4);
+        String project = parts[1];
+        String email = parts[3];
+        Map<String, String> labels = accountLabels(project, email);
+        String accountId = labels.getOrDefault("unique_id", "").isEmpty() ? email : labels.get("unique_id");
+        String resourceName = "projects/-/serviceAccounts/" + accountId + (keyMarker >= 0 ? name.substring(keyMarker) : "");
+        Map<String, Object> audited;
+        if (credentials) {
+            // Captured GenerateAccessToken entries carry the request's scope and lifetime; SignJwt ones only its
+            // name, never the claims to sign.
+            audited = AuditedMethod.request("google.iam.credentials.v1." + method + "Request", null);
+            audited.put("name", "projects/-/serviceAccounts/" + email);
+            if ("GenerateAccessToken".equals(method)) {
+                putIfPresent(audited, "scope", request.body().path("scope"));
+                putIfPresent(audited, "lifetime", request.body().path("lifetime"));
+            }
+        } else if ("SetIAMPolicy".equals(method)) {
+            audited = AuditedMethod.request("google.iam.v1.SetIamPolicyRequest", null);
+            audited.put("resource", accountName);
+            audited.put("policy", AuditedMethod.value(request.body().path("policy")));
+        } else {
+            audited = AuditedMethod.request("google.iam.admin.v1." + method + "Request", null);
+            audited.put("name", name);
+        }
+        String type = method.contains("ServiceAccountKey") ? "/ServiceAccountKey" : "/ServiceAccount";
+        if (credentials) {
+            // "You can't enable Data Access audit logs for this service independently": the IAM API's
+            // configuration, or allServices', enables them. SignJwt checks iam.serviceAccounts.getAccessToken
+            // (DATA_READ) and iam.serviceAccounts.signJwt (ADMIN_READ).
+            // https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds
+            return Optional.of(new AuditedMethod(CREDENTIALS_SERVICE, methodName, resourceName, "projects/" + project,
+                    "service_account", labels, audited, null, null, permissionType,
+                    "SignJwt".equals(method) ? Map.of("iam.serviceAccounts.signJwt", PermissionType.ADMIN_READ)
+                            : Map.of(), SERVICE));
+        }
+        return Optional.of(new AuditedMethod(SERVICE, methodName, resourceName, "projects/" + project,
+                "service_account", labels, audited, "SetIAMPolicy".equals(method) ? accountName : null,
+                Map.of("name", resourceName, "type", SERVICE + type), permissionType));
+    }
+
+    @Override
+    public Set<String> auditedOperations() {
+        return AUDITED;
+    }
+
+    /**
+     * The account's {@code projects/{project}/serviceAccounts/{email}} name, from the {@code -} project, the
+     * account ID or the unique ID the caller used, so the entry is written to the account's own project. An
+     * account that cannot be resolved, such as one the call deleted, keeps the caller's name.
+     */
+    private String canonicalAccount(String accountName) {
+        String[] parts = accountName.split("/", 4);
+        try {
+            return iamService.get().canonicalServiceAccountName(parts[1], parts[3]);
+        } catch (RuntimeException e) {
+            return accountName;
+        }
+    }
+
+    private Map<String, String> accountLabels(String project, String email) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        // An unresolved unique ID or "-" names no email or project; left empty, they keep the ones resolved
+        // before the call ran.
+        labels.put("email_id", email.contains("@") ? email : "");
+        labels.put("project_id", "-".equals(project) ? "" : project);
+        labels.put("unique_id", iamService.get().findServiceAccount(email).map(StoredServiceAccount::getUniqueId)
+                .orElse(""));
+        return labels;
+    }
+
+    private static void putIfPresent(Map<String, Object> target, String key, JsonNode value) {
+        Object converted = AuditedMethod.value(value);
+        if (converted != null) {
+            target.put(key, converted);
+        }
+    }
+
+    private static void putText(Map<String, Object> target, String key, JsonNode value) {
+        if (value.isString()) {
+            target.put(key, value.stringValue());
+        }
+    }
+
     @Override
     public boolean supportsIamPolicyMethod(String method, String resource) {
         return !isWorkloadIdentityPoolProvider(resource);
@@ -290,6 +439,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 "roles/iam.serviceAccountKeyAdmin", withProjectRead(SERVICE_ACCOUNT_KEY_ADMIN),
                 "roles/iam.serviceAccountUser", withProjectRead(SERVICE_ACCOUNT_USER),
                 "roles/iam.serviceAccountTokenCreator", withProjectRead(SERVICE_ACCOUNT_TOKEN_CREATOR),
+                "roles/iam.workloadIdentityUser", withProjectRead(WORKLOAD_IDENTITY_USER),
                 "roles/iam.workloadIdentityPoolAdmin", withProjectRead(withAliases(WORKLOAD_IDENTITY_ADMIN)),
                 "roles/iam.workloadIdentityPoolViewer", withProjectRead(withAliases(WORKLOAD_IDENTITY_VIEWER)));
     }

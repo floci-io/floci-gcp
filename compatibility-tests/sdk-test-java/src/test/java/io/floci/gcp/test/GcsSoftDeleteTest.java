@@ -5,6 +5,8 @@ import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.BucketInfo;
 import com.google.cloud.storage.Storage;
+import com.google.cloud.storage.StorageClass;
+import com.google.cloud.storage.StorageException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.stream.StreamSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Soft delete is on by default in real GCS, with a seven-day policy on every new bucket, so code
@@ -121,6 +124,43 @@ class GcsSoftDeleteTest {
         assertThat(storage.delete(BlobId.of(bucket, "gone.txt"))).isTrue();
 
         assertThat(storage.list(bucket, Storage.BlobListOption.softDeleted(true)).iterateAll()).isEmpty();
+    }
+
+    @Test
+    void restoreWritesTheObjectToStandardStorage() {
+        // Restored objects are written to Standard storage "regardless of the object's original
+        // storage tier or any active Autoclass settings" (https://cloud.google.com/storage/docs/soft-delete).
+        String bucket = TestFixtures.uniqueName("nearline-soft-delete");
+        storage.create(BucketInfo.newBuilder(bucket)
+                .setStorageClass(StorageClass.NEARLINE)
+                .setSoftDeletePolicy(BucketInfo.SoftDeletePolicy.newBuilder()
+                        .setRetentionDuration(Duration.ofDays(7))
+                        .build())
+                .build());
+        Blob created = storage.create(BlobInfo.newBuilder(BlobId.of(bucket, "cold.txt")).build(), PAYLOAD);
+        assertThat(created.getStorageClass()).isEqualTo(StorageClass.NEARLINE);
+        assertThat(storage.delete(BlobId.of(bucket, "cold.txt"))).isTrue();
+
+        Blob restored = storage.restore(BlobId.of(bucket, "cold.txt", created.getGeneration()));
+
+        assertThat(restored.getStorageClass()).isEqualTo(StorageClass.STANDARD);
+    }
+
+    @Test
+    void restoreWithGenerationMatchZeroFailsWhileAnObjectIsLive() {
+        // "Setting ifGenerationMatch to 0 makes the operation succeed only if there is no such
+        // live object" (https://cloud.google.com/storage/docs/json_api/v1/objects/restore).
+        String name = "guarded-restore.txt";
+        Blob deleted = storage.create(BlobInfo.newBuilder(BlobId.of(BUCKET, name)).build(), PAYLOAD);
+        assertThat(storage.delete(BlobId.of(BUCKET, name))).isTrue();
+        Blob live = storage.create(BlobInfo.newBuilder(BlobId.of(BUCKET, name)).build(), PAYLOAD);
+
+        assertThatThrownBy(() -> storage.restore(BlobId.of(BUCKET, name, deleted.getGeneration()),
+                Storage.BlobRestoreOption.generationMatch(0L)))
+                .isInstanceOfSatisfying(StorageException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(412));
+
+        assertThat(storage.get(BlobId.of(BUCKET, name)).getGeneration()).isEqualTo(live.getGeneration());
     }
 
     private static List<String> liveNames() {

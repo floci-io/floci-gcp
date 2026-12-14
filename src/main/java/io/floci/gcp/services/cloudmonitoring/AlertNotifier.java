@@ -1,18 +1,19 @@
 package io.floci.gcp.services.cloudmonitoring;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.monitoring.v3.AlertPolicy;
 import com.google.monitoring.v3.NotificationChannel;
 import com.google.protobuf.ByteString;
 import com.google.pubsub.v1.PubsubMessage;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.pubsub.PubSubService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -43,7 +44,7 @@ public class AlertNotifier {
 
     private final PubSubService pubsub;
     private final Webhook webhook;
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = JacksonConfig.jsonMapper();
 
     @Inject
     public AlertNotifier(PubSubService pubsub) {
@@ -134,7 +135,7 @@ public class AlertNotifier {
         packet.put("version", "1.2");
         try {
             return json.writeValueAsString(packet);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unwritable notification", e);
         }
     }
@@ -162,7 +163,7 @@ public class AlertNotifier {
     private Map<String, Object> parse(String value) {
         try {
             return json.readValue(value, MAP);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

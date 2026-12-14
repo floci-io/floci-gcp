@@ -14,12 +14,25 @@ import jakarta.ws.rs.ext.Provider;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Provider
 @ApplicationScoped
 public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseFilter {
 
     private static final String ACCESS_CONTROL_REQUEST_METHOD = "Access-Control-Request-Method";
+    private static final String ACCESS_CONTROL_REQUEST_HEADERS = "Access-Control-Request-Headers";
+    private static final String JSON_API_METHODS = "DELETE, GET, HEAD, PATCH, POST, PUT";
+    private static final String JSON_API_MAX_AGE = "3600";
+    private static final Set<Class<?>> JSON_API_RESOURCES = Set.of(
+            GcsBucketController.class,
+            GcsObjectController.class,
+            GcsUploadController.class,
+            GcsDownloadController.class,
+            GcsBatchController.class,
+            GcsNotificationController.class,
+            GcsHmacKeyController.class,
+            GcsProjectController.class);
 
     @Context
     ResourceInfo resourceInfo;
@@ -38,6 +51,10 @@ public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseF
         }
         String origin = req.getHeaderString("Origin");
         if (origin == null) {
+            return;
+        }
+        if (isJsonApiRoute()) {
+            req.abortWith(jsonApiPreflight(req, origin));
             return;
         }
         String bucket = extractBucket(req.getUriInfo().getRequestUri().getRawPath());
@@ -70,6 +87,14 @@ public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseF
         if (origin == null) {
             return;
         }
+        if (isJsonApiRoute()) {
+            if (!"OPTIONS".equals(req.getMethod())) {
+                resp.getHeaders().putSingle("Access-Control-Allow-Origin", origin);
+                resp.getHeaders().putSingle("Access-Control-Allow-Credentials", "true");
+                resp.getHeaders().putSingle("Vary", "Origin");
+            }
+            return;
+        }
         String bucket = extractBucket(req.getUriInfo().getRequestUri().getRawPath());
         Map<String, Object> rule = matchCorsRule(bucket, origin, req.getMethod());
         if (rule == null) {
@@ -80,6 +105,29 @@ public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseF
         // `Access-Control-Allow-Methods`/`-Headers`/`-Max-Age` are preflight-only; an
         // actual response advertises which response headers the browser may read.
         appendExposeHeaders(resp, rule);
+    }
+
+    /**
+     * The JSON API ignores the bucket's CORS configuration and answers every preflight
+     * with fixed defaults, echoing the request's origin and requested headers.
+     */
+    private static Response jsonApiPreflight(ContainerRequestContext req, String origin) {
+        String requestedMethod = req.getHeaderString(ACCESS_CONTROL_REQUEST_METHOD);
+        if (requestedMethod == null || requestedMethod.isBlank()) {
+            return Response.status(Response.Status.NOT_FOUND)
+                    .header("Access-Control-Allow-Credentials", "true")
+                    .build();
+        }
+        Response.ResponseBuilder rb = Response.ok()
+                .header("Access-Control-Allow-Origin", origin)
+                .header("Access-Control-Allow-Methods", JSON_API_METHODS)
+                .header("Access-Control-Max-Age", JSON_API_MAX_AGE)
+                .header("Vary", "Origin");
+        String requestedHeaders = req.getHeaderString(ACCESS_CONTROL_REQUEST_HEADERS);
+        if (requestedHeaders != null && !requestedHeaders.isBlank()) {
+            rb.header("Access-Control-Allow-Headers", requestedHeaders);
+        }
+        return rb.build();
     }
 
     /**
@@ -126,18 +174,6 @@ public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseF
     }
 
     private String extractBucket(String path) {
-        String[] prefixes = {
-                "/storage/v1/b/",
-                "/download/storage/v1/b/",
-                "/upload/storage/v1/b/"
-        };
-        for (String prefix : prefixes) {
-            if (path.startsWith(prefix)) {
-                String rest = path.substring(prefix.length());
-                int slash = rest.indexOf('/');
-                return slash >= 0 ? rest.substring(0, slash) : rest;
-            }
-        }
         // XML API (path-style) URLs — `/{bucket}/{object}`, the form `blob.public_url`
         // produces. The leading segment is only a bucket when JAX-RS routed the request
         // to the path-style controller; otherwise an unrelated endpoint whose first
@@ -153,6 +189,11 @@ public class GcsCorsFilter implements ContainerRequestFilter, ContainerResponseF
         int slash = rest.indexOf('/');
         String candidate = slash >= 0 ? rest.substring(0, slash) : rest;
         return candidate.isEmpty() ? null : candidate;
+    }
+
+    private boolean isJsonApiRoute() {
+        return resourceInfo != null
+                && JSON_API_RESOURCES.contains(resourceInfo.getResourceClass());
     }
 
     private boolean isPathStyleObjectRoute() {

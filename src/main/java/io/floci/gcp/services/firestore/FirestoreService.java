@@ -1,10 +1,9 @@
 package io.floci.gcp.services.firestore;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.firestore.v1.Cursor;
 import com.google.firestore.v1.Document;
-import com.google.firestore.v1.DocumentTransform;
 import com.google.firestore.v1.DocumentMask;
+import com.google.firestore.v1.DocumentTransform;
 import com.google.firestore.v1.Precondition;
 import com.google.firestore.v1.StructuredAggregationQuery;
 import com.google.firestore.v1.StructuredQuery;
@@ -12,14 +11,14 @@ import com.google.firestore.v1.Target;
 import com.google.firestore.v1.Value;
 import com.google.firestore.v1.Write;
 import com.google.protobuf.NullValue;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.floci.gcp.services.firestore.model.StoredValue;
@@ -30,6 +29,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -54,8 +54,8 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntPredicate;
-import java.util.function.UnaryOperator;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 @ApplicationScoped
@@ -416,6 +416,26 @@ public class FirestoreService {
     }
 
     // ── Reads ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Rejects a missing {@code database} or a document that is not a child of the request's
+     * {@code database}: firestore.proto requires {@code database} and says of
+     * {@code BatchGetDocumentsRequest.documents} and {@code Target.DocumentsTarget.documents}
+     * that "the request will fail if any of the document is not a child resource of the given
+     * database". Both names are compared after project numbers are mapped to project IDs.
+     */
+    public void requireInDatabase(String database, List<String> documents) {
+        if (database == null || database.isEmpty()) {
+            throw GcpException.invalidArgument("Database is required");
+        }
+        String prefix = canonicalName.apply(database) + "/documents/";
+        for (String document : documents) {
+            if (!canonicalName.apply(document).startsWith(prefix)) {
+                throw GcpException.invalidArgument(
+                        "Document \"" + document + "\" is not a child resource of database \"" + database + "\"");
+            }
+        }
+    }
 
     public Optional<StoredDocument> getDocument(String name) {
         LOG.debugf("getDocument name=%s", name);

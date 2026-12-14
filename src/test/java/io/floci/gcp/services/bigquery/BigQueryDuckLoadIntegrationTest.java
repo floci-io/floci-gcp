@@ -43,7 +43,7 @@ class BigQueryDuckLoadIntegrationTest {
             return Map.of(
                     "floci-gcp.services.bigquery.mock", "false",
                     "floci-gcp.services.bigquery.duck.default-image",
-                    System.getProperty("floci.duck.image", "floci/floci-duck:latest"),
+                    BigQueryDuckIntegrationTest.duckImage(),
                     "quarkus.http.test-port", "18590",
                     "floci-gcp.port", "18590",
                     "floci-gcp.docker.resource-namespace", "bq-load-it");

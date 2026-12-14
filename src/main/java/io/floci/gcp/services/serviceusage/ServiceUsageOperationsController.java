@@ -1,5 +1,6 @@
 package io.floci.gcp.services.serviceusage;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.operations.LongRunningOperationsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -15,7 +16,7 @@ import jakarta.ws.rs.core.Response;
 
 @Path("/v1/operations")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ServiceUsageOperationsController {
 
     private final LongRunningOperationsService operations;

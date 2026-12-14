@@ -1,6 +1,5 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.DockerHostResolver;
@@ -10,6 +9,7 @@ import io.floci.gcp.services.bigquery.model.TableSchema;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -128,31 +128,139 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     /**
      * BigQuery fails {@code ORDER BY s.zz}, where the STRUCT select alias {@code s} has no field {@code zz}, while
      * it analyzes the query: {@code Field name zz does not exist in STRUCT<n INT64>}. The struct's type comes from
-     * describing the query, so this fails before a row is read, and an empty input fails too. When the reference
-     * belongs to a nested query, or the alias is not a STRUCT column of the result, the type is left out: a result
-     * column of the same name may be another struct.
+     * describing the query, so this fails before a row is read, and an empty input fails too. A reference in a nested
+     * query is read against that query, described on its own. When it cannot be (a correlated subquery), or the alias
+     * is not a STRUCT column there, the type is left out, and a path past a field the translator could not see into
+     * is left to DuckDB.
      */
     private void rejectMissingStructFields(SqlDialectTranslator.ScriptTranslation translation, String sql,
                                            String setup, String flociEndpoint) {
-        if (translation.missingStructFields().isEmpty()) {
+        List<SqlDialectTranslator.MissingStructField> recorded = translation.missingStructFields();
+        if (recorded.isEmpty()) {
             return;
         }
+        // An unchecked path is still in the query as written, so the result is described without its ORDER BY.
+        SqlDialectTranslator.OrderByFieldPaths orderBy = translation.orderByFieldPaths();
+        String describedSql = orderBy != null ? orderBy.sqlWithoutOrderBy() : sql;
+        List<Column> described = recorded.stream().anyMatch(SqlDialectTranslator.MissingStructField::outermost)
+                ? columns(describeRows(describedSql, setup, flociEndpoint)) : List.of();
+        Map<String, List<Column>> nested = new HashMap<>();
         // The translator rewrites from the end of the query, so the first reference is recorded last.
-        SqlDialectTranslator.MissingStructField missing = translation.missingStructFields().getLast();
-        String type = "STRUCT";
-        List<Column> columns = missing.outermost() ? columns(describeRows(sql, setup, flociEndpoint)) : List.of();
+        for (int k = recorded.size() - 1; k >= 0; k--) {
+            SqlDialectTranslator.MissingStructField missing = recorded.get(k);
+            List<Column> columns = missing.outermost() ? described
+                    : missing.nestedSql() == null ? List.of()
+                    : nested.computeIfAbsent(missing.nestedSql(),
+                            nestedSql -> describeNestedQuery(nestedSql, setup, flociEndpoint));
+            if (missing.unchecked()) {
+                String error = uncheckedPathError(columns, missing);
+                if (error != null) {
+                    throw SqlDialectTranslator.invalidQuery(error);
+                }
+                continue;
+            }
+            String type = missing.throughArray() ? "ARRAY" : "STRUCT";
+            for (Column column : columns) {
+                TableFieldSchema field = column.field();
+                if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
+                        && !"REPEATED".equals(field.getMode()) && missing.throughArray()) {
+                    type = arrayType(field, missing);
+                    break;
+                }
+                if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
+                        && !"REPEATED".equals(field.getMode())) {
+                    field = nestedField(field, missing.parents());
+                    if (field != null) {
+                        type = structType(field, missing.anonymousFields(), missing.declaredNames(),
+                                missing.parents());
+                    }
+                    break;
+                }
+            }
+            if (missing.throughArray()) {
+                throw SqlDialectTranslator.invalidQuery("Cannot access field " + missing.field()
+                        + " on a value with type " + type);
+            }
+            throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+        }
+    }
+
+    /**
+     * The columns of a nested query, described on its own, or none when it cannot be: a correlated subquery reads the
+     * enclosing query's columns, so DuckDB's own error is left to the query.
+     */
+    private List<Column> describeNestedQuery(String nestedSql, String setup, String flociEndpoint) {
+        try {
+            return columns(describeRows(nestedSql, setup, flociEndpoint));
+        } catch (GcpException e) {
+            LOG.debugf("Could not describe the nested query on its own: %s", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * BigQuery's error for an ORDER BY path the translator could not check, read against the described STRUCT
+     * column: a step onto a scalar or an ARRAY is {@code Cannot access field ... on a value with type ...}, a field
+     * the struct lacks is {@code Field name ... does not exist in ...}; null when the path holds or the column is
+     * not described (a nested query's alias).
+     */
+    private static String uncheckedPathError(List<Column> columns, SqlDialectTranslator.MissingStructField missing) {
         for (Column column : columns) {
             TableFieldSchema field = column.field();
-            if (column.name().equalsIgnoreCase(missing.alias()) && "RECORD".equals(field.getType())
-                    && !"REPEATED".equals(field.getMode())) {
-                field = nestedField(field, missing.parents());
-                if (field != null) {
-                    type = structType(field, missing.anonymousFields(), missing.parents());
-                }
-                break;
+            if (!column.name().equalsIgnoreCase(missing.alias()) || !"RECORD".equals(field.getType())
+                    || "REPEATED".equals(field.getMode())) {
+                continue;
             }
+            List<String> prefix = new ArrayList<>();
+            for (String segment : missing.parents()) {
+                if ("JSON".equals(field.getType()) && !"REPEATED".equals(field.getMode())) {
+                    // A JSON value reads any field with a dotted path, so the rest of the path is not checked.
+                    return null;
+                }
+                boolean struct = "RECORD".equals(field.getType()) || "STRUCT".equals(field.getType());
+                if ("REPEATED".equals(field.getMode()) || !struct) {
+                    String type = "REPEATED".equals(field.getMode()) && struct
+                            ? "ARRAY<" + structType(field, missing.anonymousFields(), missing.declaredNames(), prefix)
+                            + ">" : InformationSchema.dataType(field);
+                    return "Cannot access field " + segment + " on a value with type " + type;
+                }
+                TableFieldSchema child = null;
+                for (TableFieldSchema candidate : field.getFields() != null ? field.getFields()
+                        : List.<TableFieldSchema>of()) {
+                    if (candidate.getName().equalsIgnoreCase(segment)) {
+                        child = candidate;
+                        break;
+                    }
+                }
+                if (child == null) {
+                    return "Field name " + segment + " does not exist in "
+                            + structType(field, missing.anonymousFields(), missing.declaredNames(), prefix);
+                }
+                prefix.add(child.getName().toLowerCase(Locale.ROOT));
+                field = child;
+            }
+            return null;
         }
-        throw SqlDialectTranslator.invalidQuery("Field name " + missing.field() + " does not exist in " + type);
+        return null;
+    }
+
+    /**
+     * The GoogleSQL type of the ARRAY at the end of {@code missing.parents()} inside a STRUCT column, written as
+     * {@link #structType} writes an element, or {@code ARRAY} when the column does not hold one there.
+     */
+    private static String arrayType(TableFieldSchema column, SqlDialectTranslator.MissingStructField missing) {
+        List<String> parents = missing.parents();
+        TableFieldSchema parent = nestedField(column, parents.subList(0, parents.size() - 1));
+        List<TableFieldSchema> children = parent == null || parent.getFields() == null ? List.of() : parent.getFields();
+        for (TableFieldSchema child : children) {
+            if (!child.getName().equalsIgnoreCase(parents.getLast()) || !"REPEATED".equals(child.getMode())) {
+                continue;
+            }
+            boolean struct = "RECORD".equals(child.getType()) || "STRUCT".equals(child.getType());
+            return struct ? "ARRAY<" + structType(child, missing.anonymousFields(), missing.declaredNames(), parents)
+                    + ">" : InformationSchema.dataType(child);
+        }
+        return "ARRAY";
     }
 
     /**
@@ -267,19 +375,24 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     /** The name the translator gives a STRUCT field written without one. */
     private static final Pattern ANONYMOUS_STRUCT_FIELD = Pattern.compile("_field_[0-9]+");
 
-    private static String structType(TableFieldSchema field, Set<List<String>> anonymousFields, List<String> prefix) {
+    private static String structType(TableFieldSchema field, Set<List<String>> anonymousFields,
+                                     Map<List<String>, String> declaredNames, List<String> prefix) {
         List<String> parts = new ArrayList<>();
         for (TableFieldSchema child : field.getFields() != null ? field.getFields() : List.<TableFieldSchema>of()) {
             List<String> path = new ArrayList<>(prefix);
             path.add(child.getName().toLowerCase(Locale.ROOT));
             boolean struct = "RECORD".equals(child.getType()) || "STRUCT".equals(child.getType());
             String childType = !struct ? InformationSchema.dataType(child)
-                    : "REPEATED".equals(child.getMode()) ? "ARRAY<" + structType(child, anonymousFields, path) + ">"
-                    : structType(child, anonymousFields, path);
-            String name = PLAIN_IDENTIFIER.matcher(child.getName()).matches()
-                    && !SqlDialectTranslator.GOOGLESQL_RESERVED.contains(child.getName().toUpperCase(Locale.ROOT))
-                    ? child.getName() : "`" + child.getName().replace("`", "\\`") + "`";
-            parts.add(anonymousFields.contains(path) ? childType : name + " " + childType);
+                    : "REPEATED".equals(child.getMode())
+                    ? "ARRAY<" + structType(child, anonymousFields, declaredNames, path) + ">"
+                    : structType(child, anonymousFields, declaredNames, path);
+            // A field renamed to _field_N because its declared name repeats is written with that name.
+            String shown = declaredNames.getOrDefault(path, child.getName());
+            String name = PLAIN_IDENTIFIER.matcher(shown).matches()
+                    && !SqlDialectTranslator.GOOGLESQL_RESERVED.contains(shown.toUpperCase(Locale.ROOT))
+                    ? shown : "`" + shown.replace("`", "\\`") + "`";
+            parts.add(anonymousFields.contains(path) && !declaredNames.containsKey(path) ? childType
+                    : name + " " + childType);
         }
         return "STRUCT<" + String.join(", ", parts) + ">";
     }
@@ -564,7 +677,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             if (i > 0) {
                 urls.append(", ");
             }
-            urls.append(DuckTypes.quoteLiteral(flociEndpoint + "/_floci-gcp/bigquery/projects/"
+            urls.append(DuckTypes.quoteLiteral(flociEndpoint + BigQueryInternalController.PATH + "/projects/"
                     + encode(source.projectId()) + "/load-files/" + source.fileIds().get(i)));
         }
         urls.append(']');
@@ -796,7 +909,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         }
         for (InformationSchema.Ref ref : informationSchema) {
             boolean empty = tables.informationSchema(ref).isEmpty();
-            StringBuilder url = new StringBuilder(flociEndpoint).append("/_floci-gcp/bigquery/projects/")
+            StringBuilder url = new StringBuilder(flociEndpoint).append(BigQueryInternalController.PATH + "/projects/")
                     .append(encode(projectId)).append("/information-schema/").append(ref.view()).append("?");
             if (ref.dataset() != null) {
                 url.append("dataset=").append(encode(ref.dataset()));
@@ -1470,7 +1583,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             throw SqlDialectTranslator.invalidQuery("Table " + projectId + ":" + ref.datasetId() + "."
                     + ref.tableId() + " has no schema.");
         }
-        String url = flociEndpoint + "/_floci-gcp/bigquery/projects/" + encode(projectId)
+        String url = flociEndpoint + BigQueryInternalController.PATH + "/projects/" + encode(projectId)
                 + "/datasets/" + encode(ref.datasetId()) + "/tables/" + encode(ref.tableId()) + "/rows.ndjson";
         return stageRows(target, fields, empty, url);
     }

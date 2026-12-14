@@ -5,6 +5,7 @@ import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.SubscriberGrpc;
+import com.google.pubsub.v1.Subscription;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
@@ -22,6 +23,8 @@ import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
@@ -120,6 +123,40 @@ class PubSubStreamingPullIntegrationTest {
             replacement.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
             proxy.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             upstream.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            service.deleteSubscription(subscription);
+            service.deleteTopic(topic);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void messageBatchesReportSubscriptionOrdering(boolean ordered) throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        String topic = "projects/stream-ordering/topics/" + suffix;
+        String subscription = "projects/stream-ordering/subscriptions/" + suffix;
+        service.createTopic(topic);
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
+        try {
+            SubscriberGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS)
+                    .createSubscription(Subscription.newBuilder().setName(subscription).setTopic(topic)
+                            .setEnableMessageOrdering(ordered).build());
+            PubsubMessage keyed = message("first").toBuilder().setOrderingKey("one").build();
+            service.publish(topic, List.of(keyed));
+            Responses responses = new Responses();
+            StreamObserver<StreamingPullRequest> requests = SubscriberGrpc.newStub(channel).streamingPull(responses);
+            requests.onNext(StreamingPullRequest.newBuilder().setSubscription(subscription)
+                    .setStreamAckDeadlineSeconds(10).build());
+            StreamingPullResponse first = responses.next();
+            assertEquals("one", first.getReceivedMessages(0).getMessage().getOrderingKey());
+            assertEquals(ordered, first.getSubscriptionProperties().getMessageOrderingEnabled());
+
+            service.publish(topic, List.of(keyed));
+            StreamingPullResponse next = responses.next();
+            assertEquals(ordered, next.getSubscriptionProperties().getMessageOrderingEnabled());
+            requests.onCompleted();
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
             service.deleteSubscription(subscription);
             service.deleteTopic(topic);
         }

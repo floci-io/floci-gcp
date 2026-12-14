@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.gke.model.StoredCluster;
 import io.floci.gcp.services.gke.model.StoredNodePool;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,7 +37,7 @@ import java.util.Map;
  */
 @Path("/container/v1/projects/{project}/locations/{location}")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KubernetesController {
 

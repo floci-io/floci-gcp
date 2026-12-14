@@ -16,7 +16,10 @@ public class StoredSubscription {
     private int ackDeadlineSeconds = 10;
     private Map<String, String> labels;
     private String filter;
+    // null means no push config, an empty endpoint means an explicit pull configuration.
     private String pushEndpoint;
+    private String pushOidcServiceAccountEmail;
+    private String pushOidcAudience;
     private boolean retainAckedMessages;
     private String messageRetentionDuration;
     private Map<String, Object> bigQueryConfig;
@@ -59,7 +62,14 @@ public class StoredSubscription {
     public void setFilter(String filter) { this.filter = filter; }
 
     public String getPushEndpoint() { return pushEndpoint; }
+    public boolean hasPushEndpoint() { return pushEndpoint != null && !pushEndpoint.isEmpty(); }
     public void setPushEndpoint(String pushEndpoint) { this.pushEndpoint = pushEndpoint; }
+
+    public String getPushOidcServiceAccountEmail() { return pushOidcServiceAccountEmail; }
+    public void setPushOidcServiceAccountEmail(String email) { this.pushOidcServiceAccountEmail = email; }
+
+    public String getPushOidcAudience() { return pushOidcAudience; }
+    public void setPushOidcAudience(String audience) { this.pushOidcAudience = audience; }
 
     public boolean isRetainAckedMessages() { return retainAckedMessages; }
     public void setRetainAckedMessages(boolean retainAckedMessages) { this.retainAckedMessages = retainAckedMessages; }

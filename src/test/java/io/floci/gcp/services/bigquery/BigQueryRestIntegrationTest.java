@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -615,13 +616,16 @@ class BigQueryRestIntegrationTest {
     @Test
     @Order(9)
     void internalNdjsonRouteAnswersGetAndHead() {
-        String path = "/_floci-gcp/bigquery/projects/" + PROJECT + "/datasets/ds1/tables/t1/rows.ndjson";
-        String body = given().when().get(path).then().statusCode(200).extract().asString();
-        assertTrue(body.contains("\"name\":\"ana\""), body);
+        // /_floci/bigquery is where the DuckDB engine reads from; /_floci-gcp/bigquery is the deprecated alias.
+        for (String prefix : List.of("/_floci/bigquery", "/_floci-gcp/bigquery")) {
+            String path = prefix + "/projects/" + PROJECT + "/datasets/ds1/tables/t1/rows.ndjson";
+            String body = given().when().get(path).then().statusCode(200).extract().asString();
+            assertTrue(body.contains("\"name\":\"ana\""), body);
 
-        // DuckDB's httpfs probes with HEAD before reading. Deriving HEAD from the streaming GET
-        // left that probe hanging until httpfs timed out, so the route answers HEAD itself.
-        given().when().head(path).then().statusCode(200).body(emptyOrNullString());
+            // DuckDB's httpfs probes with HEAD before reading. Deriving HEAD from the streaming GET
+            // left that probe hanging until httpfs timed out, so the route answers HEAD itself.
+            given().when().head(path).then().statusCode(200).body(emptyOrNullString());
+        }
     }
 
     @Test
@@ -963,8 +967,11 @@ class BigQueryRestIntegrationTest {
     @Order(20)
     void loadFileRouteIgnoresRangesItCannotServe() {
         String id = loadFiles.register("0123456789".getBytes());
-        String url = "/_floci-gcp/bigquery/projects/" + PROJECT + "/load-files/" + id;
+        String url = "/_floci/bigquery/projects/" + PROJECT + "/load-files/" + id;
         try {
+            given().header("Range", "bytes=2-4")
+                    .when().get("/_floci-gcp/bigquery/projects/" + PROJECT + "/load-files/" + id)
+                    .then().statusCode(206).body(equalTo("234"));
             given().header("Range", "bytes=2-4").when().get(url).then().statusCode(206)
                     .header("Content-Range", "bytes 2-4/10").body(equalTo("234"));
             given().header("Range", "bytes=-3").when().get(url).then().statusCode(206).body(equalTo("789"));
@@ -1194,5 +1201,63 @@ class BigQueryRestIntegrationTest {
                 .then().statusCode(200)
                 .body("status.errorResult", nullValue())
                 .body("jobReference.location", equalTo("EU"));
+    }
+
+    @Test
+    @Order(25)
+    void createSchemaReadsItsOptions() {
+        given().contentType("application/json")
+                .body(Map.of("useLegacySql", false, "query", "CREATE SCHEMA opt_eu OPTIONS(location='EU',"
+                        + " default_table_expiration_days=3.75, description='events', labels=[('team', 'data')])"))
+                .when().post(BASE + "/queries")
+                .then().statusCode(200)
+                .body("jobReference.location", equalTo("EU"));
+        given().when().get(BASE + "/datasets/opt_eu")
+                .then().statusCode(200)
+                .body("location", equalTo("EU"))
+                .body("defaultTableExpirationMs", equalTo("324000000"))
+                .body("description", equalTo("events"))
+                .body("labels.team", equalTo("data"));
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_match OPTIONS(location='eu')", "useLegacySql": false,
+                         "location": "EU"}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(200);
+        given().when().get(BASE + "/datasets/opt_match").then().statusCode(200).body("location", equalTo("eu"));
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_differ OPTIONS(location='EU')", "useLegacySql": false,
+                         "location": "US"}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("invalidQuery"));
+        given().contentType("application/json")
+                .body("""
+                        {"jobReference": {"location": "US"},
+                         "configuration": {"query": {"query": "CREATE SCHEMA opt_differ OPTIONS(location='EU')",
+                           "useLegacySql": false}}}
+                        """)
+                .when().post(BASE + "/jobs")
+                .then().statusCode(200)
+                .body("status.state", equalTo("DONE"))
+                .body("status.errorResult.reason", equalTo("invalidQuery"));
+        given().when().get(BASE + "/datasets/opt_differ").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("""
+                        {"query": "CREATE SCHEMA opt_none", "useLegacySql": false}
+                        """)
+                .when().post(BASE + "/queries")
+                .then().statusCode(200)
+                .body("jobReference.location", equalTo("US"));
+        given().when().get(BASE + "/datasets/opt_none")
+                .then().statusCode(200)
+                .body("location", equalTo("US"))
+                .body("$", not(hasKey("defaultTableExpirationMs")));
     }
 }

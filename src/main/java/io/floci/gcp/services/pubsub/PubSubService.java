@@ -1,23 +1,26 @@
 package io.floci.gcp.services.pubsub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.DeadLetterPolicy;
+import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
+import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iamcredentials.IamCredentialsService;
 import io.floci.gcp.services.pubsub.model.StoredMessage;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
@@ -28,7 +31,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -40,23 +46,23 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Set;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
@@ -107,39 +113,40 @@ public class PubSubService {
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
     // It is taken before a subscription's lease lock, never inside it.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
-    private static final Duration PUSH_RETRY_DELAY = Duration.ofSeconds(1);
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final GrpcServerManager grpcServerManager;
     private final IamService iamService;
+    private final IamCredentialsService iamCredentialsService;
     private final HttpClient httpClient;
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
     private final Clock clock;
-    private final Duration pushRetryDelay;
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    // Null outside tests: a push then waits the subscription's ack deadline.
+    private final Duration pushRequestTimeoutOverride;
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     jakarta.enterprise.inject.Instance<io.floci.gcp.services.eventarc.EventarcService> eventarcServiceInstance;
 
     @Inject
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
-            StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService) {
+            StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
+            IamCredentialsService iamCredentialsService) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.iamService = iamService;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.iamCredentialsService = iamCredentialsService;
+        this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = Clock.systemUTC();
-        this.pushRetryDelay = PUSH_RETRY_DELAY;
+        this.pushRequestTimeoutOverride = null;
         this.topicStore = storageFactory.createGlobal("pubsub-topics", "pubsub-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subStore = storageFactory.createGlobal("pubsub-subs", "pubsub-subs.json",
@@ -160,7 +167,7 @@ public class PubSubService {
             StorageBackend<String, StoredSnapshot> snapshotStore,
             IamService iamService,
             Clock clock) {
-        this(topicStore, subStore, snapshotStore, iamService, clock, PUSH_RETRY_DELAY);
+        this(topicStore, subStore, snapshotStore, iamService, clock, Executors.newScheduledThreadPool(1), null);
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -168,23 +175,41 @@ public class PubSubService {
             StorageBackend<String, StoredSnapshot> snapshotStore,
             IamService iamService,
             Clock clock,
-            Duration pushRetryDelay) {
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                null);
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService) {
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
         this.iamService = iamService;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.iamCredentialsService = iamCredentialsService;
+        this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
-        this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
+        this.pushRetryExecutor = pushRetryExecutor;
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
         this.clock = clock;
-        this.pushRetryDelay = pushRetryDelay;
+        this.pushRequestTimeoutOverride = pushRequestTimeoutOverride;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
         registerPolicyResolvers();
+    }
+
+    /** Stops accepting push deliveries and waits for the running ones to end, for tests. */
+    boolean drainPushDeliveries(Duration timeout) throws InterruptedException {
+        pushDeliveryExecutor.shutdown();
+        return pushDeliveryExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
@@ -223,14 +248,22 @@ public class PubSubService {
     }
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration) {
+        return createTopic(name, labels, messageRetentionDuration, null);
+    }
+
+    public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
+            Map<String, Object> messageStoragePolicy) {
         LOG.infof("createTopic name=%s", name);
+        MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (topicStore.get(name).isPresent()) {
             LOG.warnf("createTopic failed: topic already exists name=%s", name);
             throw GcpException.alreadyExists("Topic already exists: " + name);
         }
+        TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
         StoredTopic topic = new StoredTopic(name);
         topic.setLabels(emptyToNull(labels));
         topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        topic.setMessageStoragePolicy(messageStoragePolicy);
         topicStore.put(name, topic);
         return topic;
     }
@@ -253,16 +286,23 @@ public class PubSubService {
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && topicProto.hasMessageRetentionDuration()) {
+            MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
+        }
+        TopicMessageStoragePolicy.requireKnownPaths(updateMask.getPathsList());
+        if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
+            Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
+            TopicMessageStoragePolicy.requireRegions(storagePolicy);
+            stored.setMessageStoragePolicy(storagePolicy);
+        }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
                 case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
                         : new java.util.HashMap<>(topicProto.getLabelsMap()));
-                case "message_retention_duration" -> {
-                    if (topicProto.hasMessageRetentionDuration()) {
-                        stored.setMessageRetentionDuration(
-                                topicProto.getMessageRetentionDuration().getSeconds() + "s");
-                    }
-                }
+                case "message_retention_duration" -> stored.setMessageRetentionDuration(
+                        topicProto.hasMessageRetentionDuration()
+                                ? Durations.toString(topicProto.getMessageRetentionDuration()) : null);
             }
         }
         topicStore.put(name, stored);
@@ -270,15 +310,31 @@ public class PubSubService {
     }
 
     public StoredTopic updateTopic(String name, Map<String, String> labels,
-            String messageRetentionDuration, List<String> updateMaskPaths) {
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
+            List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
+        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        if (retentionMasked) {
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
+        // A request without a mask, which Pub/Sub refuses, leaves the policy alone.
+        List<String> protoMaskPaths = replaceAll ? List.of()
+                : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
+        TopicMessageStoragePolicy.requireKnownPaths(protoMaskPaths);
+        boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
+        if (replacePolicy) {
+            TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
+        }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
         }
-        if (replaceAll || masked(updateMaskPaths, "message_retention_duration")) {
+        if (retentionMasked) {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        }
+        if (replacePolicy) {
+            stored.setMessageStoragePolicy(messageStoragePolicy);
         }
         topicStore.put(name, stored);
         return stored;
@@ -320,7 +376,31 @@ public class PubSubService {
             int maxDeliveryAttempts,
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
+        return createSubscription(name, topicName, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, null, bigQueryConfig, expirationPolicy,
+                retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery);
+    }
+
+    public StoredSubscription createSubscription(String name,
+            String topicName,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            int maxDeliveryAttempts,
+            boolean enableMessageOrdering,
+            boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
+        String retention = blankToNull(messageRetentionDuration);
+        MessageRetention.requireInRange(retention);
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -330,15 +410,18 @@ public class PubSubService {
             throw GcpException.notFound("Topic not found: " + topicName);
         }
         SubscriptionFilter.validate(filter);
+        requireServiceAccountEmail(pushOidcToken);
         int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : 10;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
-        sub.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        sub.setMessageRetentionDuration(
+                retention != null ? retention : MessageRetention.subscriptionDefault(expirationPolicy));
         sub.setFilter(blankToNull(filter));
-        sub.setPushEndpoint(blankToNull(pushEndpoint));
+        sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
+        setPushOidcToken(sub, pushOidcToken);
         sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
-        sub.setExpirationPolicy(emptyObjectMapToNull(expirationPolicy));
+        sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
         sub.setDeadLetterTopic(blankToNull(deadLetterTopic));
         sub.setMaxDeliveryAttempts(maxDeliveryAttempts(sub.getDeadLetterTopic(), maxDeliveryAttempts));
@@ -368,9 +451,25 @@ public class PubSubService {
     public StoredSubscription updateSubscription(com.google.pubsub.v1.Subscription subProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateSubscription name=%s", subProto.getName());
+        // Pub/Sub checks a retry policy in the request before it looks for the subscription,
+        // whether or not the mask names it.
+        if (subProto.hasRetryPolicy()) {
+            SubscriptionRetryPolicy.requireValid(subProto.getRetryPolicy());
+        }
         StoredSubscription stored = getSubscription(subProto.getName());
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
+        }
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && subProto.hasMessageRetentionDuration()) {
+            MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
+        }
+        PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
+                subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
+                PushOidcToken.of(subProto.getPushConfig()));
+        if (pushConfigChange != null) {
+            stored.setPushEndpoint(pushConfigChange.endpoint());
+            setPushOidcToken(stored, pushConfigChange.token());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -381,16 +480,18 @@ public class PubSubService {
                 case "message_retention_duration" -> {
                     if (subProto.hasMessageRetentionDuration()) {
                         stored.setMessageRetentionDuration(
-                                subProto.getMessageRetentionDuration().getSeconds() + "s");
+                                Durations.toString(subProto.getMessageRetentionDuration()));
                     }
                 }
                 case "enable_message_ordering" -> stored.setEnableMessageOrdering(
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "push_config" -> stored.setPushEndpoint(
-                        subProto.getPushConfig().getPushEndpoint().isEmpty() ? null
-                                : subProto.getPushConfig().getPushEndpoint());
+                case "expiration_policy" -> {
+                    keepDefaultRetention(stored);
+                    stored.setExpirationPolicy(subProto.hasExpirationPolicy()
+                            ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -401,8 +502,21 @@ public class PubSubService {
                 }
             }
         }
+        // After the loop, so that the default follows an expiration policy from the same request.
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && !subProto.hasMessageRetentionDuration()) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
         subStore.put(subProto.getName(), stored);
         return stored;
+    }
+
+    // A subscription stored before the default was written gets it from the expiration policy it has
+    // before that policy changes, so that the change does not move it.
+    private static void keepDefaultRetention(StoredSubscription stored) {
+        if (stored.getMessageRetentionDuration() == null) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
     }
 
     public StoredSubscription updateSubscription(String name,
@@ -420,6 +534,28 @@ public class PubSubService {
             Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
+        return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, null, bigQueryConfig, expirationPolicy,
+                retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery, updateMaskPaths);
+    }
+
+    public StoredSubscription updateSubscription(String name,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            Boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            Integer maxDeliveryAttempts,
+            Boolean enableMessageOrdering,
+            Boolean enableExactlyOnceDelivery,
+            List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
         StoredSubscription stored = getSubscription(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
@@ -427,6 +563,12 @@ public class PubSubService {
         if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
             throw filterNotMutable(stored.getName());
         }
+        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        if (retentionMasked) {
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
+        PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
+                blankToNull(pushEndpoint), pushOidcToken);
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -441,17 +583,22 @@ public class PubSubService {
                 stored.setRetainAckedMessages(retainAckedMessages);
             }
         }
-        if (replaceAll || masked(updateMaskPaths, "message_retention_duration")) {
-            stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
-        }
-        if (replaceAll || masked(updateMaskPaths, "push_config")) {
-            stored.setPushEndpoint(blankToNull(pushEndpoint));
+        if (pushConfigChange != null) {
+            stored.setPushEndpoint(pushConfigChange.endpoint());
+            setPushOidcToken(stored, pushConfigChange.token());
         }
         if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
-            stored.setExpirationPolicy(emptyObjectMapToNull(expirationPolicy));
+            keepDefaultRetention(stored);
+            stored.setExpirationPolicy(copyOrNull(expirationPolicy));
+        }
+        // After the expiration policy, so that the default follows a policy from the same request.
+        if (retentionMasked) {
+            String retention = blankToNull(messageRetentionDuration);
+            stored.setMessageRetentionDuration(retention != null
+                    ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
         }
         if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
             stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -476,11 +623,98 @@ public class PubSubService {
         return stored;
     }
 
-    public void modifyPushConfig(String subName, com.google.pubsub.v1.PushConfig pushConfig) {
+    public void modifyPushConfig(String subName, PushConfig pushConfig) {
+        modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
+                pushConfig == null ? null : PushOidcToken.of(pushConfig));
+    }
+
+    public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
-        stored.setPushEndpoint(pushConfig.getPushEndpoint().isEmpty() ? null : pushConfig.getPushEndpoint());
+        requireServiceAccountEmail(token);
+        stored.setPushEndpoint(pushEndpoint);
+        setPushOidcToken(stored, token);
         subStore.put(subName, stored);
+    }
+
+    /** The {@code oidc_token} of a push config: GCP signs a token for the account and sends it as a bearer. */
+    public record PushOidcToken(String serviceAccountEmail, String audience) {
+        static PushOidcToken of(PushConfig pushConfig) {
+            if (!pushConfig.hasOidcToken()) {
+                return null;
+            }
+            return new PushOidcToken(pushConfig.getOidcToken().getServiceAccountEmail(),
+                    pushConfig.getOidcToken().getAudience());
+        }
+    }
+
+    private static void requireServiceAccountEmail(PushOidcToken token) {
+        if (token != null && blankToNull(token.serviceAccountEmail()) == null) {
+            throw missingServiceAccountEmail();
+        }
+    }
+
+    private static GcpException missingServiceAccountEmail() {
+        return GcpException.invalidArgument("push_config.oidc_token.service_account_email must be set");
+    }
+
+    /**
+     * The push endpoint and OIDC token an update leaves: a child mask changes only that field, an unmappable path is
+     * INVALID_ARGUMENT (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
+     */
+    private record PushConfigChange(String endpoint, PushOidcToken token) {
+        private static final String ROOT = "push_config";
+        private static final String ENDPOINT = ROOT + ".push_endpoint";
+        private static final String TOKEN = ROOT + ".oidc_token";
+        private static final String TOKEN_EMAIL = TOKEN + ".service_account_email";
+        private static final String TOKEN_AUDIENCE = TOKEN + ".audience";
+
+        /** Null when the mask leaves the push config alone. */
+        static PushConfigChange of(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
+                String endpoint, PushOidcToken token) {
+            List<String> paths = replaceAll ? List.of(ROOT) : updateMaskPaths.stream()
+                    .map(PubSubService::jsonMaskToProtoMask)
+                    .filter(path -> path.equals(ROOT) || path.startsWith(ROOT + "."))
+                    .toList();
+            if (paths.isEmpty()) {
+                return null;
+            }
+            for (String path : paths) {
+                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE).contains(path)) {
+                    throw GcpException.invalidArgument("Unsupported update mask path: " + path);
+                }
+            }
+            if (paths.contains(ROOT)) {
+                requireServiceAccountEmail(token);
+                return new PushConfigChange(endpoint, token);
+            }
+            String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
+            String email = stored.getPushOidcServiceAccountEmail();
+            String audience = stored.getPushOidcAudience();
+            if (paths.contains(TOKEN)) {
+                email = token == null ? null : blankToNull(token.serviceAccountEmail());
+                audience = token == null ? null : blankToNull(token.audience());
+            }
+            if (paths.contains(TOKEN_EMAIL)) {
+                email = token == null ? null : blankToNull(token.serviceAccountEmail());
+            }
+            if (paths.contains(TOKEN_AUDIENCE)) {
+                audience = token == null ? null : blankToNull(token.audience());
+            }
+            boolean tokenSupplied = paths.contains(TOKEN) && token != null;
+            if (email == null && (tokenSupplied || paths.contains(TOKEN_EMAIL) || audience != null)) {
+                throw missingServiceAccountEmail();
+            }
+            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience));
+        }
+    }
+
+    private void setPushOidcToken(StoredSubscription sub, PushOidcToken token) {
+        if (token != null && iamCredentialsService == null) {
+            throw new IllegalStateException("push oidcToken needs an IamCredentialsService to sign with");
+        }
+        sub.setPushOidcServiceAccountEmail(token == null ? null : blankToNull(token.serviceAccountEmail()));
+        sub.setPushOidcAudience(token == null ? null : blankToNull(token.audience()));
     }
 
     public void deleteSubscription(String name) {
@@ -510,8 +744,11 @@ public class PubSubService {
 
     public List<String> listTopicSubscriptions(String topicName) {
         LOG.debugf("listTopicSubscriptions topic=%s", topicName);
+        if (topicStore.get(topicName).isEmpty()) {
+            throw GcpException.notFound("Topic not found: " + topicName);
+        }
         return subStore.scan(k -> true).stream()
-                .filter(sub -> topicName.equals(sub.getTopic()))
+                .filter(sub -> topicName.equals(sub.getTopic()) && !sub.isDetached())
                 .map(StoredSubscription::getName)
                 .toList();
     }
@@ -553,7 +790,7 @@ public class PubSubService {
                     StoredSubscription sub = subStore.get(entry).orElse(null);
                     if (sub != null && !sub.isDetached() && topicName.equals(sub.getTopic())
                             && matchesFilter(sub, attributes)) {
-                        if (sub.getPushEndpoint() != null) {
+                        if (sub.hasPushEndpoint()) {
                             submitPush(sub, stored);
                         } else {
                             queues.computeIfAbsent(entry, k -> new ConcurrentLinkedDeque<>())
@@ -577,7 +814,24 @@ public class PubSubService {
         return messageIds;
     }
 
-    private void deliverPushMessage(StoredSubscription subscription, StoredMessage message) {
+    // HTTP/1.1 like GCP's push: the JDK default offers an h2c upgrade, and servers such as uvicorn drop that body.
+    // No connect timeout: each request's timeout, the ack deadline, covers connecting too.
+    private static HttpClient newPushHttpClient() {
+        return HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .build();
+    }
+
+    // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
+    // endpoint": https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
+    Duration pushRequestTimeout(StoredSubscription subscription) {
+        if (pushRequestTimeoutOverride != null) {
+            return pushRequestTimeoutOverride;
+        }
+        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(), 10, MAX_ACK_DEADLINE_SECONDS));
+    }
+
+    private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
         Map<String, Object> messageBody = new LinkedHashMap<>();
         messageBody.put("data", Base64.getEncoder().encodeToString(message.getData()));
         messageBody.put("attributes",
@@ -591,46 +845,58 @@ public class PubSubService {
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
+        // Sent only with a dead-letter policy, like pull's delivery_attempt:
+        // https://cloud.google.com/pubsub/docs/dead-letter-topics#track-delivery-attempts
+        if (subscription.getDeadLetterTopic() != null) {
+            envelope.put("deliveryAttempt", attempt);
+        }
         envelope.put("message", messageBody);
         envelope.put("subscription", subscription.getName());
 
         try {
             String body = OBJECT_MAPPER.writeValueAsString(envelope);
 
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getPushEndpoint()))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(pushRequestTimeout(subscription))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+            if (subscription.getPushOidcServiceAccountEmail() != null) {
+                String audience = subscription.getPushOidcAudience() != null
+                        ? subscription.getPushOidcAudience() : subscription.getPushEndpoint();
+                requestBuilder.header("Authorization", "Bearer "
+                        + iamCredentialsService.mintIdToken(subscription.getPushOidcServiceAccountEmail(), audience));
+            }
+            HttpRequest request = requestBuilder.build();
 
-            HttpResponse<Void> response =
-                    httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+            // Only the status counts, and the request timeout stops at the headers, so a stalled body is not awaited.
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            response.body().close();
 
             if (Set.of(102, 200, 201, 202, 204).contains(response.statusCode())) {
                 pushSettled(subscription.getName(), message);
                 LOG.debugf("Push delivery succeeded subscription=%s messageId=%s status=%d",
                         subscription.getName(), message.getMessageId(), response.statusCode());
             } else {
-                LOG.warnf("Push delivery failed subscription=%s messageId=%s status=%d; retrying",
-                        subscription.getName(), message.getMessageId(), response.statusCode());
-                schedulePushRetry(subscription, message);
+                LOG.warnf("Push delivery failed subscription=%s messageId=%s status=%d attempt=%d",
+                        subscription.getName(), message.getMessageId(), response.statusCode(), attempt);
+                retryOrDeadLetterPush(subscription, message, attempt);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             LOG.debugf("Push delivery interrupted subscription=%s messageId=%s",
                     subscription.getName(), message.getMessageId());
         } catch (Exception e) {
-            LOG.warnf(e, "Push delivery failed subscription=%s messageId=%s; retrying",
-                    subscription.getName(), message.getMessageId());
-            schedulePushRetry(subscription, message);
+            LOG.warnf(e, "Push delivery failed subscription=%s messageId=%s attempt=%d",
+                    subscription.getName(), message.getMessageId(), attempt);
+            retryOrDeadLetterPush(subscription, message, attempt);
         }
     }
 
     private void submitPush(StoredSubscription subscription, StoredMessage message) {
         pendingPush.computeIfAbsent(subscription.getName(), key -> new ConcurrentHashMap<>())
                 .merge(message, 1, Integer::sum);
-        pushDeliveryExecutor.submit(() -> deliverPushMessage(subscription, message));
+        pushDeliveryExecutor.submit(() -> deliverPushMessage(subscription, message, 1));
     }
 
     /** How many push deliveries of a message are still unacknowledged, for tests. */
@@ -649,21 +915,53 @@ public class PubSubService {
         }
     }
 
-    private void schedulePushRetry(StoredSubscription subscription, StoredMessage message) {
-        pushRetryExecutor.schedule(() -> {
-            Optional<StoredSubscription> current = subStore.get(subscription.getName());
+    // The subscription as it is now, or empty once it was deleted, replaced, detached or stopped being push.
+    private Optional<StoredSubscription> livePushSubscription(StoredSubscription original) {
+        return subStore.get(original.getName())
+                .filter(current -> Objects.equals(current.getCreationId(), original.getCreationId())
+                        && !current.isDetached()
+                        && current.hasPushEndpoint());
+    }
 
-            if (current.isEmpty()
-                    || !Objects.equals(current.get().getCreationId(), subscription.getCreationId())
-                    || current.get().isDetached()
-                    || current.get().getPushEndpoint() == null) {
+    private void retryOrDeadLetterPush(StoredSubscription started, StoredMessage message, int attempt) {
+        Optional<StoredSubscription> live = livePushSubscription(started);
+        if (live.isEmpty()) {
+            pushSettled(started.getName(), message);
+            return;
+        }
+        StoredSubscription subscription = live.get();
+        if (attempt >= deadLetterThreshold(subscription) && forwardPushToDeadLetterTopic(subscription, message, attempt)) {
+            pushSettled(subscription.getName(), message);
+            return;
+        }
+        schedulePushRetry(subscription, message, attempt);
+    }
+
+    // False when the dead-letter topic vanished after the threshold check, so the push is retried instead of lost.
+    private boolean forwardPushToDeadLetterTopic(StoredSubscription subscription, StoredMessage message,
+            int attempt) {
+        try {
+            publish(subscription.getDeadLetterTopic(),
+                    List.of(deadLetterMessage(subscription, new Lease(message, attempt, clock.instant()))));
+            return true;
+        } catch (GcpException e) {
+            LOG.warnf("dead-letter forwarding failed subscription=%s topic=%s: %s",
+                    subscription.getName(), subscription.getDeadLetterTopic(), e.getMessage());
+            return false;
+        }
+    }
+
+    private void schedulePushRetry(StoredSubscription subscription, StoredMessage message, int attempt) {
+        long delayNanos = SubscriptionRetryPolicy.pushBackoffNanos(subscription.getRetryPolicy(), attempt);
+        pushRetryExecutor.schedule(() -> {
+            Optional<StoredSubscription> current = livePushSubscription(subscription);
+            if (current.isEmpty()) {
                 pushSettled(subscription.getName(), message);
                 return;
             }
-
             pushDeliveryExecutor.submit(
-                    () -> deliverPushMessage(current.get(), message));
-        }, pushRetryDelay.toMillis(), TimeUnit.MILLISECONDS);
+                    () -> deliverPushMessage(current.get(), message, attempt + 1));
+        }, delayNanos, TimeUnit.NANOSECONDS);
     }
 
     // A mask makes "filter" itself the trigger, as in GCP. Without a mask GCP rejects the request
@@ -703,12 +1001,14 @@ public class PubSubService {
     // ── Pull ───────────────────────────────────────────────────────────────────
 
     public List<ReceivedMessage> pull(String subName, int maxMessages) {
-        return pull(subName, maxMessages, 0);
+        return pull(subName, maxMessages, 0).messages();
     }
+
+    record PullResult(List<ReceivedMessage> messages, boolean messageOrderingEnabled) {}
 
     // GCP gives messages delivered on a stream the stream's deadline, not the subscription's,
     // and treats a stream deadline under 10 seconds as 10.
-    List<ReceivedMessage> pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
+    PullResult pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
         LOG.debugf("pull subscription=%s maxMessages=%d", subName, maxMessages);
         StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
@@ -760,7 +1060,7 @@ public class PubSubService {
             count++;
         }
         LOG.debugf("pull subscription=%s returned=%d", subName, result.size());
-        return result;
+        return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
     // ── Acknowledge ────────────────────────────────────────────────────────────
@@ -1206,7 +1506,7 @@ public class PubSubService {
                     .filter(message -> matchesFilter(sub, message.getAttributes() == null
                             ? Map.of() : message.getAttributes()))
                     .toList();
-            if (sub.getPushEndpoint() == null) {
+            if (!sub.hasPushEndpoint()) {
                 queue = queues.computeIfAbsent(subscriptionName, k -> new ConcurrentLinkedDeque<>());
                 ConcurrentHashMap<String, Lease> deliveredMap =
                         delivered.computeIfAbsent(subscriptionName, k -> new ConcurrentHashMap<>());
@@ -1360,6 +1660,19 @@ public class PubSubService {
             return null;
         }
         return new LinkedHashMap<>(value);
+    }
+
+    static Map<String, Object> storedExpirationPolicy(ExpirationPolicy policy) {
+        Map<String, Object> stored = new LinkedHashMap<>();
+        if (policy.hasTtl()) {
+            stored.put("ttl", Durations.toString(policy.getTtl()));
+        }
+        return stored;
+    }
+
+    // An empty expiration policy means "never expires", which differs from an absent one.
+    private static Map<String, Object> copyOrNull(Map<String, Object> value) {
+        return value == null ? null : new LinkedHashMap<>(value);
     }
 
     private static boolean masked(List<String> updateMaskPaths, String path) {

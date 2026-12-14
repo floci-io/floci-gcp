@@ -310,6 +310,95 @@ class CloudSqlRestIntegrationTest {
     }
 
     @Test
+    void cloudSqlKindFieldsAreAlwaysTheCanonicalValues() {
+        String base = "/v1/projects/sql-it-kind";
+
+        given()
+                .contentType("application/json")
+                .body("""
+                        {
+                          "kind": "foo",
+                          "name": "pg-kind",
+                          "databaseVersion": "POSTGRES_16",
+                          "region": "us-central1",
+                          "settings": {"locationPreference": {"kind": "foo", "zone": "us-central1-b"}}
+                        }
+                        """)
+                .when().post(base + "/instances")
+                .then()
+                .statusCode(200);
+
+        given()
+                .when().get(base + "/instances/pg-kind")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#instance"))
+                .body("settings.locationPreference.kind", equalTo("sql#locationPreference"));
+
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"kind": "foo", "name": "kinddb"}
+                        """)
+                .when().post(base + "/instances/pg-kind/databases")
+                .then()
+                .statusCode(200);
+
+        given()
+                .when().get(base + "/instances/pg-kind/databases/kinddb")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#database"));
+
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"kind": "foo", "settings": {"locationPreference": {"kind": "foo", "zone": "us-central1-c"}}}
+                        """)
+                .when().patch(base + "/instances/pg-kind")
+                .then()
+                .statusCode(200);
+
+        given()
+                .when().get(base + "/instances/pg-kind")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#instance"))
+                .body("settings.locationPreference.zone", equalTo("us-central1-c"))
+                .body("settings.locationPreference.kind", equalTo("sql#locationPreference"));
+
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"kind": "foo", "charset": "UTF8"}
+                        """)
+                .when().patch(base + "/instances/pg-kind/databases/kinddb")
+                .then()
+                .statusCode(200);
+
+        given()
+                .when().get(base + "/instances/pg-kind/databases/kinddb")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#database"));
+
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"kind": "foo", "name": "kinduser", "password": "secret"}
+                        """)
+                .when().post(base + "/instances/pg-kind/users")
+                .then()
+                .statusCode(200);
+
+        given()
+                .when().get(base + "/instances/pg-kind/users/kinduser")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#user"));
+    }
+
+    @Test
     void cloudSqlSupportsV1Beta4AndLegacySqlBasePaths() {
         String project = "sql-it-legacy";
 

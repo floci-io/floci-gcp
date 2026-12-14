@@ -22,13 +22,14 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 | [Cloud SQL (PostgreSQL, MySQL)](cloud-sql-postgres.md) | REST JSON | `/v1/projects/{project}/instances` |
 | [Cloud Run](cloud-run.md) | REST JSON | `/v2/projects/{project}/locations/{location}/{services,jobs,workerPools,instances}` |
 | [Cloud Functions](cloud-functions.md) | REST JSON | `/v2/projects/{project}/locations/{location}/functions` |
-| [Cloud Tasks](cloud-tasks.md) | gRPC | `google.cloud.tasks.v2.CloudTasks` |
+| [Cloud Tasks](cloud-tasks.md) | gRPC + REST JSON | `google.cloud.tasks.v2.CloudTasks`, `/v2/projects/{project}/locations/{location}/queues` |
 | [Cloud Scheduler](scheduler.md) | gRPC + REST JSON | `google.cloud.scheduler.v1.CloudScheduler`, `/v1/projects/{project}/locations/{location}/jobs` |
 | [Cloud Monitoring](cloud-monitoring.md) | gRPC + REST JSON | `google.monitoring.v3.MetricService`, `/v3/projects/{project}` |
 | [Service Usage](service-usage.md) | REST JSON | `/v1/projects/{project}/services` |
 | [Resource Manager](resource-manager.md) | REST JSON | `/v1/projects`, `/v1/projects/{projectId}`, IAM policy mixins |
 | [Cloud Billing](cloud-billing.md) | REST JSON | `/v1/projects/{project}/billingInfo` |
 | [Cloud Billing Budgets](billing-budgets.md) | REST JSON | `/v1/billingAccounts/{account}/budgets` |
+| [Cloud DNS](cloud-dns.md) | REST JSON | `/dns/v1/projects/{project}/managedZones` |
 | [Eventarc](eventarc.md) | REST JSON | `/v1/projects/{project}/locations/{location}/triggers` |
 | [Firebase Auth](firebase-auth.md) | REST JSON | `/identitytoolkit.googleapis.com/v1/accounts:*`, `/securetoken.googleapis.com/v1/token` |
 | [BigQuery](bigquery.md) | REST JSON | `/bigquery/v2/projects/{project}` |
@@ -39,7 +40,7 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 All emulated API endpoints, including gRPC, REST, and binary HTTP/protobuf, are available on port **4588** via ALPN negotiation:
 
 - `http2=true`: enables HTTP/2 support
-- `grpc.server.use-separate-server=false`: gRPC and HTTP APIs share the same port
+- gRPC is served by the HTTP server, so gRPC and HTTP APIs share the same port
 
 Clients using plain HTTP/1.1 are served REST or binary HTTP/protobuf endpoints. Clients using HTTP/2 (gRPC) are served gRPC endpoints. Docker-backed Kafka, PostgreSQL, and Kubernetes data planes expose separate generated endpoints for their native protocols.
 

@@ -45,4 +45,12 @@ public class ProviderUserInfo {
         info.setPhotoUrl(photoUrl);
         return info;
     }
+
+    public static ProviderUserInfo phone(String phoneNumber) {
+        ProviderUserInfo info = new ProviderUserInfo();
+        info.setProviderId("phone");
+        info.setRawId(phoneNumber);
+        info.setPhoneNumber(phoneNumber);
+        return info;
+    }
 }

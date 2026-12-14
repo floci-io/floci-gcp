@@ -1,6 +1,5 @@
 package io.floci.gcp.services.serviceusage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.api.serviceusage.v1.BatchEnableServicesRequest;
 import com.google.api.serviceusage.v1.BatchEnableServicesResponse;
 import com.google.api.serviceusage.v1.BatchGetServicesResponse;
@@ -14,6 +13,8 @@ import com.google.api.serviceusage.v1.State;
 import com.google.api.serviceusage.v1beta1.ServiceIdentity;
 import com.google.longrunning.Operation;
 import com.google.protobuf.Empty;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
@@ -25,14 +26,13 @@ import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.common.ServiceStateProvider;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.operations.LongRunningOperationsService;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -298,16 +298,31 @@ public class ServiceUsageService implements ServiceStateProvider {
      */
     private void requireProject(String project) {
         if (projectRegistry != null) {
-            projectRegistry.require(project);
+            registeredProject(project);
         }
     }
 
     /** {@link #requireProject}, returning the project's number. */
     private String requireProjectNumber(String project) {
         if (projectRegistry != null) {
-            return projectRegistry.require(project).getProjectNumber();
+            return registeredProject(project).getProjectNumber();
         }
         return ProjectRegistry.isNumber(project) ? project : ProjectNumbers.of(project);
+    }
+
+    /**
+     * Service Usage names the project in its denial, which the Terraform provider's project probe
+     * compares verbatim: {@code Error 403: Project '00000000000' not found or permission denied., forbidden}.
+     */
+    private ProjectRecord registeredProject(String project) {
+        try {
+            return projectRegistry.require(project);
+        } catch (GcpException e) {
+            if (e.getHttpStatus() != 403) {
+                throw e;
+            }
+            throw GcpException.permissionDenied("Project '" + project + "' not found or permission denied.");
+        }
     }
 
     private static String serviceAgentDomain(String serviceId) {

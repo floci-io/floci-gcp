@@ -1,5 +1,6 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

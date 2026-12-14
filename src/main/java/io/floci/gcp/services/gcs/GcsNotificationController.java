@@ -1,13 +1,15 @@
 package io.floci.gcp.services.gcs;
 
-import io.floci.gcp.services.iam.GcsIamAuthorizationService;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.gcs.model.StoredNotification;
+import io.floci.gcp.services.iam.GcsIamAuthorizationService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -21,7 +23,7 @@ import java.util.Map;
 
 @ApplicationScoped
 @Path("/storage/v1/b/{bucket}/notificationConfigs")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsNotificationController {
 
     private final GcsService service;
@@ -31,6 +33,17 @@ public class GcsNotificationController {
     public GcsNotificationController(GcsService service, GcsIamAuthorizationService iamAuthorizationService) {
         this.service = service;
         this.iamAuthorizationService = iamAuthorizationService;
+    }
+
+    @OPTIONS
+    public Response optionsRoot() {
+        return Response.ok().build();
+    }
+
+    @OPTIONS
+    @Path("/{anyPath: .*}")
+    public Response options() {
+        return Response.ok().build();
     }
 
     @POST

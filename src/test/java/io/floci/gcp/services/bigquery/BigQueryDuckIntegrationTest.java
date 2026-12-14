@@ -1,17 +1,20 @@
 package io.floci.gcp.services.bigquery;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.smallrye.config.WithDefault;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIf;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,8 +24,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +39,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,10 +66,27 @@ class BigQueryDuckIntegrationTest {
             return Map.of(
                     "floci-gcp.services.bigquery.mock", "false",
                     "floci-gcp.services.bigquery.duck.default-image",
-                    System.getProperty("floci.duck.image", "floci/floci-duck:latest"),
+                    duckImage(),
                     "quarkus.http.test-port", "18588",
                     "floci-gcp.port", "18588",
                     "floci-gcp.docker.resource-namespace", "bq-duck-it");
+        }
+    }
+
+    /**
+     * The sidecar image under test: {@code -Dfloci.duck.image} when set, otherwise the pinned
+     * default the emulator ships with, so these tests run the same floci-duck as a user does.
+     */
+    static String duckImage() {
+        String override = System.getProperty("floci.duck.image");
+        if (override != null && !override.isBlank()) {
+            return override;
+        }
+        try {
+            return EmulatorConfig.BigQueryDuckConfig.class.getMethod("defaultImage")
+                    .getAnnotation(WithDefault.class).value();
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -748,6 +769,32 @@ class BigQueryDuckIntegrationTest {
                         "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.f.v", containsInAnyOrder(List.of("2"), List.of("4")));
+    }
+
+    @Test
+    @Order(2)
+    void scalarSubqueryStructStarWithoutAStarListExpandsLikeBigQuery() {
+        String source = "WITH t AS (SELECT 1 AS id UNION ALL SELECT 2), u AS (SELECT 1 AS id, 'x' AS name) ";
+        query(Map.of("query", source + "SELECT t.*, (SELECT AS STRUCT u.name, u.id * 10 AS n FROM u"
+                        + " WHERE u.id = t.id).* FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("id", "name", "n")))
+                .body("rows.f.v", containsInAnyOrder(List.of("1", "x", "10"), Arrays.asList("2", null, null)));
+        query(Map.of("query", source + "SELECT t.*, (SELECT AS STRUCT u.name, u.id * 10 AS n FROM u"
+                        + " WHERE u.id = 1).* FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("id", "name", "n")))
+                .body("rows.f.v", containsInAnyOrder(List.of("1", "x", "10"), List.of("2", "x", "10")));
+        query(Map.of("query", "SELECT (SELECT STRUCT(1 AS a, 2 AS c)).*", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "c")))
+                .body("rows[0].f.v", equalTo(List.of("1", "2")));
+        // One level only: a STRUCT field of the subquery's STRUCT stays a single RECORD column.
+        query(Map.of("query", "SELECT (SELECT AS STRUCT 1 AS a, STRUCT(2 AS b) AS s).*", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "s")))
+                .body("schema.fields[1].type", equalTo("RECORD"))
+                .body("rows[0].f[1].v.f[0].v", equalTo("2"));
     }
 
     @Test
@@ -3141,6 +3188,28 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void havingReadsASubscriptOfAnAggregateLikeBigQuery() {
+        String source = "WITH t AS (SELECT 'a' AS k, 1 AS v UNION ALL SELECT 'a', 2 UNION ALL SELECT 'b', 3) ";
+        for (String sql : List.of(
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[OFFSET(0)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[SAFE_OFFSET(0)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[ORDINAL(1)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[SAFE_ORDINAL(1)] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, ARRAY_AGG(v ORDER BY v DESC)[0] AS top_v FROM t GROUP BY k HAVING top_v > 2",
+                "SELECT k, MAX(v) AS top_v FROM t GROUP BY k HAVING ARRAY_AGG(v ORDER BY v DESC)[OFFSET(0)] > 2")) {
+            query(Map.of("query", source + sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("totalRows", equalTo("1"))
+                    .body("rows[0].f.v", equalTo(List.of("b", "3")));
+        }
+        query(Map.of("query", source + "SELECT k FROM t GROUP BY k HAVING ARRAY_AGG(v)[OFFSET(5)] > 2",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", containsString("Array index 5 is out of bounds (overflow)"));
+    }
+
+    @Test
+    @Order(5)
     void yearElementsDropLeadingZerosLikeBigQuery() {
         query(Map.of("query", "SELECT d, FORMAT_DATE('%Y', d) e0, FORMAT_DATE('%G', d) e1, FORMAT_DATE('%C', d) e2, FORMAT_DATE('%y', d) e3, FORMAT_DATE('%g', d) e4, FORMAT_DATE('%F', d) e5, FORMAT_DATE('%c', d) e6, FORMAT_DATE('%x', d) e7, FORMAT_DATE('%D', d) e8, FORMAT_DATE('%E4Y', d) e9 FROM UNNEST([DATE '0009-01-05', DATE '0099-01-02', DATE '0999-12-31', DATE '1000-01-01', DATE '2024-03-05']) d ORDER BY d",
                 "useLegacySql", false))
@@ -3333,6 +3402,60 @@ class BigQueryDuckIntegrationTest {
                         "parameterValue", Map.of("value", "hello")))))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v", equalTo("1"));
+    }
+
+    @Test
+    @Order(5)
+    void aSelectAsStructSourceIsAValueTableLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT(t AS m) AS s FROM (SELECT AS STRUCT 1 AS a) t ORDER BY s.m.a",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("m")))
+                .body("rows[0].f[0].v.f[0].v.f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT * FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f.v", equalTo(List.of("1", "x")));
+        query(Map.of("query", "SELECT t.a FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT t FROM (SELECT AS STRUCT 1 AS a, 'x' AS b) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "x")));
+        // Every branch of a set operation that is the source is a value table too.
+        for (String source : new String[] {
+                "SELECT AS STRUCT 1 AS a, 2 AS b UNION ALL SELECT AS STRUCT 3 AS a, 4 AS b",
+                "(SELECT AS STRUCT 1 AS a, 2 AS b) UNION ALL (SELECT AS STRUCT 3 AS a, 4 AS b)"}) {
+            query(Map.of("query", "SELECT * FROM (" + source + ") t", "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields.name", equalTo(List.of("a", "b")))
+                    .body("rows.collect { it.f.v }", containsInAnyOrder(List.of("1", "2"), List.of("3", "4")));
+        }
+        query(Map.of("query", "SELECT t.b FROM (SELECT AS STRUCT 1 AS a, 2 AS b UNION ALL SELECT AS STRUCT 3 AS a,"
+                + " 4 AS b) t ORDER BY t.a", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }", equalTo(List.of("2", "4")));
+        // A comma-joined source is a value table too, as after JOIN; a scalar subquery between select items is not.
+        String source = "(SELECT AS STRUCT 1 AS a, 'y' AS b) t";
+        query(Map.of("query", "SELECT x, t.a, t.b FROM UNNEST([10]) x, " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("10", "1", "y")));
+        query(Map.of("query", "SELECT * FROM UNNEST([10]) x, " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("x", "a", "b")))
+                .body("rows[0].f.v", equalTo(List.of("10", "1", "y")));
+        query(Map.of("query", "SELECT x, t.a FROM UNNEST([10]) x JOIN " + source + " ON TRUE", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("10", "1")));
+        query(Map.of("query", "SELECT t FROM UNNEST([10]) x CROSS JOIN " + source, "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "y")));
+        query(Map.of("query", "SELECT 1 AS k, (SELECT AS STRUCT 1 AS a, 'y' AS b) AS t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.name", equalTo(List.of("k", "t")))
+                .body("rows[0].f[1].v.f.v", equalTo(List.of("1", "y")));
     }
 
     @Test
@@ -3574,6 +3697,193 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aTypedArrayLiteralOfStructsMatchesFieldsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(x)] AS v FROM UNNEST([1]) x",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a")))
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(x AS p, 'q' AS r)] AS v"
+                + " FROM UNNEST([1]) x", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "b")))
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "q")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(x), STRUCT(x + 5)][OFFSET(1)].a AS v"
+                + " FROM UNNEST([1]) x", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("6"));
+        query(Map.of("query", "WITH t AS (SELECT STRUCT(1 AS p, 2 AS q) AS s, STRUCT(3 AS q, 4 AS p) AS u)"
+                + " SELECT ARRAY<STRUCT<a INT64, b INT64>>[s, u] AS v FROM t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "2")))
+                .body("rows[0].f[0].v[1].v.f.v", equalTo(List.of("3", "4")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64, b INT64>>[STRUCT<a INT64, b INT64>(1, 2),"
+                + " STRUCT<x INT64, y INT64>(3, 4)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("1", "2")))
+                .body("rows[0].f[0].v[1].v.f.v", equalTo(List.of("3", "4")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL, b INT64>>[STRUCT(1 < 2, 5)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f.v", equalTo(List.of("true", "5")));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a INT64>>[STRUCT(1, 2)] AS v", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message",
+                        equalTo("Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64>"));
+    }
+
+    @Test
+    @Order(5)
+    void aValueThatDoesNotCoerceToADeclaredStructFieldTypeIsRefusedLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT STRUCT<a FLOAT64>(1) AS s",
+                "SELECT STRUCT<a NUMERIC>(1) AS s",
+                "SELECT STRUCT<a NUMERIC>(1.5) AS s",
+                "SELECT STRUCT<a DATE>('2020-01-01') AS s",
+                "SELECT STRUCT<a STRING>(NULL) AS s",
+                "SELECT ARRAY<STRUCT<a DATE>>[STRUCT('2020-01-01')] AS v",
+                "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(1)] AS v",
+                "SELECT ARRAY<STRUCT<a STRING>>[STRUCT(NULL)] AS v",
+                "SELECT STRUCT<a BYTES>(b'abc') AS s",
+                "SELECT STRUCT<m STRUCT<a FLOAT64>>(STRUCT<b INT64>(1)) AS s",
+                "SELECT STRUCT<a BIGNUMERIC>(1.5) AS s",
+                "SELECT ARRAY<STRUCT<a BIGNUMERIC>>[STRUCT(1.5)] AS v",
+                "SELECT STRUCT<a DATETIME>(DATE '2020-01-01') AS s",
+                "SELECT ARRAY<STRUCT<a DATE>>[STRUCT(DATE '2020-01-01')] AS v",
+                "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(-1.5)] AS v",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false)).then().statusCode(200);
+        }
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a STRING>(1) AS s", "Struct field 1 has type INT64 which does not coerce to STRING"},
+                {"SELECT STRUCT<a INT64>('x') AS s", "Struct field 1 has type STRING which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(1.5) AS s", "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a BYTES>('x') AS s", "Struct field 1 has type STRING which does not coerce to BYTES"},
+                {"SELECT STRUCT<a BOOL>(1) AS s", "Struct field 1 has type INT64 which does not coerce to BOOL"},
+                {"SELECT STRUCT<a INT64>(TRUE) AS s", "Struct field 1 has type BOOL which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(CAST(1 AS FLOAT64)) AS s",
+                        "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64, b STRING>(1, 2) AS s",
+                        "Struct field 2 has type INT64 which does not coerce to STRING"},
+                {"SELECT STRUCT<m STRUCT<a STRING>>(STRUCT(1)) AS s",
+                        "Struct field 1 has type STRUCT<INT64> which does not coerce to STRUCT<a STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(1)] AS v",
+                        "Array element type STRUCT<INT64> does not coerce to STRUCT<a STRING>"},
+                {"SELECT ARRAY<STRUCT<a INT64>>[STRUCT(1.5)] AS v",
+                        "Array element type STRUCT<FLOAT64> does not coerce to STRUCT<a INT64>"},
+                {"SELECT ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(1, 'x'), STRUCT(2, 3)] AS v",
+                        "Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64, b STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(1 AS a)] AS v",
+                        "Array element type STRUCT<a INT64> does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<a STRING>(b'abc') AS s",
+                        "Struct field 1 has type BYTES which does not coerce to STRING"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[STRUCT(b'abc')] AS v",
+                        "Array element type STRUCT<BYTES> does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<m STRUCT<a STRING>>(STRUCT<a INT64>(1)) AS s",
+                        "Struct field 1 has type STRUCT<a INT64> which does not coerce to STRUCT<a STRING>"},
+                {"SELECT STRUCT<a INT64>(-1.5) AS s", "Struct field 1 has type FLOAT64 which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(NUMERIC '1') AS s",
+                        "Struct field 1 has type NUMERIC which does not coerce to INT64"},
+                {"SELECT STRUCT<a INT64>(CAST('1' AS STRING(10))) AS s",
+                        "Struct field 1 has type STRING which does not coerce to INT64"},
+                {"SELECT ARRAY<STRUCT<a INT64, b STRING>>[(1, 2)] AS v",
+                        "Array element type STRUCT<INT64, INT64> does not coerce to STRUCT<a INT64, b STRING>"},
+                {"SELECT ARRAY<STRUCT<a STRING>>[(1)] AS v",
+                        "Array element type INT64 does not coerce to STRUCT<a STRING>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(c[1]));
+        }
+        // A floating point literal is a FLOAT64 that coerces to NUMERIC, rounded as BigQuery rounds it.
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a NUMERIC>>[STRUCT(9007199254740993.0)] AS v",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("9007199254740992"));
+        // BigQuery refuses a parameterized cast target, once the value has coerced to its field.
+        for (String sql : new String[] {
+                "SELECT CAST('1' AS STRING(10)) AS v",
+                "SELECT SAFE_CAST('1' AS STRING(10)) AS v",
+                "SELECT CAST(1.5 AS NUMERIC(5, 2)) AS v",
+                "SELECT STRUCT<a STRING>(CAST(1 AS STRING(10))) AS s",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Parameterized types are not allowed in CAST expressions."));
+        }
+        // A comparison at depth zero in an element is not a type angle (from avison9's review of #841).
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a BOOL>>[CASE WHEN 1 < 2 THEN STRUCT(true) ELSE STRUCT(false) END,"
+                + " STRUCT(false)] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.collect { it.v.f[0].v }", equalTo(List.of("true", "false")));
+    }
+
+    @Test
+    @Order(5)
+    void aRepeatedFieldNameInAStructConstructorIsTheFieldPositionLikeBigQuery() {
+        String[][] rows = {
+                {"SELECT STRUCT(x, x) AS s FROM UNNEST([1]) x", "x,_field_2", "1,1"},
+                {"SELECT STRUCT(x, x, x) AS s FROM UNNEST([1]) x", "x,_field_2,_field_3", "1,1,1"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s", "a,_field_2", "1,2"},
+                {"SELECT STRUCT(x, 2 AS x) AS s FROM UNNEST([1]) x", "x,_field_2", "1,2"},
+                {"SELECT STRUCT(2 AS x, x) AS s FROM UNNEST([1]) x", "x,_field_2", "2,1"},
+                {"SELECT STRUCT(t.x, u.x) AS s FROM (SELECT 1 AS x) t, (SELECT 2 AS x) u", "x,_field_2", "1,2"},
+                {"SELECT STRUCT(x, x, 3 AS _field_2) AS s FROM UNNEST([1]) x", "x,_field_2,_field_3", "1,1,3"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of(row[1].split(","))))
+                    .body("rows[0].f[0].v.f.v", equalTo(List.of(row[2].split(","))));
+        }
+        for (String path : new String[] {"_field_2", "zz"}) {
+            query(Map.of("query", "SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s." + path,
+                    "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message",
+                            equalTo("Field name " + path + " does not exist in STRUCT<x INT64, x INT64>"));
+        }
+    }
+
+    @Test
+    @Order(5)
+    void aHexadecimalIntegerLiteralIsAnInt64LikeBigQuery() {
+        query(Map.of("query", "SELECT 0x1E AS v, 0x1e + 1 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("30", "31")));
+        query(Map.of("query", "SELECT 0X1F AS v, -0x10 AS w, 0x7FFFFFFFFFFFFFFF AS m", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("31", "-16", "9223372036854775807")));
+        query(Map.of("query", "SELECT CAST(0x10 AS STRING) AS v, 0x10 * 2 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("16", "32")));
+        query(Map.of("query", "SELECT STRUCT<a INT64>(0x1E) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v", equalTo("30"));
+        query(Map.of("query", "SELECT 0x8000000000000000 AS v", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid hex integer literal: 0x8000000000000000"));
+    }
+
+    @Test
+    @Order(5)
+    void aPathThroughARepeatedStructFieldNameIsAmbiguousLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s.x FROM (SELECT STRUCT<x INT64, x INT64>(1, 2) AS s)",
+                "SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Struct field name x is ambiguous"));
+        }
+        query(Map.of("query", "SELECT s.y FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("2"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"
@@ -3764,6 +4074,331 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void orderByAStructAliasFieldNextToAResultColumnNamedLikeTheSourceFailsLikeBigQuery() {
+        String source = " FROM (SELECT STRUCT(STRUCT(1 AS n) AS m) AS s) t";
+        for (String query : new String[] {
+                "SELECT t.s AS r, 0 AS t" + source + " ORDER BY r.m",
+                "SELECT t.s AS r, STRUCT(STRUCT(1 AS m) AS s) AS t" + source + " ORDER BY r.m",
+        }) {
+            query(Map.of("query", query, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("ORDER BY does not support expressions of type STRUCT<n INT64>"));
+        }
+        query(Map.of("query", "SELECT t.s AS r, 0 AS t" + source + " ORDER BY r.m.n", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[1].v", equalTo("0"));
+    }
+
+    @Test
+    @Order(5)
+    void aNestedSetOperationBranchSortedByAStructFieldKeepsFieldsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL (SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        query(Map.of("query", "(SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC"
+                + " LIMIT 1) UNION ALL SELECT STRUCT(1 AS n) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("3", "1")));
+        query(Map.of("query", "SELECT STRUCT(1 AS n, 'a' AS m) AS s, 10 AS k UNION ALL (SELECT STRUCT(2 AS q, 'b' AS r)"
+                + " AS s, 20 AS k UNION ALL SELECT STRUCT(3 AS q, 'c' AS r) AS s, 30 AS k ORDER BY s.q DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n", "m")))
+                .body("rows.collect { it.f[0].v.f[1].v }", equalTo(List.of("a", "c")))
+                .body("rows.collect { it.f[1].v }", equalTo(List.of("10", "30")));
+        query(Map.of("query", "SELECT STRUCT(STRUCT(1 AS n) AS a) AS s UNION ALL (SELECT STRUCT(STRUCT(2 AS q) AS b)"
+                + " AS s UNION ALL SELECT STRUCT(STRUCT(3 AS q) AS b) AS s ORDER BY s.b.q DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a")))
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL ((SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1))", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+        // A scalar subquery after SELECT DISTINCT is not a set operation branch, so its STRUCT keeps its names.
+        query(Map.of("query", "SELECT t.v.q AS q FROM (SELECT DISTINCT ((SELECT STRUCT(2 AS q) AS s UNION ALL"
+                + " SELECT STRUCT(3 AS q) AS s ORDER BY s.q DESC LIMIT 1)) AS v FROM UNNEST([1])) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("3"));
+    }
+
+    @Test
+    @Order(5)
+    void orderByAFieldThroughAnArrayInAStructAliasCannotAccessItLikeBigQuery() {
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT([STRUCT(x + 1)] AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1", "_field_1",
+                        "ARRAY<STRUCT<INT64>>"},
+                {"SELECT STRUCT([STRUCT(x + 1 AS a)] AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a", "a",
+                        "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT(([STRUCT(x + 1 AS a)]) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a", "a",
+                        "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT(STRUCT([STRUCT(x + 1 AS a)] AS d) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d.a", "a", "ARRAY<STRUCT<a INT64>>"},
+                {"SELECT STRUCT<m ARRAY<STRUCT<INT64>>>([STRUCT(x)]) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_1", "_field_1", "ARRAY<STRUCT<INT64>>"},
+                {"SELECT STRUCT(ARRAY<STRUCT<a INT64>>[STRUCT(x AS a)] AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.a", "a", "ARRAY<STRUCT<a INT64>>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Cannot access field " + c[1] + " on a value with type " + c[2]));
+        }
+    }
+
+    @Test
+    @Order(5)
+    void orderByAFieldPastAScalarOrThroughSafeCastInAStructAliasLikeBigQuery() {
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<m STRUCT<a INT64>>(STRUCT(x + 1)) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a.zz",
+                        "Cannot access field zz on a value with type INT64"},
+                {"SELECT STRUCT(STRUCT(x + 1 AS a) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a.zz",
+                        "Cannot access field zz on a value with type INT64"},
+                {"SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz",
+                        "Cannot access field zz on a value with type INT64"},
+                {"SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.zz", "Field name zz does not exist in STRUCT<a INT64>"},
+                // Parentheses around the whole statement leave it the outermost query.
+                {"(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a.zz)",
+                        "Cannot access field zz on a value with type INT64"},
+                {"((SELECT STRUCT(STRUCT(x + 1 AS a) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.a.zz))",
+                        "Cannot access field zz on a value with type INT64"},
+                {"(SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.zz)", "Field name zz does not exist in STRUCT<a INT64>"},
+                {"SELECT * FROM (SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.zz)", "Field name zz does not exist in STRUCT<a INT64>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(c[1]));
+        }
+        query(Map.of("query", "SELECT STRUCT(SAFE_CAST(STRUCT(x) AS STRUCT<a INT64>) AS m) AS s FROM UNNEST([2, 1]) x"
+                + " ORDER BY s.m.a", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "2")));
+        query(Map.of("query", "(SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x ORDER BY s.a)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "3")));
+        // A dotted read into JSON is valid, so the path is not refused as one through a scalar.
+        query(Map.of("query", "SELECT STRUCT(JSON_OBJECT('a', x) AS j) AS s FROM UNNEST([2, 1]) x"
+                + " ORDER BY JSON_VALUE(s.j.a)", "useLegacySql", false))
+                .then().statusCode(200);
+    }
+
+    @Test
+    @Order(5)
+    void aLaterSetOperationBranchOverADerivedTableOrNestedSortTakesTheFirstBranchNamesLikeBigQuery() {
+        String first = "SELECT STRUCT(1 AS n) AS s UNION ALL ";
+        Map<String, List<String>> unordered = new LinkedHashMap<>();
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s)"
+                + " ORDER BY s.q DESC LIMIT 1)", List.of("1", "3"));
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s))",
+                List.of("1", "2", "3"));
+        unordered.put(first + "SELECT * FROM (SELECT STRUCT(2 AS q) AS s)", List.of("1", "2"));
+        unordered.put(first + "(SELECT * FROM (SELECT STRUCT(2 AS q) AS s) ORDER BY s.q LIMIT 1)", List.of("1", "2"));
+        unordered.put(first + "(SELECT STRUCT(2 AS q) AS s UNION ALL (SELECT STRUCT(3 AS w) AS s UNION ALL"
+                + " SELECT STRUCT(4 AS w) AS s ORDER BY s.w DESC LIMIT 1) ORDER BY s.q DESC LIMIT 1)",
+                List.of("1", "4"));
+        for (Map.Entry<String, List<String>> row : unordered.entrySet()) {
+            query(Map.of("query", row.getKey(), "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                    .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder(row.getValue().toArray()));
+        }
+        // With a NULL first branch, the later branch's STRUCT supplies the field names.
+        query(Map.of("query", "SELECT NULL AS s UNION ALL SELECT * FROM (SELECT STRUCT(2 AS q) AS s) ORDER BY s.q",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v == null ? null : it.f[0].v.f[0].v }",
+                        equalTo(Arrays.asList(null, "2")));
+        query(Map.of("query", "SELECT s.q FROM (SELECT NULL AS s UNION ALL SELECT * FROM (SELECT STRUCT(2 AS q) AS s))",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }", containsInAnyOrder(null, "2"));
+        query(Map.of("query", first + "(SELECT STRUCT(2 AS q) AS s UNION ALL SELECT STRUCT(3 AS q) AS s"
+                + " ORDER BY s.q DESC LIMIT 1) ORDER BY s.n", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "3")));
+    }
+
+    @Test
+    @Order(5)
+    void orderByAFieldPastAScalarInANestedQueryLikeBigQuery() {
+        String source = "SELECT STRUCT(x + 1 AS a) AS s FROM UNNEST([2, 1]) x";
+        for (String[] c : new String[][] {
+                {"SELECT * FROM (" + source + " ORDER BY s.a.zz)", "Cannot access field zz on a value with type INT64"},
+                {"SELECT * FROM (" + source + " ORDER BY s.a.zz LIMIT 1)",
+                        "Cannot access field zz on a value with type INT64"},
+                {"SELECT * FROM (SELECT * FROM (" + source + " ORDER BY s.a.zz))",
+                        "Cannot access field zz on a value with type INT64"},
+                // The nested query is described with the CTEs it reads.
+                {"WITH u AS (SELECT x FROM UNNEST([2, 1]) x) SELECT * FROM (SELECT STRUCT(x + 1 AS a) AS s FROM u"
+                        + " ORDER BY s.a.zz)", "Cannot access field zz on a value with type INT64"},
+                {"WITH u AS (SELECT x FROM UNNEST([2, 1]) x), t AS (SELECT STRUCT(x + 1 AS a) AS s FROM u"
+                        + " ORDER BY s.a.zz) SELECT * FROM t", "Cannot access field zz on a value with type INT64"},
+                // A field read from a source column is checked against that column's type.
+                {"SELECT * FROM (SELECT STRUCT(t AS a) AS s FROM (SELECT STRUCT(x AS n) AS t FROM UNNEST([2, 1]) x)"
+                        + " ORDER BY s.a.zz)", "Field name zz does not exist in STRUCT<n INT64>"},
+                // The first branch of a set operation keeps its field names, so it is described on its own.
+                {"(" + source + " ORDER BY s.a.zz LIMIT 1) UNION ALL SELECT STRUCT(5 AS a) AS s",
+                        "Cannot access field zz on a value with type INT64"},
+                // A later branch takes its field names from the first one and is not described on its own.
+                {"SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.qq LIMIT 1)",
+                        "Field name qq does not exist in STRUCT"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(c[1]));
+        }
+        // A later set operation branch, and a correlated subquery, which reads the enclosing query's columns, are not
+        // described on their own, so a path past a scalar there keeps DuckDB's message.
+        for (String sql : List.of("SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.a.zz)",
+                "SELECT y, (SELECT AS STRUCT s FROM (SELECT STRUCT(x + y AS a) AS s FROM UNNEST([1]) x"
+                        + " ORDER BY s.a.zz) LIMIT 1) AS r FROM UNNEST([5]) y")) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", containsString("Binder Error: Cannot extract field 'zz'"));
+        }
+        query(Map.of("query", "SELECT * FROM (" + source + " ORDER BY s.a)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "3")));
+        query(Map.of("query", "SELECT * FROM (SELECT STRUCT(t AS a) AS s FROM (SELECT STRUCT(x AS n) AS t"
+                + " FROM UNNEST([2, 1]) x) ORDER BY s.a.n)", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "2")));
+        query(Map.of("query", "SELECT STRUCT(5 AS a) AS s UNION ALL (" + source + " ORDER BY s.a DESC LIMIT 1)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("5", "3"));
+    }
+
+    @Test
+    @Order(5)
+    void aDeclaredFieldNamedLikeARenamedRepeatKeepsItsPathLikeBigQuery() {
+        query(Map.of("query", "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(1, 'q', TRUE) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2", "_field_3")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(1, 'q', TRUE)) AS s",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v.f.v", equalTo(List.of("1", "q", "true")));
+        // s._field_2 reads the declared _field_2 (-x), not the repeat stored as _field_2 (x).
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a INT64, _field_2 INT64>>(STRUCT(x, x + 0, -x)) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        // Two declared names moved by a repeat each read their own value, and so does a typed constructor nested
+        // in an untyped one.
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64, _field_3 INT64>(x, x, -x, x) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT(STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS m) AS s"
+                + " FROM UNNEST([1, 2]) x ORDER BY s.m._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT x, STRUCT<m STRUCT<a INT64, a INT64, _field_2 INT64>>(STRUCT(x, x + 0, -x)) AS s"
+                + " FROM UNNEST([1, 2]) x GROUP BY x HAVING s.m._field_2 < 0", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }", containsInAnyOrder("1", "2"));
+        // A field below a moved declared name is checked against that field, not the repeat stored under its name.
+        for (String[] c : new String[][] {{"_field_1", "_field_1"}, {"zz", "zz"}}) {
+            query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a INT64, _field_2 STRUCT<INT64>>>(STRUCT(x, x + 0,"
+                    + " STRUCT(-x))) AS s FROM UNNEST([1, 2]) x ORDER BY s.m._field_2." + c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Field name " + c[1] + " does not exist in STRUCT<INT64>"));
+        }
+        // An unnamed field stored as _field_1 stays unnamed; a declared _field_1 after it is read by its name.
+        query(Map.of("query", "SELECT STRUCT<INT64, _field_1 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_1", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        query(Map.of("query", "SELECT STRUCT<INT64, _field_1 STRING>(x, 'q') AS s FROM UNNEST([1, 2]) x ORDER BY s.zz",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Field name zz does not exist in STRUCT<INT64, _field_1 STRING>"));
+        // At a level with a repeated name, a declared _field_ name is stored by its position and still read by its
+        // declared name, in a typed constructor, a CAST and a typed array literal.
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a INT64, _field_3 INT64, a INT64>(1, 2, 3) AS s", "a,_field_2,_field_3", "1,2,3"},
+                {"SELECT CAST(STRUCT(1, 2, 3) AS STRUCT<a INT64, _field_3 INT64, a INT64>) AS s", "a,_field_2,_field_3",
+                        "1,2,3"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of(c[1].split(","))))
+                    .body("rows[0].f[0].v.f.v", equalTo(List.of(c[2].split(","))));
+        }
+        for (String sql : new String[] {
+                "SELECT STRUCT<a INT64, _field_5 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x ORDER BY s._field_5",
+                "SELECT STRUCT<a INT64, _field_3 INT64, a INT64>(x, -x, x) AS s FROM UNNEST([1, 2]) x"
+                        + " ORDER BY s._field_3",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("2", "1")));
+        }
+        for (String sql : new String[] {
+                "SELECT CAST(NULL AS STRUCT<a INT64, _field_3 INT64, a INT64>) AS s",
+                "SELECT ARRAY<STRUCT<a INT64, _field_3 INT64, a INT64>>[(1, 2, 3)] AS s",
+                "SELECT ARRAY<STRUCT<a INT64, _field_3 INT64, a INT64>>[] AS s",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2", "_field_3")));
+        }
+        // A lone declared _field_ name keeps its name, so an outer query reads it by the stored key, as BigQuery reads
+        // the declared name.
+        for (String sql : new String[] {
+                "SELECT t.s._field_5 AS v FROM (SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s) t",
+                "WITH w AS (SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s) SELECT s._field_5 AS v FROM w",
+                "SELECT x._field_5 AS v FROM UNNEST([STRUCT<a INT64, _field_5 INT64>(1, 2)]) x",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo("2"));
+        }
+        // BigQuery appends "; Did you mean _field_5?" to this message.
+        query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_2", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message",
+                        startsWith("Field name _field_2 does not exist in STRUCT<a INT64, _field_5 INT64>"));
+        // BigQuery appends "; Did you mean _field_2?" to this message.
+        query(Map.of("query", "SELECT STRUCT<a INT64, a INT64, _field_2 INT64>(x, x, -x) AS s FROM UNNEST([1, 2]) x"
+                + " ORDER BY s._field_3", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", startsWith("Field name _field_3 does not exist in STRUCT<a INT64, a INT64,"
+                        + " _field_2 INT64>"));
+        for (String sql : new String[] {
+                "SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(x, 'q', TRUE) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.zz",
+                "SELECT STRUCT<m STRUCT<a INT64, a STRING, _field_2 BOOL>>(STRUCT(x, 'q', TRUE)) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.zz",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message",
+                            equalTo("Field name zz does not exist in STRUCT<a INT64, a STRING, _field_2 BOOL>"));
+        }
+    }
+
+    @Test
+    @Order(5)
     void orderByAMissingStructAliasFieldNamesTheFieldLikeBigQuery() {
         for (String[] c : new String[][] {
                 {"SELECT STRUCT(x AS n) AS s FROM UNNEST([3, 1, 2]) x ORDER BY s.zz", "zz", "STRUCT<n INT64>"},
@@ -3800,11 +4435,59 @@ class BigQueryDuckIntegrationTest {
                         "_field_1", "STRUCT<INT64, k INT64>"},
                 {"SELECT STRUCT(STRUCT(STRUCT(x + 1) AS d) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.d._field_1",
                         "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT<n INT64, n STRING>(x, 'a') AS s FROM UNNEST([2, 1]) x ORDER BY s._field_2", "_field_2",
+                        "STRUCT<n INT64, n STRING>"},
+                {"SELECT STRUCT(STRUCT<n INT64, n STRING>(x, 'a') AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
+                {"SELECT STRUCT(STRUCT(STRUCT<n INT64, n STRING>(x, 'a') AS d) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
+                {"SELECT STRUCT<m STRUCT<a INT64, a STRING>>(STRUCT(x, 'q')) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.zz", "zz", "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT<m STRUCT<a INT64, a STRING>>(STRUCT(x, 'q')) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_2", "_field_2", "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT<m ARRAY<STRUCT<INT64>>>([STRUCT(x)]) AS s FROM UNNEST([2, 1]) x ORDER BY s.zz", "zz",
+                        "STRUCT<m ARRAY<STRUCT<INT64>>>"},
+                {"SELECT STRUCT<INT64>(x + 1) AS s FROM UNNEST([2, 1]) x ORDER BY s._field_1", "_field_1",
+                        "STRUCT<INT64>"},
+                {"SELECT STRUCT<m STRUCT<INT64>>(STRUCT(x + 1)) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",
+                        "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT(STRUCT<INT64>(x + 1) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",
+                        "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT<m STRUCT<a INT64>>(STRUCT(x + 1)) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.zz", "zz",
+                        "STRUCT<a INT64>"},
+                {"SELECT STRUCT<m STRUCT<a INT64>>(STRUCT(x + 1 AS a)) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.zz",
+                        "zz", "STRUCT<a INT64>"},
+                {"SELECT STRUCT<m STRUCT<d STRUCT<b INT64>>>(STRUCT(STRUCT(x + 1))) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d.zz", "zz", "STRUCT<b INT64>"},
+                {"SELECT STRUCT<m STRUCT<d STRUCT<b INT64>, k INT64>>(STRUCT(STRUCT(x + 1), x)) AS s"
+                        + " FROM UNNEST([2, 1]) x ORDER BY s.m.d.zz", "zz", "STRUCT<b INT64>"},
+                {"SELECT STRUCT((STRUCT(x + 1)) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",
+                        "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT(STRUCT(x + 1 AS a) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.zz", "zz",
+                        "STRUCT<a INT64>"},
+                {"SELECT STRUCT(STRUCT(x + 1, x AS k) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_2",
+                        "_field_2", "STRUCT<INT64, k INT64>"},
+                {"SELECT STRUCT((STRUCT(x + 1 AS a)) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.zz", "zz",
+                        "STRUCT<a INT64>"},
+                {"SELECT STRUCT((STRUCT<INT64>(x + 1)) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m._field_1",
+                        "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT(STRUCT((STRUCT<INT64>(x + 1)) AS d) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m.d._field_1", "_field_1", "STRUCT<INT64>"},
+                {"SELECT STRUCT((STRUCT<n INT64, n STRING>(x, 'a')) AS m) AS s FROM UNNEST([2, 1]) x"
+                        + " ORDER BY s.m._field_2", "_field_2", "STRUCT<n INT64, n STRING>"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)
                     .body("error.message", equalTo("Field name " + c[1] + " does not exist in " + c[2]));
         }
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a STRING>>(STRUCT(x, 'q')) AS s FROM UNNEST([2, 1]) x"
+                + " ORDER BY x", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v.f[0].v }", equalTo(List.of("1", "2")))
+                .body("rows.collect { it.f[0].v.f[0].v.f[1].v }", equalTo(List.of("q", "q")));
+        query(Map.of("query", "SELECT STRUCT<m STRUCT<a INT64, a STRING>>(NULL) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.f[0].v", nullValue());
         query(Map.of("query", "SELECT STRUCT(STRUCT(x + 1, x AS k) AS m) AS s FROM UNNEST([2, 1]) x ORDER BY s.m.k",
                 "useLegacySql", false))
                 .then().statusCode(200)
@@ -3835,12 +4518,14 @@ class BigQueryDuckIntegrationTest {
                 "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("1", "2")));
+        // A nested query's alias is typed from that query, described on its own, not from the result's column of the
+        // same name.
         for (String sql : List.of("WITH q AS (SELECT STRUCT(x AS n) AS s FROM UNNEST([1]) x ORDER BY s.zz)"
                 + " SELECT STRUCT('a' AS m) AS s FROM q",
                 "SELECT STRUCT('a' AS m) AS s FROM (SELECT STRUCT(x AS n) AS s FROM UNNEST([1]) x ORDER BY s.zz)")) {
             query(Map.of("query", sql, "useLegacySql", false))
                     .then().statusCode(400)
-                    .body("error.message", equalTo("Field name zz does not exist in STRUCT"));
+                    .body("error.message", equalTo("Field name zz does not exist in STRUCT<n INT64>"));
         }
         query(Map.of("query", "SELECT STRUCT(x AS n) AS s FROM UNNEST([3, 1, 2]) x ORDER BY s.zz",
                 "useLegacySql", false, "dryRun", true))
@@ -4676,13 +5361,13 @@ class BigQueryDuckIntegrationTest {
                 """, "useLegacySql", false));
         response.then().statusCode(200).body("schema.fields[0].type", equalTo("STRING"));
 
-        JsonNode json = new ObjectMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
-        assertEquals(Instant.parse("2021-07-09T00:00:00Z"), Instant.parse(json.path("occurred_at").asText()));
-        assertEquals("2021-07-10", json.path("event_date").asText());
-        assertEquals("03:04:05.123400", json.path("event_time").asText());
-        assertEquals("2021-07-11T06:07:08.123400", json.path("event_datetime").asText());
-        assertEquals(UUID.fromString(json.path("unique_key").asText()).toString(), json.path("unique_key").asText());
-        assertEquals("2021-07-09 00:00:00+00", json.path("timestamp_shaped_text").asText());
+        JsonNode json = JacksonConfig.jsonMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
+        assertEquals(Instant.parse("2021-07-09T00:00:00Z"), Instant.parse(json.path("occurred_at").asString()));
+        assertEquals("2021-07-10", json.path("event_date").asString());
+        assertEquals("03:04:05.123400", json.path("event_time").asString());
+        assertEquals("2021-07-11T06:07:08.123400", json.path("event_datetime").asString());
+        assertEquals(UUID.fromString(json.path("unique_key").asString()).toString(), json.path("unique_key").asString());
+        assertEquals("2021-07-09 00:00:00+00", json.path("timestamp_shaped_text").asString());
 
         query(Map.of("query", """
                 SELECT TO_JSON_STRING(CAST(NULL AS STRING)) AS null_value,
@@ -5132,6 +5817,34 @@ class BigQueryDuckIntegrationTest {
                         .body("rows[0].f[1].v", equalTo("0"));
             }
         }
+    }
+
+    @Test
+    @Order(5)
+    void unixTimestampFunctionsReturnNullForUntypedNull() {
+        query("""
+                {"query": "SELECT UNIX_SECONDS(NULL) AS s, UNIX_MILLIS(NULL) AS m, UNIX_MICROS(NULL) AS u, UNIX_DATE(NULL) AS d",
+                 "useLegacySql": false}
+                """)
+                .then().statusCode(200)
+                .body("schema.fields.type",
+                        equalTo(Arrays.asList("INTEGER", "INTEGER", "INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(Arrays.asList(null, null, null, null)));
+    }
+
+    @Test
+    @Order(6)
+    void unixTimestampFunctionsPreserveTimestampStringOffset() {
+        List<?> values = query("""
+                {"query": "SELECT UNIX_SECONDS('2026-01-01 05:00:01.5+05') AS s, UNIX_MILLIS('2026-01-01 05:00:01.5+05') AS m, UNIX_MICROS('2026-01-01 05:00:01.5+05') AS u",
+                 "useLegacySql": false}
+                """)
+                .then().statusCode(200)
+                .extract().jsonPath().getList("rows[0].f.v");
+
+        assertEquals(
+                Arrays.asList("1767225601", "1767225601500", "1767225601500000"),
+                values.stream().map(String::valueOf).toList());
     }
 
     @Test
@@ -7526,6 +8239,76 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void jsonQueryArrayAndJsonExtractArrayListTheArrayElementsLikeBigQuery() {
+        // The documentation's examples. A STRING input gives ARRAY<STRING> of JSON text, quotes kept.
+        for (String function : List.of("JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY")) {
+            query(Map.of("query", "SELECT " + function + "('[\"apples\", \"oranges\", \"grapes\"]', '$') AS string_array,"
+                            + " " + function + "('[1, 2, 3]') AS default_path,"
+                            + " " + function + "('{\"fruit\": [{\"apples\": 5, \"oranges\": 10}, {\"apples\": 2}]}', '$.fruit') AS objects,"
+                            + " " + function + "('{\"a\": \"foo\", \"b\": []}', '$.b') AS empty,"
+                            + " " + function + "('[1, null]') AS null_element",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields.type", equalTo(List.of("STRING", "STRING", "STRING", "STRING", "STRING")))
+                    .body("schema.fields.mode", equalTo(List.of("REPEATED", "REPEATED", "REPEATED", "REPEATED", "REPEATED")))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("\"apples\"", "\"oranges\"", "\"grapes\"")))
+                    .body("rows[0].f[1].v.v", equalTo(List.of("1", "2", "3")))
+                    .body("rows[0].f[2].v.v", equalTo(List.of("{\"apples\":5,\"oranges\":10}", "{\"apples\":2}")))
+                    .body("rows[0].f[3].v", equalTo(List.of()))
+                    .body("rows[0].f[4].v.v", equalTo(List.of("1", "null")));
+            // A JSON input gives ARRAY<JSON>.
+            query(Map.of("query", "SELECT " + function
+                            + "(JSON '{\"fruits\": [\"apples\", \"oranges\", \"grapes\"]}', '$.fruits') AS json_array",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("JSON"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("\"apples\"", "\"oranges\"", "\"grapes\"")));
+            // A path naming a scalar or a missing key is NULL, not an empty array; the response shows a NULL
+            // array as [], so the test asks IS NULL. A NULL input is NULL too.
+            query(Map.of("query", "SELECT " + function + "('{\"a\": \"foo\"}', '$.a') IS NULL AS scalar,"
+                            + " " + function + "('{\"a\": \"foo\"}', '$.b') IS NULL AS missing,"
+                            + " " + function + "(JSON '{\"a\": {\"k\": 1}}', '$.a') IS NULL AS object,"
+                            + " " + function + "(CAST(NULL AS STRING)) IS NULL AS null_input,"
+                            + " " + function + "('{\"a\": \"foo\", \"b\": []}', '$.b') IS NULL AS empty",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f.v", equalTo(List.of("true", "true", "true", "true", "false")));
+        }
+        // The issue's use: UNNEST the elements and read each one, also through a bare subscript.
+        query(Map.of("query", "SELECT ARRAY(SELECT JSON_VALUE(e, '$') FROM UNNEST(JSON_EXTRACT_ARRAY('[\"a\", \"b\"]', '$')) e) AS v,"
+                        + " JSON_QUERY_ARRAY('[10, 20]')[1] AS second, JSON_QUERY_ARRAY('{\"a.b\": {\"c\": [\"world\"]}}', '$.\"a.b\".c') AS escaped",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v.v", equalTo(List.of("a", "b")))
+                .body("rows[0].f[1].v", equalTo("20"))
+                .body("rows[0].f[2].v.v", equalTo(List.of("\"world\"")));
+    }
+
+    @Test
+    @Order(5)
+    void jsonQueryArrayKeepsTheInputTypeOfAColumnNamedLikeItsLambdaParameter() {
+        // The rewrite's lambda parameter is _floci_json_array; a column of that name must still type the result.
+        for (String function : List.of("JSON_QUERY_ARRAY", "JSON_EXTRACT_ARRAY")) {
+            query(Map.of("query", "SELECT " + function + "(_floci_json_array) AS a"
+                            + " FROM (SELECT '[1, null]' AS _floci_json_array)",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("STRING"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("1", "null")));
+            query(Map.of("query", "SELECT " + function + "(_floci_json_array, '$.a') AS a"
+                            + " FROM (SELECT JSON '{\"a\": [1, null]}' AS _floci_json_array)",
+                    "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("JSON"))
+                    .body("schema.fields[0].mode", equalTo("REPEATED"))
+                    .body("rows[0].f[0].v.v", equalTo(List.of("1", "null")));
+        }
+    }
+
+    @Test
+    @Order(5)
     void arrayAggNullModifiersMatchBigQuery() {
         query("""
                 {"query": "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY x) a, ARRAY_AGG(DISTINCT x IGNORE NULLS ORDER BY x DESC) b, ARRAY_AGG(IF(x = 1, 'keep ignore nulls', NULL) IGNORE NULLS) c FROM UNNEST([1, NULL, 3, 3]) x", "useLegacySql": false}
@@ -7633,9 +8416,12 @@ class BigQueryDuckIntegrationTest {
                 .when().post(other + "/datasets/vault/tables/secrets/insertAll").then().statusCode(200);
         // The address floci-duck itself stages rows from: reachable from the sidecar by construction.
         String rows = engine.flociEndpoint()
+                + "/_floci/bigquery/projects/bq-duck-it-other/datasets/vault/tables/secrets/rows.ndjson";
+        String legacyRows = engine.flociEndpoint()
                 + "/_floci-gcp/bigquery/projects/bq-duck-it-other/datasets/vault/tables/secrets/rows.ndjson";
 
         for (String sql : List.of("SELECT content FROM read_text('" + rows + "')",
+                "SELECT content FROM read_text('" + legacyRows + "')",
                 "SELECT (SELECT content FROM read_text('" + rows + "')) AS c FROM shop.users",
                 "SELECT * FROM '" + rows + "'",
                 "SELECT * FROM read_csv('/etc/hostname')")) {

@@ -1,10 +1,10 @@
 package io.floci.gcp.services.iam.authorization;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamPolicy;
 import io.floci.gcp.services.iam.IamResource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -48,6 +48,23 @@ public interface IamAuthorizationAdapter {
 
     Map<String, Set<String>> roles();
 
+    /**
+     * The Admin Activity audit entry this operation writes, or empty when the service does not audit it.
+     * Called before the call runs and again after it, so a resource created or deleted by the call is
+     * described from whichever side it exists on.
+     */
+    default Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
+        return Optional.empty();
+    }
+
+    /**
+     * The names of the operations {@link #auditedMethod} may describe. Transports check it before they
+     * read the request body, so a call that is not audited costs nothing more.
+     */
+    default Set<String> auditedOperations() {
+        return Set.of();
+    }
+
     /** Builds the service's permission-denied response for a failed check. */
     default GcpException permissionDenied(IamPermissionCheck check) {
         return GcpException.permissionDenied("Permission " + check.permission()
@@ -61,7 +78,8 @@ public interface IamAuthorizationAdapter {
 
     /** Whether this service evaluates policies for this credential class in enforce mode. */
     default boolean requiresPolicyEvaluation(IamIdentityKind identityKind) {
-        return identityKind == IamIdentityKind.FLOCI_SERVICE_ACCOUNT;
+        return identityKind == IamIdentityKind.FLOCI_SERVICE_ACCOUNT
+                || identityKind == IamIdentityKind.FLOCI_FEDERATED;
     }
 
     /** Service-specific binding constraints, applied on writes and before evaluation without I/O. */

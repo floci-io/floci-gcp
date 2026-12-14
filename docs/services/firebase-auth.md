@@ -19,11 +19,14 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
 | Method | Path |
 |---|---|
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:signUp` \| `:signInWithPassword` \| `:signInWithCustomToken` \| `:lookup` \| `:update` \| `:delete` (client, `?key=` any non-empty API key) |
-| `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts[:lookup\|:update\|:delete\|:batchDelete]` (admin, `Authorization: Bearer owner`) |
+| `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts[:lookup\|:update\|:delete\|:batchCreate\|:batchDelete]` (admin, `Authorization: Bearer owner`) |
 | `GET` | `/identitytoolkit.googleapis.com/v1/projects/{project}/accounts:batchGet` (admin listUsers) |
 | `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}:createSessionCookie` (admin, `Authorization: Bearer owner`) |
 | `POST` | `/securetoken.googleapis.com/v1/token` (refresh; JSON or form-urlencoded) |
 | `DELETE` | `/emulator/v1/projects/{project}/accounts` (test helper: delete all users) |
+
+Admin calls also accept access tokens issued by floci-gcp, such as those from IAM Credentials
+`generateAccessToken`, and tokens that start with `ya29.`.
 
 ## Tokens
 
@@ -48,6 +51,30 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
   and ECMAScript whitespace (which includes NBSP) are read the way `Number()` reads them.
   There is no verification endpoint as the Admin SDKs verify session cookies locally, and
   `checkRevoked` goes through `accounts:lookup`.
+
+## IAM enforcement
+
+With `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`, requests with a service-account or
+federated token issued by floci-gcp need these permissions on the project:
+
+| Method | Permission |
+|---|---|
+| `accounts` (create), `accounts:signUp`, `accounts:batchCreate` | `firebaseauth.users.create` |
+| `accounts:lookup`, `accounts:batchGet` | `firebaseauth.users.get` |
+| `accounts:update` | `firebaseauth.users.update` |
+| `accounts:delete`, `accounts:batchDelete` | `firebaseauth.users.delete` |
+| `:createSessionCookie` | `firebaseauth.users.createSession` |
+
+For these callers, password hashes are redacted as in production. `passwordHash` is `UkVEQUNURUQ=`
+(base64 of `REDACTED`) and `salt` is left out.
+
+- `accounts:batchGet` redacts unless the caller also has `firebaseauth.configs.getHashConfig`.
+  `roles/firebaseauth.admin` has it. `roles/firebaseauth.viewer` and
+  `roles/firebase.sdkAdminServiceAgent` do not.
+- `accounts:lookup` and `accounts:update` always redact.
+
+`Bearer owner`, which the Admin SDKs send when `FIREBASE_AUTH_EMULATOR_HOST` is set, is not evaluated
+and reads the stored hashes. See [IAM](iam.md#opt-in-enforcement).
 
 ## Quick Start
 
@@ -97,11 +124,17 @@ the API hostname as a **path**, which floci-gcp serves directly on its single po
 - Client API-key calls resolve to the emulator's **default project**
   (`floci-gcp.default-project-id`), mirroring the official emulator's single-project model.
 - Phase 1 covers email/password, anonymous, and custom-token flows plus the admin user CRUD
-  surface (create/lookup/update/delete/batchGet/batchDelete). Not yet implemented: OOB codes
+  surface (create/lookup/update/delete/batchCreate/batchGet/batchDelete). Not yet implemented: OOB codes
   (email verification / password reset), email-link, IdP, phone, MFA, passkeys, tenants
   (including the tenant-scoped `projects/{p}/tenants/{t}:createSessionCookie`), and the
   legacy v3 `relyingparty` paths: these return 404 (the official emulator returns 501 for
   unimplemented operations).
 - Passwords are stored in the emulator's literal `fakeHash:salt=...:password=...` format.
   This is a development fixture, not a security boundary, and is identical to the official emulator.
+- `accounts:batchCreate` stores `passwordHash` and `salt` as sent. Password sign-in with an imported
+  hash works only for the `fakeHash` format, as in the official emulator.
+- `accounts:update` refuses some `linkProviderUserInfo` requests that the official emulator accepts, as
+  production does: a `providerId` and `rawId` pair that is linked to another account, the `password`
+  provider, and calls with an ID token. The `phone` provider is also refused. A missing `providerId` or
+  `rawId` returns production's `MISSING_IDENTIFIER` instead of `MISSING_PROVIDER_ID` or `MISSING_RAW_ID`.
 - `securetoken` responses report `project_id` as the project number, the same number Resource Manager reports for the default project (the Firebase emulator hardcodes `"12345"`).

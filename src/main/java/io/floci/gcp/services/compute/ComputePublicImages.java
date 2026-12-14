@@ -1,8 +1,11 @@
 package io.floci.gcp.services.compute;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.gcp.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -38,12 +41,12 @@ final class ComputePublicImages {
 
     static Optional<ObjectNode> image(String project, String name) {
         return PROJECTS.getOrDefault(project, List.of()).stream()
-                .filter(image -> image.path("name").asText().equals(name)).findFirst().map(ObjectNode::deepCopy);
+                .filter(image -> JsonNodes.text(image.path("name")).equals(name)).findFirst().map(ObjectNode::deepCopy);
     }
 
     static Optional<ObjectNode> fromFamily(String project, String family) {
         return PROJECTS.getOrDefault(project, List.of()).stream()
-                .filter(image -> image.path("family").asText().equals(family)).findFirst().map(ObjectNode::deepCopy);
+                .filter(image -> JsonNodes.text(image.path("family")).equals(family)).findFirst().map(ObjectNode::deepCopy);
     }
 
     /** Whether {@code ref} names something inside a public image project. */
@@ -73,7 +76,7 @@ final class ComputePublicImages {
     }
 
     private static Map<String, List<ObjectNode>> load() {
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         try (InputStream in = ComputePublicImages.class.getClassLoader().getResourceAsStream(RESOURCE)) {
             if (in == null) { throw new IllegalStateException(RESOURCE + " is missing"); }
             Map<String, List<ObjectNode>> projects = new LinkedHashMap<>();
@@ -87,19 +90,21 @@ final class ComputePublicImages {
             return Map.copyOf(projects);
         } catch (IOException e) {
             throw new UncheckedIOException("Could not read " + RESOURCE, e);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not parse " + RESOURCE, e);
         }
     }
 
     private static ObjectNode image(ObjectMapper json, String project, JsonNode entry) {
-        String name = entry.path("name").asText();
+        String name = JsonNodes.text(entry.path("name"));
         String selfLink = BASE + project + "/global/images/" + name;
         ObjectNode image = json.createObjectNode().put("kind", "compute#image")
                 .put("id", Integer.toUnsignedString(selfLink.hashCode()))
                 .put("creationTimestamp", CREATED).put("name", name)
-                .put("family", entry.path("family").asText()).put("selfLink", selfLink)
+                .put("family", JsonNodes.text(entry.path("family"))).put("selfLink", selfLink)
                 .put("sourceType", "RAW").put("status", "READY")
-                .put("diskSizeGb", entry.path("diskSizeGb").asText())
-                .put("architecture", entry.path("architecture").asText())
+                .put("diskSizeGb", JsonNodes.text(entry.path("diskSizeGb")))
+                .put("architecture", JsonNodes.text(entry.path("architecture")))
                 .put("labelFingerprint", "42WmSpB8rSM=");
         image.putArray("storageLocations").add("eu").add("asia").add("us");
         return image;

@@ -130,6 +130,13 @@ ln -s AGENTS.md GEMINI.md
 ln -s AGENTS.md COPILOT.md
 ```
 
+## Shared code lives in floci-core
+
+Storage (`io.floci.core.storage`) and the Docker container labels (`io.floci.core.docker`) come
+from [floci-core](https://github.com/floci-io/floci-core), the library every Floci emulator
+builds on. Fix a bug in those classes there, not with a local copy; floci-gcp keeps only its own
+side (`core/storage/`: its settings and project keys).
+
 ## Adding a New GCP Service
 
 1. Create a package under `src/main/java/.../services/<service>/`

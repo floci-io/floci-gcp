@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.RequestContext;
 import io.floci.gcp.services.gcs.model.GcsHmacKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -8,6 +9,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
@@ -28,7 +30,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path("/storage/v1/projects/{project}/hmacKeys")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsHmacKeyController {
 
     private final GcsHmacKeyService service;
@@ -38,6 +40,17 @@ public class GcsHmacKeyController {
     public GcsHmacKeyController(GcsHmacKeyService service, RequestContext requestContext) {
         this.service = service;
         this.requestContext = requestContext;
+    }
+
+    @OPTIONS
+    public Response optionsRoot() {
+        return Response.ok().build();
+    }
+
+    @OPTIONS
+    @Path("/{anyPath: .*}")
+    public Response options() {
+        return Response.ok().build();
     }
 
     @POST

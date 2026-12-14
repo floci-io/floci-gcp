@@ -27,9 +27,9 @@ emulator's setup bypass. The default `disabled` mode leaves operations permissiv
 REST JSON and gRPC topic and subscription data methods check the corresponding
 `pubsub.topics.*` or `pubsub.subscriptions.*` permission. Policy reads and writes
 check the resource's `getIamPolicy` or `setIamPolicy` permission; `testIamPermissions`
-filters its response. Both transports check the snapshot methods and `Seek`; the
-gRPC transport also checks `ListTopicSubscriptions`, `DetachSubscription`,
-`ModifyPushConfig`, `ModifyAckDeadline`, and `StreamingPull`. Topic creation checks
+filters its response. Both transports check the snapshot methods, `Seek`,
+`ListTopicSubscriptions`, `DetachSubscription`, `ModifyPushConfig`, and
+`ModifyAckDeadline`. The gRPC transport also checks `StreamingPull`. Topic creation checks
 `pubsub.topics.create` using the proposed topic name and its inherited project
 policy, so a condition on `resource.name` can scope creation. Subscription creation checks
 `pubsub.subscriptions.create` on the containing project and
@@ -79,7 +79,7 @@ provider "google" {
 }
 ```
 
-The REST surface supports topic, subscription and snapshot create/read/list/update/delete, publish, pull, acknowledge, modifyAckDeadline, and seek:
+The REST surface supports topic, subscription and snapshot create/read/list/update/delete, publish, pull, acknowledge, modifyAckDeadline, modifyPushConfig, seek, and detach:
 
 - `PUT /v1/projects/{project}/topics/{topic}`
 - `GET /v1/projects/{project}/topics/{topic}`
@@ -87,6 +87,7 @@ The REST surface supports topic, subscription and snapshot create/read/list/upda
 - `PATCH /v1/projects/{project}/topics/{topic}?updateMask=...`
 - `DELETE /v1/projects/{project}/topics/{topic}`
 - `POST /v1/projects/{project}/topics/{topic}:publish`
+- `GET /v1/projects/{project}/topics/{topic}/subscriptions`
 - `PUT /v1/projects/{project}/subscriptions/{subscription}`
 - `GET /v1/projects/{project}/subscriptions/{subscription}`
 - `GET /v1/projects/{project}/subscriptions`
@@ -95,13 +96,18 @@ The REST surface supports topic, subscription and snapshot create/read/list/upda
 - `POST /v1/projects/{project}/subscriptions/{subscription}:pull`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:acknowledge`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:modifyAckDeadline`
+- `POST /v1/projects/{project}/subscriptions/{subscription}:modifyPushConfig`
 - `POST /v1/projects/{project}/subscriptions/{subscription}:seek`
+- `POST /v1/projects/{project}/subscriptions/{subscription}:detach`
 - `PUT /v1/projects/{project}/snapshots/{snapshot}`
 - `GET /v1/projects/{project}/snapshots/{snapshot}`
 - `GET /v1/projects/{project}/snapshots`
 - `GET /v1/projects/{project}/topics/{topic}/snapshots`
 - `PATCH /v1/projects/{project}/snapshots/{snapshot}?updateMask=...`
 - `DELETE /v1/projects/{project}/snapshots/{snapshot}`
+
+REST subscription responses include `"pushConfig": {}` for pull subscriptions, including those
+created over gRPC with the push configuration omitted.
 
 IAM policy methods are served for topics, subscriptions, and snapshots:
 
@@ -313,14 +319,35 @@ subscriptionAdminClient.createSubscription(
     0);
 ```
 
-Messages are delivered as HTTP POST requests to the configured endpoint.
+Messages are delivered as HTTP POST requests to the configured endpoint. Any response other than
+102, 200, 201, 202 or 204, and a request not answered within the subscription's ack deadline
+(`ackDeadlineSeconds`, 10 seconds by default), is a failed attempt.
+
+A failed push is retried after Pub/Sub's push backoff: 100 milliseconds, doubling on each attempt up to
+60 seconds. With a `retryPolicy`, each retry waits the larger of the push backoff and the policy's own
+backoff, whose minimum (10 seconds by default) doubles on each attempt up to the maximum (600 seconds by
+default), so a `minimumBackoff` of `0s` still waits the push backoff. With a dead-letter policy, the
+message is forwarded to the dead-letter topic once it has failed `maxDeliveryAttempts` times, exactly as
+for pull subscriptions. The request body then also carries `deliveryAttempt`, the number of this attempt
+starting from one, beside `message` and `subscription`.
+
+With `PushConfig.oidc_token` set, each request carries `Authorization: Bearer <ID token>`. The token
+is an RS256 JWT with `iss` `https://accounts.google.com`, `aud` from `oidc_token.audience` (the push
+endpoint when unset), `email` set to `oidc_token.service_account_email` with `email_verified` true, and
+`sub` and `azp` set to the account's numeric unique ID; it expires after one hour. For an account floci IAM
+does not know, the ID is derived from the email, so it is the same on every token. The service account does not have to exist in floci
+IAM, and IAM enforcement does not apply. The token is signed with a key of floci's own; floci does not
+publish its public key, so a receiver has to skip signature verification locally.
+floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
+rejects restricted callers configuring OIDC targets in enforce mode.
 
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message
 published to the topic afterwards. Seeking a subscription on the same topic to it makes exactly those
 messages unacknowledged again, through the seeking subscription's filter; a push subscription gets them
-pushed again. A message still waiting in the subscription keeps its delivery attempt count.
+pushed again. A message still waiting in the subscription keeps its delivery attempt count; a push
+redelivery after a seek starts counting its attempts again from one.
 
 A snapshot expires 7 days after the oldest unacknowledged message it captured (7 days after creation
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
@@ -344,6 +371,13 @@ subscriptionAdminClient.seek(SeekRequest.newBuilder()
     .setSnapshot(SnapshotName.of("floci-local", "my-snapshot").toString())
     .build());
 ```
+
+## Publish Request Size
+
+gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger
+one, like Pub/Sub. Past the gRPC request limit (10 MiB by default, `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE`)
+the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where Pub/Sub answers
+`INVALID_ARGUMENT`. REST `publish` has no such check.
 
 ## IAM Policies
 

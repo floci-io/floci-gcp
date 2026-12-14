@@ -5,6 +5,7 @@ import com.google.monitoring.v3.NotificationChannel;
 import com.google.monitoring.v3.VerifyNotificationChannelRequest;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.FieldMaskUtil;
+import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -24,7 +25,7 @@ import jakarta.ws.rs.core.Response;
 /** Monitoring v3 REST {@code projects.notificationChannels}. */
 @Path("/v3/projects/{project}/notificationChannels")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class NotificationChannelsHttpController {
 

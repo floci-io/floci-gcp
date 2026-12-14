@@ -1,13 +1,14 @@
 package io.floci.gcp.services.iamcredentials;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.gcp.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.common.mapper.TypeRef;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.Base64;
@@ -27,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class IamCredentialsRestIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PATH =
             "/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com:generateAccessToken";
     private static final Map<String, Object> VALID_BODY = Map.of(
@@ -255,13 +256,13 @@ class IamCredentialsRestIntegrationTest {
         String[] parts = ((String) response.get("token")).split("\\.");
         assertEquals(3, parts.length);
         JsonNode header = JSON.readTree(Base64.getUrlDecoder().decode(parts[0]));
-        assertEquals("RS256", header.get("alg").asText());
-        assertEquals(keyId, header.get("kid").asText());
+        assertEquals("RS256", header.get("alg").asString());
+        assertEquals(keyId, header.get("kid").asString());
         JsonNode claims = JSON.readTree(Base64.getUrlDecoder().decode(parts[1]));
-        assertEquals("https://foo.bar", claims.get("aud").asText());
-        assertEquals("https://accounts.google.com", claims.get("iss").asText());
-        assertEquals(uniqueId, claims.get("sub").asText());
-        assertEquals(uniqueId, claims.get("azp").asText());
+        assertEquals("https://foo.bar", claims.get("aud").asString());
+        assertEquals("https://accounts.google.com", claims.get("iss").asString());
+        assertEquals(uniqueId, claims.get("sub").asString());
+        assertEquals(uniqueId, claims.get("azp").asString());
         assertEquals(3600, claims.get("exp").asLong() - claims.get("iat").asLong());
         assertFalse(claims.has("email"));
         assertFalse(claims.has("email_verified"));
@@ -280,9 +281,9 @@ class IamCredentialsRestIntegrationTest {
                 .then().statusCode(200).extract().path("token");
 
         JsonNode claims = JSON.readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
-        assertEquals(sa, claims.get("email").asText());
+        assertEquals(sa, claims.get("email").asString());
         assertTrue(claims.get("email_verified").asBoolean());
-        assertEquals(uniqueId, claims.get("sub").asText());
+        assertEquals(uniqueId, claims.get("sub").asString());
     }
 
     @Test

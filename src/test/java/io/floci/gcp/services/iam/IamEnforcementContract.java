@@ -5,6 +5,7 @@ import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.CreateSecretRequest;
 import com.google.cloud.secretmanager.v1.DestroySecretVersionRequest;
 import com.google.cloud.secretmanager.v1.GetSecretRequest;
+import com.google.cloud.secretmanager.v1.ListSecretsRequest;
 import com.google.cloud.secretmanager.v1.Replication;
 import com.google.cloud.secretmanager.v1.Secret;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceGrpc;
@@ -521,6 +522,33 @@ abstract class IamEnforcementContract {
         assertEquals(expected, request().header("Authorization", credential).contentType("application/json")
                 .body(Map.of("permissions", requested)).post("/v1/" + allowed + ":testIamPermissions")
                 .jsonPath().getList("permissions", String.class));
+    }
+
+    @Test
+    void regionalSecretNamesAnswerUnimplementedOnBothTransports() {
+        grant(project, "roles/secretmanager.admin", null);
+        String secret = project + "/locations/us-central1/secrets/regional";
+        String version = secret + "/versions/1";
+
+        request().header("Authorization", credential).get("/v1/" + secret)
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
+        request().header("Authorization", credential).get("/v1/" + version + ":access")
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
+
+        SecretManagerServiceGrpc.SecretManagerServiceBlockingStub stub = secretStub();
+        grpcUnimplemented(() -> stub.getSecret(GetSecretRequest.newBuilder().setName(secret).build()));
+        grpcUnimplemented(() -> stub.accessSecretVersion(AccessSecretVersionRequest.newBuilder()
+                .setName(version).build()));
+        grpcUnimplemented(() -> stub.addSecretVersion(AddSecretVersionRequest.newBuilder().setParent(secret)
+                .setPayload(SecretPayload.newBuilder().setData(ByteString.copyFromUtf8("payload"))).build()));
+        grpcUnimplemented(() -> stub.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(secret).build()));
+        grpcUnimplemented(() -> stub.listSecrets(ListSecretsRequest.newBuilder()
+                .setParent(project + "/locations/us-central1").build()));
+    }
+
+    private static void grpcUnimplemented(Runnable operation) {
+        StatusRuntimeException exception = assertThrows(StatusRuntimeException.class, operation::run);
+        assertEquals(Status.Code.UNIMPLEMENTED, exception.getStatus().getCode(), exception.getMessage());
     }
 
     @Test

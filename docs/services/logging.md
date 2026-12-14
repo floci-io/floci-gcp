@@ -112,27 +112,44 @@ the API endpoint / transport channel and disabling credentials:
     entries.forEach((e) => console.log(e.textPayload));
     ```
 
-## Filter subset
+## Filters
 
-`ListLogEntries` supports a practical subset of the Cloud Logging filter language, combined with
-`AND`:
-
-| Field | Operators | Example |
-|---|---|---|
-| `logName` | `=` | `logName="projects/p/logs/app"` |
-| `severity` | `=` `>` `>=` `<` `<=` | `severity>=WARNING` |
-| `resource.type` | `=` | `resource.type="gce_instance"` |
-| `timestamp` | `=` `>` `>=` `<` `<=` | `timestamp>="2026-01-01T00:00:00Z"` |
-| `labels.<key>` | `=` | `labels.env="prod"` |
-
-An empty filter matches all entries in the requested `resourceNames`. `OR`/`NOT`, functions,
-regex, and nested parentheses are not supported; unrecognized clauses are ignored.
+`ListLogEntries` evaluates the same subset of the
+[Logging query language](https://docs.cloud.google.com/logging/docs/view/logging-query-language) as sinks,
+exclusions and log-based metrics, described in [Routing filters](#routing-filters-and-hierarchy), including
+`protoPayload.<path>`, `operation.<path>`, `httpRequest.<field>` and `sourceLocation.<field>`. An empty filter
+matches all entries in the requested `resourceNames`. A filter that uses anything outside that subset (regular
+expressions, `sample()`, other functions, global searches) fails with `INVALID_ARGUMENT` instead of being
+ignored, so a list never returns more than its filter asks for. Unlike Logging, which is case-insensitive apart
+from its logical operators and regular expressions, field names are case-sensitive.
 
 ## Entry semantics
 
 - Request-level `logName`, `resource`, and `labels` are applied to entries that omit them (entry
   labels win over request defaults).
 - Missing `insertId` and `timestamp` are filled in; `receiveTimestamp` is always set to now.
+- `protoPayload` is kept when its type is `type.googleapis.com/google.cloud.audit.AuditLog`, the payload
+  Cloud Audit Logs entries carry, and read back unchanged over both transports and in exports. Filters,
+  `ListLogEntries` included, read its fields (see [Routing filters](#routing-filters-and-hierarchy)).
+  The [LogEntry reference](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry) supports
+  only AuditLog and `google.appengine.logging.v1.RequestLog` ("user-defined types are not supported"); a
+  RequestLog or any other type is dropped from the entry, which is still written. An AuditLog that does not
+  parse fails the write with `INVALID_ARGUMENT`. A nested `serviceData` can be IAM's
+  `type.googleapis.com/google.iam.v1.logging.AuditData`; a `serviceData` or `status.details` value whose type
+  the emulator does not know, such as BigQuery's `AuditData`, also fails the write with `INVALID_ARGUMENT`.
+- `operation` (`id`, `producer`, `first`, `last`) is kept and read back, as audit entries of long-running
+  operations use it.
+- `httpRequest` (the [`HttpRequest`](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest)
+  fields: `requestMethod`, `requestUrl`, `requestSize`, `status`, `responseSize`, `userAgent`, `remoteIp`,
+  `serverIp`, `referer`, `latency`, `cacheLookup`, `cacheHit`, `cacheValidatedWithOriginServer`,
+  `cacheFillBytes`, `protocol`) and `sourceLocation` (`file`, `line`, `function`) are kept and read back over
+  both transports and in exports, in their proto3 JSON form over REST: `requestSize`, `responseSize`,
+  `cacheFillBytes` and `line` are strings, `status` a number, `latency` a duration such as `"1.500s"`. A REST
+  value that does not parse as its message (a `status` that is not a number, a `latency` that is not a duration)
+  fails the write with `INVALID_ARGUMENT`.
+- A REST entry that sets more than one of `textPayload`, `jsonPayload` and `protoPayload` fails the whole write
+  with `400 INVALID_ARGUMENT`, as Cloud Logging does, and no entry is written. A `null` member counts as unset,
+  an empty one as set. Over gRPC the protobuf parser keeps the last member on the wire.
 - Entries are returned ordered by `timestamp` (ascending by default; `order_by: "timestamp desc"`
   reverses).
 - `DeleteLog` removes all entries for a log name (`NOT_FOUND` if the log has no entries).
@@ -230,21 +247,41 @@ permissions are granted; later writes can export normally.
 
 ### Routing filters and hierarchy
 
-Routing uses a strict subset independent of the lenient `ListLogEntries` parser:
+Routing and `ListLogEntries` use a strict subset:
 
 - `AND`, implicit conjunction (including newlines), `OR`, `NOT`, and parentheses. As in Logging,
   `OR` binds more tightly than `AND`.
 - `logName`, `severity`, `resource.type`, `resource.labels.<key>`, `labels.<key>`, `textPayload`,
-  `jsonPayload.<path>`, `timestamp`, `receiveTimestamp`, `insertId`, `trace`, and `spanId`.
+  `jsonPayload.<path>`, `protoPayload.<path>` (such as `protoPayload.methodName` or
+  `protoPayload.authenticationInfo.principalEmail`), `operation.<path>`, `httpRequest.<field>` (such as
+  `httpRequest.status` or `httpRequest.requestMethod`), `sourceLocation.<field>`, `timestamp`,
+  `receiveTimestamp`, `insertId`, `trace`, and `spanId`. `httpRequest` and `sourceLocation` are followed by one
+  field of their type; any other path is rejected.
+- `log_id("LOG_ID")`: entries whose log ID, URL-decoded, is the argument. As in Logging, the argument is
+  not URL-encoded: `log_id("cloudaudit.googleapis.com/activity")` matches and
+  `log_id("cloudaudit.googleapis.com%2Factivity")` matches nothing.
 - Equality/inequality and ordering comparisons, string containment (`:`), and field presence
   (`:*`). JSON numeric fields compare numerically; incompatible object/scalar comparisons and failed
   scalar conversions do not match. Strings use Unicode NFKC case folding for equality, ordering,
   and containment. Containment against numeric, Boolean, and object values does not match.
   Timestamp operands accept RFC 3339 timestamps or ISO 8601 dates (`YYYY-MM-DD`); dates use midnight UTC.
+  `protoPayload` fields compare by their type in the `AuditLog` message, whatever their proto3 JSON form:
+  integers, including the 64-bit ones stored as strings (`numResponseItems`), compare as numbers and an
+  operand that is not a whole number in the field's range does not match; `Timestamp` fields compare as
+  instants; enums match their name case-insensitively and order by number. Containment against these
+  fields does not match. Fields inside a `Struct` or an `Any` (`request`, `response`, `serviceData`)
+  compare as JSON values. `httpRequest` and `sourceLocation` fields compare by their type in the same way, and
+  `httpRequest.latency` as a duration: an operand such as `"1s"`, `"250ms"` or `"3.5s"` (units `ns`, `us`,
+  `ms`, `s`, `m`, `h`) compares by length, and one that is not a duration does not match. As in Logging, these
+  fields are defaulted: an entry that does not set one compares as its default value (`0`, `""`, `false`,
+  `0s`), so `httpRequest.status<300` also matches entries without `httpRequest`; `httpRequest.status:*` and
+  `httpRequest:*` match only entries that set them.
   Quoted label keys and JSON path components are supported, as are JSON arrays. JSON presence
   distinguishes explicit nulls from missing keys. Missing scalar strings use `LogEntry` defaults;
   missing map/JSON fields fail comparisons. Severity presence (`severity:*`) is unsupported because
-  the ingestion model does not preserve explicit default-enum presence.
+  the ingestion model does not preserve explicit default-enum presence. A `severity` operand that is not a
+  severity name or number, and a `timestamp` or `receiveTimestamp` operand that is not a timestamp or date,
+  are rejected.
 
 Unsupported expressions, functions, regular expressions, global searches, and unavailable payload
 fields stop delivery for the affected sink and produce a diagnostic. This also applies to enabled
@@ -326,9 +363,33 @@ An evaluated caller's organization policy read or write through the mixin retain
 
 Folder and billing-account sink CRUD remain available when enforcement is disabled, but
 emulator-issued service-account requests for those parents fail closed in enforce mode because
-their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods and Logging entry
-ingestion/read APIs are not IAM-enforced. Local tests do not establish equivalence with real
+their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods, and the entry methods other
+than `ListLogEntries` ([Entry listing IAM](#entry-listing-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
 GCP IAM Conditions or Organization Policy enforcement.
+
+### Entry listing IAM
+
+With enforcement on, `ListLogEntries` (REST `entries.list` and gRPC) checks emulator-issued service-account
+credentials on each of its `resourceNames`, as
+[entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) requires "one or
+more of the following IAM permissions on the specified resource resourceNames": `logging.logEntries.list`,
+`logging.privateLogEntries.list` or `logging.views.access`. A caller without one of them on one of the resources
+gets HTTP 403 or gRPC `PERMISSION_DENIED`. The policy evaluated is the resource container's (a project, which
+inherits its recorded organization's policy, an organization, a folder or a billing account; for a log view, its
+container's). Anonymous and external credentials keep the emulator's bypass.
+
+Data Access audit entries (`cloudaudit.googleapis.com%2Fdata_access`) are listed only to callers with
+`logging.privateLogEntries.list` on their resource: the
+[Logs Viewer role](https://docs.cloud.google.com/logging/docs/access-control) "lets a principal access all log
+data stored in the `_Required` and `_Default` log buckets, except for data access logs", which need the Private
+Logs Viewer role. They are left out of the results, not refused.
+
+Roles, from the [Logging roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/logging):
+`roles/logging.viewer` grants `logging.logEntries.list`; `roles/logging.privateLogViewer` and
+`roles/logging.admin` grant the three permissions; `roles/logging.viewAccessor` grants
+`logging.views.access`. Among the basic roles, owner grants the three, editor and viewer
+`logging.logEntries.list` (Editor "doesn't let users [...] read Data Access audit logs that are in the
+`_Default` bucket").
 
 The wire contracts follow the [ConfigServiceV2 proto](https://github.com/googleapis/googleapis/blob/master/google/logging/v2/logging_config.proto),
 the [Logging v2 REST sink methods](https://cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.sinks),
@@ -352,8 +413,14 @@ single object rather than an array), and the message carries the
 Only entries received after the sink exists are published; nothing is backfilled when a sink is
 created or re-enabled. A missing topic, a denied writer, or a disabled Pub/Sub service is logged,
 does not fail the accepted write, and does not affect other sinks. The failed entries are not
-retried. Real Cloud Logging also writes a `logging.googleapis.com/sink_error` entry and emails the
-project owners for these errors; the emulator does neither.
+retried. For a topic that does not exist, the emulator writes a `logging.googleapis.com/sink_error`
+entry in the sink's project, named by its project ID even for a sink created under the project
+number, shaped as the [documented example](https://docs.cloud.google.com/logging/docs/export/troubleshoot): a `logging_sink`
+resource (`destination`, `name`, `project_id`), labels `activity_type_name` (`LoggingSinkConfigErrorV2`),
+`destination`, `error_code` (`topic_not_found`), `error_detail` and `sink_id`, severity `ERROR` and the
+text "Cloud Logging sink configuration error in {project}, sink {sink}: topic_not_found ()". One entry is
+written per failed delivery; the entry is stored but not routed again. Other failures (a denied writer, a
+disabled Pub/Sub service) write none, as their error codes are not documented, and no email is sent.
 
 With `iam.authorization-mode=enforce`, grant the `writerIdentity` `roles/pubsub.publisher` on the
 topic or its project. Export checks `pubsub.topics.publish` against that principal. As with Cloud
@@ -384,6 +451,15 @@ when the sink lives in another project.
   columns, numbers `FLOAT`, booleans `BOOLEAN` and strings `STRING`. An array's columns cover the
   keys of all its items. Null values, empty objects and empty arrays add no column and are left out
   of the row.
+- Audit logs: an AuditLog `protoPayload` is written to the `protopayload_auditlog` column, so
+  `cloudaudit.googleapis.com/activity` entries land in `cloudaudit_googleapis_com_activity_YYYYMMDD`
+  with `protopayload_auditlog.methodName`, `protopayload_auditlog.authenticationInfo.principalEmail`
+  and the other AuditLog fields under their own names (unsupported characters become `_`, case is
+  kept). `request`, `response` and `metadata` are `STRING` columns holding their JSON text
+  (`requestJson`, `responseJson`, `metadataJson`, `@type` included), read with `JSON_VALUE`. A
+  `serviceData` gets its type appended, shortened as the audit log table lists it
+  (`servicedata_v1_iam` for `google.iam.v1.logging.AuditData`). `operation` keeps its fields
+  (`operation.first`, `operation.last`, ...).
 - Schema: the first entries of a table determine its schema, and later entries may add columns.
   An entry whose field changes type, or whose array mixes item types or holds arrays, is written
   instead to `export_errors_YYYYMMDD` (or `export_errors` for partitioned sinks) with `logEntry` (the entry as JSON), `schemaErrorDetail`,
@@ -395,11 +471,12 @@ does not affect other sinks. BigQuery has no IAM enforcement in the emulator, so
 identity needs no `roles/bigquery.dataEditor` grant here. Inserts run under the sink lock; with the
 DuckDB sidecar they add a network round trip to the write.
 
-Deviations: real BigQuery sinks stream in small batches with some latency, shorten audit log
-payload names, store `protoPayload` and `httpRequest`, and email project owners on schema
-mismatches. The emulator inserts synchronously, has no `protoPayload` or `httpRequest` to store, and
-represents `labels` and `resource.labels` as `RECORD` columns keyed by label name (the saved
-documentation does not state their shape). Semantics follow
+Deviations: real BigQuery sinks stream in small batches with some latency, store `httpRequest`,
+and email project owners on schema mismatches. The emulator inserts synchronously, does not store
+`httpRequest` or `sourceLocation`, derives the audit columns' types from the values
+like those of `jsonPayload` (a `status.code` is `FLOAT`), and represents `labels` and
+`resource.labels` as `RECORD` columns keyed by label name (the saved documentation does not state
+their shape). Semantics follow
 [BigQuery routing](https://docs.cloud.google.com/logging/docs/export/bigquery).
 
 ## Log-based metrics
@@ -462,9 +539,76 @@ Semantics follow the [log-based metrics overview](https://docs.cloud.google.com/
 [labels](https://docs.cloud.google.com/logging/docs/logs-based-metrics/labels) and
 [distribution metrics](https://docs.cloud.google.com/logging/docs/logs-based-metrics/distribution-metrics).
 
+## Cloud Audit Logs
+
+floci-gcp writes Admin Activity audit entries, the log Google describes as "always written; you can't
+configure, exclude, or disable them" ([Cloud Audit Logs](https://docs.cloud.google.com/logging/docs/audit)),
+to `{parent}/logs/cloudaudit.googleapis.com%2Factivity`, in both IAM authorization modes. A project named
+by its number, and a service account named under `projects/-` or by its unique ID, write to the project
+ID's log, with the project ID in `project_id`. Each entry is
+an `AuditLog` `protoPayload` (see [Entry semantics](#entry-semantics)), so it is listed, routed by sinks
+and counted by log-based metrics like any other entry.
+
+| Service | Methods (`protoPayload.methodName`) | `resource.type` |
+|---|---|---|
+| IAM (`iam.googleapis.com`) | `google.iam.admin.v1.` `CreateServiceAccount`, `PatchServiceAccount`, `UpdateServiceAccount`, `DeleteServiceAccount`, `DisableServiceAccount`, `EnableServiceAccount`, `CreateServiceAccountKey`, `DeleteServiceAccountKey`, `SetIAMPolicy` | `service_account` (`email_id`, `project_id`, `unique_id`) |
+| Resource Manager (`cloudresourcemanager.googleapis.com`) | `SetIamPolicy` on a project, over REST and the IAM policy gRPC mixin | `project` (`project_id`) |
+| Cloud Logging (`logging.googleapis.com`) | `google.logging.v2.ConfigServiceV2.` `CreateSink`, `UpdateSink`, `DeleteSink` for project sinks, over REST and gRPC | `logging_sink` (`project_id`, `destination` empty, `name`) |
+
+Each entry carries `serviceName`, `methodName`, `resourceName`, `status` (`{}` on success, the call's
+code and message otherwise), `authenticationInfo` (`principalEmail` and `principalSubject` of a
+Floci-issued service-account token; empty for anonymous and external credentials), one
+`authorizationInfo` per permission the call needs (`granted` is false, and so left out of proto3 JSON,
+when IAM refused the call; IAM entries name the service account or key type in `resourceAttributes`,
+without a `service`), `requestMetadata` (`callerIp`, `callerSuppliedUserAgent`,
+`requestAttributes.time`), and the RPC `request` with its `@type`. SetIamPolicy entries add
+`serviceData` (`google.iam.v1.logging.AuditData` with the `policyDelta` of added and removed grants) and
+the resulting policy as `response`, both from the policy the call replaced and the one it stored, read
+with its write, so concurrent writers each record their own change. Severity is `NOTICE` on success and
+`ERROR` on failure. A call that IAM refuses in `enforce` mode is recorded with `PERMISSION_DENIED`.
+
+Method names and their log type follow the [IAM](https://docs.cloud.google.com/iam/docs/audit-logging),
+[Resource Manager](https://docs.cloud.google.com/resource-manager/docs/audit-logging) and
+[Cloud Logging](https://docs.cloud.google.com/logging/docs/audit-logging) audit logging pages; field
+shapes follow `google/cloud/audit/audit_log.proto` and entries captured from Google Cloud.
+
+### Data Access
+
+Data Access entries go to `{parent}/logs/cloudaudit.googleapis.com%2Fdata_access`, only when the
+`auditConfigs` of the project's IAM policy, or of its organization's, enable one of the method's permission
+types (`ADMIN_READ`, `DATA_READ` or `DATA_WRITE`) for its service or for `allServices`, and do not list the
+caller in that log type's `exemptedMembers` (the union of all matching configurations, as
+[Enable Data Access audit logs](https://docs.cloud.google.com/logging/docs/audit/configure-data-access)
+describes). IAM Credentials entries are enabled through `iam.googleapis.com` or `allServices`: its
+[audit logging page](https://docs.cloud.google.com/iam/docs/audit-logging/audit-logging-iamcreds) says they
+cannot be enabled for `iamcredentials.googleapis.com` on its own. They are off by default. Severity is
+`INFO` on success and `ERROR` on failure; a denied read is recorded when its type is enabled.
+
+| Service | Methods | Permission type | `resource.type` |
+|---|---|---|---|
+| IAM Credentials (`iamcredentials.googleapis.com`) | `GenerateAccessToken` (`DATA_READ`); `SignJwt` (`DATA_READ` or `ADMIN_READ`) | see method | `service_account` |
+| IAM | `google.iam.admin.v1.` `GetServiceAccount`, `GetServiceAccountKey`, `ListServiceAccountKeys`, `GetIAMPolicy` | `ADMIN_READ` | `service_account` |
+| Resource Manager | `GetIamPolicy` on a project | `ADMIN_READ` | `project` |
+| Cloud Logging | `google.logging.v2.ConfigServiceV2.GetSink` | `ADMIN_READ` | `logging_sink` |
+| Secret Manager (`secretmanager.googleapis.com`) | `google.cloud.secretmanager.v1.SecretManagerService.` `AccessSecretVersion` (`DATA_READ`); `GetSecret`, `GetSecretVersion`, `ListSecrets`, `ListSecretVersions`, `GetIamPolicy` (`ADMIN_READ`) | see method | `audited_resource` (`method`, `project_id`, `service`) |
+
+Permission types follow each service's audit logging page. SignJwt checks
+`iam.serviceAccounts.getAccessToken` (`DATA_READ`) and `iam.serviceAccounts.signJwt` (`ADMIN_READ`), so
+either type enables its entry; its `authorizationInfo` lists the `signJwt` check, the one the emulator
+evaluates, as `ADMIN_READ`. GenerateAccessToken requests carry `scope` and `lifetime`, SignJwt requests only
+`name`, and no secret payload or signed claims are ever recorded. Folder policies and BigQuery's always-on
+Data Access logs are not modeled.
+
+Deviations: `insertId` is a UUID; `authorizationInfo` lists each permission once, where captured project
+SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy; IAM requests carry the
+request's name and, for CreateServiceAccount, its account fields, not every field; `requestAttributes`
+always has `time`; IAM Credentials entries have no `operation`; `callerIp` is the client's address as the
+emulator sees it, never `private` or `gce-internal-ip`; entries are written synchronously; `principalEmail` is
+never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,
+and audit entries of other services, are not written.
+
 ## Not Yet Supported
 
-`TailLogEntries` (streaming), `protoPayload`/`httpRequest`/`operation`/`sourceLocation`/`split`
-fields, monitored-resource-descriptor catalog, log-based metric backfill,
-log buckets and other `ConfigServiceV2` methods, advanced filter operators, and retention/dedup
-semantics.
+`TailLogEntries` (streaming), `protoPayload` types other than AuditLog, the `split` field,
+monitored-resource-descriptor catalog, log-based metric backfill, log buckets and other `ConfigServiceV2`
+methods, advanced filter operators, and retention/dedup semantics.

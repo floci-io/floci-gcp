@@ -1,17 +1,16 @@
 package io.floci.gcp.services.kafka;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.floci.gcp.services.kafka.model.AclEntry;
 import io.floci.gcp.services.kafka.model.ClusterState;
 import io.floci.gcp.services.kafka.model.StoredAcl;
@@ -24,6 +23,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -167,7 +168,7 @@ public class KafkaService {
             cluster.setState(ClusterState.CREATING);
             clusterStore.put(name, cluster);
             ObjectNode operation = operations.start(name, "create");
-            String operationName = operation.get("name").asText();
+            String operationName = JsonNodes.text(operation.get("name"));
             lifecycle.execute(() -> provision(name, operationName));
             return operation;
         }
@@ -208,7 +209,7 @@ public class KafkaService {
             cluster.setUpdateTime(Instant.now());
             clusterStore.put(name, cluster);
             ObjectNode operation = operations.start(name, "delete");
-            String operationName = operation.get("name").asText();
+            String operationName = JsonNodes.text(operation.get("name"));
             lifecycle.execute(() -> teardown(name, operationName));
             return operation;
         }
@@ -727,9 +728,9 @@ public class KafkaService {
             }
         }
         for (ObjectNode operation : operations.unfinished()) {
-            String operationName = operation.path("name").asText();
-            String target = operation.path("metadata").path("target").asText();
-            String verb = operation.path("metadata").path("verb").asText();
+            String operationName = JsonNodes.text(operation.path("name"));
+            String target = JsonNodes.text(operation.path("metadata").path("target"));
+            String verb = JsonNodes.text(operation.path("metadata").path("verb"));
             synchronized (lock(target)) {
                 boolean clusterLeft = clusterStore.get(target).isPresent();
                 if ("delete".equals(verb) && !clusterLeft) {

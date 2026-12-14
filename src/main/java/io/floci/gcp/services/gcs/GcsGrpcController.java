@@ -5,6 +5,8 @@ import com.google.protobuf.Empty;
 import com.google.storage.v2.BidiWriteObjectRequest;
 import com.google.storage.v2.BidiWriteObjectResponse;
 import com.google.storage.v2.Bucket;
+import com.google.storage.v2.CancelResumableWriteRequest;
+import com.google.storage.v2.CancelResumableWriteResponse;
 import com.google.storage.v2.ChecksummedData;
 import com.google.storage.v2.ComposeObjectRequest;
 import com.google.storage.v2.ContentRange;
@@ -433,6 +435,17 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
     }
 
     @Override
+    public void cancelResumableWrite(CancelResumableWriteRequest request,
+            StreamObserver<CancelResumableWriteResponse> observer) {
+        unary(observer, () -> {
+            GcsStreamingUpload upload = service.getStreamingUpload(request.getUploadId());
+            requireWrite(upload.object().getBucket(), upload.object().getName());
+            service.cancelStreamingUpload(request.getUploadId());
+            return CancelResumableWriteResponse.getDefaultInstance();
+        });
+    }
+
+    @Override
     public StreamObserver<WriteObjectRequest> writeObject(StreamObserver<WriteObjectResponse> observer) {
         String authorization = authorization();
         return new StreamObserver<>() {
@@ -508,11 +521,17 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
                     fail(GcpException.invalidArgument("Non-resumable write closed without finish_write"));
                     return;
                 }
-                GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
-                synchronized (upload) {
-                    observer.onNext(WriteObjectResponse.newBuilder()
-                            .setPersistedSize(upload.size())
-                            .setPersistedDataChecksums(checksums(upload.data())).build());
+                try {
+                    GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+                    synchronized (upload) {
+                        upload.requireOpen();
+                        observer.onNext(WriteObjectResponse.newBuilder()
+                                .setPersistedSize(upload.size())
+                                .setPersistedDataChecksums(checksums(upload.data())).build());
+                    }
+                } catch (Exception e) {
+                    fail(e);
+                    return;
                 }
                 observer.onCompleted();
                 finished = true;
@@ -613,9 +632,15 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
                     fail(GcpException.invalidArgument("Non-resumable write closed without finish_write"));
                     return;
                 }
-                GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
-                synchronized (upload) {
-                    observer.onNext(status(upload));
+                try {
+                    GcsStreamingUpload upload = service.getStreamingUpload(uploadId);
+                    synchronized (upload) {
+                        upload.requireOpen();
+                        observer.onNext(status(upload));
+                    }
+                } catch (Exception e) {
+                    fail(e);
+                    return;
                 }
                 observer.onCompleted();
                 finished = true;

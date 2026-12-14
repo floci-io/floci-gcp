@@ -1,6 +1,7 @@
 package io.floci.gcp.services.cloudlogging;
 
 import com.google.api.MonitoredResource;
+import com.google.logging.type.HttpRequest;
 import com.google.logging.type.LogSeverity;
 import com.google.logging.v2.DeleteLogRequest;
 import com.google.logging.v2.ListLogEntriesRequest;
@@ -10,6 +11,8 @@ import com.google.logging.v2.ListLogsResponse;
 import com.google.logging.v2.ListMonitoredResourceDescriptorsRequest;
 import com.google.logging.v2.ListMonitoredResourceDescriptorsResponse;
 import com.google.logging.v2.LogEntry;
+import com.google.logging.v2.LogEntryOperation;
+import com.google.logging.v2.LogEntrySourceLocation;
 import com.google.logging.v2.LoggingServiceV2Grpc;
 import com.google.logging.v2.WriteLogEntriesRequest;
 import com.google.logging.v2.WriteLogEntriesResponse;
@@ -127,7 +130,17 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
         switch (proto.getPayloadCase()) {
             case TEXT_PAYLOAD -> stored.setTextPayload(proto.getTextPayload());
             case JSON_PAYLOAD -> stored.setJsonPayload(Structs.toJava(proto.getJsonPayload()));
-            default -> { /* proto_payload and unset are out of MVP scope */ }
+            case PROTO_PAYLOAD -> stored.setProtoPayload(ProtoPayloads.fromAny(proto.getProtoPayload()));
+            default -> { /* unset */ }
+        }
+        if (proto.hasOperation()) {
+            stored.setOperation(ProtoPayloads.fromMessage("operation", proto.getOperation()));
+        }
+        if (proto.hasHttpRequest()) {
+            stored.setHttpRequest(ProtoPayloads.fromMessage("httpRequest", proto.getHttpRequest()));
+        }
+        if (proto.hasSourceLocation()) {
+            stored.setSourceLocation(ProtoPayloads.fromMessage("sourceLocation", proto.getSourceLocation()));
         }
         if (proto.hasResource()) {
             stored.setResourceType(proto.getResource().getType());
@@ -168,6 +181,20 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
             builder.setTextPayload(stored.getTextPayload());
         } else if (stored.getJsonPayload() != null) {
             builder.setJsonPayload(Structs.toStruct(stored.getJsonPayload()));
+        } else if (stored.getProtoPayload() != null) {
+            builder.setProtoPayload(ProtoPayloads.toAny(stored.getProtoPayload()));
+        }
+        if (stored.getOperation() != null) {
+            builder.setOperation(ProtoPayloads.<LogEntryOperation>toMessage(stored.getOperation(),
+                    LogEntryOperation.newBuilder()));
+        }
+        if (stored.getHttpRequest() != null) {
+            builder.setHttpRequest(ProtoPayloads.<HttpRequest>toMessage(stored.getHttpRequest(),
+                    HttpRequest.newBuilder()));
+        }
+        if (stored.getSourceLocation() != null) {
+            builder.setSourceLocation(ProtoPayloads.<LogEntrySourceLocation>toMessage(stored.getSourceLocation(),
+                    LogEntrySourceLocation.newBuilder()));
         }
         MonitoredResource.Builder resource = MonitoredResource.newBuilder();
         if (stored.getResourceType() != null) {

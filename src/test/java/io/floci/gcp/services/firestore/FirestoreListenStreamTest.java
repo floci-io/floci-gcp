@@ -10,7 +10,7 @@ import com.google.firestore.v1.Value;
 import com.google.firestore.v1.Write;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
-import io.floci.gcp.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.services.firestore.model.StoredDocument;
 import io.floci.gcp.testing.ThreadStates;
 import io.grpc.Status;
@@ -164,6 +164,24 @@ class FirestoreListenStreamTest {
             assertEquals(PARENT + "/col/a", changes.get(0).getDocumentChange().getDocument().getName());
         }
         assertTrue(service.getDocument(byNumber + "/col/a").isPresent());
+    }
+
+    @Test
+    void aDocumentsTargetOutsideTheRequestsDatabaseIsRejected() {
+        assertRejected(documentsTarget(3, "projects/p1/databases/other/documents/col/a"));
+        assertRejected(documentsTarget(4, "projects/p2/databases/(default)/documents/col/a"));
+        assertRejected(documentsTarget(5, PARENT + "/col/a", "projects/p2/databases/(default)/documents/col/b"));
+        assertRejected(ListenRequest.newBuilder().setAddTarget(documentsTarget(6, PARENT + "/col/a")).build());
+    }
+
+    @Test
+    void aDocumentsTargetInANamedDatabaseIsAcceptedWhenItIsTheRequestsDatabase() {
+        String named = "projects/p1/databases/other";
+        Recorder recorder = new Recorder();
+        controller.listen(recorder).onNext(ListenRequest.newBuilder().setDatabase(named)
+                .setAddTarget(documentsTarget(2, named + "/documents/col/a")).build());
+        assertNull(recorder.error);
+        assertFalse(recorder.messages().isEmpty());
     }
 
     @Test
@@ -405,10 +423,20 @@ class FirestoreListenStreamTest {
     }
 
     private void assertRejected(Target target) {
+        assertRejected(addTarget(target));
+    }
+
+    private void assertRejected(ListenRequest request) {
         Recorder recorder = new Recorder();
-        controller.listen(recorder).onNext(addTarget(target));
+        controller.listen(recorder).onNext(request);
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(recorder.error).getCode());
         assertEquals(List.of(), recorder.messages());
+    }
+
+    private static Target documentsTarget(int targetId, String... documents) {
+        return Target.newBuilder().setTargetId(targetId)
+                .setDocuments(Target.DocumentsTarget.newBuilder().addAllDocuments(List.of(documents)))
+                .build();
     }
 
     private static ListenRequest addTarget(Target target) {

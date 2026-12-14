@@ -1,7 +1,7 @@
 package io.floci.gcp.services.cloudsql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
@@ -9,14 +9,14 @@ import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
-import io.floci.gcp.core.storage.StorageBackend;
-import io.floci.gcp.core.storage.StorageFactory;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -482,7 +482,7 @@ public class CloudSqlService {
         Map<String, Object> stored = copy(request);
         // rootPassword is write-only in the Admin API (instances.insert only) and never echoed back.
         stored.remove("rootPassword");
-        putDefault(stored, "kind", "sql#instance");
+        stored.put("kind", "sql#instance");
         stored.put("name", instance);
         stored.put("project", project);
         putDefault(stored, "backendType", "SECOND_GEN");
@@ -611,7 +611,7 @@ public class CloudSqlService {
     private Map<String, Object> normalizeDatabase(String project, String instance, CloudSqlEngine engine,
                                                   String database, Map<String, Object> request) {
         Map<String, Object> stored = copy(request);
-        putDefault(stored, "kind", "sql#database");
+        stored.put("kind", "sql#database");
         stored.put("name", database);
         stored.put("project", project);
         stored.put("instance", instance);
@@ -632,7 +632,7 @@ public class CloudSqlService {
                                               String host, Map<String, Object> request) {
         Map<String, Object> stored = copy(request);
         stored.remove("password");
-        putDefault(stored, "kind", "sql#user");
+        stored.put("kind", "sql#user");
         stored.put("name", user);
         stored.put("project", project);
         stored.put("instance", instance);
@@ -717,7 +717,7 @@ public class CloudSqlService {
             }
         }
         if (preference != null) {
-            putDefault(preference, "kind", "sql#locationPreference");
+            preference.put("kind", "sql#locationPreference");
         }
         if (!isBlank(zone)) {
             instance.put("gceZone", zone);

@@ -439,7 +439,6 @@ public class PubSubService {
                 && subProto.hasMessageRetentionDuration()) {
             MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
         }
-        keepDefaultRetention(stored);
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
                 PushOidcToken.of(subProto.getPushConfig()));
@@ -463,8 +462,11 @@ public class PubSubService {
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "expiration_policy" -> stored.setExpirationPolicy(subProto.hasExpirationPolicy()
-                        ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                case "expiration_policy" -> {
+                    keepDefaultRetention(stored);
+                    stored.setExpirationPolicy(subProto.hasExpirationPolicy()
+                            ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -485,7 +487,7 @@ public class PubSubService {
     }
 
     // A subscription stored before the default was written gets it from the expiration policy it has
-    // before the update, so that an update of the policy does not move it.
+    // before that policy changes, so that the change does not move it.
     private static void keepDefaultRetention(StoredSubscription stored) {
         if (stored.getMessageRetentionDuration() == null) {
             stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
@@ -540,7 +542,6 @@ public class PubSubService {
         if (retentionMasked) {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }
-        keepDefaultRetention(stored);
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                 blankToNull(pushEndpoint), pushOidcToken);
 
@@ -565,6 +566,7 @@ public class PubSubService {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
+            keepDefaultRetention(stored);
             stored.setExpirationPolicy(copyOrNull(expirationPolicy));
         }
         // After the expiration policy, so that the default follows a policy from the same request.

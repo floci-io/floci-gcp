@@ -1233,6 +1233,19 @@ class PubSubSubscriberControllerTest {
             service.getSubscription(name).setMessageRetentionDuration(null);
         }
 
+        RecordingObserver<Subscription> refused = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(31))))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("expiration_policy").addPaths("push_config.attributes")).build(), refused);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(refused.error.get()).getCode());
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .putLabels("team", "data"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), new RecordingObserver<>());
+        assertNull(service.getSubscription("projects/p1/subscriptions/grpc").getMessageRetentionDuration());
+
         RecordingObserver<Subscription> updated = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")

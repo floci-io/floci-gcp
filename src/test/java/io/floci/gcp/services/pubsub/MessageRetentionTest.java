@@ -41,6 +41,8 @@ class MessageRetentionTest {
         assertEquals("259200s", MessageRetention.subscriptionDefault(Map.of("ttl", "259200s")));
         assertEquals("604800s", MessageRetention.subscriptionDefault(Map.of("ttl", "soon")));
         assertEquals("604800s", MessageRetention.subscriptionDefault(Map.of("ttl", "0s")));
+        assertEquals("604800s", MessageRetention.subscriptionDefault(Map.of("ttl", "599s")));
+        assertEquals("600s", MessageRetention.subscriptionDefault(Map.of("ttl", "600s")));
         assertEquals("604800s", MessageRetention.subscriptionDefault(Map.of("ttl", 86400)));
     }
 

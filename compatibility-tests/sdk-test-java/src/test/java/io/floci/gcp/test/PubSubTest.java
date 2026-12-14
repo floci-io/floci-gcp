@@ -1191,8 +1191,8 @@ class PubSubTest {
         ProjectSubscriptionName subName =
                 ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("default-retention"));
         Subscription unset = Subscription.newBuilder().setName(subName.toString()).build();
-        topicAdminClient.createTopic(topicName);
         try {
+            topicAdminClient.createTopic(topicName);
             Subscription created = subscriptionAdminClient.createSubscription(
                     subName, topicName, PushConfig.getDefaultInstance(), 10);
             assertThat(created.getMessageRetentionDuration()).isEqualTo(seconds(604800));

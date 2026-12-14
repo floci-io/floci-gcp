@@ -462,8 +462,11 @@ public class PubSubService {
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "expiration_policy" -> stored.setExpirationPolicy(subProto.hasExpirationPolicy()
-                        ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                case "expiration_policy" -> {
+                    keepDefaultRetention(stored);
+                    stored.setExpirationPolicy(subProto.hasExpirationPolicy()
+                            ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -481,6 +484,14 @@ public class PubSubService {
         }
         subStore.put(subProto.getName(), stored);
         return stored;
+    }
+
+    // A subscription stored before the default was written gets it from the expiration policy it has
+    // before that policy changes, so that the change does not move it.
+    private static void keepDefaultRetention(StoredSubscription stored) {
+        if (stored.getMessageRetentionDuration() == null) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
     }
 
     public StoredSubscription updateSubscription(String name,
@@ -555,6 +566,7 @@ public class PubSubService {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
+            keepDefaultRetention(stored);
             stored.setExpirationPolicy(copyOrNull(expirationPolicy));
         }
         // After the expiration policy, so that the default follows a policy from the same request.

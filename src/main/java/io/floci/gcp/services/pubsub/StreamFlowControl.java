@@ -26,12 +26,13 @@ final class StreamFlowControl {
     }
 
     /**
-     * Pub/Sub stops before a message would take the stream over a limit, but always sends a message to a
-     * stream that holds none. What the subscription no longer leases (acked, nacked, expired or dropped by
-     * a seek) stops counting.
+     * "When there are `max_outstanding_bytes` or more worth of messages currently sent to the streaming
+     * pull client that have not yet been acked or nacked, the server will stop sending more messages"
+     * (pubsub.proto). So the message that reaches the byte limit is still sent. What the subscription no
+     * longer leases (acked, nacked, expired or dropped by a seek) stops counting.
      */
-    boolean hasRoomFor(long bytes, Set<String> leasedAckIds) {
-        if (outstanding.size() < sweepAt && fits(bytes)) {
+    boolean hasRoom(Set<String> leasedAckIds) {
+        if (outstanding.size() < sweepAt && belowLimits()) {
             return true;
         }
         outstanding.entrySet().removeIf(sent -> {
@@ -44,7 +45,7 @@ final class StreamFlowControl {
         // A stream that is never full would keep every ended lease. Sweeping again once the count has
         // doubled bounds that at the cost of one pass per doubling.
         sweepAt = Math.max(FIRST_SWEEP, 2 * outstanding.size());
-        return fits(bytes);
+        return belowLimits();
     }
 
     int tracked() {
@@ -59,9 +60,8 @@ final class StreamFlowControl {
         outstandingBytes += bytes;
     }
 
-    private boolean fits(long bytes) {
-        return outstanding.isEmpty()
-                || ((maxMessages == 0 || outstanding.size() < maxMessages)
-                        && (maxBytes == 0 || outstandingBytes + bytes <= maxBytes));
+    private boolean belowLimits() {
+        return (maxMessages == 0 || outstanding.size() < maxMessages)
+                && (maxBytes == 0 || outstandingBytes < maxBytes);
     }
 }

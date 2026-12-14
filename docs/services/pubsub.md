@@ -381,10 +381,11 @@ Pub/Sub answers `INVALID_ARGUMENT`. REST `publish` has no such check.
 ## StreamingPull Flow Control
 
 A stream holds no more unacknowledged messages than the `max_outstanding_messages` and
-`max_outstanding_bytes` of its first request allow. Zero or less means no limit. A message that
-would take the stream over the byte limit waits, unless the stream holds nothing. The stream gets
-more once its messages are acknowledged, nacked, expired or dropped by a seek. Setting either
-field or the subscription on a later request ends the stream with `INVALID_ARGUMENT`.
+`max_outstanding_bytes` of its first request allow. Zero or less means no limit. A stream gets
+messages while it holds fewer bytes than `max_outstanding_bytes`, so the message that reaches the
+limit is still sent. The stream gets more once its messages are acknowledged, nacked, expired or
+dropped by a seek. Setting either field or the subscription on a later request ends the stream
+with `INVALID_ARGUMENT`.
 
 The byte count is the size of the data, the attributes and the ordering key. Pub/Sub counts a
 different size, so it can stop a few messages earlier or later than the emulator does.

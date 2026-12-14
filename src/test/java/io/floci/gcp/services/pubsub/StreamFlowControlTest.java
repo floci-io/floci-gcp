@@ -16,27 +16,39 @@ class StreamFlowControlTest {
         StreamFlowControl flowControl = new StreamFlowControl(2, 0);
 
         flowControl.sent("a", 10);
-        assertTrue(flowControl.hasRoomFor(10, Set.of("a")));
+        assertTrue(flowControl.hasRoom(Set.of("a")));
         flowControl.sent("b", 10);
-        assertFalse(flowControl.hasRoomFor(10, Set.of("a", "b")));
+        assertFalse(flowControl.hasRoom(Set.of("a", "b")));
     }
 
     @Test
-    void hasNoRoomForAMessageThatWouldPassTheByteLimit() {
+    void hasRoomUntilTheOutstandingBytesPassTheByteLimit() {
         StreamFlowControl flowControl = new StreamFlowControl(0, 25);
-        flowControl.sent("a", 10);
 
-        assertTrue(flowControl.hasRoomFor(15, Set.of("a")));
-        assertFalse(flowControl.hasRoomFor(16, Set.of("a")));
+        flowControl.sent("a", 10);
+        flowControl.sent("b", 10);
+        assertTrue(flowControl.hasRoom(Set.of("a", "b")));
+        flowControl.sent("c", 10);
+        assertFalse(flowControl.hasRoom(Set.of("a", "b", "c")));
+    }
+
+    @Test
+    void hasNoRoomOnceTheOutstandingBytesEqualTheByteLimit() {
+        StreamFlowControl flowControl = new StreamFlowControl(0, 20);
+
+        flowControl.sent("a", 10);
+        assertTrue(flowControl.hasRoom(Set.of("a")));
+        flowControl.sent("b", 10);
+        assertFalse(flowControl.hasRoom(Set.of("a", "b")));
     }
 
     @Test
     void anEmptyStreamHasRoomForAMessageOverTheByteLimit() {
         StreamFlowControl flowControl = new StreamFlowControl(0, 3);
 
-        assertTrue(flowControl.hasRoomFor(1000, Set.of()));
+        assertTrue(flowControl.hasRoom(Set.of()));
         flowControl.sent("a", 1000);
-        assertFalse(flowControl.hasRoomFor(1, Set.of("a")));
+        assertFalse(flowControl.hasRoom(Set.of("a")));
     }
 
     @Test
@@ -44,11 +56,11 @@ class StreamFlowControlTest {
         StreamFlowControl flowControl = new StreamFlowControl(2, 40);
         flowControl.sent("a", 20);
         flowControl.sent("b", 20);
-        assertFalse(flowControl.hasRoomFor(10, Set.of("a", "b")));
+        assertFalse(flowControl.hasRoom(Set.of("a", "b")));
 
-        assertTrue(flowControl.hasRoomFor(20, Set.of("b")));
+        assertTrue(flowControl.hasRoom(Set.of("b")));
         flowControl.sent("c", 20);
-        assertFalse(flowControl.hasRoomFor(1, Set.of("b", "c")));
+        assertFalse(flowControl.hasRoom(Set.of("b", "c")));
     }
 
     @Test
@@ -57,9 +69,9 @@ class StreamFlowControlTest {
         StreamFlowControl farFromItsLimit = new StreamFlowControl(0, 1_000_000_000);
 
         for (int i = 0; i < 100_000; i++) {
-            assertTrue(emptyMessages.hasRoomFor(0, Set.of()));
+            assertTrue(emptyMessages.hasRoom(Set.of()));
             emptyMessages.sent("ack-" + i, 0);
-            assertTrue(farFromItsLimit.hasRoomFor(10, Set.of()));
+            assertTrue(farFromItsLimit.hasRoom(Set.of()));
             farFromItsLimit.sent("ack-" + i, 10);
         }
 
@@ -72,15 +84,15 @@ class StreamFlowControlTest {
         StreamFlowControl flowControl = new StreamFlowControl(3000, 0);
         Set<String> leased = new HashSet<>();
         for (int i = 0; i < 3000; i++) {
-            assertTrue(flowControl.hasRoomFor(1, leased));
+            assertTrue(flowControl.hasRoom(leased));
             flowControl.sent("ack-" + i, 1);
             leased.add("ack-" + i);
         }
         assertEquals(3000, flowControl.tracked());
-        assertFalse(flowControl.hasRoomFor(1, leased));
+        assertFalse(flowControl.hasRoom(leased));
 
         leased.remove("ack-7");
-        assertTrue(flowControl.hasRoomFor(1, leased));
+        assertTrue(flowControl.hasRoom(leased));
         assertEquals(2999, flowControl.tracked());
     }
 
@@ -95,7 +107,7 @@ class StreamFlowControlTest {
             negative.sent("ack-" + i, 1_000_000);
         }
 
-        assertTrue(zero.hasRoomFor(1_000_000, leased));
-        assertTrue(negative.hasRoomFor(1_000_000, leased));
+        assertTrue(zero.hasRoom(leased));
+        assertTrue(negative.hasRoom(leased));
     }
 }

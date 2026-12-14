@@ -1014,7 +1014,7 @@ public class PubSubService {
                 if (maxBytes > 0 && count > 0 && resultBytes + responseBytes > maxBytes) {
                     break;
                 }
-                if (flowControl != null && !flowControl.hasRoomFor(bytes, deliveredMap.keySet())) {
+                if (flowControl != null && !flowControl.hasRoom(deliveredMap.keySet())) {
                     break;
                 }
                 resultBytes += responseBytes;

@@ -173,12 +173,27 @@ class PubSubStreamingPullFlowControlTest {
     }
 
     @Test
-    void streamStopsBeforeAMessageWouldPassMaxOutstandingBytes() {
+    void streamStopsOnceItHoldsMaxOutstandingBytesOrMore() {
         publish(6, 1000);
 
-        Stream stream = open(SUBSCRIPTION, 0, 2500);
+        assertEquals(3, open(SUBSCRIPTION, 0, 2500).messages().size());
+        assertEquals(2, open(SUBSCRIPTION, 0, 2000).messages().size());
+    }
 
-        assertEquals(2, stream.messages().size());
+    @Test
+    void streamGoesOnOnceItHoldsLessThanMaxOutstandingBytes() {
+        publish(8, 1000);
+        Stream stream = open(SUBSCRIPTION, 0, 2500);
+        assertEquals(3, stream.messages().size());
+
+        stream.requests.onNext(StreamingPullRequest.newBuilder()
+                .addAckIds(stream.messages().get(0).getAckId()).build());
+        assertEquals(4, stream.messages().size());
+
+        stream.requests.onNext(StreamingPullRequest.newBuilder()
+                .addAckIds(stream.messages().get(1).getAckId())
+                .addAckIds(stream.messages().get(2).getAckId()).build());
+        assertEquals(6, stream.messages().size());
     }
 
     @Test

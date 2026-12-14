@@ -3954,6 +3954,27 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aParameterizedTypeNestedInACastTargetOrInAFunctionBodyIsRefusedLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT CAST(['a'] AS ARRAY<STRING(10)>) AS v",
+                "SELECT CAST(STRUCT('a' AS a) AS STRUCT<a STRING(10)>) AS v",
+                "CREATE TEMP FUNCTION f(x INT64) AS (CAST(x AS STRING(10))); SELECT f(1) AS v",
+        }) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Parameterized types are not allowed in CAST expressions."));
+        }
+        query(Map.of("query", "SELECT CAST(['a'] AS ARRAY<STRING>) AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v", equalTo("a"));
+        query(Map.of("query", "CREATE TEMP FUNCTION f(x INT64) AS (CAST(x AS STRING)); SELECT f(1) AS v",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("1"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

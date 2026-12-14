@@ -1641,6 +1641,7 @@ final class SqlDialectTranslator {
         typeDecimalLiterals();
         castNumericAverages();
         rewriteTypedArrayLiterals();
+        refuseParameterizedCasts();
         rewriteArraySubscripts();
         rewriteSelectAsStruct();
         rewriteIndexedStructWildcards();
@@ -13112,7 +13113,8 @@ final class SqlDialectTranslator {
     }
 
     /**
-     * BigQuery refuses a parameterized target type in a cast, {@code CAST(x AS STRING(10))}, while DuckDB would run it.
+     * BigQuery refuses a parameterized target type in a cast, {@code CAST(x AS STRING(10))}, while DuckDB would run it,
+     * including one nested in the target, {@code ARRAY<STRING(10)>} or {@code STRUCT<a STRING(10)>}.
      */
     private void refuseParameterizedCasts() {
         for (int i = 0; i < tokens.size(); i++) {
@@ -13137,9 +13139,11 @@ final class SqlDialectTranslator {
                 }
             }
             List<Token> target = as < 0 ? List.of() : significant(as + 1, close);
-            if (target.size() >= 3 && target.get(0).kind == Kind.IDENT
-                    && COERCION_TYPE_NAMES.containsKey(target.get(0).upper()) && target.get(1).isPunct("(")) {
-                throw invalidQuery("Parameterized types are not allowed in CAST expressions.");
+            for (int k = 0; k + 1 < target.size(); k++) {
+                if (target.get(k).kind == Kind.IDENT && COERCION_TYPE_NAMES.containsKey(target.get(k).upper())
+                        && target.get(k + 1).isPunct("(")) {
+                    throw invalidQuery("Parameterized types are not allowed in CAST expressions.");
+                }
             }
         }
     }

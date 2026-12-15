@@ -267,6 +267,36 @@ class GcsScopedTokenRestIntegrationTest {
 	}
 
 	@Test
+	void restoreWithCopySourceAclRejectsDownscopedTokens() {
+		bucket = "scoped-restore-" + System.nanoTime();
+		given()
+				.contentType("application/json")
+				.queryParam("project", "test-project")
+				.body(Map.of("name", bucket, "softDeletePolicy", Map.of("retentionDurationSeconds", "604800")))
+				.when().post("/storage/v1/b")
+				.then()
+				.statusCode(200);
+		String generation = upload(null, "folder/file.txt", "data").statusCode(200).extract().path("generation");
+		given().when().delete("/storage/v1/b/{bucket}/o/{object}", bucket, "folder/file.txt").then().statusCode(204);
+		String authorization = bearer(mint("folder/", USER));
+
+		given()
+				.header("Authorization", authorization)
+				.queryParam("generation", generation)
+				.queryParam("copySourceAcl", true)
+				.when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "folder/file.txt")
+				.then()
+				.statusCode(403)
+				.body("error.status", equalTo("PERMISSION_DENIED"));
+		given()
+				.header("Authorization", authorization)
+				.queryParam("generation", generation)
+				.when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "folder/file.txt")
+				.then()
+				.statusCode(200);
+	}
+
+	@Test
 	void composeCopyAndRewriteRequireSourceReadAndDestinationWrite() {
 		upload(null, "allowed/source.txt", "source").statusCode(200);
 		upload(null, "allowed_sibling/source.txt", "source").statusCode(200);

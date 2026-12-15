@@ -136,7 +136,9 @@ The CAB parser supports Cloud Storage bucket resources and these permissions:
 
 `legacyObjectReader` allows object reads; `objectViewer` allows object reads and
 lists; `legacyBucketWriter` allows object writes, deletes and lists;
-`objectUser` allows object reads, writes, deletes and lists.
+`objectUser` allows object reads, writes, deletes and lists. None of them
+grants `storage.objects.setIamPolicy`, so a downscoped token cannot restore an
+object with `copySourceAcl` on a bucket without uniform bucket-level access.
 
 `availabilityCondition` is optional. Without it, the rule applies to the whole
 bucket. When present, the condition is one or more of these expressions joined

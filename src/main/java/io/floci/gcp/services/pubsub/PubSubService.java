@@ -405,6 +405,29 @@ public class PubSubService {
             int maxDeliveryAttempts,
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
+        return createSubscription(name, topicName, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery);
+    }
+
+    public StoredSubscription createSubscription(String name,
+            String topicName,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            int maxDeliveryAttempts,
+            boolean enableMessageOrdering,
+            boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
         String retention = blankToNull(messageRetentionDuration);
         MessageRetention.requireInRange(retention);
@@ -418,6 +441,7 @@ public class PubSubService {
         }
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
+        String pushEndpointVersion = PushAttributes.version(pushAttributes);
         int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : 10;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
@@ -427,6 +451,7 @@ public class PubSubService {
         sub.setFilter(blankToNull(filter));
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
+        setPushEndpointVersion(sub, pushEndpointVersion);
         sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -473,10 +498,11 @@ public class PubSubService {
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
-                PushOidcToken.of(subProto.getPushConfig()));
+                PushOidcToken.of(subProto.getPushConfig()), subProto.getPushConfig().getAttributesMap());
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
+            setPushEndpointVersion(stored, pushConfigChange.version());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -563,6 +589,29 @@ public class PubSubService {
             Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
+        return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery, updateMaskPaths);
+    }
+
+    public StoredSubscription updateSubscription(String name,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            Boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            Integer maxDeliveryAttempts,
+            Boolean enableMessageOrdering,
+            Boolean enableExactlyOnceDelivery,
+            List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
         StoredSubscription stored = getSubscription(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
@@ -575,7 +624,7 @@ public class PubSubService {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
-                blankToNull(pushEndpoint), pushOidcToken);
+                blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -593,6 +642,7 @@ public class PubSubService {
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
+            setPushEndpointVersion(stored, pushConfigChange.version());
         }
         if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
@@ -632,15 +682,23 @@ public class PubSubService {
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
         modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
-                pushConfig == null ? null : PushOidcToken.of(pushConfig));
+                pushConfig == null ? null : PushOidcToken.of(pushConfig),
+                pushConfig == null ? null : pushConfig.getAttributesMap());
     }
 
     public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
+        modifyPushConfig(subName, pushEndpoint, token, null);
+    }
+
+    public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token,
+            Map<String, String> attributes) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
         requireServiceAccountEmail(token);
+        String version = PushAttributes.version(attributes);
         stored.setPushEndpoint(pushEndpoint);
         setPushOidcToken(stored, token);
+        setPushEndpointVersion(stored, version);
         subStore.put(subName, stored);
     }
 
@@ -666,10 +724,11 @@ public class PubSubService {
     }
 
     /**
-     * The push endpoint and OIDC token an update leaves: a child mask changes only that field, an unmappable path is
-     * INVALID_ARGUMENT (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
+     * The push endpoint, OIDC token and endpoint version an update leaves: a child mask changes only that field, an
+     * unmappable path is INVALID_ARGUMENT
+     * (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
      */
-    private record PushConfigChange(String endpoint, PushOidcToken token) {
+    private record PushConfigChange(String endpoint, PushOidcToken token, String version) {
         private static final String ROOT = "push_config";
         private static final String ENDPOINT = ROOT + ".push_endpoint";
         private static final String TOKEN = ROOT + ".oidc_token";
@@ -678,7 +737,7 @@ public class PubSubService {
 
         /** Null when the mask leaves the push config alone. */
         static PushConfigChange of(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
-                String endpoint, PushOidcToken token) {
+                String endpoint, PushOidcToken token, Map<String, String> attributes) {
             List<String> paths = replaceAll ? List.of(ROOT) : updateMaskPaths.stream()
                     .map(PubSubService::jsonMaskToProtoMask)
                     .filter(path -> path.equals(ROOT) || path.startsWith(ROOT + "."))
@@ -687,13 +746,14 @@ public class PubSubService {
                 return null;
             }
             for (String path : paths) {
-                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE).contains(path)) {
+                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE, PushAttributes.MASK_PATH)
+                        .contains(path)) {
                     throw GcpException.invalidArgument("Unsupported update mask path: " + path);
                 }
             }
             if (paths.contains(ROOT)) {
                 requireServiceAccountEmail(token);
-                return new PushConfigChange(endpoint, token);
+                return new PushConfigChange(endpoint, token, PushAttributes.version(attributes));
             }
             String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
             String email = stored.getPushOidcServiceAccountEmail();
@@ -712,8 +772,16 @@ public class PubSubService {
             if (email == null && (tokenSupplied || paths.contains(TOKEN_EMAIL) || audience != null)) {
                 throw missingServiceAccountEmail();
             }
-            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience));
+            String version = paths.contains(PushAttributes.MASK_PATH)
+                    ? PushAttributes.version(attributes) : stored.getPushEndpointVersion();
+            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience),
+                    version);
         }
+    }
+
+    // Pub/Sub keeps the endpoint version of a push subscription only.
+    private static void setPushEndpointVersion(StoredSubscription sub, String version) {
+        sub.setPushEndpointVersion(sub.hasPushEndpoint() ? version : null);
     }
 
     private void setPushOidcToken(StoredSubscription sub, PushOidcToken token) {
@@ -1777,7 +1845,7 @@ public class PubSubService {
                 .anyMatch(mask -> mask.equals(path) || mask.startsWith(path + "."));
     }
 
-    private static String jsonMaskToProtoMask(String path) {
+    static String jsonMaskToProtoMask(String path) {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);

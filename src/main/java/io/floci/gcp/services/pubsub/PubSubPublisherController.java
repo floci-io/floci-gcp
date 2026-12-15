@@ -122,7 +122,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                         + requestSize + " in the request, but the maximum value is "
                         + MAX_PUBLISH_REQUEST_BYTES + ".");
             }
-            List<String> ids = service.publish(request.getTopic(), request.getMessagesList());
+            List<String> ids = service.publishRequest(request.getTopic(), request.getMessagesList());
             responseObserver.onNext(PublishResponse.newBuilder().addAllMessageIds(ids).build());
             responseObserver.onCompleted();
         } catch (Exception e) {

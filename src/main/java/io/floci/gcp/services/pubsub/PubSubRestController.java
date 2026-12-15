@@ -161,7 +161,7 @@ public class PubSubRestController {
         StoredSubscription subscription = service.createSubscription(
                 name,
                 topic,
-                intValue(body, "ackDeadlineSeconds"),
+                int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"),
                 stringMap(body, "labels"),
                 booleanValue(body, "retainAckedMessages"),
                 messageRetention(body, "message_retention_duration"),
@@ -173,7 +173,7 @@ public class PubSubRestController {
                 expirationPolicy(body),
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
-                maxDeliveryAttempts(body),
+                maxDeliveryAttempts(body, "dead_letter_policy"),
                 booleanValue(body, "enableMessageOrdering"),
                 booleanValue(body, "enableExactlyOnceDelivery"));
         return Response.ok(subscriptionResponse(subscription, PushAttributes.ofCreated(subscription))).build();
@@ -215,9 +215,10 @@ public class PubSubRestController {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
+        int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
-                intValue(subscriptionBody, "ackDeadlineSeconds"),
+                int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
                 stringMap(subscriptionBody, "labels"),
                 optionalBooleanValue(subscriptionBody, "retainAckedMessages"),
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
@@ -229,7 +230,7 @@ public class PubSubRestController {
                 expirationPolicy(subscriptionBody),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
-                maxDeliveryAttempts(subscriptionBody) == 0 ? null : maxDeliveryAttempts(subscriptionBody),
+                maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
                 maskPaths);
@@ -254,7 +255,7 @@ public class PubSubRestController {
                          @PathParam("subscription") String subscriptionId,
                          Map<String, Object> body) {
         body = RestFieldNames.toJsonNames(body, PullRequest.getDescriptor());
-        int maxMessages = intValue(body, "maxMessages");
+        int maxMessages = int32Value(body, "maxMessages", "max_messages");
         List<Map<String, Object>> messages = service.pull(
                         subscriptionName(project, subscriptionId), maxMessages > 0 ? maxMessages : 1)
                 .stream()
@@ -712,9 +713,10 @@ public class PubSubRestController {
                 ? SubscriptionRetryPolicy.toStored(policy) : null;
     }
 
-    private static int maxDeliveryAttempts(Map<String, Object> body) {
+    private static int maxDeliveryAttempts(Map<String, Object> body, String policyPath) {
         Map<String, Object> deadLetterPolicy = objectMap(body, "deadLetterPolicy");
-        return deadLetterPolicy == null ? 0 : intValue(deadLetterPolicy, "maxDeliveryAttempts");
+        return deadLetterPolicy == null ? 0
+                : int32Value(deadLetterPolicy, "maxDeliveryAttempts", policyPath + ".max_delivery_attempts");
     }
 
     private String canonical(String resource) {
@@ -778,17 +780,6 @@ public class PubSubRestController {
     private static String stringValue(Map<?, ?> body, String key) {
         Object value = value(body, key);
         return value == null ? null : value.toString();
-    }
-
-    private static int intValue(Map<String, Object> body, String key) {
-        Object value = value(body, key);
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        if (value instanceof String string && !string.isBlank()) {
-            return Integer.parseInt(string);
-        }
-        return 0;
     }
 
     // proto3 JSON: a missing or null int32 is 0, a numeric string or an integral float is accepted,

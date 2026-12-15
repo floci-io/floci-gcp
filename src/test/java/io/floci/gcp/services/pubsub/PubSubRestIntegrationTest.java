@@ -2030,18 +2030,26 @@ class PubSubRestIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"messages\": [{\"data\": \"eA==\", \"ordering_key\": \"k\"}, {\"data\": \"eQ==\"}]}")
                 .when().post(base + "/topics/t:publish").then().statusCode(200);
-        // A pull without a count returns one message.
-        List<String> ackIds = given().urlEncodingEnabled(false).contentType("application/json")
+        // Without the count the emulator returns one message.
+        List<String> firstAckIds = given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"max_messages\": 2}")
                 .when().post(sub + ":pull").then().statusCode(200)
                 .body("receivedMessages", hasSize(2))
                 .body("receivedMessages[0].message.orderingKey", equalTo("k"))
                 .extract().path("receivedMessages.ackId");
-        String quotedAckIds = "[\"" + String.join("\", \"", ackIds) + "\"]";
         given().urlEncodingEnabled(false).contentType("application/json")
-                .body("{\"ack_ids\": " + quotedAckIds + ", \"ack_deadline_seconds\": \"soon\"}")
+                .body("{\"ack_ids\": " + quoted(firstAckIds) + ", \"ack_deadline_seconds\": \"soon\"}")
                 .when().post(sub + ":modifyAckDeadline").then().statusCode(400)
                 .body("error.message", equalTo("Invalid value at 'ack_deadline_seconds' (TYPE_INT32), \"soon\""));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"ack_ids\": " + quoted(firstAckIds) + ", \"ack_deadline_seconds\": 0}")
+                .when().post(sub + ":modifyAckDeadline").then().statusCode(200);
+        List<String> ackIds = given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"maxMessages\": 2}")
+                .when().post(sub + ":pull").then().statusCode(200)
+                .body("receivedMessages", hasSize(2))
+                .extract().path("receivedMessages.ackId");
+        String quotedAckIds = quoted(ackIds);
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"ack_ids\": " + quotedAckIds + "}")
                 .when().post(sub + ":acknowledge").then().statusCode(200);
@@ -2137,5 +2145,56 @@ class PubSubRestIntegrationTest {
                 "pushConfig.oidcToken.serviceAccountEmail", 400);
 
         assertOidcSubscriptionIntact();
+    }
+    @Test
+    void malformedIntegerInARequestBodyIsRefusedWithItsProtoPath() {
+        String project = "pubsub-bad-integers";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/t";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/s").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"ack_deadline_seconds\": \"bad\"}")
+                .when().put(base + "/subscriptions/refused").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'ack_deadline_seconds' (TYPE_INT32), \"bad\""));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"deadLetterPolicy\": {\"deadLetterTopic\": \"" + topic
+                        + "\", \"maxDeliveryAttempts\": 1.5}}")
+                .when().put(base + "/subscriptions/refused").then().statusCode(400)
+                .body("error.message", equalTo(
+                        "Invalid value at 'dead_letter_policy.max_delivery_attempts' (TYPE_INT32), 1.5"));
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+
+        // The body is read whatever the mask names.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"ackDeadlineSeconds\": \"\"}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/s").then().statusCode(400)
+                .body("error.message", equalTo(
+                        "Invalid value at 'subscription.ack_deadline_seconds' (TYPE_INT32), \"\""));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"dead_letter_policy\": {\"dead_letter_topic\": \"" + topic
+                        + "\", \"max_delivery_attempts\": true}}, \"update_mask\": \"dead_letter_policy\"}")
+                .when().patch(base + "/subscriptions/s").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at"
+                        + " 'subscription.dead_letter_policy.max_delivery_attempts' (TYPE_INT32), true"));
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"max_messages\": \"bad\"}")
+                .when().post(base + "/subscriptions/s:pull").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'max_messages' (TYPE_INT32), \"bad\""));
+
+        // A number in a string and a whole number with a fraction part are read.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"ackDeadlineSeconds\": \"20\"}, \"updateMask\": \"ackDeadlineSeconds\"}")
+                .when().patch(base + "/subscriptions/s").then().statusCode(200)
+                .body("ackDeadlineSeconds", equalTo(20));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"ackDeadlineSeconds\": 30.0}, \"updateMask\": \"ackDeadlineSeconds\"}")
+                .when().patch(base + "/subscriptions/s").then().statusCode(200)
+                .body("ackDeadlineSeconds", equalTo(30));
+    }
+
+    private static String quoted(List<String> values) {
+        return "[\"" + String.join("\", \"", values) + "\"]";
     }
 }

@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
@@ -56,7 +57,7 @@ class PubSubSchemaServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new PubSubSchemaService(new InMemoryStorage<>(), clock, this::nextId);
+        service = new PubSubSchemaService(new InMemoryStorage<>(), clock, IamServices.inMemory(), this::nextId);
     }
 
     private String nextId() {
@@ -493,7 +494,7 @@ class PubSubSchemaServiceTest {
         stored.setRevisions(List.of(new StoredSchemaRevision("aaaaaaaa", V1, "2026-01-01T00:00:00Z"),
                 new StoredSchemaRevision("bbbbbbbb", V2, "2026-01-01T00:00:01Z")));
         store.put(NAME, stored);
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         StoredSchemaSettings last = service.bind("projects/p1/topics/topic1", null,
                 new TopicSchemaSettings.Values(NAME, "JSON", "", "bbbbbbbb"), TopicSchemaSettings.Named.ALL);
         assertRefused("INVALID_ARGUMENT", "You have passed an invalid argument to the service (argument=Last "
@@ -523,11 +524,11 @@ class PubSubSchemaServiceTest {
     @Test
     void aRevisionMadeAfterARestartSortsAfterTheStoredOnesWhileTheClockStandsStill() {
         InMemoryStorage<String, StoredSchema> store = new InMemoryStorage<>();
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         service.create(PARENT, "states", AVRO, V1);
         service.commit(NAME, NAME, AVRO, V2);
 
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         service.commit(NAME, NAME, AVRO, V2);
         service.create(PARENT, "others", AVRO, V1);
 

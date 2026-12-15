@@ -252,6 +252,31 @@ normalization, domain-scoped project names, and disabled-mode controls. The comp
 in the isolated enforcing native run. See the [Scheduler inventory](services/scheduler.md#iam-enforcement)
 for local condition semantics and unsupported targets.
 
+### Pub/Sub schema evidence
+
+- The [Pub/Sub access control reference](https://docs.cloud.google.com/pubsub/docs/access-control) names the
+  permission of each schema method and whether it is checked on the schema or on the project.
+- Live `testIamPermissions` on a schema accepted `attach`, `commit`, `delete`, `get`, `getIamPolicy`,
+  `listRevisions`, `rollback` and `setIamPolicy`, and refused `create`, `list` and `validate` as not valid
+  for the resource. That is the same split between schema and project.
+- IAM API `roles.get` for the five `roles/pubsub.*` roles in the adapter and for the basic roles. Both
+  editor roles hold `pubsub.schemas.getIamPolicy` and no other Pub/Sub `getIamPolicy`. `roles/viewer`
+  holds `pubsub.schemas.attach` and `pubsub.schemas.getIamPolicy`, `roles/pubsub.viewer` does not.
+- Live policy methods on a schema: the empty policy with etag `ACAB`, `NOT_FOUND` for a missing schema,
+  and `INVALID_ARGUMENT` for a name with a revision, also for a caller that may not set policies.
+
+No restricted caller could be made for the probes, so the permission of each method was not observed as a
+denial. `pubsub.schemas.attach` is in the role slices but no method checks it: the reference does not
+list it for topic creation or update. `CreateSchema` is evaluated on the project, because the REST
+request carries the schema id in the query.
+
+`PubSubIamAuthorizationAdapterServiceTest` inventories the handlers of both Pub/Sub REST controllers and
+the three gRPC controllers, and the permission and target of each schema method.
+`PubSubSchemaIamEnforceIntegrationTest` and `PubSubSchemaIamDisabledIntegrationTest` share one contract
+over REST and gRPC. With the schema controllers removed from the adapter, eight of its ten tests failed
+with successful requests where denials were expected. `PubSubIamEnforcementTest` repeats the read,
+denial and `testIamPermissions` paths with the official Java REST and gRPC clients.
+
 ### Firebase Auth evidence
 
 - [Identity Platform access control](https://docs.cloud.google.com/identity-platform/docs/access-control)

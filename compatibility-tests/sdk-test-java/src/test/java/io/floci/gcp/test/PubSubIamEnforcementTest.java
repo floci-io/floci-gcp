@@ -13,11 +13,15 @@ import com.google.api.services.cloudresourcemanager.model.Expr;
 import com.google.api.services.cloudresourcemanager.model.Policy;
 import com.google.api.services.cloudresourcemanager.model.SetIamPolicyRequest;
 import com.google.api.services.pubsub.Pubsub;
+import com.google.api.services.pubsub.model.CommitSchemaRequest;
 import com.google.api.services.pubsub.model.PullRequest;
+import com.google.api.services.pubsub.model.Schema;
 import com.google.api.services.pubsub.model.Subscription;
 import com.google.api.services.pubsub.model.TestIamPermissionsRequest;
 import com.google.api.services.pubsub.model.Topic;
 import com.google.cloud.pubsub.v1.Publisher;
+import com.google.cloud.pubsub.v1.SchemaServiceClient;
+import com.google.cloud.pubsub.v1.SchemaServiceSettings;
 import com.google.cloud.pubsub.v1.SubscriptionAdminClient;
 import com.google.cloud.pubsub.v1.SubscriptionAdminSettings;
 import com.google.cloud.pubsub.v1.TopicAdminClient;
@@ -62,6 +66,7 @@ class PubSubIamEnforcementTest {
     private ManagedChannel channel;
     private TopicAdminClient callerGrpc;
     private SubscriptionAdminClient callerSubscriptions;
+    private SchemaServiceClient callerSchemas;
 
     @BeforeEach
     void setup() throws Exception {
@@ -96,12 +101,17 @@ class PubSubIamEnforcementTest {
                 .setTransportChannelProvider(FixedTransportChannelProvider.create(
                         GrpcTransportChannel.create(channel)))
                 .setCredentialsProvider(NoCredentialsProvider.create()).build());
+        callerSchemas = SchemaServiceClient.create(SchemaServiceSettings.newBuilder()
+                .setTransportChannelProvider(FixedTransportChannelProvider.create(
+                        GrpcTransportChannel.create(channel)))
+                .setCredentialsProvider(NoCredentialsProvider.create()).build());
     }
 
     @AfterEach
     void close() throws Exception {
         callerGrpc.close();
         callerSubscriptions.close();
+        callerSchemas.close();
         channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
     }
 
@@ -155,6 +165,46 @@ class PubSubIamEnforcementTest {
         } else {
             assertThat(callerRest.projects().subscriptions().get(second).execute().getName()).isEqualTo(second);
             assertThat(callerSubscriptions.getSubscription(second).getName()).isEqualTo(second);
+        }
+    }
+
+    @Test
+    void officialClientsReadTheSchemaTheyAreGrantedAndChangeNothing() throws Exception {
+        String parent = "projects/" + project;
+        String first = parent + "/schemas/first";
+        String second = parent + "/schemas/second";
+        Schema avro = new Schema().setType("AVRO").setDefinition(
+                "{\"type\":\"record\",\"name\":\"State\",\"fields\":[{\"name\":\"name\",\"type\":\"string\"}]}");
+        setup.projects().schemas().create(parent, avro).setSchemaId("first").execute();
+        setup.projects().schemas().create(parent, avro).setSchemaId("second").execute();
+        grantProject("roles/pubsub.viewer", "resource.name == '" + first + "'");
+
+        assertThat(callerRest.projects().schemas().get(first).execute().getName()).isEqualTo(first);
+        assertThat(callerSchemas.getSchema(first).getName()).isEqualTo(first);
+        List<String> requested = List.of("pubsub.schemas.get", "pubsub.schemas.commit");
+        assertThat(callerRest.projects().schemas().testIamPermissions(first,
+                new TestIamPermissionsRequest().setPermissions(requested)).execute().getPermissions())
+                .containsExactlyElementsOf(enforce ? requested.subList(0, 1) : requested);
+        if (enforce) {
+            assertThatThrownBy(() -> callerRest.projects().schemas().get(second).execute())
+                    .isInstanceOfSatisfying(GoogleJsonResponseException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(403));
+            assertThatThrownBy(() -> callerSchemas.getSchema(second)).hasMessageContaining("PERMISSION_DENIED");
+            assertThatThrownBy(() -> callerRest.projects().schemas().list(parent).execute())
+                    .isInstanceOfSatisfying(GoogleJsonResponseException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(403));
+            assertThatThrownBy(() -> callerRest.projects().schemas().commit(first,
+                    new CommitSchemaRequest().setSchema(avro)).execute())
+                    .isInstanceOfSatisfying(GoogleJsonResponseException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(403));
+            assertThatThrownBy(() -> callerSchemas.deleteSchema(first)).hasMessageContaining("PERMISSION_DENIED");
+            assertThatThrownBy(() -> callerRest.projects().schemas().getIamPolicy(first).execute())
+                    .isInstanceOfSatisfying(GoogleJsonResponseException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(403));
+            assertThat(setup.projects().schemas().listRevisions(first).execute().getSchemas()).hasSize(1);
+        } else {
+            assertThat(callerRest.projects().schemas().get(second).execute().getName()).isEqualTo(second);
+            assertThat(callerSchemas.getSchema(second).getName()).isEqualTo(second);
         }
     }
 

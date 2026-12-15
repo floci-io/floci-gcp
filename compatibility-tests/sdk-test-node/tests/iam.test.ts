@@ -62,11 +62,13 @@ describe('IAM', () => {
 
   it('should get an empty IAM policy', async () => {
     const resp = await post(`${saBase()}/${email}:getIamPolicy`) as {
-      version: number;
-      bindings: unknown[];
+      version?: number;
+      bindings?: unknown[];
+      etag: string;
     };
-    expect(resp.version).toBe(1);
-    expect(resp.bindings).toHaveLength(0);
+    expect(resp.version ?? 0).toBe(0);
+    expect(resp.bindings ?? []).toHaveLength(0);
+    expect(resp.etag).toBe('ACAB');
   });
 
   it('should set and get IAM policy', async () => {

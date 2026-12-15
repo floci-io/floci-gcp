@@ -111,7 +111,8 @@ func TestIAM(t *testing.T) {
 
 	t.Run("GetIamPolicy", func(t *testing.T) {
 		resp := iamPost(t, base+"/"+email+":getIamPolicy", map[string]interface{}{})
-		assert.Equal(t, float64(1), resp["version"])
+		assert.Empty(t, resp["version"])
+		assert.Equal(t, "ACAB", resp["etag"])
 		bindings, _ := resp["bindings"].([]interface{})
 		assert.Empty(t, bindings)
 	})

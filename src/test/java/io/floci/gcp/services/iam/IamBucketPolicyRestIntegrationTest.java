@@ -1,17 +1,45 @@
 package io.floci.gcp.services.iam;
 
+import com.google.iam.v1.GetIamPolicyRequest;
+import com.google.iam.v1.IAMPolicyGrpc;
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class IamBucketPolicyRestIntegrationTest {
+    @TestHTTPResource
+    URI endpoint;
+
+    @Test
+    void bucketWithoutAStoredPolicyReadsVersionOneOverRestAndTheSharedGrpcService() throws InterruptedException {
+        String bucket = createBucket(false);
+
+        given().when().get("/storage/v1/b/" + bucket + "/iam")
+                .then().statusCode(200).body("version", equalTo(1));
+
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
+        try {
+            assertEquals(1, IAMPolicyGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS)
+                    .getIamPolicy(GetIamPolicyRequest.newBuilder().setResource("buckets/" + bucket).build())
+                    .getVersion());
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
 
     @Test
     void rejectsConditionalPolicyWithoutUniformBucketLevelAccessAndLeavesPolicyUnchanged() {

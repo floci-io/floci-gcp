@@ -100,9 +100,15 @@ final class SqlDialectTranslator {
     /**
      * An ORDER BY item: an output column {@code position} (1-based, 0 otherwise), or an identifier {@code path}
      * (null otherwise) the result's columns may type, and the {@code column} of {@link OrderByTypes#typingSql}
-     * that types it otherwise (null for a position).
+     * that types it otherwise (null for a position). For a path that names a STRUCT select alias, or a field of one,
+     * {@code declaredNames} are the declared names of fields stored as {@code _field_N}, by path relative to the item's
+     * value, so its type is written with BigQuery's names; null when not known.
      */
-    record OrderByItem(int position, List<String> path, String column) {}
+    record OrderByItem(int position, List<String> path, String column, Map<List<String>, String> declaredNames) {
+        OrderByItem(int position, List<String> path, String column) {
+            this(position, path, column, null);
+        }
+    }
 
     /**
      * A supported script translated for one DuckDB session. {@code setupSql} holds temporary
@@ -263,6 +269,10 @@ final class SqlDialectTranslator {
     private final Map<Map<String, List<Token>>, Map<String, String>> declaredFieldRenames = new IdentityHashMap<>();
     /** For a typed constructor's alias fields, each declared name read through a field stored under another name. */
     private final Map<Map<String, List<Token>>, Map<String, String>> structPathRemap = new IdentityHashMap<>();
+    /** An ORDER BY path inlined from a STRUCT alias: the alias's fields and the stored-key path it read. */
+    private record InlinedAliasPath(Map<String, List<Token>> fields, List<String> path, Token last) {}
+    /** Each inlined ORDER BY alias path, keyed by the first token of its replacement, for {@link #orderByTypes}. */
+    private final Map<Token, InlinedAliasPath> inlinedAliasPaths = new IdentityHashMap<>();
     /** For the fields of a STRUCT select alias, the declared names of those renamed to {@code _field_N}, by path. */
     private final Map<Map<String, List<Token>>, Map<List<String>, String>> structDeclaredNames =
             new IdentityHashMap<>();
@@ -4584,6 +4594,10 @@ final class SqlDialectTranslator {
             return null;
         }
         int end = clauseEnd(outermost.by() + 1, depth);
+        int quantifier = nextSignificant(select + 1, outermost.order());
+        int listStart = quantifier >= 0 && (tokens.get(quantifier).isKeyword("DISTINCT")
+                || tokens.get(quantifier).isKeyword("ALL")) ? quantifier : select;
+        Map<String, Map<String, List<Token>>> structAliases = structSelectAliases(listStart, outermost.order(), depth);
         List<OrderByItem> items = new ArrayList<>();
         StringBuilder appended = new StringBuilder();
         for (int[] range : orderItemRanges(outermost.by() + 1, end)) {
@@ -4608,7 +4622,31 @@ final class SqlDialectTranslator {
                 fromAlias.addAll(path.subList(renamed.names(), path.size()));
                 path = List.copyOf(fromAlias);
             }
-            items.add(new OrderByItem(0, path, column));
+            Map<String, List<Token>> fields = path == null ? null
+                    : structAliases.get(path.getFirst().toLowerCase(Locale.ROOT));
+            List<String> prefix = fields == null ? null : path.subList(1, path.size()).stream()
+                    .map(segment -> segment.toLowerCase(Locale.ROOT)).toList();
+            InlinedAliasPath inlined = inlinedAliasPaths.get(only);
+            if (fields == null && inlined != null && item.getLast() == inlined.last()) {
+                // A path the alias passes already inlined, ORDER BY s.m, is named from the alias it read; one read
+                // further, s.arr[OFFSET(0)].m, is another value.
+                fields = inlined.fields();
+                prefix = inlined.path();
+            }
+            Map<List<String>, String> declared = null;
+            if (fields != null) {
+                // Paths below the item's value, as the engine walks its type.
+                declared = new HashMap<>();
+                for (Map.Entry<List<String>, String> entry
+                        : structDeclaredNames.getOrDefault(fields, Map.of()).entrySet()) {
+                    List<String> declaredPath = entry.getKey();
+                    if (declaredPath.size() > prefix.size() && declaredPath.subList(0, prefix.size()).equals(prefix)) {
+                        declared.put(List.copyOf(declaredPath.subList(prefix.size(), declaredPath.size())),
+                                entry.getValue());
+                    }
+                }
+            }
+            items.add(new OrderByItem(0, path, column, declared == null ? null : Map.copyOf(declared)));
         }
         if (items.isEmpty()) {
             return null;
@@ -15438,9 +15476,11 @@ final class SqlDialectTranslator {
                     next = nextDot < 0 ? -1 : nextSignificant(nextDot + 1, end);
                 }
             }
+            List<String> orderByPath = null;
             if (expression != null && orderBy) {
                 // The path is kept in stored names, which the anonymous fields and the described result use.
                 List<String> path = new ArrayList<>(List.of(topRemap.getOrDefault(fieldKey, fieldKey)));
+                orderByPath = path;
                 Map<String, List<Token>> nested = nestedStructFields(expression);
                 List<Token> current = expression;
                 int last = field;
@@ -15514,8 +15554,13 @@ final class SqlDialectTranslator {
             }
             List<Token> replacement = new ArrayList<>();
             replacement.add(Token.raw(orderBy ? "list_extract([" : "("));
+            boolean refused = expression.size() == 1 && expression.getFirst().text.startsWith("error(");
             replacement.addAll(expression);
             replacement.add(Token.raw(orderBy ? "], 1)" : ")"));
+            if (orderByPath != null && fields != null && !refused) {
+                inlinedAliasPaths.put(replacement.getFirst(),
+                        new InlinedAliasPath(fields, List.copyOf(orderByPath), replacement.getLast()));
+            }
             tokens.subList(i, field + 1).clear();
             tokens.addAll(i, replacement);
             // A nested path is longer than its replacement, so the clause's end moves with it.
@@ -15937,7 +15982,8 @@ final class SqlDialectTranslator {
         } else {
             return;
         }
-        if (close >= as) {
+        if (close >= as || previousSignificant(as - 1) != close) {
+            // A constructor read further, STRUCT(...).m AS s, is not the alias's value.
             return;
         }
         if (!fields.isEmpty()) {

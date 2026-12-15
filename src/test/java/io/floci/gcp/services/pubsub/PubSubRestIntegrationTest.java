@@ -1965,6 +1965,132 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void protoFieldNamesAreReadInRequestBodiesAndInTheMaskQuery() {
+        String project = "pubsub-proto-names";
+        String base = "/v1/projects/" + project;
+        String sub = base + "/subscriptions/s";
+        String topic = "projects/" + project + "/topics/t";
+        String dead = "projects/" + project + "/topics/d";
+        String hook = "http://127.0.0.1:1/hook";
+        for (String name : List.of("t", "d")) {
+            given().contentType("application/json").body("{}")
+                    .when().put(base + "/topics/" + name).then().statusCode(200);
+        }
+
+        given().contentType("application/json")
+                .body("""
+                        {
+                          "topic": "%s",
+                          "ack_deadline_seconds": 33,
+                          "retain_acked_messages": true,
+                          "message_retention_duration": "1200s",
+                          "enable_message_ordering": true,
+                          "expiration_policy": {"ttl": "172800s"},
+                          "retry_policy": {"minimum_backoff": "11s", "maximum_backoff": "111s"},
+                          "dead_letter_policy": {"dead_letter_topic": "%s", "max_delivery_attempts": 7},
+                          "labels": {"snake_key": "v"}
+                        }
+                        """.formatted(topic, dead))
+                .when().put(sub).then().statusCode(200)
+                .body("ackDeadlineSeconds", equalTo(33))
+                .body("retainAckedMessages", equalTo(true))
+                .body("messageRetentionDuration", equalTo("1200s"))
+                .body("enableMessageOrdering", equalTo(true))
+                .body("expirationPolicy", equalTo(Map.of("ttl", "172800s")))
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "11s", "maximumBackoff", "111s")))
+                .body("deadLetterPolicy", equalTo(Map.of("deadLetterTopic", dead, "maxDeliveryAttempts", 7)))
+                .body("labels", equalTo(Map.of("snake_key", "v")));
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"ack_deadline_seconds\": 44}, \"update_mask\": \"ack_deadline_seconds\"}")
+                .when().patch(sub).then().statusCode(200).body("ackDeadlineSeconds", equalTo(44));
+        given().contentType("application/json").queryParam("update_mask", "ack_deadline_seconds")
+                .body("{\"subscription\": {\"ack_deadline_seconds\": 45, \"labels\": {\"not\": \"masked\"}}}")
+                .when().patch(sub).then().statusCode(200)
+                .body("ackDeadlineSeconds", equalTo(45))
+                .body("labels", equalTo(Map.of("snake_key", "v")));
+        // Every mask of the request is applied.
+        given().contentType("application/json").queryParam("updateMask", "ackDeadlineSeconds")
+                .body("{\"subscription\": {\"ackDeadlineSeconds\": 47, \"labels\": {\"m\": \"n\"}}, "
+                        + "\"update_mask\": \"labels\"}")
+                .when().patch(sub).then().statusCode(200)
+                .body("ackDeadlineSeconds", equalTo(47))
+                .body("labels", equalTo(Map.of("m", "n")));
+        // The later spelling wins.
+        patchSubscription(sub, "{\"ackDeadlineSeconds\": 20, \"ack_deadline_seconds\": 30}", "ackDeadlineSeconds",
+                200, "ackDeadlineSeconds", 30);
+        patchSubscription(sub, "{\"ack_deadline_seconds\": 31, \"ackDeadlineSeconds\": 21}", "ackDeadlineSeconds",
+                200, "ackDeadlineSeconds", 21);
+        patchSubscription(sub, "{\"retryPolicy\": {\"minimum_backoff\": \"13s\", \"maximum_backoff\": \"113s\"}, "
+                + "\"dead_letter_policy\": {\"deadLetterTopic\": \"" + dead + "\", \"max_delivery_attempts\": 9}}",
+                "retry_policy,deadLetterPolicy", 200, "deadLetterPolicy.maxDeliveryAttempts", 9);
+        given().when().get(sub).then().statusCode(200)
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "13s", "maximumBackoff", "113s")));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"messages\": [{\"data\": \"eA==\", \"ordering_key\": \"k\"}, {\"data\": \"eQ==\"}]}")
+                .when().post(base + "/topics/t:publish").then().statusCode(200);
+        // A pull without a count returns one message.
+        List<String> ackIds = given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"max_messages\": 2}")
+                .when().post(sub + ":pull").then().statusCode(200)
+                .body("receivedMessages", hasSize(2))
+                .body("receivedMessages[0].message.orderingKey", equalTo("k"))
+                .extract().path("receivedMessages.ackId");
+        String quotedAckIds = "[\"" + String.join("\", \"", ackIds) + "\"]";
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"ack_ids\": " + quotedAckIds + ", \"ack_deadline_seconds\": \"soon\"}")
+                .when().post(sub + ":modifyAckDeadline").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'ack_deadline_seconds' (TYPE_INT32), \"soon\""));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"ack_ids\": " + quotedAckIds + "}")
+                .when().post(sub + ":acknowledge").then().statusCode(200);
+        // A message that was not acknowledged would come back after this.
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"ackIds\": " + quotedAckIds + ", \"ackDeadlineSeconds\": 0}")
+                .when().post(sub + ":modifyAckDeadline").then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"maxMessages\": 2}")
+                .when().post(sub + ":pull").then().statusCode(200).body("receivedMessages", empty());
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"push_config\": {\"push_endpoint\": \"" + hook + "\", "
+                        + "\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(200);
+        given().when().get(sub).then().statusCode(200).body("pushConfig", equalTo(Map.of("pushEndpoint", hook)));
+        // A message field in both spellings is merged, and so is a map in it.
+        patchSubscription(sub, "{\"push_config\": {\"push_endpoint\": \"" + hook + "\", "
+                + "\"attributes\": {\"foo\": \"bar\"}}, \"pushConfig\": {\"attributes\": {\"baz\": \"qux\"}}}",
+                "pushConfig", 200, "pushConfig", Map.of("pushEndpoint", hook,
+                        "attributes", Map.of("foo", "bar", "baz", "qux", "x-goog-version", "v1")));
+
+        given().contentType("application/json")
+                .body("{\"message_retention_duration\": \"900s\"}")
+                .when().put(base + "/topics/named").then().statusCode(200)
+                .body("messageRetentionDuration", equalTo("900s"));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"message_retention_duration\": \"1200s\"}, "
+                        + "\"update_mask\": \"message_retention_duration\"}")
+                .when().patch(base + "/topics/t").then().statusCode(200)
+                .body("messageRetentionDuration", equalTo("1200s"));
+        given().contentType("application/json").queryParam("update_mask", "message_retention_duration")
+                .body("{\"topic\": {\"message_retention_duration\": \"1500s\", \"labels\": {\"not\": \"masked\"}}}")
+                .when().patch(base + "/topics/t").then().statusCode(200)
+                .body("messageRetentionDuration", equalTo("1500s"))
+                .body("$", not(hasKey("labels")));
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/s\", \"labels\": {\"a\": \"b\"}}")
+                .when().put(base + "/snapshots/snap").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"snapshot\": {\"labels\": {\"c\": \"d\"}}, \"update_mask\": \"labels\"}")
+                .when().patch(base + "/snapshots/snap").then().statusCode(200)
+                .body("labels", equalTo(Map.of("c", "d")));
+        given().contentType("application/json").queryParam("update_mask", "labels")
+                .body("{\"snapshot\": {\"labels\": {\"e\": \"f\"}}}")
+                .when().patch(base + "/snapshots/snap").then().statusCode(200)
+                .body("labels", equalTo(Map.of("e", "f")));
+    }
+
+    @Test
     void audienceOnlyMaskIsRejectedWhenTheSubscriptionHasNoOidcToken() {
         String project = "pubsub-oidc-mask-notoken";
         oidcSub = "/v1/projects/" + project + "/subscriptions/s";

@@ -153,7 +153,7 @@ public class PubSubRestController {
                 stringValue(body, "filter"),
                 pushEndpoint(body),
                 pushOidcToken(body),
-                pushAttributes(body),
+                pushAttributes(body, "push_config"),
                 objectMap(body, "bigqueryConfig"),
                 expirationPolicy(body),
                 retryPolicy(body),
@@ -197,7 +197,7 @@ public class PubSubRestController {
                                        Map<String, Object> body) {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(updateMask, body));
-        Map<String, String> pushAttributes = pushAttributes(subscriptionBody);
+        Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 intValue(subscriptionBody, "ackDeadlineSeconds"),
@@ -287,7 +287,7 @@ public class PubSubRestController {
             endpoint = "";
         }
         service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body),
-                pushAttributes(body));
+                pushAttributes(body, "push_config"));
         return Response.ok(Map.of()).build();
     }
 
@@ -665,9 +665,9 @@ public class PubSubRestController {
         return pushConfig == null ? null : stringValue(pushConfig, "pushEndpoint");
     }
 
-    private static Map<String, String> pushAttributes(Map<String, Object> body) {
+    private static Map<String, String> pushAttributes(Map<String, Object> body, String pushConfigPath) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
-        return pushConfig == null ? null : stringMap(pushConfig, "attributes");
+        return pushConfig == null ? null : PushAttributes.fromJson(pushConfig.get("attributes"), pushConfigPath);
     }
 
     private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body) {

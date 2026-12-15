@@ -342,7 +342,9 @@ floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is conf
 rejects restricted callers configuring OIDC targets in enforce mode.
 
 `PushConfig.attributes` can name the endpoint version as `x-goog-version`: `v1`, `v1beta1` or `v1beta2`. Any
-other value is `INVALID_ARGUMENT`. As in Pub/Sub, a push subscription keeps its version, the responses of
+other value is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on an `UpdateSubscription`
+whose mask names `push_config` or `push_config.attributes`. Another update does not read the version of the
+request and answers with the one the subscription has. As in Pub/Sub, a push subscription keeps its version, the responses of
 `CreateSubscription` and `UpdateSubscription` show it in `push_config.attributes`, and a get or a list
 leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
 the request, for a pull subscription too. floci-gcp sends the same request body for every version.

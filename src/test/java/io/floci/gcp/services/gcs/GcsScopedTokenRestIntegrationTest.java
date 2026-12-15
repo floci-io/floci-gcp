@@ -23,6 +23,7 @@ class GcsScopedTokenRestIntegrationTest {
 	private static final String READER = "inRole:roles/storage.legacyObjectReader";
 	private static final String VIEWER = "inRole:roles/storage.objectViewer";
 	private static final String WRITER = "inRole:roles/storage.legacyBucketWriter";
+	private static final String USER = "inRole:roles/storage.objectUser";
 
 	@Inject
 	CredentialTokenService tokenService;
@@ -220,6 +221,47 @@ class GcsScopedTokenRestIntegrationTest {
 		given()
 				.header("Authorization", authorization)
 				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "c/file.txt")
+				.then()
+				.statusCode(403);
+	}
+
+	@Test
+	void folderBoundaryWithObjectUserGrantsObjectsAndListingUnderTheFolder() {
+		upload(null, "other/file.txt", "other").statusCode(200);
+		String bucketName = "projects/_/buckets/" + bucket;
+		String authorization = bearer(exchange(boundary(boundaryRule(USER,
+				"resource.name.startsWith('" + bucketName + "/objects/folder/')"
+						+ " || resource.name.startsWith('" + bucketName + "/folders/folder/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('folder/')"))));
+
+		upload(authorization, "folder/file.txt", "data").statusCode(200);
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "folder/file.txt")
+				.then()
+				.statusCode(200)
+				.body(equalTo("data"));
+		given()
+				.header("Authorization", authorization)
+				.queryParam("prefix", "folder/")
+				.when().get("/storage/v1/b/{bucket}/o", bucket)
+				.then()
+				.statusCode(200)
+				.body("items.name", equalTo(List.of("folder/file.txt")));
+		given()
+				.header("Authorization", authorization)
+				.when().delete("/storage/v1/b/{bucket}/o/{object}", bucket, "folder/file.txt")
+				.then()
+				.statusCode(204);
+
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "other/file.txt")
+				.then()
+				.statusCode(403);
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o", bucket)
 				.then()
 				.statusCode(403);
 	}

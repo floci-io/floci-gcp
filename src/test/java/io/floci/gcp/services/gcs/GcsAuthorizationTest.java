@@ -25,6 +25,7 @@ class GcsAuthorizationTest {
 	private static final String READER = "inRole:roles/storage.legacyObjectReader";
 	private static final String VIEWER = "inRole:roles/storage.objectViewer";
 	private static final String WRITER = "inRole:roles/storage.legacyBucketWriter";
+	private static final String USER = "inRole:roles/storage.objectUser";
 
 	private final InMemoryStorage<String, StoredCredentialToken> store = new InMemoryStorage<>();
 	private final CredentialTokenService tokenService =
@@ -183,6 +184,29 @@ class GcsAuthorizationTest {
 		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "a/file"));
 		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "b/file"));
 		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "c/file"));
+	}
+
+	@Test
+	void objectUserGrantsObjectReadWriteAndListing() {
+		String token = mint("bucket", "t/", USER);
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "t/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectWrite(bearer(token), "bucket", "t/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectDelete(bearer(token), "bucket", "t/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", "t/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "u/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
+	}
+
+	@Test
+	void folderConditionGrantsNoObjectAccessOrListing() {
+		String token = mint(conditioned("bucket", List.of(USER),
+				CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/folders/t/")));
+
+		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "t/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectWrite(bearer(token), "bucket", "t/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", "t/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
 	}
 
 	@Test

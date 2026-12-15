@@ -21,11 +21,19 @@ public class CredentialAccessBoundaryParser {
 	static final String LEGACY_OBJECT_READER = "inRole:roles/storage.legacyObjectReader";
 	static final String OBJECT_VIEWER = "inRole:roles/storage.objectViewer";
 	static final String LEGACY_BUCKET_WRITER = "inRole:roles/storage.legacyBucketWriter";
+	static final String OBJECT_USER = "inRole:roles/storage.objectUser";
 
 	private static final Set<String> SUPPORTED_PERMISSIONS = Set.of(
 			LEGACY_OBJECT_READER,
 			OBJECT_VIEWER,
-			LEGACY_BUCKET_WRITER);
+			LEGACY_BUCKET_WRITER,
+			OBJECT_USER);
+	/**
+	 * The bucket's resource collections a {@code resource.name} prefix may name. GCS evaluates objects as
+	 * {@code objects/} and hierarchical-namespace folders as {@code folders/}; floci-gcp has no folders, so
+	 * a {@code folders/} prefix is accepted but never holds.
+	 */
+	private static final List<String> RESOURCE_COLLECTIONS = List.of("objects", "folders");
 	private static final Pattern RESOURCE_PATTERN =
 			Pattern.compile("^//storage\\.googleapis\\.com/projects/_/buckets/([^/]+)$");
 	private static final Pattern RESOURCE_NAME_PREFIX_PATTERN =
@@ -155,8 +163,7 @@ public class CredentialAccessBoundaryParser {
 		Matcher resourceMatcher = RESOURCE_NAME_PREFIX_PATTERN.matcher(expression);
 		if (resourceMatcher.matches()) {
 			String resourcePrefix = parseOnlyStringArgument(resourceMatcher.group(1));
-			String objectsStart = CredentialAccessBoundaryRule.objectResourceName(bucket, "");
-			if (!resourcePrefix.startsWith(objectsStart) && !objectsStart.startsWith(resourcePrefix)) {
+			if (!namesBucketCollection(bucket, resourcePrefix)) {
 				throw invalidGrant("resource.name prefix does not match availableResource bucket");
 			}
 			return CredentialAccessBoundaryCondition.resourceName(resourcePrefix);
@@ -174,6 +181,12 @@ public class CredentialAccessBoundaryParser {
 		}
 
 		throw invalidGrant("unsupported availabilityCondition expression");
+	}
+
+	private static boolean namesBucketCollection(String bucket, String resourcePrefix) {
+		return RESOURCE_COLLECTIONS.stream()
+				.map(collection -> CredentialAccessBoundaryRule.bucketResourceName(bucket) + "/" + collection + "/")
+				.anyMatch(start -> resourcePrefix.startsWith(start) || start.startsWith(resourcePrefix));
 	}
 
 	private static String parseOnlyStringArgument(String argument) {

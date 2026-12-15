@@ -19,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +60,26 @@ class PubSubStreamDeliveryServiceTest {
     }
 
     @Test
+    void streamPullGetsNothingWhileThePublishCallRunsHoweverLongItTakes() {
+        List<String> gotDuringThePublish = new CopyOnWriteArrayList<>();
+        Runnable unregister = service.registerMessageListener(SUBSCRIPTION, () -> {
+            clock.advance(DELAY.multipliedBy(2));
+            gotDuringThePublish.addAll(data(streamPull()));
+        });
+
+        service.publish(TOPIC, List.of(message("first"), message("second")));
+        unregister.run();
+
+        assertEquals(List.of(), gotDuringThePublish);
+        assertTrue(streamPull().isEmpty());
+        clock.advance(DELAY.minusMillis(1));
+        assertTrue(streamPull().isEmpty());
+
+        clock.advance(Duration.ofMillis(1));
+        assertEquals(List.of("first", "second"), data(streamPull()));
+    }
+
+    @Test
     void unaryPullReturnsAMessageRightAfterItsPublish() {
         publish("fresh");
 
@@ -76,6 +97,15 @@ class PubSubStreamDeliveryServiceTest {
         assertEquals(List.of("old"), data(streamPull()));
 
         clock.advance(DELAY);
+        assertEquals(List.of("fresh"), data(streamPull()));
+    }
+
+    @Test
+    void streamPullDeliversAMessageNackedAfterAUnaryPullAtOnce() {
+        publish("fresh");
+        ReceivedMessage pulled = service.pull(SUBSCRIPTION, 10).getFirst();
+        service.modifyAckDeadline(SUBSCRIPTION, List.of(pulled.getAckId()), 0);
+
         assertEquals(List.of("fresh"), data(streamPull()));
     }
 
@@ -101,6 +131,44 @@ class PubSubStreamDeliveryServiceTest {
 
         clock.advance(DELAY);
         assertTrue(delivered.await(5, TimeUnit.SECONDS), "no wake-up after the delay");
+    }
+
+    @Test
+    void dueWakeIsDeliveredWhileAStreamOfAnotherSubscriptionIsBusy() throws Exception {
+        String otherTopic = "projects/p1/topics/t2";
+        String otherSubscription = "projects/p1/subscriptions/s2";
+        service.createTopic(otherTopic);
+        service.createSubscription(otherSubscription, otherTopic, 10);
+        AtomicBoolean published = new AtomicBoolean();
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch delivered = new CountDownLatch(1);
+        service.registerMessageListener(SUBSCRIPTION, () -> {
+            streamPull();
+            if (published.get()) {
+                busy.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        service.registerMessageListener(otherSubscription, () -> {
+            if (!streamPull(otherSubscription).isEmpty()) {
+                delivered.countDown();
+            }
+        });
+
+        publish("fresh");
+        published.set(true);
+        clock.advance(DELAY);
+        assertTrue(busy.await(5, TimeUnit.SECONDS), "the first subscription was not woken");
+
+        service.publish(otherTopic, List.of(message("other")));
+        clock.advance(DELAY);
+        assertTrue(delivered.await(5, TimeUnit.SECONDS), "the busy stream held up the wake of another subscription");
+        release.countDown();
     }
 
     @Test
@@ -135,11 +203,19 @@ class PubSubStreamDeliveryServiceTest {
     }
 
     private void publish(String data) {
-        service.publish(TOPIC, List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8(data)).build()));
+        service.publish(TOPIC, List.of(message(data)));
+    }
+
+    private static PubsubMessage message(String data) {
+        return PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8(data)).build();
     }
 
     private List<ReceivedMessage> streamPull() {
-        return service.pullForStream(SUBSCRIPTION, 0, 10, null, new StreamFlowControl(0, 0)).messages();
+        return streamPull(SUBSCRIPTION);
+    }
+
+    private List<ReceivedMessage> streamPull(String subscription) {
+        return service.pullForStream(subscription, 0, 10, null, new StreamFlowControl(0, 0)).messages();
     }
 
     private static List<String> data(List<ReceivedMessage> messages) {

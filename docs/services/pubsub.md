@@ -410,9 +410,9 @@ different size, so it can stop a few messages earlier or later than the emulator
 On a subscription with message ordering, the oldest open stream receives every message. Pub/Sub
 spreads the ordering keys over the open streams.
 
-A stream gets a message `stream-delivery-delay` after its publish, 10 ms by default. Pub/Sub also
-answers `Publish` before it delivers, so a client knows the message ID before the message arrives.
-Unary `Pull` returns a message at once.
+A stream gets a message `stream-delivery-delay` after its `Publish` call has ended, 10 ms by default, so
+a client that publishes and subscribes has the message ID before the message arrives. Pub/Sub does not
+promise that order. Unary `Pull` and redeliveries are not delayed.
 
 ## IAM Policies
 

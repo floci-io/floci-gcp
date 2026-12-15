@@ -280,9 +280,9 @@ class ServiceUsageEnforcementIntegrationTest {
         assertEquals("projects/" + project, info.getMetadataOrThrow("consumer"));
 
         enable(project, "bigtable.googleapis.com");
-        StatusRuntimeException unimplemented = assertThrows(StatusRuntimeException.class,
+        StatusRuntimeException missing = assertThrows(StatusRuntimeException.class,
                 () -> bigtable.mutateRow(byTable));
-        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode());
+        assertEquals(Status.Code.NOT_FOUND, missing.getStatus().getCode());
     }
 
     @Test

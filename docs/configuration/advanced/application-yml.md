@@ -59,6 +59,10 @@ floci-gcp:
     prune-volumes-on-delete: false
     wal:
       compaction-interval-ms: 30000
+    services:
+      bigtable:
+        # mode: wal                   # unset follows storage.mode
+        # flush-interval: PT5S        # hybrid only
 
   services:
     gcs:

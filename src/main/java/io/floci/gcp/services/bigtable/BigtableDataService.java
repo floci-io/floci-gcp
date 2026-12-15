@@ -1,0 +1,462 @@
+package io.floci.gcp.services.bigtable;
+
+import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.v2.FeatureFlags;
+import com.google.bigtable.v2.MutateRowRequest;
+import com.google.bigtable.v2.MutateRowResponse;
+import com.google.bigtable.v2.MutateRowsRequest;
+import com.google.bigtable.v2.MutateRowsResponse;
+import com.google.bigtable.v2.Mutation;
+import com.google.bigtable.v2.PingAndWarmRequest;
+import com.google.bigtable.v2.PingAndWarmResponse;
+import com.google.bigtable.v2.ReadRowsRequest;
+import com.google.bigtable.v2.ReadRowsResponse;
+import com.google.bigtable.v2.RowFilter;
+import com.google.bigtable.v2.SampleRowKeysRequest;
+import com.google.bigtable.v2.SampleRowKeysResponse;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
+import com.google.rpc.Code;
+import com.google.rpc.Status;
+import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.bigtable.model.StoredTable;
+import io.grpc.stub.ServerCallStreamObserver;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.concurrent.locks.Lock;
+
+/**
+ * The {@code google.bigtable.v2.Bigtable} data API: row mutations, reads, row-key samples and pings.
+ *
+ * <p>Invariant: a row mutation holds the table's read lock, so the table and its families cannot change under it,
+ * then the row's monitor, so the read-modify-write of the row is atomic. See {@link BigtableLocks}.
+ */
+@ApplicationScoped
+public class BigtableDataService {
+
+    private static final Logger LOG = Logger.getLogger(BigtableDataService.class);
+
+    static final int MAX_MUTATIONS = 100_000;
+    static final int MAX_ROW_KEY_BYTES = 4096;
+    static final int MAX_READ_ROWS_REQUEST_BYTES = 512 << 10;
+    static final int MAX_MUTATE_ROWS_RESPONSE_BYTES = 1 << 20;
+    /** Roughly how many bytes of rows SampleRowKeys puts between two samples. */
+    static final long SAMPLE_INTERVAL_BYTES = 64L << 20;
+
+    private final BigtableTableService tables;
+    private final BigtableRowStore rows;
+    private final BigtableLocks locks;
+
+    @Inject
+    public BigtableDataService(BigtableTableService tables, BigtableRowStore rows, BigtableLocks locks) {
+        this.tables = tables;
+        this.rows = rows;
+        this.locks = locks;
+    }
+
+    public MutateRowResponse mutateRow(MutateRowRequest request) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        checkMutationCount(request.getMutationsCount());
+        Lock lock = locks.table(name).readLock();
+        lock.lock();
+        try {
+            StoredTable table = tables.requireTable(name);
+            mutate(table, BigtableTableService.schemaOf(table), request.getRowKey(), request.getMutationsList());
+        } finally {
+            lock.unlock();
+        }
+        return MutateRowResponse.getDefaultInstance();
+    }
+
+    /**
+     * Applies each entry atomically on its own and reports its status. A malformed entry (no mutations, a bad row
+     * key or timestamp) fails the whole request, as on Bigtable. A family the table lacks fails every entry and
+     * applies none, as Bigtable answered for a batch of two. Any other failure fails only its entry.
+     */
+    public MutateRowsResponse mutateRows(MutateRowsRequest request) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        if (request.getEntriesCount() == 0) {
+            throw BigtableErrors.invalidArgument("No mutations provided");
+        }
+        long total = request.getEntriesList().stream().mapToLong(MutateRowsRequest.Entry::getMutationsCount).sum();
+        if (total > MAX_MUTATIONS) {
+            throw BigtableErrors.invalidArgument("Too many mutations: " + total + ", at most " + MAX_MUTATIONS);
+        }
+        MutateRowsResponse.Builder response = MutateRowsResponse.newBuilder();
+        Lock lock = locks.table(name).readLock();
+        lock.lock();
+        try {
+            StoredTable table = tables.requireTable(name);
+            Table schema = BigtableTableService.schemaOf(table);
+            for (int i = 0; i < request.getEntriesCount(); i++) {
+                checkEntry(schema, request.getEntries(i), i);
+            }
+            if (namesUnknownFamily(schema, request)) {
+                for (int i = 0; i < request.getEntriesCount(); i++) {
+                    String message = "Error while mutating the row '" + request.getEntries(i).getRowKey().toStringUtf8()
+                            + "' (" + name + ") : Requested column family not found.";
+                    response.addEntries(MutateRowsResponse.Entry.newBuilder().setIndex(i).setStatus(Status.newBuilder()
+                            .setCode(Code.NOT_FOUND_VALUE).setMessage(message)));
+                }
+                return response.build();
+            }
+            for (int i = 0; i < request.getEntriesCount(); i++) {
+                MutateRowsRequest.Entry entry = request.getEntries(i);
+                Status.Builder status = Status.newBuilder();
+                try {
+                    mutate(table, schema, entry.getRowKey(), entry.getMutationsList());
+                } catch (GcpException e) {
+                    status.setCode(e.getGrpcCode().value()).setMessage(e.getMessage());
+                } catch (RuntimeException e) {
+                    // Earlier entries are applied: failing the whole call would make the client retry them too.
+                    LOG.errorf(e, "mutateRows entry %d of %s failed", i, name);
+                    status.setCode(Code.INTERNAL_VALUE).setMessage("Internal error");
+                }
+                response.addEntries(MutateRowsResponse.Entry.newBuilder().setIndex(i).setStatus(status));
+            }
+        } finally {
+            lock.unlock();
+        }
+        return response.build();
+    }
+
+    /**
+     * The entries of {@code response} in messages of up to about {@link #MAX_MUTATE_ROWS_RESPONSE_BYTES} each, so a
+     * large batch of failed entries, each status naming its row key, stays within what a client takes in one message.
+     */
+    static List<MutateRowsResponse> responses(MutateRowsResponse response) {
+        List<MutateRowsResponse> responses = new ArrayList<>();
+        MutateRowsResponse.Builder next = MutateRowsResponse.newBuilder();
+        int size = 0;
+        for (MutateRowsResponse.Entry entry : response.getEntriesList()) {
+            int entrySize = CodedOutputStream.computeMessageSize(MutateRowsResponse.ENTRIES_FIELD_NUMBER, entry);
+            if (next.getEntriesCount() > 0 && size + entrySize > MAX_MUTATE_ROWS_RESPONSE_BYTES) {
+                responses.add(next.build());
+                next = MutateRowsResponse.newBuilder();
+                size = 0;
+            }
+            next.addEntries(entry);
+            size += entrySize;
+        }
+        responses.add(next.build());
+        return responses;
+    }
+
+    /** The stream that sends the rows; the caller runs it and registers it as the ready handler. */
+    public BigtableReadRowsStream readRows(ReadRowsRequest request, FeatureFlags features,
+            ServerCallStreamObserver<ReadRowsResponse> observer) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(),
+                request.getMaterializedViewName());
+        if (request.getRowsLimit() < 0) {
+            throw BigtableErrors.invalidArgument("rows_limit must not be negative");
+        }
+        if (request.getReversed() && !features.getReverseScans()) {
+            throw BigtableErrors.unimplemented("Client doesn't support reverse scans yet");
+        }
+        checkReadRequest(request);
+        if (request.hasFilter() && request.getFilter().getFilterCase() != RowFilter.FilterCase.PASS_ALL_FILTER) {
+            throw BigtableErrors.unimplemented("Row filters are not supported yet");
+        }
+        StoredTable table = tables.requireTable(name);
+        List<BigtableRowSet.Interval> intervals = BigtableRowSet.plan(request.getRows());
+        Iterator<Map.Entry<String, byte[]>> selected = BigtableRowSet.rows(rows.rows(table),
+                BigtableRowStore.prefix(table), intervals, request.getReversed());
+        return new BigtableReadRowsStream(observer, selected, BigtableRowStore.prefix(table).length(),
+                request.getRowsLimit(),
+                request.getRequestStatsView() == ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL);
+    }
+
+    /**
+     * The split keys given at creation and a key about every {@link #SAMPLE_INTERVAL_BYTES}, each with the size of
+     * the rows before it, then the end of the requested range: its end key, or the empty key for the table's end.
+     */
+    public List<SampleRowKeysResponse> sampleRowKeys(SampleRowKeysRequest request) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(),
+                request.getMaterializedViewName());
+        StoredTable table = tables.requireTable(name);
+        BigtableRowSet.Interval range = request.hasRowRange()
+                ? BigtableRowSet.interval(request.getRowRange(), 0) : BigtableRowSet.Interval.ALL;
+        String prefix = BigtableRowStore.prefix(table);
+
+        List<String> splits = new ArrayList<>();
+        for (byte[] split : table.initialSplits()) {
+            String hex = BigtableRowStore.hex(ByteString.copyFrom(split));
+            if ((range.start() == null || hex.compareTo(range.start()) > 0)
+                    && (range.end() == null || hex.compareTo(range.end()) < 0)) {
+                splits.add(hex);
+            }
+        }
+
+        List<SampleRowKeysResponse> samples = new ArrayList<>();
+        int nextSplit = 0;
+        long offset = 0;
+        long sinceSample = 0;
+        String lastSample = null;
+        NavigableMap<String, byte[]> view = range.isEmpty()
+                ? rows.rows(table).subMap(prefix, true, prefix, false) : range.view(rows.rows(table), prefix);
+        for (Map.Entry<String, byte[]> entry : view.entrySet()) {
+            String hex = entry.getKey().substring(prefix.length());
+            while (nextSplit < splits.size() && splits.get(nextSplit).compareTo(hex) <= 0) {
+                lastSample = splits.get(nextSplit++);
+                samples.add(sample(lastSample, offset));
+                sinceSample = 0;
+            }
+            if (sinceSample >= SAMPLE_INTERVAL_BYTES && !hex.equals(lastSample)) {
+                lastSample = hex;
+                samples.add(sample(hex, offset));
+                sinceSample = 0;
+            }
+            long size = hex.length() / 2 + entry.getValue().length;
+            offset += size;
+            sinceSample += size;
+        }
+        while (nextSplit < splits.size()) {
+            samples.add(sample(splits.get(nextSplit++), offset));
+        }
+        samples.add(sample(range.end() == null ? "" : range.end(), offset));
+        return samples;
+    }
+
+    public PingAndWarmResponse pingAndWarm(PingAndWarmRequest request) {
+        BigtableTableService.requireInstanceName(request.getName());
+        return PingAndWarmResponse.getDefaultInstance();
+    }
+
+    private static void checkRowKey(ByteString rowKey) {
+        String problem = rowKeyProblem(rowKey);
+        if (problem != null) {
+            throw BigtableErrors.invalidArgument(problem);
+        }
+    }
+
+    /** Why Bigtable rejects the row key, in its words, or null. */
+    private static String rowKeyProblem(ByteString rowKey) {
+        if (rowKey.isEmpty()) {
+            return "Row keys must be non-empty";
+        }
+        if (rowKey.size() > MAX_ROW_KEY_BYTES) {
+            return "Row keys must be no greater than " + MAX_ROW_KEY_BYTES + " bytes in length";
+        }
+        return null;
+    }
+
+    /** Bigtable caps a ReadRows request at 512 KiB and checks each requested row key. */
+    private static void checkReadRequest(ReadRowsRequest request) {
+        int size = request.getSerializedSize();
+        if (size > MAX_READ_ROWS_REQUEST_BYTES) {
+            throw BigtableErrors.invalidArgument("Received ReadRowsRequest message too large (" + size
+                    + ", maximum allowed: " + MAX_READ_ROWS_REQUEST_BYTES + "); Filter size "
+                    + (request.hasFilter() ? request.getFilter().getSerializedSize() : 0) + "; RowSet size "
+                    + request.getRows().getSerializedSize());
+        }
+        for (int i = 0; i < request.getRows().getRowKeysCount(); i++) {
+            String problem = rowKeyProblem(request.getRows().getRowKeys(i));
+            if (problem != null) {
+                throw BigtableErrors.invalidArgument("Error in field 'row_keys element #" + i + "' : " + problem);
+            }
+        }
+    }
+
+    /** The checks of a MutateRows entry that fail the whole request rather than the entry. */
+    private static void checkEntry(Table schema, MutateRowsRequest.Entry entry, int index) {
+        String prefix = "Error in field 'Entry list' : Error in element #" + index + " : ";
+        if (entry.getMutationsCount() == 0) {
+            throw BigtableErrors.invalidArgument(prefix + "No mutations provided in entry");
+        }
+        String problem = rowKeyProblem(entry.getRowKey());
+        if (problem != null) {
+            throw BigtableErrors.invalidArgument(prefix + problem);
+        }
+        for (int i = 0; i < entry.getMutationsCount(); i++) {
+            try {
+                checkMutationShape(schema, entry.getMutations(i));
+            } catch (GcpException e) {
+                throw BigtableErrors.invalidArgument("Error in field 'entries' : Error in element #" + index
+                        + " : Error in field 'Mutation list' : Error in element #" + i + " : " + e.getMessage());
+            }
+        }
+    }
+
+    private void mutate(StoredTable table, Table schema, ByteString rowKey, List<Mutation> mutations) {
+        checkRowKey(rowKey);
+        for (Mutation mutation : mutations) {
+            checkMutation(schema, mutation);
+        }
+        long now = serverTimestamp(schema.getGranularity());
+        String key = BigtableRowStore.key(table, rowKey);
+        synchronized (locks.row(key)) {
+            byte[] stored = rows.get(table, key);
+            BigtableRow row = BigtableRow.decode(stored);
+            for (Mutation mutation : mutations) {
+                apply(row, mutation, schema.getGranularity(), now);
+            }
+            byte[] encoded = row.encode();
+            if (stored != null || encoded != null) {
+                rows.write(table, key, encoded);
+            }
+        }
+    }
+
+    /**
+     * The timestamp a SetCell mutation writes: server time for -1, and a client-generated timestamp truncated to
+     * the table's granularity (current Java clients generate microseconds).
+     */
+    private static long cellTimestamp(Mutation mutation, Table.TimestampGranularity granularity, long now) {
+        long timestamp = mutation.getSetCell().getTimestampMicros();
+        if (timestamp == -1) {
+            return now;
+        }
+        if (mutation.getTimestampOrigin() == Mutation.TimestampOrigin.CLIENT_AUTO_GENERATED
+                && granularity != Table.TimestampGranularity.MICROS) {
+            return timestamp - timestamp % 1000;
+        }
+        return timestamp;
+    }
+
+    private static void apply(BigtableRow row, Mutation mutation, Table.TimestampGranularity granularity,
+            long now) {
+        switch (mutation.getMutationCase()) {
+            case SET_CELL -> {
+                Mutation.SetCell set = mutation.getSetCell();
+                row.setCell(set.getFamilyName(), set.getColumnQualifier(),
+                        cellTimestamp(mutation, granularity, now), set.getValue());
+            }
+            case DELETE_FROM_COLUMN -> {
+                Mutation.DeleteFromColumn delete = mutation.getDeleteFromColumn();
+                row.deleteCells(delete.getFamilyName(), delete.getColumnQualifier(),
+                        delete.getTimeRange().getStartTimestampMicros(), delete.getTimeRange().getEndTimestampMicros());
+            }
+            case DELETE_FROM_FAMILY -> row.deleteFamily(mutation.getDeleteFromFamily().getFamilyName());
+            case DELETE_FROM_ROW -> row.clear();
+            case ADD_TO_CELL, MERGE_TO_CELL, MUTATION_NOT_SET ->
+                    throw new IllegalStateException("Unchecked mutation " + mutation.getMutationCase());
+        }
+    }
+
+    /** Checks a mutation before any of the row's mutations is applied, so a bad one changes nothing. */
+    private static void checkMutation(Table schema, Mutation mutation) {
+        String family = familyOf(mutation);
+        if (family != null) {
+            requireFamily(schema, family);
+        }
+        checkMutationShape(schema, mutation);
+    }
+
+    private static boolean namesUnknownFamily(Table schema, MutateRowsRequest request) {
+        for (MutateRowsRequest.Entry entry : request.getEntriesList()) {
+            for (Mutation mutation : entry.getMutationsList()) {
+                String family = familyOf(mutation);
+                if (family != null && !schema.containsColumnFamilies(family)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The family a mutation names, or null for one that names none. */
+    private static String familyOf(Mutation mutation) {
+        return switch (mutation.getMutationCase()) {
+            case SET_CELL -> mutation.getSetCell().getFamilyName();
+            case DELETE_FROM_COLUMN -> mutation.getDeleteFromColumn().getFamilyName();
+            case DELETE_FROM_FAMILY -> mutation.getDeleteFromFamily().getFamilyName();
+            case ADD_TO_CELL -> mutation.getAddToCell().getFamilyName();
+            case MERGE_TO_CELL -> mutation.getMergeToCell().getFamilyName();
+            case DELETE_FROM_ROW, MUTATION_NOT_SET -> null;
+        };
+    }
+
+    /** The checks of a mutation that do not depend on the table's families. */
+    private static void checkMutationShape(Table schema, Mutation mutation) {
+        switch (mutation.getMutationCase()) {
+            case SET_CELL -> {
+                // A client-generated timestamp is truncated to the granularity instead of rejected.
+                long timestamp = mutation.getSetCell().getTimestampMicros();
+                checkTimestamp(schema, timestamp < 0 ? timestamp : cellTimestamp(mutation, schema.getGranularity(),
+                        timestamp), true);
+            }
+            case DELETE_FROM_COLUMN -> {
+                Mutation.DeleteFromColumn delete = mutation.getDeleteFromColumn();
+                long start = delete.getTimeRange().getStartTimestampMicros();
+                long end = delete.getTimeRange().getEndTimestampMicros();
+                if (start < 0 || end < 0 || (end != 0 && start > end)) {
+                    throw BigtableErrors.invalidArgument(
+                            "inverted or invalid timestamp range [" + start + ", " + end + "]");
+                }
+                checkTimestamp(schema, start, false);
+                checkTimestamp(schema, end, false);
+            }
+            case DELETE_FROM_FAMILY, DELETE_FROM_ROW -> {
+            }
+            case ADD_TO_CELL ->
+                    throw BigtableErrors.invalidArgument("illegal attempt to use AddToCell on non-aggregate cell");
+            case MERGE_TO_CELL ->
+                    throw BigtableErrors.invalidArgument("illegal attempt to use MergeToCell on non-aggregate cell");
+            case MUTATION_NOT_SET -> throw BigtableErrors.invalidArgument("Mutation sets no mutation type");
+        }
+    }
+
+    private static void requireFamily(Table schema, String family) {
+        if (!schema.containsColumnFamilies(family)) {
+            throw BigtableErrors.unknownFamily(family);
+        }
+    }
+
+    private static void checkTimestamp(Table schema, long micros, boolean serverTimeAllowed) {
+        if (serverTimeAllowed && micros == -1) {
+            return;
+        }
+        if (micros < 0) {
+            throw BigtableErrors.invalidArgument("invalid timestamp " + micros);
+        }
+        if (schema.getGranularity() == Table.TimestampGranularity.MILLIS && micros % 1000 != 0) {
+            throw BigtableErrors.invalidArgument("Timestamp granularity mismatch. Expected a multiple of 1000"
+                    + " (millisecond granularity), but got " + micros + ".");
+        }
+    }
+
+    private static long serverTimestamp(Table.TimestampGranularity granularity) {
+        Instant now = Instant.now().truncatedTo(granularity == Table.TimestampGranularity.MICROS
+                ? ChronoUnit.MICROS : ChronoUnit.MILLIS);
+        return ChronoUnit.MICROS.between(Instant.EPOCH, now);
+    }
+
+    private static void checkMutationCount(int count) {
+        if (count == 0) {
+            throw BigtableErrors.invalidArgument("No mutations provided");
+        }
+        if (count > MAX_MUTATIONS) {
+            throw BigtableErrors.invalidArgument("Too many mutations: " + count + ", at most " + MAX_MUTATIONS);
+        }
+    }
+
+    private static String dataTableName(String tableName, String authorizedViewName, String materializedViewName) {
+        if (!authorizedViewName.isEmpty()) {
+            throw BigtableErrors.unimplemented("Authorized views are not supported");
+        }
+        if (!materializedViewName.isEmpty()) {
+            throw BigtableErrors.unimplemented("Materialized views are not supported");
+        }
+        if (tableName.isEmpty()) {
+            throw BigtableErrors.invalidArgument("table_name is required");
+        }
+        return BigtableTableService.requireTableName(tableName);
+    }
+
+    private static SampleRowKeysResponse sample(String hexRowKey, long offset) {
+        return SampleRowKeysResponse.newBuilder()
+                .setRowKey(ByteString.copyFrom(HexFormat.of().parseHex(hexRowKey)))
+                .setOffsetBytes(offset)
+                .build();
+    }
+}

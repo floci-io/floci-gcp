@@ -437,6 +437,18 @@ class IamWorkloadIdentityPoolRestIntegrationTest {
                 .body("permissions", contains("iam.googleapis.com/workloadIdentityPools.get"));
     }
 
+    @Test
+    void deleteAcceptsTheContentTypeTheGoogleClientSends() {
+        String poolId = "pool-" + suffix();
+        given().queryParam("workloadIdentityPoolId", poolId).contentType("application/json").body(Map.of())
+                .when().post(BASE).then().statusCode(200);
+
+        given().contentType("application/x-www-form-urlencoded")
+                .when().delete(BASE + "/" + poolId)
+                .then().statusCode(200)
+                .body("done", equalTo(true));
+    }
+
     private static String name(String poolId) {
         return "projects/" + ProjectNumbers.of(PROJECT) + "/locations/global/workloadIdentityPools/" + poolId;
     }

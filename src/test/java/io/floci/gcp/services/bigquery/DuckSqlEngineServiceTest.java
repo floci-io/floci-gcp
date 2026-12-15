@@ -22,9 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -202,8 +205,8 @@ class DuckSqlEngineServiceTest {
                 new DuckClient.DuckColumn("a", "BIGINT"),
                 new DuckClient.DuckColumn(BigQueryService.DML_ORIGINAL_UNPARTITIONED, "BOOLEAN")),
                 List.of(Map.of("a", 2, BigQueryService.DML_ORIGINAL_UNPARTITIONED, true)), null);
-        when(client.query(anyString(), anyString(), anyString(), anyString())).thenReturn(
-                new DuckClient.DuckResult(List.of(new DuckClient.DuckColumn("Count", "BIGINT")),
+        when(client.query(anyString(), anyString(), anyString(), anyString(), any(DuckClient.Allowance.class)))
+                .thenReturn(new DuckClient.DuckResult(List.of(new DuckClient.DuckColumn("Count", "BIGINT")),
                         List.of(Map.of("Count", 1)), followup));
         DuckSqlEngine engine = engine(client);
         BigQuerySqlEngine.Tables tables = mock(BigQuerySqlEngine.Tables.class);
@@ -216,10 +219,73 @@ class DuckSqlEngineServiceTest {
                 List.of(), "NAMED", false), tables);
 
         ArgumentCaptor<String> setupCaptor = ArgumentCaptor.forClass(String.class);
-        verify(client).query(anyString(), setupCaptor.capture(), anyString(), anyString());
+        verify(client).query(anyString(), setupCaptor.capture(), anyString(), anyString(),
+                eq(DuckClient.Allowance.statements("UPDATE", "SELECT")));
         String setup = setupCaptor.getValue();
         assertTrue(setup.contains("ADD COLUMN \"$floci_original_unpartitioned\" BOOLEAN"), setup);
         assertTrue(setup.contains("\"$floci_original_unpartitioned\" = \"_PARTITIONTIME\" IS NULL"), setup);
+    }
+
+    @Test
+    void dmlAllowsItsOwnStatementTypeAndTheFollowUpSelect() {
+        assertEquals(List.of("INSERT", "SELECT"), dmlTypes("INSERT INTO ds.t (a) VALUES (1)"));
+        assertEquals(List.of("UPDATE", "SELECT"), dmlTypes("UPDATE ds.t SET a = 2 WHERE TRUE"));
+        assertEquals(List.of("DELETE", "SELECT"), dmlTypes("DELETE FROM ds.t WHERE TRUE"));
+        assertEquals(List.of("MERGE_INTO", "SELECT"), dmlTypes("MERGE ds.t T USING ds.t S ON T.a = S.a "
+                + "WHEN NOT MATCHED THEN INSERT (a) VALUES (S.a)"));
+    }
+
+    private static List<String> dmlTypes(String sql) {
+        return DuckSqlEngine.dmlAllowance(SqlDialectTranslator.parseStatement(sql, "proj", "ds")).statementTypes();
+    }
+
+    @Test
+    void aDmlDryRunAllowsOnlyItsExplain() {
+        DuckClient client = mock(DuckClient.class);
+        when(client.query(anyString(), anyString(), anyString(), isNull(), any(DuckClient.Allowance.class)))
+                .thenReturn(new DuckClient.DuckResult(List.of(), List.of(), null));
+        BigQuerySqlEngine.Tables tables = mock(BigQuerySqlEngine.Tables.class);
+        when(tables.table("ds", "t")).thenReturn(tableWithColumnA());
+        when(tables.rows("ds", "t")).thenReturn(List.of());
+
+        engine(client).executeDml(new BigQuerySqlEngine.Request("proj", "DELETE FROM ds.t WHERE TRUE", "ds",
+                List.of(), "NAMED", true), tables);
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(client).query(sqlCaptor.capture(), anyString(), anyString(), isNull(),
+                eq(DuckClient.Allowance.statements("EXPLAIN")));
+        assertTrue(sqlCaptor.getValue().startsWith("EXPLAIN DELETE FROM"), sqlCaptor.getValue());
+    }
+
+    @Test
+    void aQueryAsksForNoMoreThanOneSelect() {
+        DuckClient client = mock(DuckClient.class);
+        when(client.query(anyString(), anyString(), anyString(), isNull())).thenReturn(new DuckClient.DuckResult(
+                List.of(new DuckClient.DuckColumn("a", "BIGINT")), List.of(Map.of("a", 1)), null));
+        engine(client).execute(new BigQuerySqlEngine.Request("proj", "SELECT 1 AS a", null, List.of(), "NAMED",
+                false), mock(BigQuerySqlEngine.Tables.class));
+
+        verify(client).query(anyString(), anyString(), anyString(), isNull());
+        verify(client, never()).query(anyString(), anyString(), anyString(), any(), any(DuckClient.Allowance.class));
+    }
+
+    @Test
+    void aLoadJobMayReadOnlyItsProjectsUploadedFiles() {
+        DuckClient client = mock(DuckClient.class);
+        when(client.query(anyString(), anyString(), anyString(), isNull(), any(DuckClient.Allowance.class)))
+                .thenReturn(new DuckClient.DuckResult(List.of(new DuckClient.DuckColumn("a", "BIGINT")),
+                        List.of(Map.of("a", 1)), null));
+        engine(client).readFiles(new BigQuerySqlEngine.LoadSource("my proj", "PARQUET", List.of("f1", "f2"), null,
+                null, null, null, false, false, null, null));
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<DuckClient.Allowance> allowance = ArgumentCaptor.forClass(DuckClient.Allowance.class);
+        verify(client).query(sqlCaptor.capture(), anyString(), anyString(), isNull(), allowance.capture());
+        String prefix = "http://localhost/_floci/bigquery/projects/my%20proj/load-files/";
+        assertEquals(List.of(prefix), allowance.getValue().prefixes());
+        assertEquals(List.of(), allowance.getValue().statementTypes());
+        assertTrue(sqlCaptor.getValue().contains("'" + prefix + "f1'"), sqlCaptor.getValue());
+        assertTrue(sqlCaptor.getValue().contains("'" + prefix + "f2'"), sqlCaptor.getValue());
     }
 
     @Test

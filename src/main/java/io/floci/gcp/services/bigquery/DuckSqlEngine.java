@@ -571,11 +571,11 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             // EXPLAIN binds the statement against the staged tables without running it, so a missing
             // column or a malformed clause fails the dry run just as it would fail the real one.
             run("EXPLAIN " + script.sql(), dmlSetup(staging.emptySetup() + script.setupSql(), stagedTarget, targetTable),
-                    flociEndpoint, null);
+                    flociEndpoint, null, DuckClient.Allowance.statements("EXPLAIN"));
             return new DmlResult(0, 0, 0, 0, List.of(), staging.bytesProcessed());
         }
         String followup = "SELECT * FROM " + stagedTarget;
-        DuckClient.DuckResult result = run(script.sql(), setup, flociEndpoint, followup);
+        DuckClient.DuckResult result = run(script.sql(), setup, flociEndpoint, followup, dmlAllowance(statement));
         if (result.followup() == null || result.followup().columns() == null) {
             throw GcpException.failedPrecondition("DML needs a floci-duck image that supports follow-up"
                     + " statements; update " + config.services().bigquery().duck().defaultImage());
@@ -600,12 +600,28 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         Staging staging = stage(request.projectId(), script.tables(), script.informationSchema(),
                 script.needsUnicodeCaseFold(), tables, flociEndpoint);
         String followup = "SELECT * FROM " + DuckTypes.quoteIdentifier(temporaryTable);
-        DuckClient.DuckResult result = run(script.sql(), staging.setup() + script.setupSql(), flociEndpoint, followup);
+        DuckClient.DuckResult result = run(script.sql(), staging.setup() + script.setupSql(), flociEndpoint, followup,
+                dmlAllowance(statement));
         if (result.followup() == null || result.followup().columns() == null) {
             throw GcpException.failedPrecondition("Temporary DML needs a floci-duck image that supports follow-up"
                     + " statements; update " + config.services().bigquery().duck().defaultImage());
         }
         return decodeDmlResult(statement, result, targetFields, staging.bytesProcessed());
+    }
+
+    /**
+     * floci-duck runs only the statement types a request names: the DML statement's own, and {@code SELECT}
+     * for the follow-up that reads the table back. DuckDB names a MERGE {@code MERGE_INTO}.
+     */
+    static DuckClient.Allowance dmlAllowance(SqlDialectTranslator.Statement statement) {
+        String type = switch (statement.kind()) {
+            case INSERT -> "INSERT";
+            case UPDATE -> "UPDATE";
+            case DELETE -> "DELETE";
+            case MERGE -> "MERGE_INTO";
+            default -> throw new IllegalArgumentException("Not a DML statement: " + statement.kind());
+        };
+        return DuckClient.Allowance.statements(type, "SELECT");
     }
 
     private static TemporaryDmlResult decodeDmlResult(SqlDialectTranslator.Statement statement,
@@ -673,13 +689,13 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     @Override
     public Result readFiles(LoadSource source) {
         String flociEndpoint = flociEndpoint();
+        String loadFiles = loadFilesPrefix(flociEndpoint, source.projectId());
         StringBuilder urls = new StringBuilder("[");
         for (int i = 0; i < source.fileIds().size(); i++) {
             if (i > 0) {
                 urls.append(", ");
             }
-            urls.append(DuckTypes.quoteLiteral(flociEndpoint + BigQueryInternalController.PATH + "/projects/"
-                    + encode(source.projectId()) + "/load-files/" + source.fileIds().get(i)));
+            urls.append(DuckTypes.quoteLiteral(loadFiles + source.fileIds().get(i)));
         }
         urls.append(']');
 
@@ -698,7 +714,8 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
 
         DuckClient.DuckResult result;
         try {
-            result = client.query(sql, SESSION_SETUP, flociEndpoint);
+            // Only a load job reads a URL after the setup, so only it lists one: its project's uploaded files.
+            result = client.query(sql, SESSION_SETUP, flociEndpoint, null, DuckClient.Allowance.reading(loadFiles));
         } catch (DuckClient.DuckSqlException e) {
             throw loadError("Error while reading data, error message: " + queryErrorMessage(e.getMessage()));
         }
@@ -738,6 +755,11 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             rows.add(row);
         }
         return new Result(schemaOf(columns), rows, "LOAD", 0);
+    }
+
+    /** The URL prefix of a project's uploaded load-job files, which floci-gcp serves to the sidecar. */
+    static String loadFilesPrefix(String flociEndpoint, String projectId) {
+        return flociEndpoint + BigQueryInternalController.PATH + "/projects/" + encode(projectId) + "/load-files/";
     }
 
     /** CSV with a known schema: every column is read with its staging type, then converted. */
@@ -1344,6 +1366,15 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     private DuckClient.DuckResult run(String sql, String setup, String flociEndpoint, String followupSql) {
         try {
             return client.query(sql, setup, flociEndpoint, followupSql);
+        } catch (DuckClient.DuckSqlException e) {
+            throw engineFailure(e.getMessage());
+        }
+    }
+
+    private DuckClient.DuckResult run(String sql, String setup, String flociEndpoint, String followupSql,
+                                      DuckClient.Allowance allowance) {
+        try {
+            return client.query(sql, setup, flociEndpoint, followupSql, allowance);
         } catch (DuckClient.DuckSqlException e) {
             throw engineFailure(e.getMessage());
         }

@@ -331,7 +331,16 @@ public interface EmulatorConfig {
          */
         Optional<String> callbackUrl();
 
-        @WithDefault("floci/floci-duck:0.4.3")
+        /**
+         * Bearer token for floci-duck's SQL endpoints. A managed container gets it as
+         * {@code FLOCI_DUCK_TOKEN}; with {@link #url()}, set the same token on that sidecar. Empty
+         * sends none, which a sidecar without a token expects. Visible ASCII only, no spaces. The token
+         * travels over plain HTTP, so a floci-duck at a remote {@link #url()} belongs behind TLS or on a
+         * trusted network.
+         */
+        Optional<String> token();
+
+        @WithDefault("floci/floci-duck:1.1.0")
         String defaultImage();
     }
 

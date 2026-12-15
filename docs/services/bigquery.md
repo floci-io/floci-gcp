@@ -11,9 +11,10 @@ the Discovery document define): datasets, tables with schemas, `tabledata.insert
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_ENABLED` | `true` | Enable/disable BigQuery |
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a small built-in SQL subset and no Docker container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` | Image of the SQL engine sidecar |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.1.0` | Image of the SQL engine sidecar |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck instead of starting one. The host may contain an underscore, as in Docker Compose's `floci-duck.<project>_default` |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows from. Only needed when `DUCK_URL` points somewhere the resolved docker host cannot reach, such as another machine |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_TOKEN` | _(none)_ | Bearer token for floci-duck's SQL endpoints. A managed sidecar gets it as `FLOCI_DUCK_TOKEN`; with `DUCK_URL`, set the same token on that sidecar. It travels over plain HTTP, so put a floci-duck at a remote `DUCK_URL` behind TLS or on a trusted network. Visible ASCII only, no spaces. |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable load-job upload is dropped with its buffered bytes. Lower it on long-lived instances |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | Interval between sweeps for expired upload sessions; `0` disables the sweeper |
 
@@ -22,6 +23,12 @@ floci (AWS) uses for Athena. floci-gcp starts it through the host Docker daemon 
 query and stops it on shutdown. It joins `FLOCI_GCP_SERVICES_DOCKER_NETWORK` when that is set,
 and it reads table rows back from floci-gcp over HTTP, so the sidecar must be able to reach the
 emulator (the same requirement as the Cloud Run, Cloud SQL and GKE sidecars).
+
+floci-duck 1.0 and later lock each request down once its setup has run. floci-gcp tells it what each
+request runs: a query is one `SELECT`, a DML statement names its own type (`INSERT`, `UPDATE`,
+`DELETE` or `MERGE_INTO`) plus the `SELECT` that reads the table back, a DML dry run is an
+`EXPLAIN`, and a load job may read only its own project's uploaded files. Older floci-duck
+releases ignore these fields.
 
 ## Endpoint
 

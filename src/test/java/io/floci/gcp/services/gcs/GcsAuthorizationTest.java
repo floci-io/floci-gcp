@@ -2,6 +2,7 @@ package io.floci.gcp.services.gcs;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.credentials.CredentialAccessBoundaryCondition;
 import io.floci.gcp.services.credentials.CredentialAccessBoundaryRule;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
@@ -121,6 +122,84 @@ class GcsAuthorizationTest {
 	}
 
 	@Test
+	void resourceNameConditionOnObjectsDoesNotGrantListing() {
+		CredentialAccessBoundaryCondition objects = CredentialAccessBoundaryCondition.objectName("bucket", "t/");
+		String token = mint(
+				conditioned("bucket", List.of(READER), objects),
+				conditioned("bucket", List.of(WRITER), objects));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "t/data/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectWrite(bearer(token), "bucket", "t/data/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", "t/data/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
+	}
+
+	@Test
+	void listPrefixConditionDoesNotGrantObjectAccess() {
+		String token = mint(conditioned("bucket", List.of(VIEWER, WRITER),
+				CredentialAccessBoundaryCondition.listPrefix("t/")));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", "t/data/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", "u/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "t/data/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectWrite(bearer(token), "bucket", "t/data/file"));
+	}
+
+	@Test
+	void emptyListPrefixConditionHoldsForEveryRequest() {
+		String token = mint(conditioned("bucket", List.of(VIEWER),
+				CredentialAccessBoundaryCondition.listPrefix("")));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "any/file"));
+	}
+
+	@Test
+	void bucketResourceNameConditionGrantsListingAndObjects() {
+		String token = mint(conditioned("bucket", List.of(VIEWER),
+				CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket")));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "any/file"));
+	}
+
+	@Test
+	void prefixesMatchAsPlainStrings() {
+		String token = mint(conditioned("bucket", List.of(VIEWER),
+				CredentialAccessBoundaryCondition.objectName("bucket", "data"),
+				CredentialAccessBoundaryCondition.listPrefix("data")));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "data1/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", "data"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", "dat"));
+	}
+
+	@Test
+	void conditionAlternativesMayUseDifferentPrefixes() {
+		String token = mint(conditioned("bucket", List.of(READER),
+				CredentialAccessBoundaryCondition.objectName("bucket", "a/"),
+				CredentialAccessBoundaryCondition.objectName("bucket", "b/")));
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "a/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "b/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "c/file"));
+	}
+
+	@Test
+	void ruleStoredWithLegacyObjectPrefixKeepsItsPreviousMeaning() {
+		CredentialAccessBoundaryRule legacy = new CredentialAccessBoundaryRule();
+		legacy.setBucket("bucket");
+		legacy.setObjectPrefix("allowed/");
+		legacy.setAvailablePermissions(List.of(READER, WRITER));
+		String token = mint(legacy);
+
+		assertDoesNotThrow(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "allowed/file"));
+		assertDoesNotThrow(() -> authorizationService.requireObjectList(bearer(token), "bucket", "allowed/"));
+		assertPermissionDenied(() -> authorizationService.requireObjectRead(bearer(token), "bucket", "other/file"));
+		assertPermissionDenied(() -> authorizationService.requireObjectList(bearer(token), "bucket", null));
+	}
+
+	@Test
 	void adminSurfaceRejectsDownscopedToken() {
 		String token = mint("bucket", "allowed/", READER, VIEWER, WRITER);
 
@@ -129,13 +208,25 @@ class GcsAuthorizationTest {
 	}
 
 	private String mint(String bucket, String prefix, String... permissions) {
-		return tokenService.mintDownscopedToken("source-token",
-				List.of(new CredentialAccessBoundaryRule(bucket, prefix, List.of(permissions))))
-				.token().getTokenValue();
+		return mint(rule(bucket, prefix, permissions));
+	}
+
+	private String mint(CredentialAccessBoundaryRule... rules) {
+		return tokenService.mintDownscopedToken("source-token", List.of(rules)).token().getTokenValue();
 	}
 
 	private static CredentialAccessBoundaryRule rule(String bucket, String prefix, String... permissions) {
-		return new CredentialAccessBoundaryRule(bucket, prefix, List.of(permissions));
+		if (prefix.isEmpty()) {
+			return new CredentialAccessBoundaryRule(bucket, List.of(permissions));
+		}
+		return conditioned(bucket, List.of(permissions),
+				CredentialAccessBoundaryCondition.objectName(bucket, prefix),
+				CredentialAccessBoundaryCondition.listPrefix(prefix));
+	}
+
+	private static CredentialAccessBoundaryRule conditioned(String bucket, List<String> permissions,
+			CredentialAccessBoundaryCondition... conditions) {
+		return new CredentialAccessBoundaryRule(bucket, permissions, List.of(conditions));
 	}
 
 	private static String bearer(String token) {

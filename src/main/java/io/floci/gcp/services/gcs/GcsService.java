@@ -2301,7 +2301,7 @@ public class GcsService {
                 .filter(key -> key.startsWith(bucketPrefix))
                 .flatMap(key -> objectMetaStore.get(key).stream()
                         .filter(meta -> isLiveObjectKey(key, meta) || isVersionedObjectKey(key, meta)))
-                .filter(m -> prefix == null || prefix.isBlank() || m.getName() != null && m.getName().startsWith(prefix))
+                .filter(m -> prefix == null || prefix.isEmpty() || m.getName() != null && m.getName().startsWith(prefix))
                 .toList();
         LOG.debugf("listObjectVersions bucket=%s count=%d", bucket, result.size());
         return result;

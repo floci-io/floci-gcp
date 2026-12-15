@@ -98,6 +98,41 @@ class GcsDownscopedTokenTest {
 	}
 
     @Test
+    void storageClientCannotListWithResourceNameConditionedReadAndWriteRules() throws Exception {
+        String bucket = TestFixtures.uniqueName("downscoped-no-list");
+        try (Storage setup = TestFixtures.storageClient()) {
+            setup.create(BucketInfo.of(bucket));
+        }
+
+        String objects = "resource.name.startsWith('projects/_/buckets/" + bucket + "/objects/t/')";
+        CredentialAccessBoundary cab = CredentialAccessBoundary.newBuilder()
+                .addRule(conditionedRule(bucket, "inRole:roles/storage.legacyObjectReader", objects))
+                .addRule(conditionedRule(bucket, "inRole:roles/storage.legacyBucketWriter", objects))
+                .build();
+        try (Storage scoped = TestFixtures.storageClient(OAuth2Credentials.create(exchangeAccessToken(cab)))) {
+            BlobId blob = BlobId.of(bucket, "t/data/file.txt");
+            scoped.create(BlobInfo.newBuilder(blob).build(), "data".getBytes(StandardCharsets.UTF_8));
+            assertThat(new String(scoped.readAllBytes(blob), StandardCharsets.UTF_8)).isEqualTo("data");
+
+            assertThatThrownBy(() -> scoped.list(bucket, Storage.BlobListOption.prefix("t/data/"))
+                    .iterateAll().iterator().hasNext())
+                    .isInstanceOfSatisfying(StorageException.class,
+                            exception -> assertThat(exception.getCode()).isEqualTo(403));
+        }
+    }
+
+    private static CredentialAccessBoundary.AccessBoundaryRule conditionedRule(
+            String bucket, String permission, String expression) {
+        return CredentialAccessBoundary.AccessBoundaryRule.newBuilder()
+                .setAvailableResource("//storage.googleapis.com/projects/_/buckets/" + bucket)
+                .setAvailablePermissions(List.of(permission))
+                .setAvailabilityCondition(CredentialAccessBoundary.AccessBoundaryRule.AvailabilityCondition.newBuilder()
+                        .setExpression(expression)
+                        .build())
+                .build();
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "FLOCI_GCP_IAM_ENFORCEMENT_COMPAT", matches = "true")
     void storageClientEnforcesIamPolicyForDownscopedImpersonatedToken() throws Exception {
         // Enforce mode only mints a token for a service account that exists.

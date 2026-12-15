@@ -62,15 +62,15 @@ public class CredentialAccessBoundaryParser {
 			String bucket = parseBucket(requiredText(ruleNode, "availableResource"));
 			List<String> permissions = parsePermissions(ruleNode.path("availablePermissions"));
 			JsonNode conditionNode = ruleNode.get("availabilityCondition");
-			String prefix = "";
-			if (conditionNode != null && !conditionNode.isNull()) {
-				String expression = JsonNodes.text(conditionNode.path("expression"), null);
-				if (expression == null || expression.isBlank()) {
-					throw invalidGrant("availabilityCondition.expression is required");
-				}
-				prefix = parsePrefixExpression(bucket, expression);
+			if (conditionNode == null || conditionNode.isNull()) {
+				rules.add(new CredentialAccessBoundaryRule(bucket, permissions));
+				continue;
 			}
-			rules.add(new CredentialAccessBoundaryRule(bucket, prefix, permissions));
+			String expression = JsonNodes.text(conditionNode.path("expression"), null);
+			if (expression == null || expression.isBlank()) {
+				throw invalidGrant("availabilityCondition.expression is required");
+			}
+			rules.add(new CredentialAccessBoundaryRule(bucket, permissions, parseConditions(bucket, expression)));
 		}
 		return rules;
 	}
@@ -109,15 +109,12 @@ public class CredentialAccessBoundaryParser {
 		return permissions;
 	}
 
-	private static String parsePrefixExpression(String bucket, String expression) {
-		Set<String> prefixes = new LinkedHashSet<>();
+	private static List<CredentialAccessBoundaryCondition> parseConditions(String bucket, String expression) {
+		Set<CredentialAccessBoundaryCondition> conditions = new LinkedHashSet<>();
 		for (String part : splitOrExpression(expression)) {
-			prefixes.add(parseSingleExpression(bucket, part.trim()));
+			conditions.add(parseSingleExpression(bucket, part.trim()));
 		}
-		if (prefixes.size() != 1) {
-			throw invalidGrant("all supported expressions must use the same object prefix");
-		}
-		return prefixes.iterator().next();
+		return new ArrayList<>(conditions);
 	}
 
 	private static List<String> splitOrExpression(String expression) {
@@ -154,15 +151,15 @@ public class CredentialAccessBoundaryParser {
 		return parts;
 	}
 
-	private static String parseSingleExpression(String bucket, String expression) {
+	private static CredentialAccessBoundaryCondition parseSingleExpression(String bucket, String expression) {
 		Matcher resourceMatcher = RESOURCE_NAME_PREFIX_PATTERN.matcher(expression);
 		if (resourceMatcher.matches()) {
 			String resourcePrefix = parseOnlyStringArgument(resourceMatcher.group(1));
-			String expectedStart = "projects/_/buckets/" + bucket + "/objects/";
-			if (!resourcePrefix.startsWith(expectedStart)) {
+			String objectsStart = CredentialAccessBoundaryRule.objectResourceName(bucket, "");
+			if (!resourcePrefix.startsWith(objectsStart) && !objectsStart.startsWith(resourcePrefix)) {
 				throw invalidGrant("resource.name prefix does not match availableResource bucket");
 			}
-			return normalizePrefix(resourcePrefix.substring(expectedStart.length()));
+			return CredentialAccessBoundaryCondition.resourceName(resourcePrefix);
 		}
 
 		Matcher listMatcher = LIST_PREFIX_PATTERN.matcher(expression);
@@ -173,7 +170,7 @@ public class CredentialAccessBoundaryParser {
 			if (!"storage.googleapis.com/objectListPrefix".equals(attribute) || !defaultValue.isEmpty()) {
 				throw invalidGrant("unsupported api.getAttribute expression");
 			}
-			return normalizePrefix(objectPrefix);
+			return CredentialAccessBoundaryCondition.listPrefix(objectPrefix);
 		}
 
 		throw invalidGrant("unsupported availabilityCondition expression");
@@ -188,10 +185,10 @@ public class CredentialAccessBoundaryParser {
 		if ((quote != '\'' && quote != '"') || trimmed.charAt(trimmed.length() - 1) != quote) {
 			throw invalidGrant("expected string literal");
 		}
-		return decodeCelString(trimmed.substring(1, trimmed.length() - 1));
+		return decodeCelString(trimmed.substring(1, trimmed.length() - 1), quote);
 	}
 
-	private static String decodeCelString(String value) {
+	private static String decodeCelString(String value, char quote) {
 		StringBuilder decoded = new StringBuilder(value.length());
 		boolean escaped = false;
 		for (int i = 0; i < value.length(); i++) {
@@ -199,6 +196,8 @@ public class CredentialAccessBoundaryParser {
 			if (!escaped) {
 				if (ch == '\\') {
 					escaped = true;
+				} else if (ch == quote) {
+					throw invalidGrant("expected string literal");
 				} else {
 					decoded.append(ch);
 				}
@@ -221,13 +220,6 @@ public class CredentialAccessBoundaryParser {
 			throw invalidGrant("unterminated string escape");
 		}
 		return decoded.toString();
-	}
-
-	private static String normalizePrefix(String prefix) {
-		if (prefix == null || prefix.isBlank()) {
-			throw invalidGrant("object prefix is required");
-		}
-		return prefix.endsWith("/") ? prefix : prefix + "/";
 	}
 
 	private static GcpException invalidGrant(String message) {

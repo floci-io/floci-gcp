@@ -1,5 +1,6 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.gcp.services.credentials.CredentialAccessBoundaryCondition;
 import io.floci.gcp.services.credentials.CredentialAccessBoundaryRule;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
@@ -74,7 +75,7 @@ class GcsXmlAuthenticationRestIntegrationTest {
     @Test
     void expiredCredentialsKeepTheirXmlCodeOnRetry() {
         StoredCredentialToken token = tokenService.mintDownscopedToken("source-token", List.of(
-                new CredentialAccessBoundaryRule(bucket, "", List.of(READER)))).token();
+                new CredentialAccessBoundaryRule(bucket, List.of(READER)))).token();
         token.setExpireTime(Instant.EPOCH);
         for (int attempt = 0; attempt < 2; attempt++) {
             for (String path : new String[] {"/" + bucket + "/object", "/" + bucket + "?uploads"}) {
@@ -89,7 +90,8 @@ class GcsXmlAuthenticationRestIntegrationTest {
     @Test
     void insufficientCredentialReturnsXmlAccessDenied() {
         String token = tokenService.mintDownscopedToken("source-token", List.of(
-                        new CredentialAccessBoundaryRule(bucket, "allowed/", List.of(READER))))
+                        new CredentialAccessBoundaryRule(bucket, List.of(READER),
+                                List.of(CredentialAccessBoundaryCondition.objectName(bucket, "allowed/")))))
                 .token().getTokenValue();
         String authorization = "Bearer " + token;
 

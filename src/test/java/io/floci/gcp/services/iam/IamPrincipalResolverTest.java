@@ -57,7 +57,7 @@ class IamPrincipalResolverTest {
     @Test
     void marksDownscopedTokenForCabHandlingBeforeIam() {
         StoredCredentialToken token = tokenService.mintDownscopedToken("source-token", List.of(
-                new CredentialAccessBoundaryRule("bucket", "", List.of(
+                new CredentialAccessBoundaryRule("bucket", List.of(
                         "inRole:roles/storage.objectViewer")))).token();
 
         IamPrincipalResolver.Resolution resolution = resolver.resolve("Bearer " + token.getTokenValue());
@@ -72,7 +72,7 @@ class IamPrincipalResolverTest {
         StoredCredentialToken source = tokenService.mintImpersonatedToken(
                 "projects/-/serviceAccounts/reader@example.test", NOW.plusSeconds(60));
         StoredCredentialToken token = tokenService.mintDownscopedToken(source.getTokenValue(), List.of(
-                new CredentialAccessBoundaryRule("bucket", "", List.of(
+                new CredentialAccessBoundaryRule("bucket", List.of(
                         "inRole:roles/storage.objectViewer")))).token();
 
         IamPrincipalResolver.Resolution resolution = resolver.resolve("Bearer " + token.getTokenValue());

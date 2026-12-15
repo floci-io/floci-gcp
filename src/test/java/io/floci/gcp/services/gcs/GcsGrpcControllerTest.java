@@ -788,6 +788,24 @@ class GcsGrpcControllerTest {
     }
 
     @Test
+    void listObjectsAppliesAWhitespacePrefixLiterally() {
+        createBucket("blank-prefix-bucket");
+        service.putObject("blank-prefix-bucket", " spaced.txt", "text/plain", new byte[] {1}, BASE_URL);
+        service.putObject("blank-prefix-bucket", "other.txt", "text/plain", new byte[] {2}, BASE_URL);
+
+        for (boolean versions : new boolean[] {false, true}) {
+            RecordingObserver<ListObjectsResponse> listed = new RecordingObserver<>();
+            controller.listObjects(ListObjectsRequest.newBuilder()
+                    .setParent("projects/_/buckets/blank-prefix-bucket")
+                    .setPrefix(" ").setVersions(versions).build(), listed);
+
+            assertNull(listed.error);
+            assertEquals(List.of(" spaced.txt"), listed.single().getObjectsList().stream()
+                    .map(com.google.storage.v2.Object::getName).toList(), "versions=" + versions);
+        }
+    }
+
+    @Test
     void invalidChunkChecksumReturnsDataLoss() {
         createBucket("checksum-bucket");
         RecordingObserver<WriteObjectResponse> response = new RecordingObserver<>();

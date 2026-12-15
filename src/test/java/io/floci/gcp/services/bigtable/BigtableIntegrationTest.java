@@ -56,8 +56,10 @@ class BigtableIntegrationTest {
 
     @Test
     void dataServiceIsBound() {
-        StatusRuntimeException e = assertThrows(StatusRuntimeException.class, () -> BigtableGrpc.newBlockingStub(channel)
-                .pingAndWarm(PingAndWarmRequest.newBuilder().setName(INSTANCE).build()));
+        BigtableGrpc.BigtableBlockingStub data = BigtableGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(30, TimeUnit.SECONDS);
+        StatusRuntimeException e = assertThrows(StatusRuntimeException.class,
+                () -> data.pingAndWarm(PingAndWarmRequest.newBuilder().setName(INSTANCE).build()));
 
         assertEquals(Status.Code.UNIMPLEMENTED, e.getStatus().getCode());
         assertEquals("Method google.bigtable.v2.Bigtable/PingAndWarm is unimplemented", e.getStatus().getDescription());
@@ -65,7 +67,8 @@ class BigtableIntegrationTest {
 
     @Test
     void tableAdminRoundTripsATable() throws InvalidProtocolBufferException {
-        BigtableTableAdminGrpc.BigtableTableAdminBlockingStub admin = BigtableTableAdminGrpc.newBlockingStub(channel);
+        BigtableTableAdminGrpc.BigtableTableAdminBlockingStub admin = BigtableTableAdminGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(30, TimeUnit.SECONDS);
         String name = INSTANCE + "/tables/round-trip";
 
         Table created = admin.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("round-trip")
@@ -94,7 +97,8 @@ class BigtableIntegrationTest {
 
     @Test
     void tableAdminListsTablesOfTheInstance() {
-        BigtableTableAdminGrpc.BigtableTableAdminBlockingStub admin = BigtableTableAdminGrpc.newBlockingStub(channel);
+        BigtableTableAdminGrpc.BigtableTableAdminBlockingStub admin = BigtableTableAdminGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(30, TimeUnit.SECONDS);
         String instance = "projects/bigtable-it/instances/list";
         for (String id : new String[] {"b", "a"}) {
             admin.createTable(CreateTableRequest.newBuilder().setParent(instance).setTableId(id)

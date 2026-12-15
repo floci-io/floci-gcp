@@ -14,6 +14,7 @@ import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.ListTablesResponse;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.admin.v2.UpdateTableMetadata;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
 import com.google.longrunning.Operation;
@@ -28,6 +29,7 @@ import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
+import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.bigtable.model.StoredTable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -39,6 +41,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,14 +63,21 @@ public class BigtableTableService {
 
     private static final Logger LOG = Logger.getLogger(BigtableTableService.class);
 
-    private static final Pattern INSTANCE_NAME = Pattern.compile("projects/[^/]+/instances/[^/]+");
-    private static final Pattern TABLE_NAME = Pattern.compile("(projects/[^/]+/instances/[^/]+)/tables/([^/]*)");
+    // Project and instance segments exclude control characters and line separators, so names log as one line.
+    private static final String SEGMENT = "[^/\\p{Cc}\\p{Zl}\\p{Zp}]+";
+    private static final Pattern INSTANCE_NAME = Pattern.compile("projects/" + SEGMENT + "/instances/" + SEGMENT);
+    private static final Pattern TABLE_NAME = Pattern.compile(
+            "(projects/" + SEGMENT + "/instances/" + SEGMENT + ")/tables/([^/]*)");
     private static final Pattern TABLE_ID = Pattern.compile("[_a-zA-Z0-9][-_.a-zA-Z0-9]*");
     private static final int MAX_TABLE_ID_LENGTH = 50;
     private static final Pattern FAMILY_ID = Pattern.compile("[-_.a-zA-Z0-9]+");
     private static final int MAX_FAMILY_ID_LENGTH = 64;
     private static final int MAX_GC_RULE_BYTES = 500;
-    private static final Pattern BACKUP_LOCATION = Pattern.compile("projects/[^/]+/locations/[^/]+");
+    private static final Pattern BACKUP_LOCATION = Pattern.compile("projects/[^/]+/locations/([^/]+)");
+    private static final LocationCatalog LOCATIONS = LocationCatalog.lenient();
+    private static final Set<String> RESERVED_ROW_KEY_FIELDS = Set.of("_key", "_timestamp");
+    private static final Set<Type.KindCase> ROW_KEY_FIELD_KINDS = EnumSet.of(Type.KindCase.BYTES_TYPE,
+            Type.KindCase.STRING_TYPE, Type.KindCase.INT64_TYPE, Type.KindCase.TIMESTAMP_TYPE);
 
     private static final Set<String> UPDATABLE_TABLE_FIELDS = Set.of(
             "change_stream_config", "change_stream_config.retention_period", "deletion_protection",
@@ -122,9 +132,9 @@ public class BigtableTableService {
     }
 
     public Table getTable(GetTableRequest request) {
-        StoredTable stored = requireTable(requireTableName(request.getName()));
-        return render(stored, request.getView() == Table.View.VIEW_UNSPECIFIED
-                ? Table.View.SCHEMA_VIEW : request.getView());
+        String name = requireTableName(request.getName());
+        Table.View view = requireView(request.getView(), Table.View.SCHEMA_VIEW);
+        return render(requireTable(name), view);
     }
 
     /** Sorted by name. The page token names the last table returned and the first request's page size. */
@@ -133,8 +143,7 @@ public class BigtableTableService {
         if (request.getPageSize() < 0) {
             throw BigtableErrors.invalidArgument("page_size must not be negative");
         }
-        Table.View view = request.getView() == Table.View.VIEW_UNSPECIFIED
-                ? Table.View.NAME_ONLY : request.getView();
+        Table.View view = requireView(request.getView(), Table.View.NAME_ONLY);
         int pageSize = request.getPageSize();
         String prefix = parent + "/tables/";
         String after = null;
@@ -187,6 +196,9 @@ public class BigtableTableService {
                 update(path, request.getTable(), updated);
             }
             checkRowKeySchemaChange(current, updated, request.getIgnoreWarnings());
+            if (!current.hasRowKeySchema() && updated.hasRowKeySchema()) {
+                checkRowKeySchema(updated.getRowKeySchema(), updated.getColumnFamiliesMap().keySet());
+            }
             checkSettings(updated);
             StoredTable next = new StoredTable(name, stored.incarnation(), updated.build().toByteArray(),
                     stored.initialSplits());
@@ -420,6 +432,15 @@ public class BigtableTableService {
         }
     }
 
+    /** The view a request asks for, {@code unspecified} for none; checked before any table is read. */
+    private static Table.View requireView(Table.View requested, Table.View unspecified) {
+        return switch (requested) {
+            case VIEW_UNSPECIFIED -> unspecified;
+            case UNRECOGNIZED -> throw BigtableErrors.invalidArgument("Unsupported view " + requested);
+            default -> requested;
+        };
+    }
+
     static Table render(StoredTable stored, Table.View view) {
         return switch (view) {
             // floci reports no clusters, so the replication and encryption views carry only the name.
@@ -451,6 +472,7 @@ public class BigtableTableService {
             schema.setTieredStorageConfig(requested.getTieredStorageConfig());
         }
         if (requested.hasRowKeySchema()) {
+            checkRowKeySchema(requested.getRowKeySchema(), families.keySet());
             schema.setRowKeySchema(requested.getRowKeySchema());
         }
         checkSettings(schema);
@@ -458,9 +480,11 @@ public class BigtableTableService {
     }
 
     /**
-     * Checks the change stream and automated backup settings as Bigtable does: durations within the ranges in
-     * {@code table.proto} (the change stream retention is kept to the nanosecond), backup locations named as
-     * zones, no disabled policy, and no hot backups on a table with tiered storage. Messages are Bigtable's.
+     * Checks the change stream and automated backup settings as {@code table.proto} documents them: durations
+     * within its ranges (the change stream retention is kept to the nanosecond), backup locations named as zones,
+     * no disabled policy, no hot backups on a table with tiered storage, a retention period on every policy, and a
+     * hot duration within it. Messages are Bigtable's, except those for a region named as a backup location, a
+     * policy without a retention period and a hot duration longer than it.
      */
     private static void checkSettings(Table.Builder table) {
         if (table.hasChangeStreamConfig() && table.getChangeStreamConfig().hasRetentionPeriod()) {
@@ -498,10 +522,23 @@ public class BigtableTableService {
             }
         }
         for (String location : policy.getLocationsList()) {
-            if (!BACKUP_LOCATION.matcher(location).matches()) {
+            Matcher matcher = BACKUP_LOCATION.matcher(location);
+            if (!matcher.matches()) {
                 throw BigtableErrors.invalidArgument("When parsing '" + location + "' : Location name expected in"
                         + " the form 'projects/<project_id>/locations/<zone_id>'.");
             }
+            if (LOCATIONS.isRegion(matcher.group(1))) {
+                throw BigtableErrors.invalidArgument("Automated backup location '" + location
+                        + "' names a region; backup locations are zones.");
+            }
+        }
+        if (!policy.hasRetentionPeriod()) {
+            throw BigtableErrors.invalidArgument("Automated backup policy requires a retention period.");
+        }
+        if (policy.hasKeepHotDuration()
+                && Durations.compare(policy.getKeepHotDuration(), policy.getRetentionPeriod()) > 0) {
+            throw BigtableErrors.invalidArgument("keep_hot_duration " + hours(policy.getKeepHotDuration())
+                    + " exceeds the retention period " + hours(policy.getRetentionPeriod()) + ".");
         }
     }
 
@@ -509,8 +546,14 @@ public class BigtableTableService {
         return !Durations.isValid(value) || Durations.compare(value, min) < 0 || Durations.compare(value, max) > 0;
     }
 
-    /** A duration as Bigtable's messages write it: whole hours as {@code 12h}, anything else in seconds. */
+    /**
+     * A duration as Bigtable's messages write it: whole hours as {@code 12h}, anything else in seconds. An invalid
+     * duration, which {@link Durations#toString} rejects, shows its raw fields.
+     */
     private static String hours(Duration value) {
+        if (!Durations.isValid(value)) {
+            return "{seconds: " + value.getSeconds() + ", nanos: " + value.getNanos() + "}";
+        }
         return value.getNanos() == 0 && value.getSeconds() % 3600 == 0
                 ? value.getSeconds() / 3600 + "h" : Durations.toString(value);
     }
@@ -598,6 +641,28 @@ public class BigtableTableService {
         }
         if (!current.getRowKeySchema().equals(updated.getRowKeySchema())) {
             throw BigtableErrors.invalidArgument("An existing row_key_schema cannot be changed, only removed");
+        }
+    }
+
+    /**
+     * Checks a new row key schema against the invariants {@code table.proto} lists: every field is named, its
+     * name is neither reserved nor a column family, and its type is a scalar that has an encoding.
+     */
+    private static void checkRowKeySchema(Type.Struct schema, Set<String> families) {
+        for (Type.Struct.Field field : schema.getFieldsList()) {
+            String fieldName = field.getFieldName();
+            if (fieldName.isEmpty()) {
+                throw BigtableErrors.invalidArgument("Every row_key_schema field must have a non-empty field_name");
+            }
+            if (RESERVED_ROW_KEY_FIELDS.contains(fieldName) || families.contains(fieldName)) {
+                throw BigtableErrors.invalidArgument("row_key_schema field \"" + fieldName
+                        + "\" collides with a column family or a reserved name (_key, _timestamp)");
+            }
+            if (!ROW_KEY_FIELD_KINDS.contains(field.getType().getKindCase())) {
+                throw BigtableErrors.invalidArgument("row_key_schema field \"" + fieldName + "\" has type "
+                        + field.getType().getKindCase() + "; only bytes, string, int64 and timestamp types, which"
+                        + " have an encoding, are allowed");
+            }
         }
     }
 

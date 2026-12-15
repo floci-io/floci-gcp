@@ -26,10 +26,12 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.FieldMaskUtil;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.StorageFactoryProducer;
+import io.floci.gcp.services.bigtable.model.StoredTable;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -39,7 +41,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -204,7 +216,8 @@ class BigtableTableServiceTest {
         List<Table> variants = List.of(Table.getDefaultInstance(),
                 Table.newBuilder().setDeletionProtection(true)
                         .setChangeStreamConfig(ChangeStreamConfig.getDefaultInstance())
-                        .setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.getDefaultInstance()).build(),
+                        .setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.newBuilder()
+                                .setRetentionPeriod(Durations.fromDays(3))).build(),
                 Table.newBuilder().setChangeStreamConfig(ChangeStreamConfig.newBuilder().setRetentionPeriod(day))
                         .setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.newBuilder().setRetentionPeriod(week)
                                 .setFrequency(day).addLocations("projects/p/locations/a").setKeepHotDuration(day)
@@ -260,11 +273,18 @@ class BigtableTableServiceTest {
 
     /** The code Bigtable rejects a table's backup settings with, or null. */
     private static Status.Code rejected(Table table) {
+        if (!table.hasAutomatedBackupPolicy()) {
+            return null;
+        }
         Table.AutomatedBackupPolicy policy = table.getAutomatedBackupPolicy();
         if (policy.getDisabled()) {
             return Status.Code.UNIMPLEMENTED;
         }
         if (policy.hasKeepHotDuration() && table.hasTieredStorageConfig()) {
+            return Status.Code.INVALID_ARGUMENT;
+        }
+        if (!policy.hasRetentionPeriod() || (policy.hasKeepHotDuration()
+                && Durations.compare(policy.getKeepHotDuration(), policy.getRetentionPeriod()) > 0)) {
             return Status.Code.INVALID_ARGUMENT;
         }
         return null;
@@ -438,6 +458,163 @@ class BigtableTableServiceTest {
         assertCode(Status.Code.NOT_FOUND, () -> service.checkConsistency(check("nope", token)));
     }
 
+    @Test
+    void viewsAreCheckedBeforeAnyTableIsRead() {
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> service.listTables(ListTablesRequest.newBuilder()
+                .setParent(INSTANCE).setViewValue(99).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> service.getTable(GetTableRequest.newBuilder()
+                .setName(name("nope")).setViewValue(99).build()));
+        create("t1", Table.getDefaultInstance());
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> service.listTables(ListTablesRequest.newBuilder()
+                .setParent(INSTANCE).setViewValue(99).build()));
+    }
+
+    @Test
+    void namesWithControlCharactersOrLineSeparatorsAreInvalid() {
+        for (String parent : List.of("projects/p\n1/instances/i1", "projects/p1/instances/i\r1",
+                "projects/p1/instances/i\u20281", "projects/p1/instances/i\u00851")) {
+            assertCode(Status.Code.INVALID_ARGUMENT, () -> service.createTable(CreateTableRequest.newBuilder()
+                    .setParent(parent).setTableId("t1").setTable(Table.getDefaultInstance()).build()), parent);
+            assertCode(Status.Code.INVALID_ARGUMENT, () -> service.deleteTable(DeleteTableRequest.newBuilder()
+                    .setName(parent + "/tables/t1").build()), parent);
+        }
+    }
+
+    @Test
+    void invalidProtobufDurationsAreInvalidArguments() {
+        Duration invalid = Duration.newBuilder().setSeconds(259_200).setNanos(-1).build();
+
+        assertEquals("Change stream config has an input retention period {seconds: 259200, nanos: -1}, which is out"
+                + " of the desired range of [24h, 168h].", invalidMessage(() -> create("t1", Table.newBuilder()
+                .setChangeStreamConfig(ChangeStreamConfig.newBuilder().setRetentionPeriod(invalid)).build())));
+        create("t1", Table.getDefaultInstance());
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> update(Table.newBuilder().setName(name("t1"))
+                .setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.newBuilder().setRetentionPeriod(invalid))
+                .build(), "automated_backup_policy"));
+    }
+
+    @Test
+    void automatedBackupPoliciesNeedARetentionThatCoversTheHotDuration() {
+        Table.AutomatedBackupPolicy threeDays = Table.AutomatedBackupPolicy.newBuilder()
+                .setRetentionPeriod(Durations.fromDays(3)).build();
+
+        assertEquals("Automated backup policy requires a retention period.", invalidMessage(() -> create("t1",
+                Table.newBuilder().setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.newBuilder()
+                        .setFrequency(Durations.fromHours(24))).build())));
+        assertEquals("keep_hot_duration 168h exceeds the retention period 72h.", invalidMessage(() -> create("t1",
+                Table.newBuilder().setAutomatedBackupPolicy(threeDays.toBuilder()
+                        .setKeepHotDuration(Durations.fromDays(7))).build())));
+        create("t1", Table.newBuilder().setAutomatedBackupPolicy(threeDays.toBuilder()
+                .setKeepHotDuration(Durations.fromDays(3))).build());
+
+        Table before = get("t1", Table.View.FULL);
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> update(Table.newBuilder().setName(name("t1")).build(),
+                "automated_backup_policy.retention_period"));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> update(Table.newBuilder().setName(name("t1"))
+                .setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.getDefaultInstance()).build(),
+                "automated_backup_policy"));
+        assertEquals(before, get("t1", Table.View.FULL));
+
+        Table longer = Table.newBuilder().setName(name("t1")).setAutomatedBackupPolicy(threeDays.toBuilder()
+                .setRetentionPeriod(Durations.fromDays(10)).setKeepHotDuration(Durations.fromDays(8))).build();
+        update(longer, "automated_backup_policy.retention_period", "automated_backup_policy.keep_hot_duration");
+        assertEquals("keep_hot_duration 192h exceeds the retention period 72h.", invalidMessage(() -> update(
+                Table.newBuilder().setName(name("t1")).setAutomatedBackupPolicy(threeDays).build(),
+                "automated_backup_policy.retention_period")));
+        assertEquals(longer.getAutomatedBackupPolicy(), get("t1", Table.View.FULL).getAutomatedBackupPolicy());
+    }
+
+    @Test
+    void automatedBackupLocationsAreZones() {
+        assertEquals("Automated backup location 'projects/p/locations/us-east1' names a region; backup locations"
+                + " are zones.", invalidMessage(() -> create("t1", Table.newBuilder().setAutomatedBackupPolicy(
+                Table.AutomatedBackupPolicy.newBuilder().setRetentionPeriod(Durations.fromDays(3))
+                        .addLocations("projects/p/locations/us-east1")).build())));
+
+        Table created = create("t1", Table.newBuilder().setAutomatedBackupPolicy(Table.AutomatedBackupPolicy
+                .newBuilder().setRetentionPeriod(Durations.fromDays(3)).addLocations("projects/p/locations/us-east1-b"))
+                .build());
+
+        assertEquals(List.of("projects/p/locations/us-east1-b"), created.getAutomatedBackupPolicy().getLocationsList());
+    }
+
+    @Test
+    void rowKeySchemasFollowTheInvariantsOfTableProto() {
+        Type bytes = Type.newBuilder().setBytesType(Type.Bytes.getDefaultInstance()).build();
+        List<Type.Struct> invalid = List.of(
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setType(bytes)).build(),
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("_key").setType(bytes))
+                        .build(),
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("_timestamp")
+                        .setType(bytes)).build(),
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("cf").setType(bytes))
+                        .build(),
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("id")
+                        .setType(Type.newBuilder().setBoolType(Type.Bool.getDefaultInstance()))).build(),
+                Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("id")
+                        .setType(Type.newBuilder().setArrayType(Type.Array.newBuilder().setElementType(bytes))))
+                        .build());
+        create("existing", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build());
+
+        for (Type.Struct schema : invalid) {
+            assertCode(Status.Code.INVALID_ARGUMENT, () -> create("t1", Table.newBuilder()
+                    .putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).setRowKeySchema(schema).build()),
+                    schema.toString());
+            assertCode(Status.Code.INVALID_ARGUMENT, () -> update(Table.newBuilder().setName(name("existing"))
+                    .setRowKeySchema(schema).build(), "row_key_schema"), schema.toString());
+        }
+
+        assertCode(Status.Code.NOT_FOUND, () -> get("t1", Table.View.NAME_ONLY));
+        assertFalse(get("existing", Table.View.FULL).hasRowKeySchema());
+        Type.Struct valid = Type.Struct.newBuilder()
+                .addFields(Type.Struct.Field.newBuilder().setFieldName("id").setType(bytes))
+                .addFields(Type.Struct.Field.newBuilder().setFieldName("n").setType(Type.newBuilder()
+                        .setInt64Type(Type.Int64.getDefaultInstance())))
+                .build();
+        assertEquals(valid, create("t1", Table.newBuilder().setRowKeySchema(valid).build()).getRowKeySchema());
+    }
+
+    @Test
+    void updateTableAndModifyColumnFamiliesKeepEachOthersChanges() throws Exception {
+        for (boolean updateFirst : new boolean[] {true, false}) {
+            String tableId = updateFirst ? "update-first" : "modify-first";
+            createHooked(tableId);
+            Runnable protect = () -> hookedService.updateTable(UpdateTableRequest.newBuilder()
+                    .setTable(Table.newBuilder().setName(name(tableId)).setDeletionProtection(true))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("deletion_protection")).build());
+            Runnable addFamily = () -> hookedService.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder()
+                    .setName(name(tableId)).addModifications(Modification.newBuilder().setId("cf2")
+                            .setCreate(ColumnFamily.getDefaultInstance())).build());
+
+            List<GcpException> errors = updateFirst ? interleave(protect, addFamily) : interleave(addFamily, protect);
+
+            assertEquals(Arrays.asList(null, null), errors, tableId);
+            Table stored = hookedService.getTable(GetTableRequest.newBuilder().setName(name(tableId)).build());
+            assertTrue(stored.getDeletionProtection(), tableId);
+            assertEquals(Set.of("cf", "cf2"), stored.getColumnFamiliesMap().keySet(), tableId);
+        }
+    }
+
+    @Test
+    void deleteTableAndUpdateTableSeeEachOthersResult() throws Exception {
+        createHooked("delete-first");
+        List<GcpException> deleteFirst = interleave(() -> deleteHooked("delete-first"),
+                () -> protectHooked("delete-first"));
+
+        assertNull(deleteFirst.get(0));
+        assertEquals(Status.Code.NOT_FOUND, deleteFirst.get(1).getGrpcCode());
+        assertTrue(hookedStore.get(name("delete-first")).isEmpty());
+
+        createHooked("update-first");
+        List<GcpException> updateFirst = interleave(() -> protectHooked("update-first"),
+                () -> deleteHooked("update-first"));
+
+        assertNull(updateFirst.get(0));
+        assertEquals(Status.Code.FAILED_PRECONDITION, updateFirst.get(1).getGrpcCode());
+        assertTrue(hookedService.getTable(GetTableRequest.newBuilder().setName(name("update-first")).build())
+                .getDeletionProtection());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"hybrid", "wal"})
     void tablesSurviveARestart(String mode, @TempDir Path dataDir) {
@@ -541,5 +718,130 @@ class BigtableTableServiceTest {
 
     private static void assertCode(Status.Code expected, Executable call, String message) {
         assertEquals(expected, assertThrows(GcpException.class, call, message).getGrpcCode(), message);
+    }
+
+    private final HookedStorage hookedStore = new HookedStorage();
+    private final BigtableTableService hookedService = new BigtableTableService(hookedStore);
+
+    private void createHooked(String tableId) {
+        hookedService.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId(tableId)
+                .setTable(Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance())).build());
+    }
+
+    private void protectHooked(String tableId) {
+        hookedService.updateTable(UpdateTableRequest.newBuilder()
+                .setTable(Table.newBuilder().setName(name(tableId)).setDeletionProtection(true))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("deletion_protection")).build());
+    }
+
+    private void deleteHooked(String tableId) {
+        hookedService.deleteTable(DeleteTableRequest.newBuilder().setName(name(tableId)).build());
+    }
+
+    /**
+     * Runs {@code first} on one thread and holds it right after it has read the stored table. Runs {@code second}
+     * on another thread, requires that thread to block on the table's lock while {@code first} is held, then lets
+     * both finish. Returns the error each call ended with, or null.
+     */
+    private List<GcpException> interleave(Runnable first, Runnable second) throws Exception {
+        CountDownLatch firstReadTheTable = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicBoolean held = new AtomicBoolean();
+        hookedStore.afterGet = key -> {
+            if (held.compareAndSet(false, true)) {
+                firstReadTheTable.countDown();
+                try {
+                    assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+        };
+        try {
+            FutureTask<GcpException> firstCall = new FutureTask<>(capturing(first));
+            new Thread(firstCall, "first-call").start();
+            assertTrue(firstReadTheTable.await(10, TimeUnit.SECONDS));
+
+            FutureTask<GcpException> secondCall = new FutureTask<>(capturing(second));
+            Thread secondThread = new Thread(secondCall, "second-call");
+            secondThread.start();
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (secondThread.getState() != Thread.State.BLOCKED && !secondCall.isDone()
+                        && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertEquals(Thread.State.BLOCKED, secondThread.getState(),
+                        "the second call must wait for the first to release the table");
+            } finally {
+                releaseFirst.countDown();
+            }
+            return Arrays.asList(firstCall.get(10, TimeUnit.SECONDS), secondCall.get(10, TimeUnit.SECONDS));
+        } finally {
+            hookedStore.afterGet = null;
+        }
+    }
+
+    private static Callable<GcpException> capturing(Runnable call) {
+        return () -> {
+            try {
+                call.run();
+                return null;
+            } catch (GcpException e) {
+                return e;
+            }
+        };
+    }
+
+    /** Table storage that can run a hook after each read. */
+    private static final class HookedStorage implements StorageBackend<String, StoredTable> {
+        private final InMemoryStorage<String, StoredTable> delegate = new InMemoryStorage<>();
+        volatile Consumer<String> afterGet;
+
+        @Override
+        public void put(String key, StoredTable value) {
+            delegate.put(key, value);
+        }
+
+        @Override
+        public Optional<StoredTable> get(String key) {
+            Optional<StoredTable> value = delegate.get(key);
+            Consumer<String> hook = afterGet;
+            if (hook != null) {
+                hook.accept(key);
+            }
+            return value;
+        }
+
+        @Override
+        public void delete(String key) {
+            delegate.delete(key);
+        }
+
+        @Override
+        public List<StoredTable> scan(Predicate<String> keyFilter) {
+            return delegate.scan(keyFilter);
+        }
+
+        @Override
+        public Set<String> keys() {
+            return delegate.keys();
+        }
+
+        @Override
+        public void flush() {
+            delegate.flush();
+        }
+
+        @Override
+        public void load() {
+            delegate.load();
+        }
+
+        @Override
+        public void clear() {
+            delegate.clear();
+        }
     }
 }

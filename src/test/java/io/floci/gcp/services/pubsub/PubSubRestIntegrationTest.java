@@ -1947,6 +1947,13 @@ class PubSubRestIntegrationTest {
                 .body("error.message",
                         equalTo("Invalid value at 'push_config.attributes[0].value' (TYPE_STRING), true"));
 
+        // 1e400 is no double. Pub/Sub adds a cut of the body around the number.
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"a\": 1e400}}}", "pushConfig.attributes",
+                400, "error.message", "Invalid JSON payload received. Number exceeds the range of double.");
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"a\": 1e22}}}", "pushConfig.attributes",
+                400, "error.message",
+                "Invalid value at 'subscription.push_config.attributes[0].value' (TYPE_STRING), 1e+22");
+
         given().when().get(sub).then().statusCode(200).body("$", not(hasKey("labels")));
         patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}}", "labels",
                 200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta1"));

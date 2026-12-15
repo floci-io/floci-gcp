@@ -4,6 +4,8 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -84,15 +86,45 @@ final class PushAttributes {
         return GcpException.invalidArgument(String.join("\n", lines));
     }
 
-    // Pub/Sub prints 1.0 as 1 and 1e3 as 1000, and a string in quotes without escaping.
+    // Pub/Sub prints a string in quotes without escaping, and a whole number of 64 bits as it is.
     private static String jsonText(Object scalar) {
         return switch (scalar) {
             case String text -> "\"" + text + "\"";
-            case Double number -> BigDecimal.valueOf(number).stripTrailingZeros().toPlainString();
-            case Float number -> BigDecimal.valueOf(number).stripTrailingZeros().toPlainString();
-            case BigDecimal number -> number.stripTrailingZeros().toPlainString();
+            case BigInteger number -> fitsIn64Bits(number) ? number.toString() : doubleText(number.doubleValue());
+            case BigDecimal number -> doubleText(number.doubleValue());
+            case Double number -> doubleText(number);
+            case Float number -> doubleText(number);
             default -> String.valueOf(scalar);
         };
+    }
+
+    private static boolean fitsIn64Bits(BigInteger number) {
+        return number.bitLength() < Long.SIZE || (number.signum() > 0 && number.bitLength() == Long.SIZE);
+    }
+
+    // Pub/Sub prints a double with 15 significant digits, and with 17 when those do not read back as it.
+    private static String doubleText(double number) {
+        if (Double.isInfinite(number) || Double.isNaN(number)) {
+            throw GcpException.invalidArgument("Invalid JSON payload received. Number exceeds the range of double.");
+        }
+        String text = generalText(number, 15);
+        return Double.parseDouble(text) == number ? text : generalText(number, 17);
+    }
+
+    /** The number as C's {@code %g} prints it with this many significant digits. */
+    private static String generalText(double number, int digits) {
+        if (number == 0) {
+            return 1 / number < 0 ? "-0" : "0";
+        }
+        BigDecimal rounded = new BigDecimal(number).round(new MathContext(digits)).stripTrailingZeros();
+        int exponent = rounded.precision() - rounded.scale() - 1;
+        if (exponent >= -4 && exponent < digits) {
+            return rounded.toPlainString();
+        }
+        String unscaled = rounded.unscaledValue().abs().toString();
+        String mantissa = unscaled.length() == 1 ? unscaled : unscaled.charAt(0) + "." + unscaled.substring(1);
+        return (rounded.signum() < 0 ? "-" : "") + mantissa + (exponent < 0 ? "e-" : "e+")
+                + (Math.abs(exponent) < 10 ? "0" : "") + Math.abs(exponent);
     }
 
     /** The endpoint version the attributes ask for, in lower case, and v1 when they name none. */

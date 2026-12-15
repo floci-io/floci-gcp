@@ -134,6 +134,31 @@ class PubSubStreamDeliveryServiceTest {
     }
 
     @Test
+    void wakeThatStopsAtAHeldMessageLeavesTheNextWakePending() throws Exception {
+        Duration gap = DELAY.dividedBy(2);
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch second = new CountDownLatch(1);
+        service.registerMessageListener(SUBSCRIPTION, () -> {
+            for (String data : data(streamPull())) {
+                delivered.add(data);
+                ("first".equals(data) ? first : second).countDown();
+            }
+        });
+
+        publish("first");
+        clock.advance(gap);
+        publish("second");
+        clock.advance(DELAY.minus(gap));
+        assertTrue(first.await(5, TimeUnit.SECONDS), "no wake-up for the first message");
+        assertEquals(List.of("first"), delivered);
+
+        clock.advance(gap);
+        assertTrue(second.await(5, TimeUnit.SECONDS), "the wake that stopped at the held message left none pending");
+        assertEquals(List.of("first", "second"), delivered);
+    }
+
+    @Test
     void dueWakeIsDeliveredWhileAStreamOfAnotherSubscriptionIsBusy() throws Exception {
         String otherTopic = "projects/p1/topics/t2";
         String otherSubscription = "projects/p1/subscriptions/s2";

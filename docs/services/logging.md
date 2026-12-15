@@ -363,9 +363,33 @@ An evaluated caller's organization policy read or write through the mixin retain
 
 Folder and billing-account sink CRUD remain available when enforcement is disabled, but
 emulator-issued service-account requests for those parents fail closed in enforce mode because
-their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods and Logging entry
-ingestion/read APIs are not IAM-enforced. Local tests do not establish equivalence with real
+their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods, and the entry methods other
+than `ListLogEntries` ([Entry listing IAM](#entry-listing-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
 GCP IAM Conditions or Organization Policy enforcement.
+
+### Entry listing IAM
+
+With enforcement on, `ListLogEntries` (REST `entries.list` and gRPC) checks emulator-issued service-account
+credentials on each of its `resourceNames`, as
+[entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) requires "one or
+more of the following IAM permissions on the specified resource resourceNames": `logging.logEntries.list`,
+`logging.privateLogEntries.list` or `logging.views.access`. A caller without one of them on one of the resources
+gets HTTP 403 or gRPC `PERMISSION_DENIED`. The policy evaluated is the resource container's (a project, which
+inherits its recorded organization's policy, an organization, a folder or a billing account; for a log view, its
+container's). Anonymous and external credentials keep the emulator's bypass.
+
+Data Access audit entries (`cloudaudit.googleapis.com%2Fdata_access`) are listed only to callers with
+`logging.privateLogEntries.list` on their resource: the
+[Logs Viewer role](https://docs.cloud.google.com/logging/docs/access-control) "lets a principal access all log
+data stored in the `_Required` and `_Default` log buckets, except for data access logs", which need the Private
+Logs Viewer role. They are left out of the results, not refused.
+
+Roles, from the [Logging roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/logging):
+`roles/logging.viewer` grants `logging.logEntries.list`; `roles/logging.privateLogViewer` and
+`roles/logging.admin` grant the three permissions; `roles/logging.viewAccessor` grants
+`logging.views.access`. Among the basic roles, owner grants the three, editor and viewer
+`logging.logEntries.list` (Editor "doesn't let users [...] read Data Access audit logs that are in the
+`_Default` bucket").
 
 The wire contracts follow the [ConfigServiceV2 proto](https://github.com/googleapis/googleapis/blob/master/google/logging/v2/logging_config.proto),
 the [Logging v2 REST sink methods](https://cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.sinks),
@@ -548,6 +572,25 @@ Method names and their log type follow the [IAM](https://docs.cloud.google.com/i
 [Cloud Logging](https://docs.cloud.google.com/logging/docs/audit-logging) audit logging pages; field
 shapes follow `google/cloud/audit/audit_log.proto` and entries captured from Google Cloud.
 
+### Caller address
+
+`requestMetadata.callerIp` is "the IP address of the caller"
+([AuditLog](https://docs.cloud.google.com/logging/docs/reference/audit/auditlog/rest/Shared.Types/AuditLog)):
+the peer of the connection floci-gcp received the call on, over REST and gRPC. An `X-Forwarded-For` header is
+not read on its own, since any client can send one. Behind a reverse proxy, Quarkus's proxy settings make the
+address it forwards the caller's, from the proxies they name only:
+
+```bash
+QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING=true
+QUARKUS_HTTP_PROXY_ALLOW_X_FORWARDED=true
+QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
+```
+
+Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address of its own
+client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). With
+[TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
+peer is the loopback address.
+
 ### Data Access
 
 Data Access entries go to `{parent}/logs/cloudaudit.googleapis.com%2Fdata_access`, only when the
@@ -579,8 +622,8 @@ Deviations: `insertId` is a UUID; `authorizationInfo` lists each permission once
 SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy; IAM requests carry the
 request's name and, for CreateServiceAccount, its account fields, not every field; `requestAttributes`
 always has `time`; IAM Credentials entries have no `operation`; `callerIp` is the client's address as the
-emulator sees it, never `private` or `gce-internal-ip`; entries are written synchronously; `principalEmail` is
-never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,
+emulator sees it ([Caller address](#caller-address)), never `private` or `gce-internal-ip`; entries are written
+synchronously; `principalEmail` is never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,
 and audit entries of other services, are not written.
 
 ## Not Yet Supported

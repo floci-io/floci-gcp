@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +58,21 @@ class IamPolicyGrpcControllerTest {
         assertEquals(1, read.getBindingsCount());
         assertEquals("roles/pubsub.publisher", read.getBindings(0).getRole());
         assertEquals(setObserver.values.get(0).getEtag(), read.getEtag());
+    }
+
+    @Test
+    void neverSetPolicyHasVersionZeroAndNoBindings() {
+        RecordingObserver<Policy> observer = new RecordingObserver<>();
+
+        controller.getIamPolicy(GetIamPolicyRequest.newBuilder()
+                .setResource("projects/p/topics/t")
+                .build(), observer);
+
+        assertNull(observer.error.get());
+        Policy unset = observer.values.get(0);
+        assertEquals(0, unset.getVersion());
+        assertEquals(0, unset.getBindingsCount());
+        assertFalse(unset.getEtag().isEmpty());
     }
 
     @Test

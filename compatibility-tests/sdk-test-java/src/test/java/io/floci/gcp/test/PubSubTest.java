@@ -2,8 +2,11 @@ package io.floci.gcp.test;
 
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.core.ApiFuture;
+import com.google.api.core.ApiFutures;
 import com.google.api.gax.core.NoCredentialsProvider;
 import com.google.api.gax.grpc.GrpcTransportChannel;
+import com.google.api.gax.rpc.BidiStream;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
@@ -30,6 +33,8 @@ import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
+import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.MessageStoragePolicy;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.ProjectSubscriptionName;
@@ -42,6 +47,8 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.Snapshot;
+import com.google.pubsub.v1.StreamingPullRequest;
+import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
@@ -61,7 +68,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -626,6 +636,7 @@ class PubSubTest {
             Policy unset = topicAdminClient.getIamPolicy(GetIamPolicyRequest.newBuilder()
                     .setResource(topicName.toString()).build());
             assertThat(unset.getBindingsList()).isEmpty();
+            assertThat(unset.getVersion()).isZero();
 
             Policy granted = topicAdminClient.setIamPolicy(SetIamPolicyRequest.newBuilder()
                     .setResource(topicName.toString())
@@ -646,6 +657,7 @@ class PubSubTest {
             Policy subPolicy = subscriptionAdminClient.getIamPolicy(GetIamPolicyRequest.newBuilder()
                     .setResource(subName.toString()).build());
             assertThat(subPolicy.getBindingsList()).isEmpty();
+            assertThat(subPolicy.getVersion()).isZero();
 
             TestIamPermissionsResponse perms = topicAdminClient.testIamPermissions(
                     TestIamPermissionsRequest.newBuilder()
@@ -756,6 +768,70 @@ class PubSubTest {
             }
         } finally {
             deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(26)
+    void nineMegabyteMessageIsPublishedAndPulled() throws Exception {
+        String topicId = TestFixtures.uniqueName("large-topic");
+        String subId = TestFixtures.uniqueName("large-sub");
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, topicId);
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, subId);
+        ByteString data = ByteString.copyFrom(new byte[9_000_000]);
+
+        // The shared channel keeps gRPC's 4 MiB inbound default, too small for the pull response.
+        ManagedChannel largeChannel = ManagedChannelBuilder
+                .forTarget(System.getenv().getOrDefault("PUBSUB_EMULATOR_HOST", "localhost:4588"))
+                .usePlaintext()
+                .maxInboundMessageSize(20 * 1024 * 1024)
+                .build();
+        TransportChannelProvider largeChannelProvider = FixedTransportChannelProvider.create(
+                GrpcTransportChannel.create(largeChannel));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(
+                    subName, topicName, PushConfig.getDefaultInstance(), 60);
+            topicAdminClient.publish(topicName, List.of(PubsubMessage.newBuilder().setData(data).build()));
+
+            SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
+                    .setTransportChannelProvider(largeChannelProvider)
+                    .setCredentialsProvider(credentialsProvider)
+                    .build();
+            try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+                PullResponse pulled = subscriberStub.pullCallable().call(PullRequest.newBuilder()
+                        .setSubscription(subName.toString())
+                        .setMaxMessages(1)
+                        .build());
+                assertThat(pulled.getReceivedMessagesList()).hasSize(1);
+                assertThat(pulled.getReceivedMessages(0).getMessage().getData()).isEqualTo(data);
+            }
+        } finally {
+            deleteQuietly(subName, topicName);
+            largeChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Order(27)
+    void publishRequestOverTenMillionBytesIsRefused() {
+        String topicId = TestFixtures.uniqueName("oversize-topic");
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, topicId);
+        PubsubMessage tooLarge = PubsubMessage.newBuilder()
+                .setData(ByteString.copyFrom(new byte[10_000_000])).build();
+
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> topicAdminClient.publish(topicName, List.of(tooLarge)))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for request_size is too large.")
+                    .hasMessageContaining("the maximum value is 10000000.");
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // Cleanup after the assertions; the name is unique per run, so a leftover cannot affect another test.
+            }
         }
     }
 
@@ -1053,6 +1129,37 @@ class PubSubTest {
     }
 
     @Test
+    @Order(30)
+    void topicMessageStoragePolicyRoundTrip() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("topic-storage-policy"));
+        MessageStoragePolicy twoRegions = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("us-central1").addAllowedPersistenceRegions("us-east1").build();
+        MessageStoragePolicy oneRegion = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("europe-west1").build();
+        try {
+            Topic created = topicAdminClient.createTopic(Topic.newBuilder()
+                    .setName(topicName.toString())
+                    .setMessageStoragePolicy(twoRegions)
+                    .build());
+            assertThat(created.getMessageStoragePolicy()).isEqualTo(twoRegions);
+            assertThat(topicAdminClient.getTopic(topicName).getMessageStoragePolicy()).isEqualTo(twoRegions);
+
+            Topic updated = topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString()).setMessageStoragePolicy(oneRegion))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy"))
+                    .build());
+            assertThat(updated.getMessageStoragePolicy()).isEqualTo(oneRegion);
+            assertThat(topicAdminClient.getTopic(topicName).getMessageStoragePolicy()).isEqualTo(oneRegion);
+        } finally {
+            try {
+                topicAdminClient.deleteTopic(topicName);
+            } catch (Exception ignored) {
+                // The topic may not exist if createTopic failed.
+            }
+        }
+    }
+
+    @Test
     @Order(28)
     void subscriptionRetryPolicyIsCheckedAndGetsItsDefaults() {
         ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("retry-topic"));
@@ -1082,8 +1189,191 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(29)
+    void subscriptionMessageRetentionOutsideTheRangeIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("sub-retention-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("sub-retention"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setMessageRetentionDuration(seconds(1)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for message retention duration is out of bounds."
+                            + " You passed 1s in the request, but the value must be between 10m and 744h.");
+
+            Subscription created = subscriptionAdminClient.createSubscription(subscription.clone()
+                    .setMessageRetentionDuration(seconds(600)).build());
+            assertThat(created.getMessageRetentionDuration()).isEqualTo(seconds(600));
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setMessageRetentionDuration(seconds(744 * 3600 + 1)))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You passed 744h1s in the request");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getMessageRetentionDuration())
+                    .isEqualTo(seconds(600));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(30)
+    void streamingPullHoldsAStreamAtMaxOutstandingMessagesUntilAnAck() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("flow-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("flow-sub"));
+        SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
+                .setTransportChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            publishMany(topicName, 8);
+            BidiStream<StreamingPullRequest, StreamingPullResponse> stream =
+                    subscriberStub.streamingPullCallable().call();
+            List<ReceivedMessage> received = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> reading = CompletableFuture.runAsync(() -> {
+                for (StreamingPullResponse response : stream) {
+                    received.addAll(response.getReceivedMessagesList());
+                }
+            });
+            stream.send(StreamingPullRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .setStreamAckDeadlineSeconds(60)
+                    .setMaxOutstandingMessages(3)
+                    .build());
+            assertThat(settledSize(received, 3)).isEqualTo(3);
+
+            subscriberStub.acknowledgeCallable().call(AcknowledgeRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .addAckIds(received.get(0).getAckId())
+                    .addAckIds(received.get(1).getAckId())
+                    .build());
+            assertThat(settledSize(received, 5)).isEqualTo(5);
+
+            stream.send(StreamingPullRequest.newBuilder().setMaxOutstandingMessages(7).build());
+            assertThatThrownBy(() -> reading.get(10, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You must only set max_outstanding_messages and max_outstanding_bytes"
+                            + " on the initial request.");
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(31)
+    void streamingSubscriberReceivesABacklogLargerThanItsFlowControl() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("backlog-sub"));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            int backlog = 2500;
+            publishMany(topicName, backlog);
+
+            Set<String> receivedIds = ConcurrentHashMap.newKeySet();
+            MessageReceiver receiver = (message, consumer) -> {
+                receivedIds.add(message.getMessageId());
+                consumer.ack();
+            };
+            Subscriber subscriber = Subscriber.newBuilder(subName.toString(), receiver)
+                    .setChannelProvider(channelProvider)
+                    .setCredentialsProvider(credentialsProvider)
+                    .build();
+            subscriber.startAsync().awaitRunning();
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (receivedIds.size() < backlog && System.nanoTime() < deadline) {
+                    Thread.sleep(50);
+                }
+                assertThat(receivedIds).hasSize(backlog);
+            } finally {
+                subscriber.stopAsync().awaitTerminated(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static Duration seconds(long seconds) {
         return Duration.newBuilder().setSeconds(seconds).build();
+    }
+
+    @Test
+    @Order(32)
+    void subscriptionWithoutAMessageRetentionGetsTheDefault() {
+        ProjectTopicName topicName =
+                ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("default-retention-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("default-retention"));
+        Subscription unset = Subscription.newBuilder().setName(subName.toString()).build();
+        try {
+            topicAdminClient.createTopic(topicName);
+            Subscription created = subscriptionAdminClient.createSubscription(
+                    subName, topicName, PushConfig.getDefaultInstance(), 10);
+            assertThat(created.getMessageRetentionDuration()).isEqualTo(seconds(604800));
+
+            Subscription twoDays = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset.toBuilder()
+                            .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(seconds(172800))))
+                    .setUpdateMask(FieldMask.newBuilder()
+                            .addPaths("message_retention_duration").addPaths("expiration_policy"))
+                    .build());
+            assertThat(twoDays.getMessageRetentionDuration()).isEqualTo(seconds(172800));
+
+            subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset)
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
+                    .build());
+            assertThat(subscriptionAdminClient.getSubscription(subName).getMessageRetentionDuration())
+                    .isEqualTo(seconds(172800));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(33)
+    void subscriptionUpdateTakesThePushAttributesMaskAndReturnsTheAttributes() {
+        ProjectTopicName topicName =
+                ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("push-attributes-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("push-attributes"));
+        Subscription.Builder named = Subscription.newBuilder().setName(subName.toString());
+        FieldMask mask = FieldMask.newBuilder().addPaths("labels").addPaths("push_config.attributes").build();
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 10);
+
+            Subscription updated = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(named.clone().putLabels("team", "data")
+                            .setPushConfig(PushConfig.newBuilder().putAttributes("x-goog-version", "v1beta1")))
+                    .setUpdateMask(mask)
+                    .build());
+            assertThat(updated.getLabelsMap()).containsExactly(Map.entry("team", "data"));
+            assertThat(updated.getPushConfig().getAttributesMap())
+                    .containsExactly(Map.entry("x-goog-version", "v1beta1"));
+            assertThat(subscriptionAdminClient.getSubscription(subName).getPushConfig().getAttributesMap()).isEmpty();
+
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(
+                    UpdateSubscriptionRequest.newBuilder()
+                            .setSubscription(named.clone().putLabels("team", "other")
+                                    .setPushConfig(PushConfig.newBuilder().putAttributes("x-goog-version", "v9")))
+                            .setUpdateMask(mask)
+                            .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("Invalid push endpoint version given in push config (version=v9).");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getLabelsMap())
+                    .containsExactly(Map.entry("team", "data"));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
     }
 
     @ParameterizedTest
@@ -1128,7 +1418,9 @@ class PubSubTest {
     private static void createPushSubscription(ProjectTopicName topic, ProjectSubscriptionName sub) {
         topicAdminClient.createTopic(topic);
         PushConfig push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
-        assertThat(subscriptionAdminClient.createSubscription(sub, topic, push, 10).getPushConfig()).isEqualTo(push);
+        // The create response adds the endpoint version, which a get leaves out.
+        assertThat(subscriptionAdminClient.createSubscription(sub, topic, push, 10).getPushConfig())
+                .isEqualTo(push.toBuilder().putAttributes("x-goog-version", "v1").build());
     }
 
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
@@ -1141,6 +1433,35 @@ class PubSubTest {
         assertThat(subscriptionAdminClient.pull(sub, 1).getReceivedMessagesList())
                 .extracting(received -> received.getMessage().getData().toStringUtf8())
                 .containsExactly("after-update");
+    }
+
+    // Waits for the expected messages, then a little longer so anything sent past them shows up too.
+    private static int settledSize(List<ReceivedMessage> received, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (received.size() < expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(500);
+        return received.size();
+    }
+
+    private static void publishMany(ProjectTopicName topicName, int count) throws Exception {
+        Publisher publisher = Publisher.newBuilder(topicName)
+                .setChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try {
+            List<ApiFuture<String>> published = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                published.add(publisher.publish(PubsubMessage.newBuilder()
+                        .setData(ByteString.copyFromUtf8("message-" + i))
+                        .build()));
+            }
+            ApiFutures.allAsList(published).get(30, TimeUnit.SECONDS);
+        } finally {
+            publisher.shutdown();
+            publisher.awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     private static void publishOne(ProjectTopicName topicName, String data) throws Exception {

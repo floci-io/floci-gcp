@@ -1,6 +1,7 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.ClientAddress;
 import io.floci.gcp.core.common.ProjectContextGrpcInterceptor;
 import io.floci.gcp.core.common.ProjectNumberGrpcInterceptor;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -41,7 +42,6 @@ import java.util.Set;
 public class GrpcServerManager {
 
     private static final Logger LOG = Logger.getLogger(GrpcServerManager.class);
-    private static final long MAX_INBOUND_MESSAGE_SIZE = 4L * 1024 * 1024;
 
     private final Vertx vertx;
     private final Router router;
@@ -52,6 +52,7 @@ public class GrpcServerManager {
     private final ServiceUsageGate serviceUsageGate;
     private final ProjectRegistry projectRegistry;
     private final String defaultProjectId;
+    private final int maxMessageSize;
 
     private GrpcIoServer grpcServer;
     private final Map<String, GrpcIoServiceBridge> bound = new HashMap<>();
@@ -69,12 +70,13 @@ public class GrpcServerManager {
         this.serviceUsageGate = serviceUsageGate;
         this.projectRegistry = projectRegistry;
         this.defaultProjectId = config.defaultProjectId();
+        this.maxMessageSize = config.maxGrpcMessageSize();
     }
 
     @PostConstruct
     void init() {
         grpcServer = GrpcIoServer.server(vertx,
-                new GrpcServerOptions().setMaxMessageSize(MAX_INBOUND_MESSAGE_SIZE));
+                new GrpcServerOptions().setMaxMessageSize(maxMessageSize));
         services.stream().forEach(this::bind);
         router.route().order(Integer.MIN_VALUE).handler(ctx -> {
             String method = ctx.request().method().name();
@@ -91,7 +93,8 @@ public class GrpcServerManager {
                 long start = System.currentTimeMillis();
                 String remoteAddr = ctx.request().remoteAddress() != null ? ctx.request().remoteAddress().host() : "-";
                 // The Vert.x gRPC bridge forwards stream resets, but not a closed TCP connection.
-                Context.CancellableContext callContext = Context.current().withCancellation();
+                Context.CancellableContext callContext = Context.current()
+                        .withValue(ClientAddress.GRPC, ClientAddress.of(ctx.request())).withCancellation();
                 ctx.request().response().closeHandler(v ->
                         callContext.cancel(Status.CANCELLED.withDescription("HTTP connection closed").asException()));
                 ctx.request().response().endHandler(v -> {

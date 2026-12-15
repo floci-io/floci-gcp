@@ -22,15 +22,17 @@ public class GcsAuthorizationService {
 
 	public void requireObjectRead(String authorization, String bucket, String objectName) {
 		lookupDownscopedToken(authorization)
-				.ifPresent(token -> requireMatchingRule(token, bucket, objectName,
+				.ifPresent(token -> requireMatchingObject(token, bucket, objectName,
 						List.of(CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
-								CredentialAccessBoundaryParser.OBJECT_VIEWER)));
+								CredentialAccessBoundaryParser.OBJECT_VIEWER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireObjectWrite(String authorization, String bucket, String objectName) {
 		lookupDownscopedToken(authorization)
-				.ifPresent(token -> requireMatchingRule(token, bucket, objectName,
-						List.of(CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER)));
+				.ifPresent(token -> requireMatchingObject(token, bucket, objectName,
+						List.of(CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireObjectDelete(String authorization, String bucket, String objectName) {
@@ -39,9 +41,11 @@ public class GcsAuthorizationService {
 
 	public void requireObjectList(String authorization, String bucket, String prefix) {
 		lookupDownscopedToken(authorization)
-				.ifPresent(token -> requireMatchingPrefix(token, bucket, prefix == null ? "" : prefix,
+				.ifPresent(token -> requireMatchingRule(token, bucket,
+						CredentialAccessBoundaryRule.bucketResourceName(bucket), prefix == null ? "" : prefix,
 						List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER,
-								CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER)));
+								CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireSourceReadAndDestinationWrite(String authorization, String srcBucket, String srcObject,
@@ -83,31 +87,24 @@ public class GcsAuthorizationService {
 		return token.isEmpty() ? Optional.empty() : Optional.of(token);
 	}
 
-	private static void requireMatchingRule(StoredCredentialToken token, String bucket, String objectName,
+	private static void requireMatchingObject(StoredCredentialToken token, String bucket, String objectName,
 			List<String> acceptedPermissions) {
-		if (token.getGcsRules().stream()
-				.anyMatch(rule -> matchesObject(rule, bucket, objectName)
-						&& hasAnyPermission(rule, acceptedPermissions))) {
-			return;
+		if (objectName == null) {
+			throw permissionDenied();
 		}
-		throw permissionDenied();
+		requireMatchingRule(token, bucket, CredentialAccessBoundaryRule.objectResourceName(bucket, objectName),
+				"", acceptedPermissions);
 	}
 
-	private static void requireMatchingPrefix(StoredCredentialToken token, String bucket, String prefix,
-			List<String> acceptedPermissions) {
+	private static void requireMatchingRule(StoredCredentialToken token, String bucket, String resourceName,
+			String listPrefix, List<String> acceptedPermissions) {
 		if (token.getGcsRules().stream()
 				.anyMatch(rule -> bucket.equals(rule.getBucket())
-						&& prefix.startsWith(rule.getObjectPrefix())
+						&& rule.conditionHolds(resourceName, listPrefix)
 						&& hasAnyPermission(rule, acceptedPermissions))) {
 			return;
 		}
 		throw permissionDenied();
-	}
-
-	private static boolean matchesObject(CredentialAccessBoundaryRule rule, String bucket, String objectName) {
-		return bucket.equals(rule.getBucket())
-				&& objectName != null
-				&& objectName.startsWith(rule.getObjectPrefix());
 	}
 
 	private static boolean hasAnyPermission(CredentialAccessBoundaryRule rule, List<String> acceptedPermissions) {

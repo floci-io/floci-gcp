@@ -39,6 +39,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -49,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +63,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -91,6 +94,10 @@ public class PubSubService {
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSxxx").withZone(ZoneOffset.UTC);
 
     private static final Runnable NO_FOLLOW_UP = () -> { };
+
+    private static final int RESPONSE_BYTES_PER_MESSAGE = 96;
+
+    private static final int RESPONSE_BYTES_PER_ATTRIBUTE = 12;
 
     private final StorageBackend<String, StoredTopic> topicStore;
     private final StorageBackend<String, StoredSubscription> subStore;
@@ -250,15 +257,22 @@ public class PubSubService {
     }
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration) {
+        return createTopic(name, labels, messageRetentionDuration, null);
+    }
+
+    public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
+            Map<String, Object> messageStoragePolicy) {
         LOG.infof("createTopic name=%s", name);
-        TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         if (topicStore.get(name).isPresent()) {
             LOG.warnf("createTopic failed: topic already exists name=%s", name);
             throw GcpException.alreadyExists("Topic already exists: " + name);
         }
+        TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
         StoredTopic topic = new StoredTopic(name);
         topic.setLabels(emptyToNull(labels));
         topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        topic.setMessageStoragePolicy(messageStoragePolicy);
         topicStore.put(name, topic);
         return topic;
     }
@@ -283,7 +297,13 @@ public class PubSubService {
         StoredTopic stored = getTopic(name);
         if (updateMask.getPathsList().contains("message_retention_duration")
                 && topicProto.hasMessageRetentionDuration()) {
-            TopicMessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
+            MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
+        }
+        TopicMessageStoragePolicy.requireKnownPaths(updateMask.getPathsList());
+        if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
+            Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
+            TopicMessageStoragePolicy.requireRegions(storagePolicy);
+            stored.setMessageStoragePolicy(storagePolicy);
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -299,19 +319,31 @@ public class PubSubService {
     }
 
     public StoredTopic updateTopic(String name, Map<String, String> labels,
-            String messageRetentionDuration, List<String> updateMaskPaths) {
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
+            List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         StoredTopic stored = getTopic(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
         boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
         if (retentionMasked) {
-            TopicMessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
+        // A request without a mask, which Pub/Sub refuses, leaves the policy alone.
+        List<String> protoMaskPaths = replaceAll ? List.of()
+                : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
+        TopicMessageStoragePolicy.requireKnownPaths(protoMaskPaths);
+        boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
+        if (replacePolicy) {
+            TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
         }
         if (replaceAll || masked(updateMaskPaths, "labels")) {
             stored.setLabels(emptyToNull(labels));
         }
         if (retentionMasked) {
             stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        }
+        if (replacePolicy) {
+            stored.setMessageStoragePolicy(messageStoragePolicy);
         }
         topicStore.put(name, stored);
         return stored;
@@ -375,7 +407,32 @@ public class PubSubService {
             int maxDeliveryAttempts,
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
+        return createSubscription(name, topicName, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery);
+    }
+
+    public StoredSubscription createSubscription(String name,
+            String topicName,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            int maxDeliveryAttempts,
+            boolean enableMessageOrdering,
+            boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
+        String retention = blankToNull(messageRetentionDuration);
+        MessageRetention.requireInRange(retention);
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -386,14 +443,17 @@ public class PubSubService {
         }
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
+        String pushEndpointVersion = PushAttributes.version(pushAttributes);
         int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : MIN_ACK_DEADLINE_SECONDS;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
-        sub.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+        sub.setMessageRetentionDuration(
+                retention != null ? retention : MessageRetention.subscriptionDefault(expirationPolicy));
         sub.setFilter(blankToNull(filter));
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
+        setPushEndpointVersion(sub, pushEndpointVersion);
         sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -434,12 +494,17 @@ public class PubSubService {
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
         }
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && subProto.hasMessageRetentionDuration()) {
+            MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
+        }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
-                PushOidcToken.of(subProto.getPushConfig()));
+                PushOidcToken.of(subProto.getPushConfig()), subProto.getPushConfig().getAttributesMap());
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
+            setPushEndpointVersion(stored, pushConfigChange.version());
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -450,15 +515,18 @@ public class PubSubService {
                 case "message_retention_duration" -> {
                     if (subProto.hasMessageRetentionDuration()) {
                         stored.setMessageRetentionDuration(
-                                subProto.getMessageRetentionDuration().getSeconds() + "s");
+                                Durations.toString(subProto.getMessageRetentionDuration()));
                     }
                 }
                 case "enable_message_ordering" -> stored.setEnableMessageOrdering(
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "expiration_policy" -> stored.setExpirationPolicy(subProto.hasExpirationPolicy()
-                        ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                case "expiration_policy" -> {
+                    keepDefaultRetention(stored);
+                    stored.setExpirationPolicy(subProto.hasExpirationPolicy()
+                            ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
+                }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -469,8 +537,21 @@ public class PubSubService {
                 }
             }
         }
+        // After the loop, so that the default follows an expiration policy from the same request.
+        if (updateMask.getPathsList().contains("message_retention_duration")
+                && !subProto.hasMessageRetentionDuration()) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
         subStore.put(subProto.getName(), stored);
         return stored;
+    }
+
+    // A subscription stored before the default was written gets it from the expiration policy it has
+    // before that policy changes, so that the change does not move it.
+    private static void keepDefaultRetention(StoredSubscription stored) {
+        if (stored.getMessageRetentionDuration() == null) {
+            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+        }
     }
 
     public StoredSubscription updateSubscription(String name,
@@ -510,6 +591,29 @@ public class PubSubService {
             Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
+        return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                enableExactlyOnceDelivery, updateMaskPaths);
+    }
+
+    public StoredSubscription updateSubscription(String name,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            Boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> bigQueryConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            Integer maxDeliveryAttempts,
+            Boolean enableMessageOrdering,
+            Boolean enableExactlyOnceDelivery,
+            List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
         StoredSubscription stored = getSubscription(name);
         boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
@@ -517,8 +621,12 @@ public class PubSubService {
         if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
             throw filterNotMutable(stored.getName());
         }
+        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        if (retentionMasked) {
+            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
-                blankToNull(pushEndpoint), pushOidcToken);
+                blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -533,18 +641,23 @@ public class PubSubService {
                 stored.setRetainAckedMessages(retainAckedMessages);
             }
         }
-        if (replaceAll || masked(updateMaskPaths, "message_retention_duration")) {
-            stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
-        }
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
+            setPushEndpointVersion(stored, pushConfigChange.version());
         }
         if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
         if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
+            keepDefaultRetention(stored);
             stored.setExpirationPolicy(copyOrNull(expirationPolicy));
+        }
+        // After the expiration policy, so that the default follows a policy from the same request.
+        if (retentionMasked) {
+            String retention = blankToNull(messageRetentionDuration);
+            stored.setMessageRetentionDuration(retention != null
+                    ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
         }
         if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
             stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -571,15 +684,23 @@ public class PubSubService {
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
         modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
-                pushConfig == null ? null : PushOidcToken.of(pushConfig));
+                pushConfig == null ? null : PushOidcToken.of(pushConfig),
+                pushConfig == null ? null : pushConfig.getAttributesMap());
     }
 
     public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
+        modifyPushConfig(subName, pushEndpoint, token, null);
+    }
+
+    public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token,
+            Map<String, String> attributes) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
         requireServiceAccountEmail(token);
+        String version = PushAttributes.version(attributes);
         stored.setPushEndpoint(pushEndpoint);
         setPushOidcToken(stored, token);
+        setPushEndpointVersion(stored, version);
         subStore.put(subName, stored);
     }
 
@@ -605,10 +726,11 @@ public class PubSubService {
     }
 
     /**
-     * The push endpoint and OIDC token an update leaves: a child mask changes only that field, an unmappable path is
-     * INVALID_ARGUMENT (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
+     * The push endpoint, OIDC token and endpoint version an update leaves: a child mask changes only that field, an
+     * unmappable path is INVALID_ARGUMENT
+     * (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
      */
-    private record PushConfigChange(String endpoint, PushOidcToken token) {
+    private record PushConfigChange(String endpoint, PushOidcToken token, String version) {
         private static final String ROOT = "push_config";
         private static final String ENDPOINT = ROOT + ".push_endpoint";
         private static final String TOKEN = ROOT + ".oidc_token";
@@ -617,7 +739,7 @@ public class PubSubService {
 
         /** Null when the mask leaves the push config alone. */
         static PushConfigChange of(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
-                String endpoint, PushOidcToken token) {
+                String endpoint, PushOidcToken token, Map<String, String> attributes) {
             List<String> paths = replaceAll ? List.of(ROOT) : updateMaskPaths.stream()
                     .map(PubSubService::jsonMaskToProtoMask)
                     .filter(path -> path.equals(ROOT) || path.startsWith(ROOT + "."))
@@ -626,13 +748,14 @@ public class PubSubService {
                 return null;
             }
             for (String path : paths) {
-                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE).contains(path)) {
+                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE, PushAttributes.MASK_PATH)
+                        .contains(path)) {
                     throw GcpException.invalidArgument("Unsupported update mask path: " + path);
                 }
             }
             if (paths.contains(ROOT)) {
                 requireServiceAccountEmail(token);
-                return new PushConfigChange(endpoint, token);
+                return new PushConfigChange(endpoint, token, PushAttributes.version(attributes));
             }
             String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
             String email = stored.getPushOidcServiceAccountEmail();
@@ -651,8 +774,16 @@ public class PubSubService {
             if (email == null && (tokenSupplied || paths.contains(TOKEN_EMAIL) || audience != null)) {
                 throw missingServiceAccountEmail();
             }
-            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience));
+            String version = paths.contains(PushAttributes.MASK_PATH)
+                    ? PushAttributes.version(attributes) : stored.getPushEndpointVersion();
+            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience),
+                    version);
         }
+    }
+
+    // Pub/Sub keeps the endpoint version of a push subscription only.
+    private static void setPushEndpointVersion(StoredSubscription sub, String version) {
+        sub.setPushEndpointVersion(sub.hasPushEndpoint() ? version : null);
     }
 
     private void setPushOidcToken(StoredSubscription sub, PushOidcToken token) {
@@ -969,6 +1100,19 @@ public class PubSubService {
     // GCP gives messages delivered on a stream the stream's deadline, not the subscription's,
     // and treats a stream deadline under 10 seconds as 10.
     PullResult pull(String subName, int maxMessages, int streamAckDeadlineSeconds) {
+        return pull(subName, maxMessages, 0, streamAckDeadlineSeconds, null, null);
+    }
+
+    // A stream gets no more than its flow control allows, and one response serializes to maxBytes at most
+    // unless its first message is larger. Pub/Sub sends the messages of an ordering key down one stream:
+    // here the oldest open stream of a subscription with message ordering gets them all.
+    PullResult pullForStream(String subName, long maxBytes, int streamAckDeadlineSeconds,
+            MessageListener stream, StreamFlowControl flowControl) {
+        return pull(subName, Integer.MAX_VALUE, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
+    }
+
+    private PullResult pull(String subName, int maxMessages, long maxBytes, int streamAckDeadlineSeconds,
+            MessageListener stream, StreamFlowControl flowControl) {
         LOG.debugf("pull subscription=%s maxMessages=%d", subName, maxMessages);
         StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
@@ -978,22 +1122,41 @@ public class PubSubService {
                 ? Math.clamp(streamAckDeadlineSeconds, MIN_STREAM_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS)
                 : sub.getAckDeadlineSeconds();
 
+        if (stream != null && sub.isEnableMessageOrdering() && !isOldestStream(subName, stream)) {
+            return new PullResult(List.of(), true);
+        }
+
         ConcurrentLinkedDeque<QueuedMessage> queue = queues.computeIfAbsent(subName, k -> new ConcurrentLinkedDeque<>());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.computeIfAbsent(subName, k -> new ConcurrentHashMap<>());
 
         List<ReceivedMessage> result = new ArrayList<>();
         int count = 0;
+        long resultBytes = 0;
         while (count < maxMessages) {
             String ackId = UUID.randomUUID().toString();
             Lease lease;
             synchronized (deliveredMap) {
-                QueuedMessage queued = queue.poll();
+                QueuedMessage queued = queue.peek();
                 if (queued == null) {
                     break;
                 }
+                long bytes = flowControl == null && maxBytes == 0 ? 0 : flowControlBytes(queued.message());
+                long responseBytes = maxBytes == 0 ? 0 : bytes + responseOverheadBytes(queued.message());
+                if (maxBytes > 0 && count > 0 && resultBytes + responseBytes > maxBytes) {
+                    break;
+                }
+                if (flowControl != null && !flowControl.hasRoom(deliveredMap.keySet())) {
+                    break;
+                }
+                resultBytes += responseBytes;
+                // Only holders of this lock change the head of the queue, so this takes the message peeked at.
+                queue.poll();
                 lease = new Lease(queued.message(), queued.deliveryCount() + 1,
                         clock.instant().plusSeconds(ackDeadlineSeconds));
                 deliveredMap.put(ackId, lease);
+                if (flowControl != null) {
+                    flowControl.sent(ackId, bytes);
+                }
             }
             StoredMessage msg = lease.message();
 
@@ -1023,20 +1186,58 @@ public class PubSubService {
         return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
+    private boolean isOldestStream(String subName, MessageListener stream) {
+        CopyOnWriteArrayList<MessageListener> subscriptionListeners = listeners.get(subName);
+        if (subscriptionListeners == null) {
+            return true;
+        }
+        Iterator<MessageListener> open = subscriptionListeners.iterator();
+        return !open.hasNext() || open.next() == stream;
+    }
+
+    private static long flowControlBytes(StoredMessage message) {
+        long bytes = message.getData() == null ? 0 : message.getData().length;
+        if (message.getAttributes() != null) {
+            for (Map.Entry<String, String> attribute : message.getAttributes().entrySet()) {
+                bytes += utf8Length(attribute.getKey()) + utf8Length(attribute.getValue());
+            }
+        }
+        return bytes + utf8Length(message.getOrderingKey());
+    }
+
+    // What a message takes in a response on top of its flow control bytes, rounded up: the ack ID, the
+    // message ID, the publish time, and the tag and length of each field and each attribute.
+    private static long responseOverheadBytes(StoredMessage message) {
+        int attributes = message.getAttributes() == null ? 0 : message.getAttributes().size();
+        return RESPONSE_BYTES_PER_MESSAGE + utf8Length(message.getMessageId())
+                + (long) RESPONSE_BYTES_PER_ATTRIBUTE * attributes;
+    }
+
+    private static int utf8Length(String value) {
+        return value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length;
+    }
+
     // ── Acknowledge ────────────────────────────────────────────────────────────
 
     public void acknowledge(String subName, List<String> ackIds) {
+        acknowledgeWithoutNotification(subName, ackIds).run();
+    }
+
+    // The returned follow-up lets streams send what the acks made room for. Run it once no lock is held.
+    Runnable acknowledgeWithoutNotification(String subName, List<String> ackIds) {
         LOG.debugf("acknowledge subscription=%s ackIds=%d", subName, ackIds.size());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.get(subName);
         if (deliveredMap == null) {
             LOG.warnf("acknowledge: no delivered map for subscription=%s", subName);
-            return;
+            return NO_FOLLOW_UP;
         }
         Instant now = clock.instant();
         for (String ackId : ackIds) {
             // GCP returns success for an expired ack ID but still redelivers the message.
             deliveredMap.computeIfPresent(ackId, (id, lease) -> lease.isExpired(now) ? lease : null);
         }
+        ConcurrentLinkedDeque<QueuedMessage> queue = queues.get(subName);
+        return queue == null || queue.isEmpty() ? NO_FOLLOW_UP : () -> notifyListeners(subName);
     }
 
     // ── ModifyAckDeadline ──────────────────────────────────────────────────────
@@ -1194,7 +1395,8 @@ public class PubSubService {
     private Runnable followUp(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,
             ConcurrentLinkedDeque<QueuedMessage> queue, boolean requeued, List<Lease> deadLetters) {
         return () -> {
-            if (requeued) {
+            // A dead-lettered lease also makes room on its stream for what is still queued.
+            if (requeued || !queue.isEmpty()) {
                 notifyListeners(sub.getName());
             }
             if (!deadLetters.isEmpty()) {
@@ -1292,7 +1494,25 @@ public class PubSubService {
         CopyOnWriteArrayList<MessageListener> subscriptionListeners =
                 listeners.computeIfAbsent(subName, k -> new CopyOnWriteArrayList<>());
         subscriptionListeners.add(listener);
-        return () -> subscriptionListeners.remove(listener);
+        return () -> {
+            // The next stream takes over an ordered subscription, so let it pull what is queued.
+            if (subscriptionListeners.remove(listener) && isOrdered(subName)) {
+                notifyListenersLater(subName);
+            }
+        };
+    }
+
+    private boolean isOrdered(String subName) {
+        return subStore.get(subName).filter(StoredSubscription::isEnableMessageOrdering).isPresent();
+    }
+
+    // For callers that hold a stream's lock: notifying wakes other streams, which take their own.
+    private void notifyListenersLater(String subName) {
+        try {
+            leaseExpiryExecutor.execute(() -> notifyListeners(subName));
+        } catch (RejectedExecutionException e) {
+            LOG.debugf("stream wake dropped, the service is shutting down: subscription=%s", subName);
+        }
     }
 
     void notifyListeners(String subName) {
@@ -1641,7 +1861,7 @@ public class PubSubService {
                 .anyMatch(mask -> mask.equals(path) || mask.startsWith(path + "."));
     }
 
-    private static String jsonMaskToProtoMask(String path) {
+    static String jsonMaskToProtoMask(String path) {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);

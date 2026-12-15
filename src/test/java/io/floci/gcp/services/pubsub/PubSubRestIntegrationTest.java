@@ -6,6 +6,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -194,6 +195,264 @@ class PubSubRestIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("$", anEmptyMap());
+    }
+
+    @Test
+    void topicMessageStoragePolicyIsReturnedOnCreateGetAndList() {
+        String base = "/v1/projects/pubsub-rest-storage-policy";
+        String topicName = "projects/pubsub-rest-storage-policy/topics/regional";
+
+        given().contentType("application/json")
+                .body("""
+                        {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1", "us-east1"],
+                          "enforceInTransit": true}}
+                        """)
+                .when().put(base + "/topics/regional")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().when().get(base + "/topics/regional")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().when().get(base + "/topics")
+                .then().statusCode(200)
+                .body("topics.find { it.name == '" + topicName + "' }.messageStoragePolicy.allowedPersistenceRegions",
+                        equalTo(List.of("us-central1", "us-east1")));
+
+        given().contentType("application/json").body("{}").when().put(base + "/topics/plain")
+                .then().statusCode(200)
+                .body("$", not(hasKey("messageStoragePolicy")));
+    }
+
+    @Test
+    void topicMessageStoragePolicyIsReplacedAsAWholeEvenByAChildMask() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-mask";
+        given().contentType("application/json")
+                .body("""
+                        {"labels": {"env": "local"},
+                          "messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1"],
+                            "enforceInTransit": true}}
+                        """)
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("""
+                        {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-east1"]}},
+                          "updateMask": "messageStoragePolicy.allowedPersistenceRegions"}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-east1")))
+                .body("messageStoragePolicy", not(hasKey("enforceInTransit")))
+                .body("labels.env", equalTo("local"));
+
+        given().contentType("application/json")
+                .queryParam("updateMask", "message_storage_policy.enforce_in_transit")
+                .body("""
+                        {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-west1"],
+                          "enforceInTransit": true}}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"labels\": {\"env\": \"patched\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("patched"))
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {}, \"updateMask\": \"messageStoragePolicy\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("$", not(hasKey("messageStoragePolicy")))
+                .body("labels.env", equalTo("patched"));
+    }
+
+    @Test
+    void topicMessageStoragePolicyRegionsAreSortedAndCheckedAfterTheTopicIsLookedUp() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-order";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-east1\", \"us-central1\"]}}")
+                .when().put(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\":"
+                        + " [\"us-west1\", \"us-central1\", \"us-west1\"]}}, \"updateMask\": \"messageStoragePolicy\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-west1")));
+
+        given().contentType("application/json").body("{\"messageStoragePolicy\": {}}")
+                .when().put(base + "/topics/t")
+                .then().statusCode(409).body("error.status", equalTo("ALREADY_EXISTS"));
+    }
+
+    @Test
+    void topicMessageStoragePolicyTakesProtoFieldNamesAndOneRegionAsAString() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-names";
+        given().contentType("application/json")
+                .body("""
+                        {"message_storage_policy": {"allowed_persistence_regions": ["us-east1"],
+                          "enforce_in_transit": true}}
+                        """)
+                .when().put(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-east1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+
+        given().contentType("application/json")
+                .body("""
+                        {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1"],
+                          "allowed_persistence_regions": ["us-east1"]}}, "updateMask": "messageStoragePolicy"}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
+                .body("messageStoragePolicy", not(hasKey("enforceInTransit")));
+
+        given().contentType("application/json")
+                .body("""
+                        {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": "us-west1",
+                          "enforceInTransit": "true"}}, "updateMask": "messageStoragePolicy"}
+                        """)
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")))
+                .body("messageStoragePolicy.enforceInTransit", equalTo(true));
+    }
+
+    @Test
+    void topicEnforceInTransitTakesTheOtherSpellingsOfABoolean() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-enforce";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        // Each true spelling follows a false one, so that neither passes by leaving the policy alone.
+        List<String> falseSpellings = List.of("\"false\"", "\"no\"", "0", "false");
+        List<String> trueSpellings = List.of("\"yes\"", "1", "\"true\"", "true");
+        for (int i = 0; i < trueSpellings.size(); i++) {
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
+                            + " \"enforceInTransit\": " + trueSpellings.get(i) + "}},"
+                            + " \"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(200).body("messageStoragePolicy.enforceInTransit", equalTo(true));
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
+                            + " \"enforceInTransit\": " + falseSpellings.get(i) + "}},"
+                            + " \"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(200).body("messageStoragePolicy", not(hasKey("enforceInTransit")));
+        }
+        given().when().get(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")))
+                .body("messageStoragePolicy", not(hasKey("enforceInTransit")));
+    }
+
+    @Test
+    void topicMessageStoragePolicyOfTheWrongShapeIsRefusedAndChangesNothing() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-shape";
+        String policyType = "(type.googleapis.com/google.pubsub.v1.MessageStoragePolicy)";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        Map<String, String> refused = new LinkedHashMap<>();
+        refused.put("5", "Invalid value at 'topic.message_storage_policy' " + policyType + ", 5");
+        refused.put("\"us-east1\"", "Invalid value at 'topic.message_storage_policy' " + policyType + ", \"us-east1\"");
+        refused.put("[\"us-east1\"]", "Invalid JSON payload received. Unknown name \"messageStoragePolicy\""
+                + " at 'topic': Proto field is not repeating, cannot start list.");
+        refused.put("{\"allowedPersistenceRegions\": 5}",
+                "Invalid value at 'topic.message_storage_policy.allowed_persistence_regions' (TYPE_STRING), 5");
+        refused.put("{\"allowedPersistenceRegions\": [\"us-east1\", 5]}",
+                "Invalid value at 'topic.message_storage_policy.allowed_persistence_regions[0]' (TYPE_STRING), 5");
+        refused.put("{\"allowedPersistenceRegions\": {\"a\": \"us-east1\"}}", "Invalid value at"
+                + " 'topic.message_storage_policy' (allowed_persistence_regions), Starting an object on a scalar field");
+        refused.put("{\"allowedPersistenceRegions\": [\"us-east1\"], \"enforceInTransit\": 2}",
+                "Invalid value at 'topic.message_storage_policy.enforce_in_transit' (TYPE_BOOL), 2");
+        refused.put("{\"allowedPersistenceRegions\": [\"us-east1\"], \"bogus\": 1}", "Invalid JSON payload received."
+                + " Unknown name \"bogus\" at 'topic.message_storage_policy': Cannot find field.");
+        for (Map.Entry<String, String> shape : refused.entrySet()) {
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": " + shape.getKey() + "},"
+                            + " \"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(shape.getValue()));
+        }
+        given().when().get(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
+
+        given().contentType("application/json").body("{\"messageStoragePolicy\": \"us-east1\"}")
+                .when().put(base + "/topics/new")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'message_storage_policy' " + policyType
+                        + ", \"us-east1\""));
+        given().when().get(base + "/topics/new").then().statusCode(404);
+    }
+
+    @Test
+    void topicMessageStoragePolicyIsLeftAloneByAnUnknownMaskPathAndByARequestWithoutAMask() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-masks";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-east1\"]}},"
+                        + " \"updateMask\": \"messageStoragePolicy.bogus\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid update_mask provided in the UpdateTopicRequest:"
+                        + " 'message_storage_policy.bogus' is not a known Topic field. Note that field paths must be"
+                        + " of the form 'push_config' rather than 'pushConfig'."));
+
+        // Pub/Sub refuses a request without a mask. The emulator takes it for labels and retention.
+        given().contentType("application/json").body("{\"topic\": {\"labels\": {\"env\": \"local\"}}}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("local"))
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
+    }
+
+    @Test
+    void topicMessageStoragePolicyWithoutRegionsIsRejected() {
+        String base = "/v1/projects/pubsub-rest-storage-policy-empty";
+        String noRegions = "The requested message storage policy doesn't allow any GCP regions.";
+        given().contentType("application/json")
+                .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
+                .when().put(base + "/topics/t").then().statusCode(200);
+
+        for (String policy : List.of("{}", "{\"allowedPersistenceRegions\": [], \"enforceInTransit\": true}")) {
+            given().contentType("application/json")
+                    .body("{\"topic\": {\"messageStoragePolicy\": " + policy + "}, "
+                            + "\"updateMask\": \"messageStoragePolicy\"}")
+                    .when().patch(base + "/topics/t")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(noRegions));
+        }
+        given().when().get(base + "/topics/t")
+                .then().statusCode(200)
+                .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
+
+        given().contentType("application/json").body("{\"messageStoragePolicy\": {}}")
+                .when().put(base + "/topics/empty")
+                .then().statusCode(400)
+                .body("error.message", equalTo(noRegions));
+        given().when().get(base + "/topics/empty").then().statusCode(404);
     }
 
     @Test
@@ -975,6 +1234,151 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void subscriptionMessageRetentionOutsideTheRangeIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-subscription-retention";
+        String topic = "projects/pubsub-rest-subscription-retention/topics/events";
+        String outOfBounds = "The value for message retention duration is out of bounds. You passed 5m in the"
+                + " request, but the value must be between 10m and 744h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"300s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400).body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(outOfBounds));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\", \"labels\": {\"env\": \"ci\"}},"
+                        + " \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200)
+                .body("labels.env", equalTo("ci"))
+                .body("messageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"300s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/missing")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void subscriptionWithoutAMessageRetentionGetsTheDefaultOverRest() {
+        String base = "/v1/projects/pubsub-rest-default-retention";
+        String topic = "projects/pubsub-rest-default-retention/topics/events";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200).body("$", not(hasKey("messageRetentionDuration")));
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/bare")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        given().when().get(base + "/subscriptions/bare")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {}}")
+                .when().put(base + "/subscriptions/never")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+        // Pub/Sub refuses a TTL under 24 hours. The emulator takes it, and it must not become the retention.
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"300s\"}}")
+                .when().put(base + "/subscriptions/five-minutes")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"}}")
+                .when().put(base + "/subscriptions/three-days")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("259200s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/three-days")
+                .then().statusCode(200)
+                .body("$", not(hasKey("expirationPolicy")))
+                .body("messageRetentionDuration", equalTo("259200s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"},"
+                        + " \"messageRetentionDuration\": \"86400s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("86400s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("259200s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": null},"
+                        + " \"updateMask\": \"messageRetentionDuration,expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+    }
+
+    @Test
+    void messageRetentionThatIsNotADurationIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-retention-text";
+        String topic = "projects/pubsub-rest-retention-text/topics/events";
+        String invalidValue = " (type.googleapis.com/google.protobuf.Duration), Field 'messageRetentionDuration', ";
+        given().contentType("application/json").body("{\"messageRetentionDuration\": \"600.5s\"}")
+                .when().put(base + "/topics/events")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600.500s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"400000000000s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("Invalid value at 'message_retention_duration'" + invalidValue
+                        + "Duration value exceeds limits"));
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": 600}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'message_retention_duration'" + invalidValue
+                        + "Invalid data type for duration, value is 600"));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"messageRetentionDuration\": \"600.5s\"}")
+                .when().put(base + "/subscriptions/worker")
+                .then().statusCode(200).body("messageRetentionDuration", equalTo("600.500s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"abc\"}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'subscription.message_retention_duration'"
+                        + invalidValue + "Illegal duration format; duration must end with 's'"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"messageRetentionDuration\": \"abc\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/subscriptions/missing")
+                .then().statusCode(400);
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"400000000000s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}")
+                .when().patch(base + "/topics/events")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'topic.message_retention_duration'" + invalidValue
+                        + "Duration value exceeds limits"));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("messageRetentionDuration", equalTo("600.500s"));
+    }
+
+    @Test
     void topicMessageRetentionOutsideTheRangeIsRefusedOverRest() {
         String base = "/v1/projects/pubsub-rest-topic-retention";
 
@@ -1392,13 +1796,172 @@ class PubSubRestIntegrationTest {
                         {
                           "subscription": {"ackDeadlineSeconds": 55,
                                            "pushConfig": {"pushEndpoint": "http://127.0.0.1:1/other"}},
-                          "updateMask": "ackDeadlineSeconds,pushConfig.attributes"
+                          "updateMask": "ackDeadlineSeconds,pushConfig.bogus"
                         }
                         """)
                 .when().patch(oidcSub).then().statusCode(400);
 
         assertOidcSubscriptionIntact();
         given().when().get(oidcSub).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+    }
+
+    private static void patchSubscription(String path, String subscription, String updateMask, int status,
+            String attributesPath, Object attributes) {
+        given().contentType("application/json")
+                .body("{\"subscription\": " + subscription + ", \"updateMask\": \"" + updateMask + "\"}")
+                .when().patch(path).then().statusCode(status).body(attributesPath, equalTo(attributes));
+    }
+
+    @Test
+    void pushAttributesMaskIsAcceptedAndTheUpdateResponseCarriesTheAttributes() {
+        String project = "pubsub-push-attributes";
+        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/t\", "
+                        + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().put(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+
+        given().contentType("application/json")
+                .body("""
+                        {
+                          "subscription": {"labels": {"foo": "bar", "bat": "baz"},
+                                           "pushConfig": {"attributes": {"x-goog-version": "v1beta1"}}},
+                          "updateMask": "labels,pushConfig.attributes"
+                        }
+                        """)
+                .when().patch(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("foo", "bar", "bat", "baz")))
+                .body("pushConfig", equalTo(Map.of("attributes", Map.of("x-goog-version", "v1beta1"))));
+        given().when().get(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("foo", "bar", "bat", "baz")))
+                .body("pushConfig", anEmptyMap());
+
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"foo\": \"bar\"}}}", "push_config.attributes",
+                200, "pushConfig.attributes", Map.of("foo", "bar", "x-goog-version", "v1"));
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"V1BETA2\"}}}",
+                "pushConfig", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta2"));
+        // A mask that leaves the attributes alone reads none from the request.
+        patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}, "
+                + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                "labels", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1"));
+
+        for (String mask : List.of("pushConfig.attributes", "pushConfig")) {
+            patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}, "
+                    + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                    "labels," + mask, 400, "error.message",
+                    "Invalid push endpoint version given in push config (version=v9).");
+        }
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v9\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo("Invalid push endpoint version given in push config (version=v9)."));
+        given().when().get(sub).then().statusCode(200)
+                .body("labels", equalTo(Map.of("a", "b")))
+                .body("pushConfig", anEmptyMap());
+    }
+
+    @Test
+    void pushSubscriptionKeepsItsEndpointVersionAndShowsItOnCreateAndUpdateOnly() {
+        String project = "pubsub-push-version";
+        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        String topic = "\"topic\": \"projects/" + project + "/topics/t\"";
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"v9\"}}}")
+                .when().put(sub).then().statusCode(400)
+                .body("error.message", equalTo("Invalid push endpoint version given in push config (version=v9)."));
+        given().when().get(sub).then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"V1BETA2\", \"foo\": \"bar\"}}}")
+                .when().put(sub).then().statusCode(200)
+                .body("pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook",
+                        "attributes", Map.of("x-goog-version", "v1beta2"))));
+        given().when().get(sub).then().statusCode(200)
+                .body("pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook")));
+        given().when().get("/v1/projects/" + project + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].pushConfig", equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook")));
+
+        patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}}", "labels",
+                200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta2"));
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/other\"}}",
+                "pushConfig.pushEndpoint", 200, "pushConfig",
+                Map.of("pushEndpoint", "http://127.0.0.1:1/other", "attributes", Map.of("x-goog-version", "v1beta2")));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
+                        + "\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(200);
+        patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}}", "labels",
+                200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta1"));
+        // The whole push config is replaced, so the version goes back to the default.
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}",
+                "pushConfig", 200, "pushConfig.attributes", Map.of("x-goog-version", "v1"));
+    }
+
+    @Test
+    void pushAttributesThatAreNoMapOfStringsAreRefusedAndChangeNothing() {
+        String project = "pubsub-push-malformed";
+        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        String topic = "\"topic\": \"projects/" + project + "/topics/t\"";
+        String hook = "\"pushEndpoint\": \"http://127.0.0.1:1/hook\"";
+        String entry = " (type.googleapis.com/google.pubsub.v1.PushConfig.AttributesEntry), ";
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {" + hook + ", \"attributes\": {\"a\": 1}}}")
+                .when().put(sub).then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message",
+                        equalTo("Invalid value at 'push_config.attributes[0].value' (TYPE_STRING), 1"));
+        given().when().get(sub).then().statusCode(404);
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {" + hook
+                        + ", \"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
+                .when().put(sub).then().statusCode(200);
+
+        // Pub/Sub parses the whole body, so the mask does not have to name the attributes.
+        for (String mask : List.of("labels,pushConfig.attributes", "labels")) {
+            patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}, \"pushConfig\": {\"attributes\": \"x\"}}",
+                    mask, 400, "error.message",
+                    "Invalid value at 'subscription.push_config.attributes'" + entry + "\"x\"");
+            patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}, \"pushConfig\": {\"attributes\": [\"x\"]}}",
+                    mask, 400, "error.message", "Invalid value at 'subscription.push_config' (Map), "
+                            + "Cannot bind a list to map for field 'attributes'.");
+            patchSubscription(sub, "{\"labels\": {\"a\": \"b\"}, "
+                    + "\"pushConfig\": {\"attributes\": {\"a\": \"ok\", \"b\": null, \"c\": 1.0}}}",
+                    mask, 400, "error.message",
+                    "Invalid value at 'subscription.push_config.attributes[2].value' (TYPE_STRING), 1");
+        }
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {" + hook + ", \"attributes\": {\"a\": true}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message",
+                        equalTo("Invalid value at 'push_config.attributes[0].value' (TYPE_STRING), true"));
+
+        // 1e400 is no double. Pub/Sub adds a cut of the body around the number.
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"a\": 1e400}}}", "pushConfig.attributes",
+                400, "error.message", "Invalid JSON payload received. Number exceeds the range of double.");
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"a\": 1e22}}}", "pushConfig.attributes",
+                400, "error.message",
+                "Invalid value at 'subscription.push_config.attributes[0].value' (TYPE_STRING), 1e+22");
+
+        given().when().get(sub).then().statusCode(200).body("$", not(hasKey("labels")));
+        patchSubscription(sub, "{\"labels\": {\"c\": \"d\"}}", "labels",
+                200, "pushConfig.attributes", Map.of("x-goog-version", "v1beta1"));
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"a\": null}}}", "pushConfig.attributes",
+                200, "pushConfig.attributes", Map.of("a", "", "x-goog-version", "v1"));
+        patchSubscription(sub, "{\"pushConfig\": {\"attributes\": {\"x-goog-version\": null}}}",
+                "pushConfig.attributes", 400, "error.message",
+                "Invalid push endpoint version given in push config (version=).");
     }
 
     @Test

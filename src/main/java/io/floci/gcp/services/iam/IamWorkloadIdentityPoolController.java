@@ -32,7 +32,6 @@ import java.util.Map;
 @Path("/v1/projects/{project}/locations/{location}/workloadIdentityPools")
 @ApplicationScoped
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
-@Consumes(MediaType.APPLICATION_JSON)
 public class IamWorkloadIdentityPoolController {
 
     private final IamWorkloadIdentityPoolService service;
@@ -47,6 +46,7 @@ public class IamWorkloadIdentityPoolController {
     // ── Pools ─────────────────────────────────────────────────────────────────
 
     @POST
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response createPool(@PathParam("project") String project,
             @PathParam("location") String location,
             @QueryParam("workloadIdentityPoolId") String poolId,
@@ -81,6 +81,7 @@ public class IamWorkloadIdentityPoolController {
 
     @PATCH
     @Path("/{poolId}")
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response patchPool(@PathParam("project") String project,
             @PathParam("location") String location,
             @PathParam("poolId") String poolId,
@@ -115,6 +116,7 @@ public class IamWorkloadIdentityPoolController {
 
     @POST
     @Path("/{poolId}:setIamPolicy")
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response setPoolIamPolicy(@PathParam("project") String project,
             @PathParam("location") String location,
             @PathParam("poolId") String poolId,
@@ -124,6 +126,7 @@ public class IamWorkloadIdentityPoolController {
 
     @POST
     @Path("/{poolId}:testIamPermissions")
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response testPoolIamPermissions(@PathParam("project") String project,
             @PathParam("location") String location,
             @PathParam("poolId") String poolId,
@@ -138,6 +141,7 @@ public class IamWorkloadIdentityPoolController {
 
     @POST
     @Path("/{poolId}/providers")
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response createProvider(@PathParam("project") String project,
             @PathParam("location") String location,
             @PathParam("poolId") String poolId,
@@ -168,6 +172,7 @@ public class IamWorkloadIdentityPoolController {
 
     @PATCH
     @Path("/{poolId}/providers/{providerId}")
+    @Consumes(MediaType.APPLICATION_JSON)
     public Response patchProvider(@PathParam("project") String project,
             @PathParam("location") String location,
             @PathParam("poolId") String poolId,

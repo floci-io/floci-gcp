@@ -57,6 +57,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBase {
 
     private static final Logger LOG = Logger.getLogger(PubSubSubscriberController.class);
+    // Netty holds back every stream of a connection while more bytes wait unsent than the connection window
+    // allows, and a stream the client stopped reading takes only its own window of a response. Small
+    // responses keep that unsent rest small.
+    private static final long MAX_RESPONSE_BYTES = 4 * 1024;
 
     private final PubSubService service;
 
@@ -68,6 +72,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            if (request.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(request.getMessageRetentionDuration());
+            }
             DeadLetterPolicy deadLetterPolicy = request.getDeadLetterPolicy();
             StoredSubscription stored = service.createSubscription(
                     request.getName(), request.getTopic(), request.getAckDeadlineSeconds(),
@@ -77,11 +84,12 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     request.getFilter(),
                     request.hasPushConfig() ? request.getPushConfig().getPushEndpoint() : null,
                     PubSubService.PushOidcToken.of(request.getPushConfig()),
+                    request.getPushConfig().getAttributesMap(),
                     storedBigQueryConfig(request), storedExpirationPolicy(request),
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
                     request.getEnableMessageOrdering(), request.getEnableExactlyOnceDelivery());
-            responseObserver.onNext(buildSubscription(stored));
+            responseObserver.onNext(buildSubscription(stored, PushAttributes.ofCreated(stored)));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("createSubscription failed: %s", e.getMessage());
@@ -158,9 +166,11 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void acknowledge(AcknowledgeRequest request, StreamObserver<Empty> responseObserver) {
         LOG.debugf("acknowledge subscription=%s ackIds=%d", request.getSubscription(), request.getAckIdsCount());
         try {
-            service.acknowledge(request.getSubscription(), request.getAckIdsList());
+            Runnable wakeStreams =
+                    service.acknowledgeWithoutNotification(request.getSubscription(), request.getAckIdsList());
             responseObserver.onNext(Empty.getDefaultInstance());
             responseObserver.onCompleted();
+            wakeStreams.run();
         } catch (Exception e) {
             LOG.warnf("acknowledge failed: %s", e.getMessage());
             GcpGrpcController.grpcError(responseObserver, e);
@@ -173,7 +183,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         try {
             FieldMask mask = request.hasUpdateMask() ? request.getUpdateMask() : FieldMask.getDefaultInstance();
             StoredSubscription stored = service.updateSubscription(request.getSubscription(), mask);
-            responseObserver.onNext(buildSubscription(stored));
+            responseObserver.onNext(buildSubscription(stored, PushAttributes.ofUpdated(
+                    PushAttributes.masked(mask.getPathsList()),
+                    request.getSubscription().getPushConfig().getAttributesMap(), stored)));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("updateSubscription failed: %s", e.getMessage());
@@ -215,6 +227,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         AtomicReference<String> subscriptionRef = new AtomicReference<>();
         AtomicInteger streamAckDeadlineSeconds = new AtomicInteger();
         AtomicReference<Runnable> unregisterRef = new AtomicReference<>();
+        AtomicReference<StreamDelivery> streamRef = new AtomicReference<>();
         AtomicReference<IamGrpcDeliveryAuthorization.Delivery> deliveryAuthorizationRef =
                 new AtomicReference<>();
         AtomicBoolean closed = new AtomicBoolean(false);
@@ -233,6 +246,16 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         if (closed.get()) {
                             return;
                         }
+                        if (streamRef.get() != null) {
+                            if (!request.getSubscription().isEmpty()) {
+                                throw GcpException.invalidArgument(
+                                        "You must only set the subscription on the initial request.");
+                            }
+                            if (request.getMaxOutstandingMessages() != 0 || request.getMaxOutstandingBytes() != 0) {
+                                throw GcpException.invalidArgument("You must only set max_outstanding_messages and"
+                                        + " max_outstanding_bytes on the initial request.");
+                            }
+                        }
                         if (request.getStreamAckDeadlineSeconds() > 0) {
                             streamAckDeadlineSeconds.set(request.getStreamAckDeadlineSeconds());
                         }
@@ -240,16 +263,13 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                             String sub = request.getSubscription();
                             subscriptionRef.set(sub);
                             deliveryAuthorizationRef.set(IamGrpcDeliveryAuthorization.current());
-                            Runnable previous = unregisterRef.getAndSet(
-                                    service.registerMessageListener(
-                                            sub,
-                                            () -> deliverStreamingMessages(
-                                                    sub, responseObserver, unregisterRef, closed, deliveryLock,
-                                                    deliveryAuthorizationRef.get(), StreamingPullRequest.getDefaultInstance(),
-                                                    streamAckDeadlineSeconds.get())));
-                            if (previous != null) {
-                                previous.run();
-                            }
+                            PubSubService.MessageListener listener = () -> deliverStreamingMessages(
+                                    sub, responseObserver, unregisterRef, closed, deliveryLock,
+                                    deliveryAuthorizationRef.get(), StreamingPullRequest.getDefaultInstance(),
+                                    streamAckDeadlineSeconds.get(), streamRef.get());
+                            streamRef.set(new StreamDelivery(listener, new StreamFlowControl(
+                                    request.getMaxOutstandingMessages(), request.getMaxOutstandingBytes())));
+                            unregisterRef.set(service.registerMessageListener(sub, listener));
                             LOG.infof("streamingPull opened subscription=%s", sub);
                         }
                     }
@@ -258,7 +278,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         return;
                     }
                     deliverStreamingMessages(sub, responseObserver, unregisterRef, closed, deliveryLock,
-                            deliveryAuthorizationRef.get(), request, streamAckDeadlineSeconds.get());
+                            deliveryAuthorizationRef.get(), request, streamAckDeadlineSeconds.get(), streamRef.get());
                 } catch (Exception e) {
                     LOG.warnf("streamingPull error: %s", e.getMessage());
                     failStreamingPull(responseObserver, unregisterRef, closed, deliveryLock, e);
@@ -278,6 +298,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             }
         };
     }
+
+    private record StreamDelivery(PubSubService.MessageListener listener, StreamFlowControl flowControl) {}
 
     private void modifyStreamingAckDeadlines(String sub, StreamingPullRequest request, List<Runnable> followUps) {
         if (request.getModifyDeadlineAckIdsCount() != request.getModifyDeadlineSecondsCount()) {
@@ -304,7 +326,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             Object deliveryLock,
             IamGrpcDeliveryAuthorization.Delivery deliveryAuthorization,
             StreamingPullRequest request,
-            int streamAckDeadlineSeconds) {
+            int streamAckDeadlineSeconds,
+            StreamDelivery stream) {
         List<Runnable> followUps = new ArrayList<>();
         try {
             Runnable delivery = () -> {
@@ -314,14 +337,18 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     }
                     if (!request.getAckIdsList().isEmpty()) {
                         LOG.debugf("streamingPull ack subscription=%s ackIds=%d", sub, request.getAckIdsCount());
-                        service.acknowledge(sub, request.getAckIdsList());
+                        followUps.add(service.acknowledgeWithoutNotification(sub, request.getAckIdsList()));
                     }
                     if (request.getModifyDeadlineAckIdsCount() > 0 || request.getModifyDeadlineSecondsCount() > 0) {
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
-                    PubSubService.PullResult result = service.pull(sub, 1000, streamAckDeadlineSeconds);
-                    List<ReceivedMessage> messages = result.messages();
-                    if (!messages.isEmpty()) {
+                    while (true) {
+                        PubSubService.PullResult result = service.pullForStream(sub, MAX_RESPONSE_BYTES,
+                                streamAckDeadlineSeconds, stream.listener(), stream.flowControl());
+                        List<ReceivedMessage> messages = result.messages();
+                        if (messages.isEmpty()) {
+                            break;
+                        }
                         LOG.debugf("streamingPull deliver subscription=%s messages=%d", sub, messages.size());
                         StreamingPullResponse.Builder response = StreamingPullResponse.newBuilder()
                                 .addAllReceivedMessages(messages);
@@ -499,6 +526,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     }
 
     private static Subscription buildSubscription(StoredSubscription stored) {
+        return buildSubscription(stored, null);
+    }
+
+    private static Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
         Subscription.Builder builder = Subscription.newBuilder()
                 .setName(stored.getName())
                 .setTopic(stored.getTopic())
@@ -525,13 +556,16 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             }
             builder.setPushConfig(pushConfig);
         }
-        if (stored.getMessageRetentionDuration() != null) {
-            try {
-                builder.setMessageRetentionDuration(Durations.parse(stored.getMessageRetentionDuration()));
-            } catch (ParseException e) {
-                LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
-                        stored.getName(), stored.getMessageRetentionDuration());
-            }
+        if (pushAttributes != null && stored.getBigQueryConfig() == null) {
+            builder.getPushConfigBuilder().putAllAttributes(pushAttributes);
+        }
+        String retention = MessageRetention.ofSubscription(
+                stored.getMessageRetentionDuration(), stored.getExpirationPolicy());
+        try {
+            builder.setMessageRetentionDuration(Durations.parse(retention));
+        } catch (ParseException e) {
+            LOG.debugf(e, "Ignoring invalid message retention duration for subscription %s: %s",
+                    stored.getName(), retention);
         }
         if (stored.getBigQueryConfig() != null) {
             Map<String, Object> config = stored.getBigQueryConfig();

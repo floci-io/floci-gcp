@@ -17,6 +17,7 @@ Variable names follow the config path, uppercased with dots and dashes replaced 
 | `FLOCI_GCP_STARTUP_CONFIG_PATH` | `/etc/floci-gcp/startup.yaml` | Optional [startup file](startup.md) for GCS buckets, Pub/Sub topics and subscriptions. A missing file is ignored. |
 | `FLOCI_GCP_PROJECTS_STRICT` | `false` | Only the default project and projects created via Resource Manager exist; REST requests for other projects return 403 `PERMISSION_DENIED` ([details](../services/resource-manager.md#strict-mode)) |
 | `FLOCI_GCP_MAX_REQUEST_SIZE` | `512` | Maximum request body size, in **megabytes** (applies to uploads, e.g. GCS objects) |
+| `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE` | `10485760` | Largest gRPC request message, in **bytes**; larger messages fail with `RESOURCE_EXHAUSTED`. Raise it for Cloud Bigtable, whose clients send bulk writes of up to 20 MB and cells of up to 100 MB |
 | `QUARKUS_HTTP_LIMITS_MAX_FORM_ATTRIBUTE_SIZE` | `8M` | Maximum size of one form field, such as an OAuth `assertion` or an STS `subject_token` |
 
 ---
@@ -172,9 +173,10 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a built-in SQL subset and no floci-duck container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` | Image of the DuckDB sidecar that executes GoogleSQL queries |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.1.0` | Image of the DuckDB sidecar that executes GoogleSQL queries |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck at this URL instead of starting a container |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows back from. Only needed when `DUCK_URL` points at a sidecar that cannot reach floci-gcp through the resolved docker host |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_TOKEN` | _(none)_ | Bearer token for floci-duck's SQL endpoints. A managed sidecar gets it as `FLOCI_DUCK_TOKEN`; with `DUCK_URL`, set the same token on that sidecar. It travels over plain HTTP, so put a floci-duck at a remote `DUCK_URL` behind TLS or on a trusted network. Visible ASCII only, no spaces. |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable media upload for a load job is dropped (defaults to the seven-day resumable upload window) |
 | `FLOCI_GCP_SERVICES_BIGQUERY_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | Interval between sweeps for expired BigQuery upload sessions; `0` disables the sweeper |
 

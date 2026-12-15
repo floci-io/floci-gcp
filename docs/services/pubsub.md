@@ -341,6 +341,14 @@ publish its public key, so a receiver has to skip signature verification locally
 floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
 rejects restricted callers configuring OIDC targets in enforce mode.
 
+`PushConfig.attributes` can name the endpoint version as `x-goog-version`: `v1`, `v1beta1` or `v1beta2`. Any
+other value is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on an `UpdateSubscription`
+whose mask names `push_config` or `push_config.attributes`. Another update does not read the version of the
+request and answers with the one the subscription has. As in Pub/Sub, a push subscription keeps its version, the responses of
+`CreateSubscription` and `UpdateSubscription` show it in `push_config.attributes`, and a get or a list
+leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
+the request, for a pull subscription too. floci-gcp sends the same request body for every version.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message
@@ -371,6 +379,43 @@ subscriptionAdminClient.seek(SeekRequest.newBuilder()
     .setSnapshot(SnapshotName.of("floci-local", "my-snapshot").toString())
     .build());
 ```
+
+## Topic Message Storage Policy
+
+A topic keeps the `messageStoragePolicy` it is given. Create, get, list and update return it, with the
+regions sorted and without duplicates. A topic created without a policy has none. The policy does not
+change where floci keeps messages.
+
+Region names are not checked, so a name that Pub/Sub does not support is accepted. A policy that allows
+no region is `INVALID_ARGUMENT`.
+
+An update whose mask names `message_storage_policy` or one of its fields replaces the whole policy. When
+the request has no policy, such an update removes the stored one.
+`gcloud pubsub topics update --recompute-message-storage-policy` sends that request, so against floci it
+removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
+organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.
+
+## Publish Request Size
+
+gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger
+one, like Pub/Sub. Past the gRPC request limit (10 MiB by default, `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE`)
+the gRPC server refuses the request with `RESOURCE_EXHAUSTED`, where Pub/Sub answers
+`INVALID_ARGUMENT`. REST `publish` has no such check.
+
+## StreamingPull Flow Control
+
+A stream holds no more unacknowledged messages than the `max_outstanding_messages` and
+`max_outstanding_bytes` of its first request allow. Zero or less means no limit. A stream gets
+messages while it holds fewer bytes than `max_outstanding_bytes`, so the message that reaches the
+limit is still sent. The stream gets more once its messages are acknowledged, nacked, expired or
+dropped by a seek. Setting either field or the subscription on a later request ends the stream
+with `INVALID_ARGUMENT`.
+
+The byte count is the size of the data, the attributes and the ordering key. Pub/Sub counts a
+different size, so it can stop a few messages earlier or later than the emulator does.
+
+On a subscription with message ordering, the oldest open stream receives every message. Pub/Sub
+spreads the ordering keys over the open streams.
 
 ## IAM Policies
 

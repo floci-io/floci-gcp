@@ -20,6 +20,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Client for the floci-duck {@code /query} endpoint. Every call runs in a fresh in-memory
@@ -27,6 +28,11 @@ import java.util.Map;
  * statement whose rows are returned as ordered column-to-value maps. Requests ask for
  * lossless {@code typed_values}; floci-duck releases that report result {@code columns}
  * honor it, older ones ignore it and return no columns.
+ *
+ * <p>floci-duck 1.0 and later lock each request down once its setup has run: {@code sql} and the
+ * follow-up must each be one statement of a type the request allows ({@code SELECT} unless it lists
+ * others), and files and URLs outside {@code s3://} are readable only under the prefixes it lists.
+ * {@link Allowance} carries both. When a token is configured it is sent as a bearer token.
  */
 @ApplicationScoped
 public class DuckClient {
@@ -51,6 +57,32 @@ public class DuckClient {
 
         public DuckResult(List<DuckColumn> columns, List<Map<String, Object>> rows, DuckResult followup) {
             this(columns, rows, followup, null);
+        }
+    }
+
+    /**
+     * What a request may run besides one {@code SELECT}: floci-duck's {@code allowed_statement_types}
+     * (DuckDB statement type names, such as {@code INSERT} or {@code MERGE_INTO}) and
+     * {@code allowed_prefixes} (file or URL prefixes the request's SQL may read). An empty list sends
+     * nothing, which leaves floci-duck's default: one {@code SELECT}, and no files or URLs outside
+     * {@code s3://}. The statement types replace the default, so a request that also runs a
+     * {@code SELECT} follow-up names {@code SELECT} too.
+     */
+    public record Allowance(List<String> statementTypes, List<String> prefixes) {
+
+        public static final Allowance SELECT_ONLY = new Allowance(List.of(), List.of());
+
+        public Allowance {
+            statementTypes = List.copyOf(statementTypes);
+            prefixes = List.copyOf(prefixes);
+        }
+
+        public static Allowance statements(String... types) {
+            return new Allowance(List.of(types), List.of());
+        }
+
+        public static Allowance reading(String... prefixes) {
+            return new Allowance(List.of(), List.of(prefixes));
         }
     }
 
@@ -82,7 +114,60 @@ public class DuckClient {
     /** With {@code arrowIpc}, the result comes back as Arrow IPC messages instead of JSON rows. */
     public DuckResult query(String sql, String setupSql, String flociEndpoint, String followupSql,
                             boolean arrowIpc) {
+        return query(sql, setupSql, flociEndpoint, followupSql, arrowIpc, Allowance.SELECT_ONLY);
+    }
+
+    /** Runs {@code sql}, and {@code followupSql} when not null, with what {@code allowance} permits. */
+    public DuckResult query(String sql, String setupSql, String flociEndpoint, String followupSql,
+                            Allowance allowance) {
+        return query(sql, setupSql, flociEndpoint, followupSql, false, allowance);
+    }
+
+    private DuckResult query(String sql, String setupSql, String flociEndpoint, String followupSql,
+                             boolean arrowIpc, Allowance allowance) {
         String baseUrl = duckManager.ensureReady();
+        Map<String, Object> body = requestBody(sql, setupSql, flociEndpoint, followupSql, arrowIpc, allowance);
+
+        Optional<String> token = duckManager.token();
+        HttpResponse<String> response;
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(requestUri(baseUrl, "/query", InetAddress::getByName))
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofMinutes(5));
+            token.ifPresent(value -> builder.header("Authorization", "Bearer " + value));
+            HttpRequest request = builder
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                    .build();
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw GcpException.internal("Interrupted while calling the BigQuery SQL engine");
+        } catch (GcpException e) {
+            throw e;
+        } catch (Exception e) {
+            throw GcpException.internal("The BigQuery SQL engine (floci-duck) is unreachable: " + e.getMessage());
+        }
+        rejectAuthFailure(response.statusCode());
+        return parse(response.body());
+    }
+
+    /**
+     * floci-duck answers 401 before running any SQL when the bearer token is missing or wrong. That is a
+     * configuration problem on this side, not a SQL or data error, so it is reported as an internal error
+     * naming the setting, without the token or floci-duck's response body.
+     */
+    static void rejectAuthFailure(int status) {
+        if (status == 401 || status == 403) {
+            throw GcpException.internal("The BigQuery SQL engine (floci-duck) refused the request's credentials"
+                    + " (HTTP " + status + "): check that " + BigQueryDuckManager.TOKEN_SETTING
+                    + " matches the token floci-duck was started with");
+        }
+    }
+
+    /** The JSON body of a {@code /query} request. */
+    static Map<String, Object> requestBody(String sql, String setupSql, String flociEndpoint, String followupSql,
+                                           boolean arrowIpc, Allowance allowance) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sql", sql);
         body.put("setup_sql", setupSql);
@@ -95,25 +180,13 @@ public class DuckClient {
         if (arrowIpc) {
             body.put("arrow_ipc", true);
         }
-
-        String response;
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(requestUri(baseUrl, "/query", InetAddress::getByName))
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration.ofMinutes(5))
-                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                    .build();
-            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString()).body();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw GcpException.internal("Interrupted while calling the BigQuery SQL engine");
-        } catch (GcpException e) {
-            throw e;
-        } catch (Exception e) {
-            throw GcpException.internal("The BigQuery SQL engine (floci-duck) is unreachable: " + e.getMessage());
+        if (!allowance.statementTypes().isEmpty()) {
+            body.put("allowed_statement_types", allowance.statementTypes());
         }
-        return parse(response);
+        if (!allowance.prefixes().isEmpty()) {
+            body.put("allowed_prefixes", allowance.prefixes());
+        }
+        return body;
     }
 
     /** Resolves a host name to an address; {@link InetAddress#getByName} outside tests. */

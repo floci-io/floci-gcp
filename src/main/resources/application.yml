@@ -20,7 +20,7 @@ quarkus:
 
   grpc:
     server:
-      max-inbound-message-size: 4194304
+      max-inbound-message-size: ${floci-gcp.max-grpc-message-size}
 
   shutdown:
     delay-enabled: true
@@ -63,6 +63,7 @@ quarkus:
 floci-gcp:
   port: 4588
   max-request-size: 512
+  max-grpc-message-size: 10485760  # FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE, in bytes; Bigtable bulk writes need more
   base-url: "http://localhost:4588"
   tls:
     enabled: false     # FLOCI_GCP_TLS_ENABLED, serve HTTP+HTTPS on the same port via protocol-sniffing proxy
@@ -178,9 +179,12 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800
       upload-session-sweep-interval-seconds: 3600
       duck:
-        default-image: "floci/floci-duck:0.4.3"
+        default-image: "floci/floci-duck:1.1.0"
         # Point at an already running floci-duck; empty starts one per emulator.
         url:
+        # Bearer token for floci-duck's SQL endpoints; a managed container gets it as FLOCI_DUCK_TOKEN.
+        # Empty sends none.
+        token:
         # Only needed when `url` points at a sidecar that cannot reach floci-gcp through the
         # resolved docker host. Empty means "derive it".
         callback-url:

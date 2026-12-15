@@ -306,7 +306,7 @@ public class GcsGrpcController extends StorageGrpc.StorageImplBase {
             String prefix = request.getPrefix();
             for (GcsObjectMeta meta : candidates) {
                 String name = meta.getName();
-                if (!prefix.isBlank() && !name.startsWith(prefix)) {
+                if (!prefix.isEmpty() && !name.startsWith(prefix)) {
                     continue;
                 }
                 if (!request.getLexicographicStart().isBlank()

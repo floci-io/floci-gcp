@@ -5,6 +5,7 @@ import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.ListTopicsRequest;
 import com.google.pubsub.v1.ListTopicsResponse;
+import com.google.pubsub.v1.MessageStoragePolicy;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateTopicRequest;
 import io.floci.core.storage.InMemoryStorage;
@@ -30,6 +31,9 @@ class PubSubPublisherControllerTest {
 
     private static final String TOPIC = "projects/p1/topics/t1";
     private static final Duration THREE_DAYS = Duration.newBuilder().setSeconds(259200).build();
+    private static final MessageStoragePolicy REGIONAL = MessageStoragePolicy.newBuilder()
+            .addAllowedPersistenceRegions("us-central1").addAllowedPersistenceRegions("us-east1")
+            .setEnforceInTransit(true).build();
 
     private PubSubService service;
     private PubSubPublisherController controller;
@@ -134,6 +138,8 @@ class PubSubPublisherControllerTest {
         controller.createTopic(Topic.newBuilder().setName(TOPIC)
                 .setMessageRetentionDuration(malformed).build(), create);
         assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                create.description());
         assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
 
         service.createTopic(TOPIC, null, "259200s");
@@ -142,7 +148,21 @@ class PubSubPublisherControllerTest {
                 .setTopic(Topic.newBuilder().setName(TOPIC).setMessageRetentionDuration(malformed))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
         assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                update.description());
         assertEquals("259200s", service.getTopic(TOPIC).getMessageRetentionDuration());
+
+        Topic relabelled = updateTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "ci")
+                .setMessageRetentionDuration(malformed).build(), "labels");
+        assertEquals(Map.of("env", "ci"), relabelled.getLabelsMap());
+        assertEquals(THREE_DAYS, relabelled.getMessageRetentionDuration());
+
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName("projects/p1/topics/missing")
+                        .setMessageRetentionDuration(malformed))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
     }
 
     @Test
@@ -192,6 +212,167 @@ class PubSubPublisherControllerTest {
                 .setTopic(fiveMinutes.toBuilder().setName("projects/p1/topics/missing"))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
         assertEquals(Status.Code.NOT_FOUND, missing.failure());
+    }
+
+    @Test
+    void messageStoragePolicyIsKeptOnCreateAndReturnedByGetAndList() {
+        Topic created = createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(REGIONAL).build());
+
+        assertEquals(REGIONAL, created.getMessageStoragePolicy());
+        Recorder<Topic> get = new Recorder<>();
+        controller.getTopic(GetTopicRequest.newBuilder().setTopic(TOPIC).build(), get);
+        assertEquals(REGIONAL, get.only().getMessageStoragePolicy());
+        Recorder<ListTopicsResponse> list = new Recorder<>();
+        controller.listTopics(ListTopicsRequest.newBuilder().setProject("projects/p1").build(), list);
+        assertEquals(REGIONAL, list.only().getTopics(0).getMessageStoragePolicy());
+    }
+
+    @Test
+    void messageStoragePolicyChildMaskReplacesTheWholePolicy() {
+        createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(REGIONAL).build());
+        MessageStoragePolicy requested = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("europe-west1").build();
+
+        assertEquals(requested, updateTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageStoragePolicy(requested).build(), "message_storage_policy.allowed_persistence_regions")
+                .getMessageStoragePolicy());
+        assertEquals(REGIONAL, updateTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageStoragePolicy(REGIONAL).build(), "message_storage_policy.enforce_in_transit")
+                .getMessageStoragePolicy());
+    }
+
+    @Test
+    void messageStoragePolicyWithoutRegionsIsRejectedAndChangesNothing() {
+        MessageStoragePolicy noRegions = MessageStoragePolicy.newBuilder().setEnforceInTransit(true).build();
+
+        Recorder<Topic> create = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(noRegions).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
+
+        createTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "local")
+                .setMessageStoragePolicy(REGIONAL).build());
+        for (MessageStoragePolicy policy : List.of(noRegions, MessageStoragePolicy.getDefaultInstance())) {
+            Recorder<Topic> update = new Recorder<>();
+            controller.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "ci")
+                            .setMessageStoragePolicy(policy))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("message_storage_policy"))
+                    .build(), update);
+            assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        }
+        assertEquals(Map.of("env", "local"), service.getTopic(TOPIC).getLabels());
+        assertEquals(REGIONAL,
+                TopicMessageStoragePolicy.toProto(service.getTopic(TOPIC).getMessageStoragePolicy()));
+    }
+
+    @Test
+    void messageStoragePolicyRegionsAreKeptSortedAndWithoutDuplicates() {
+        Topic created = createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(
+                MessageStoragePolicy.newBuilder()
+                        .addAllowedPersistenceRegions("us-east1").addAllowedPersistenceRegions("us-central1")).build());
+        assertEquals(List.of("us-central1", "us-east1"),
+                created.getMessageStoragePolicy().getAllowedPersistenceRegionsList());
+
+        Topic updated = updateTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(
+                MessageStoragePolicy.newBuilder()
+                        .addAllowedPersistenceRegions("us-west1").addAllowedPersistenceRegions("us-east1")
+                        .addAllowedPersistenceRegions("us-central1").addAllowedPersistenceRegions("us-east1")).build(),
+                "message_storage_policy");
+        assertEquals(List.of("us-central1", "us-east1", "us-west1"),
+                updated.getMessageStoragePolicy().getAllowedPersistenceRegionsList());
+    }
+
+    @Test
+    void messageStoragePolicyIsCheckedAfterTheRetentionAndAfterTheTopicIsLookedUp() {
+        MessageStoragePolicy noRegions = MessageStoragePolicy.getDefaultInstance();
+        Duration oneSecond = Duration.newBuilder().setSeconds(1).build();
+
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(noRegions))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
+
+        createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(REGIONAL).build());
+        Recorder<Topic> exists = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(noRegions).build(), exists);
+        assertEquals(Status.Code.ALREADY_EXISTS, exists.failure());
+
+        Recorder<Topic> retentionFirst = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageRetentionDuration(oneSecond)
+                        .setMessageStoragePolicy(noRegions))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_storage_policy").addPaths("message_retention_duration")).build(),
+                retentionFirst);
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.", retentionFirst.description());
+    }
+
+    @Test
+    void maskPathUnderTheStoragePolicyThatNamesNoFieldIsRefused() {
+        MessageStoragePolicy other = MessageStoragePolicy.newBuilder().addAllowedPersistenceRegions("us-west1").build();
+        Recorder<Topic> missing = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(other))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy.bogus")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
+
+        createTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(REGIONAL).build());
+        for (String path : List.of("message_storage_policy.bogus",
+                "message_storage_policy.allowed_persistence_regions.0")) {
+            Recorder<Topic> update = new Recorder<>();
+            controller.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(TOPIC)
+                            .setMessageStoragePolicy(MessageStoragePolicy.getDefaultInstance()))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("message_storage_policy").addPaths(path))
+                    .build(), update);
+            assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+            assertEquals("Invalid update_mask provided in the UpdateTopicRequest: '" + path
+                    + "' is not a known Topic field. Note that field paths must be of the form 'push_config'"
+                    + " rather than 'pushConfig'.", update.description());
+        }
+
+        Recorder<Topic> retentionFirst = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder()
+                .setTopic(Topic.newBuilder().setName(TOPIC).setMessageStoragePolicy(other)
+                        .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1)))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_storage_policy.bogus").addPaths("message_retention_duration")).build(),
+                retentionFirst);
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.", retentionFirst.description());
+        assertEquals(REGIONAL,
+                TopicMessageStoragePolicy.toProto(service.getTopic(TOPIC).getMessageStoragePolicy()));
+    }
+
+    @Test
+    void messageStoragePolicyMaskReplacesThePolicyAndClearsItWhenNotSet() {
+        createTopic(Topic.newBuilder().setName(TOPIC).putLabels("env", "local")
+                .setMessageStoragePolicy(REGIONAL).build());
+        MessageStoragePolicy replacement = MessageStoragePolicy.newBuilder()
+                .addAllowedPersistenceRegions("us-west1").build();
+
+        assertEquals(replacement, updateTopic(Topic.newBuilder().setName(TOPIC)
+                .setMessageStoragePolicy(replacement).build(), "message_storage_policy").getMessageStoragePolicy());
+        assertEquals(replacement, updateTopic(Topic.newBuilder().setName(TOPIC).build(), "labels")
+                .getMessageStoragePolicy());
+
+        Topic cleared = updateTopic(Topic.newBuilder().setName(TOPIC).build(), "message_storage_policy");
+        assertFalse(cleared.hasMessageStoragePolicy());
+        assertNull(service.getTopic(TOPIC).getMessageStoragePolicy());
+    }
+
+    @Test
+    void messageStoragePolicyIsSharedWithTheRestStoredForm() {
+        service.createTopic(TOPIC, null, null, Map.of(
+                "allowedPersistenceRegions", List.of("us-central1", "us-east1"), "enforceInTransit", true));
+        Recorder<Topic> recorder = new Recorder<>();
+
+        controller.getTopic(GetTopicRequest.newBuilder().setTopic(TOPIC).build(), recorder);
+
+        assertEquals(REGIONAL, recorder.only().getMessageStoragePolicy());
     }
 
     private Topic createTopic(Topic request) {

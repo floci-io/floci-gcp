@@ -76,7 +76,8 @@ eval "$(gcplocal env --unset)"   # undo it
 | `CLOUDSDK_CORE_DISABLE_PROMPTS`, `CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API` | `1`, `false` |
 | `CLOUDSDK_API_ENDPOINT_OVERRIDES_STORAGE` | `<endpoint>/storage/v1/` |
 | `CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER` | `<endpoint>/container/` |
-| `CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER`, `_CLOUDKMS`, `_IAM`, `_CLOUDSCHEDULER`, `_SERVICEUSAGE` | `<endpoint>/` |
+| `CLOUDSDK_API_ENDPOINT_OVERRIDES_DNS` | `<endpoint>/dns/v1/` |
+| `CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER`, `_CLOUDKMS`, `_IAM`, `_CLOUDSCHEDULER`, `_PUBSUB`, `_SERVICEUSAGE` | `<endpoint>/` |
 
 Set `FLOCI_GCP_ENDPOINT` and `FLOCI_GCP_PROJECT` to change the inputs the other values are built
 from. Any other variable already set in your environment wins over its default. gcloud reaches floci-gcp only for

@@ -33,6 +33,8 @@ public class BigQueryDuckManager implements ContainerTeardown {
     private static final int DUCK_PORT = 3000;
     private static final long HEALTH_TIMEOUT_MS = 30_000;
     private static final long HEALTH_POLL_INTERVAL_MS = 500;
+    /** floci-duck requires {@code Authorization: Bearer <token>} on its SQL endpoints when this is set. */
+    static final String TOKEN_ENV = "FLOCI_DUCK_TOKEN";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -85,6 +87,7 @@ public class BigQueryDuckManager implements ContainerTeardown {
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withHostDockerInternalOnLinux()
                 .withLogRotation();
+        token().ifPresent(token -> builder.withEnv(TOKEN_ENV, token));
         if (containerDetector.isRunningInContainer()) {
             builder.withExposedPort(DUCK_PORT);
         } else {
@@ -104,6 +107,38 @@ public class BigQueryDuckManager implements ContainerTeardown {
         }
         resolvedUrl = url;
         LOG.infov("BigQuery SQL engine is ready at {0}", resolvedUrl);
+    }
+
+    /**
+     * The bearer token floci-duck requires, when one is configured: passed to a managed container and sent
+     * with every request. Configuration maps an empty value to none, so an empty token leaves the sidecar
+     * open, as before. A token that is not one run of visible ASCII characters (blank, or holding a space or
+     * a control character) is refused with an error that names the setting but never the value, since it
+     * could not be sent as a header and the HTTP client's own error would quote it.
+     */
+    public Optional<String> token() {
+        Optional<String> token = config.services().bigquery().duck().token();
+        if (token.isPresent() && !isValidToken(token.get())) {
+            throw GcpException.failedPrecondition("The floci-duck token (" + TOKEN_SETTING
+                    + ") must be visible ASCII characters with no spaces");
+        }
+        return token;
+    }
+
+    /** The setting and environment variable that hold the floci-duck token, for error messages. */
+    static final String TOKEN_SETTING = "floci-gcp.services.bigquery.duck.token, FLOCI_GCP_SERVICES_BIGQUERY_DUCK_TOKEN";
+
+    static boolean isValidToken(String token) {
+        if (token.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < 0x21 || c > 0x7e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void awaitHealthy(String baseUrl) {

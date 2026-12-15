@@ -142,9 +142,9 @@ class IamTest {
         JsonNode resp = post(
                 "/v1/projects/" + PROJECT_ID + "/serviceAccounts/" + email + ":getIamPolicy", "{}");
 
-        assertThat(resp.path("version").asInt()).isEqualTo(1);
-        assertThat(resp.path("bindings").isArray()).isTrue();
+        assertThat(resp.path("version").asInt()).isZero();
         assertThat(resp.path("bindings").size()).isEqualTo(0);
+        assertThat(resp.path("etag").asText()).isEqualTo("ACAB");
     }
 
     @Test

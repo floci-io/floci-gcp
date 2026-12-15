@@ -3867,6 +3867,50 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aPathThroughARepeatedStructFieldNameIsAmbiguousLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "SELECT s.x FROM (SELECT STRUCT<x INT64, x INT64>(1, 2) AS s)",
+                "SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x ORDER BY s.x"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Struct field name x is ambiguous"));
+        }
+        query(Map.of("query", "SELECT s.y FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("2"));
+    }
+
+    @Test
+    @Order(5)
+    void orderByAWholeStructNamesItsDeclaredFieldsLikeBigQuery() {
+        String unnest = " FROM UNNEST([1, 2]) x ORDER BY ";
+        for (String[] c : new String[][] {
+                {"SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(x, 'q', TRUE) AS s" + unnest + "s",
+                        "STRUCT<a INT64, a STRING, _field_2 BOOL>"},
+                {"SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s" + unnest + "s", "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT(x, x) AS s" + unnest + "s", "STRUCT<x INT64, x INT64>"},
+                {"SELECT STRUCT(x, 'q') AS s" + unnest + "s", "STRUCT<x INT64, STRING>"},
+                {"SELECT STRUCT<m STRUCT<a INT64, a STRING>>(STRUCT(x, 'q')) AS s" + unnest + "s.m",
+                        "STRUCT<a INT64, a STRING>"},
+                {"SELECT STRUCT<INT64, b STRING>(x, 'q') AS s" + unnest + "s", "STRUCT<INT64, b STRING>"},
+                {"SELECT STRUCT(t.inner_s AS m) AS s FROM (SELECT STRUCT(x + 1) AS inner_s FROM UNNEST([1, 2]) x) t"
+                        + " ORDER BY s", "STRUCT<m STRUCT<INT64>>"},
+                {"SELECT STRUCT(t.col AS m) AS s FROM (SELECT STRUCT(1, 'q') AS col) t ORDER BY s",
+                        "STRUCT<m STRUCT<INT64, STRING>>"},
+                {"SELECT STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m).m AS s" + unnest + "s", "STRUCT<INT64, INT64>"},
+                {"SELECT STRUCT([STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m)] AS arr) AS s" + unnest
+                        + "s.arr[OFFSET(0)].m", "STRUCT<INT64, INT64>"},
+        }) {
+            query(Map.of("query", c[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("ORDER BY does not support expressions of type " + c[1]));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

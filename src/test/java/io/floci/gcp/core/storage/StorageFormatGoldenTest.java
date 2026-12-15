@@ -495,11 +495,19 @@ class StorageFormatGoldenTest {
         f.setToken(new StoredCredentialToken("ya29.alpha-token", StoredCredentialToken.TokenKind.DOWNSCOPED,
                 Instant.parse("2026-12-01T00:00:00Z"), null, "sa@demo-project.iam.gserviceaccount.com",
                 List.of("principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/*"),
-                List.of(new CredentialAccessBoundaryRule("assets", "images/",
-                        List.of("inRole:roles/storage.objectViewer")))));
+                List.of(legacyRule("assets", "images/", "inRole:roles/storage.objectViewer"))));
         f.setObjectMeta(objectMeta());
         f.setDocument(document());
         return f;
+    }
+
+    /** A CAB rule as 0.14.0 stored it: one object prefix, before conditions kept their alternatives. */
+    static CredentialAccessBoundaryRule legacyRule(String bucket, String objectPrefix, String permission) {
+        CredentialAccessBoundaryRule rule = new CredentialAccessBoundaryRule();
+        rule.setBucket(bucket);
+        rule.setObjectPrefix(objectPrefix);
+        rule.setAvailablePermissions(List.of(permission));
+        return rule;
     }
 
     static Fixture betaV1() {
@@ -716,6 +724,7 @@ class StorageFormatGoldenTest {
             CredentialAccessBoundaryRule a = actual.getGcsRules().get(i);
             assertEquals(e.getBucket(), a.getBucket());
             assertEquals(e.getObjectPrefix(), a.getObjectPrefix());
+            assertEquals(e.getConditions(), a.getConditions());
             assertEquals(e.getAvailablePermissions(), a.getAvailablePermissions());
         }
     }

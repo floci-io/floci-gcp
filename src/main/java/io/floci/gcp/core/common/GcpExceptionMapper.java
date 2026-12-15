@@ -42,6 +42,17 @@ public class GcpExceptionMapper implements ExceptionMapper<GcpException> {
                     .build();
         }
         String reason = ex.getReason() != null ? ex.getReason() : reasonFor(ex.getGcpStatus());
+        List<Map<String, Object>> details = details(ex);
+        return Response.status(ex.getHttpStatus())
+                .type(MediaType.APPLICATION_JSON)
+                .entity(new ErrorWrapper(new ErrorDetail(
+                        ex.getHttpStatus(), ex.getMessage(), ex.getGcpStatus(),
+                        List.of(new ErrorItem(ex.getMessage(), "global", reason)), details.isEmpty() ? null : details)))
+                .build();
+    }
+
+    /** The {@code error.details} of {@code ex}'s REST body: its ErrorInfo, then its other details, as JSON. */
+    public static List<Map<String, Object>> details(GcpException ex) {
         List<Map<String, Object>> details = new ArrayList<>();
         if (ex.getErrorInfo() != null) {
             GcpException.ErrorInfoDetail info = ex.getErrorInfo();
@@ -55,12 +66,7 @@ public class GcpExceptionMapper implements ExceptionMapper<GcpException> {
         for (Any detail : ex.getDetails()) {
             details.add(ProtoJson.printAsMap(detail));
         }
-        return Response.status(ex.getHttpStatus())
-                .type(MediaType.APPLICATION_JSON)
-                .entity(new ErrorWrapper(new ErrorDetail(
-                        ex.getHttpStatus(), ex.getMessage(), ex.getGcpStatus(),
-                        List.of(new ErrorItem(ex.getMessage(), "global", reason)), details.isEmpty() ? null : details)))
-                .build();
+        return details;
     }
 
     /** Legacy Google JSON API {@code reason} code for a canonical GCP status. */

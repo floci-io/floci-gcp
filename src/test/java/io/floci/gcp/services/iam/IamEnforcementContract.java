@@ -380,7 +380,7 @@ abstract class IamEnforcementContract {
     @Test
     void downscopedTokensCannotExpandTheirBoundaryIntoProjectIam() {
         grant(project, "roles/owner", null);
-        CredentialAccessBoundaryRule rule = new CredentialAccessBoundaryRule("bucket", "", List.of("inRole:roles/storage.objectViewer"));
+        CredentialAccessBoundaryRule rule = new CredentialAccessBoundaryRule("bucket", List.of("inRole:roles/storage.objectViewer"));
         for (String source : List.of(credential.substring("Bearer ".length()), "external-token")) {
             String token = "Bearer " + tokens.mintDownscopedToken(source, List.of(rule)).token().getTokenValue();
             restDenied(request().header("Authorization", token).get("/v1/" + project));

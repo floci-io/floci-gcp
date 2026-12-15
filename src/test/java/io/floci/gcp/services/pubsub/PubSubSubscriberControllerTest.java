@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -285,7 +286,7 @@ class PubSubSubscriberControllerTest {
                     .addModifyDeadlineAckIds(ackId).addModifyDeadlineSeconds(0).build());
 
             assertEquals(Status.Code.PERMISSION_DENIED, Status.fromThrowable(responses.error.get()).getCode());
-            verify(observed, never()).acknowledge(eq(subscription), anyList());
+            verify(observed, never()).acknowledgeWithoutNotification(eq(subscription), anyList());
             verify(observed, never()).modifyAckDeadlineWithoutNotification(eq(subscription), anyList(), anyInt());
         } finally {
             context.detach(previous);
@@ -1075,6 +1076,222 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void createSubscriptionRefusesAMessageRetentionOutsideTheRangeBeforeItLooksForTheSubscription() {
+        service.createTopic("projects/p1/topics/t1");
+        Subscription named = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setTopic("projects/p1/topics/t1").build();
+
+        RecordingObserver<Subscription> create = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder()
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(1)).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(create.error.get()).getCode());
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.",
+                Status.fromThrowable(create.error.get()).getDescription());
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+
+        RecordingObserver<Subscription> zero = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder()
+                .setMessageRetentionDuration(com.google.protobuf.Duration.getDefaultInstance()).build(), zero);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(zero.error.get()).getCode());
+
+        RecordingObserver<Subscription> malformed = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(-5)).build(), malformed);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(malformed.error.get()).getCode());
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                Status.fromThrowable(malformed.error.get()).getDescription());
+
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        RecordingObserver<Subscription> existing = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(744 * 3600 + 1)).build(), existing);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(existing.error.get()).getCode());
+
+        RecordingObserver<Subscription> bounds = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/shortest")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(600)).build(), bounds);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/longest")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(744 * 3600)).build(),
+                bounds);
+        assertNull(bounds.error.get());
+        assertEquals(2, bounds.values.size());
+    }
+
+    @Test
+    void updateSubscriptionChecksTheMessageRetentionRangeOnlyWhenTheMaskNamesIt() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        Subscription fiveMinutes = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .putLabels("env", "ci")
+                .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(300)).build();
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels").addPaths("message_retention_duration"))
+                .build(), update);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(update.error.get()).getCode());
+        assertEquals("The value for message retention duration is out of bounds. You passed 5m in the request,"
+                + " but the value must be between 10m and 744h.",
+                Status.fromThrowable(update.error.get()).getDescription());
+        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> relabelled = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), relabelled);
+        assertNull(relabelled.error.get());
+        assertEquals(Map.of("env", "ci"), relabelled.values.get(0).getLabelsMap());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(fiveMinutes.toBuilder().setName("projects/p1/subscriptions/missing"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+
+        Subscription malformed = fiveMinutes.toBuilder().setMessageRetentionDuration(
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(-5)).build();
+        RecordingObserver<Subscription> refused = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(malformed)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), refused);
+        assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
+                Status.fromThrowable(refused.error.get()).getDescription());
+        RecordingObserver<Subscription> ignored = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(malformed)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), ignored);
+        assertNull(ignored.error.get());
+    }
+
+    @Test
+    void subscriptionWithoutAMessageRetentionGetsSevenDaysOrItsShorterTtl() {
+        service.createTopic("projects/p1/topics/t1");
+        Subscription named = Subscription.newBuilder().setTopic("projects/p1/topics/t1").build();
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/bare").build(), created);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/three-days")
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3))).build(), created);
+        controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/never")
+                .setExpirationPolicy(ExpirationPolicy.getDefaultInstance()).build(), created);
+        assertNull(created.error.get());
+        assertEquals(Durations.fromDays(7), created.values.get(0).getMessageRetentionDuration());
+        assertEquals(Durations.fromDays(3), created.values.get(1).getMessageRetentionDuration());
+        assertEquals(Durations.fromDays(7), created.values.get(2).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> longerTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/three-days"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy")).build(), longerTtl);
+        assertFalse(longerTtl.values.get(0).hasExpirationPolicy());
+        assertEquals(Durations.fromDays(3), longerTtl.values.get(0).getMessageRetentionDuration());
+    }
+
+    @Test
+    void updateSubscriptionThatNamesTheMessageRetentionWithoutAValueRestoresTheDefault() {
+        service.createTopic("projects/p1/topics/t1");
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder()
+                .setName("projects/p1/subscriptions/s1").setTopic("projects/p1/topics/t1")
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3)))
+                .setMessageRetentionDuration(Durations.fromDays(1)).build(), created);
+        assertEquals(Durations.fromDays(1), created.values.get(0).getMessageRetentionDuration());
+        Subscription.Builder unset = Subscription.newBuilder().setName("projects/p1/subscriptions/s1");
+
+        RecordingObserver<Subscription> underTheTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(unset)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), underTheTtl);
+        assertEquals(Durations.fromDays(3), underTheTtl.values.get(0).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> shorterTtl = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(unset.clone()
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(2))))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_retention_duration").addPaths("expiration_policy")).build(), shorterTtl);
+        assertEquals(Durations.fromDays(2), shorterTtl.values.get(0).getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> bothUnset = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(unset)
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("message_retention_duration").addPaths("expiration_policy")).build(), bothUnset);
+        assertEquals(Durations.fromDays(7), bothUnset.values.get(0).getMessageRetentionDuration());
+        assertEquals("604800s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionStoredWithoutAMessageRetentionKeepsItsDefaultWhenTheTtlChanges() {
+        service.createTopic("projects/p1/topics/t1");
+        for (String name : List.of("projects/p1/subscriptions/grpc", "projects/p1/subscriptions/rest")) {
+            controller.createSubscription(Subscription.newBuilder().setName(name).setTopic("projects/p1/topics/t1")
+                    .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3))).build(),
+                    new RecordingObserver<>());
+            // A release before the default was stored left the field empty.
+            service.getSubscription(name).setMessageRetentionDuration(null);
+        }
+
+        RecordingObserver<Subscription> refused = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(31))))
+                .setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("expiration_policy").addPaths("push_config.bogus")).build(), refused);
+        assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(refused.error.get()).getCode());
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .putLabels("team", "data"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build(), new RecordingObserver<>());
+        assertNull(service.getSubscription("projects/p1/subscriptions/grpc").getMessageRetentionDuration());
+
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/grpc")
+                        .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(31))))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy")).build(), updated);
+        assertEquals(Durations.fromDays(3), updated.values.get(0).getMessageRetentionDuration());
+
+        service.updateSubscription("projects/p1/subscriptions/rest", 0, null, null, null, null, null, null,
+                Map.of("ttl", "2678400s"), null, null, null, null, null, List.of("expirationPolicy"));
+        assertEquals("259200s",
+                service.getSubscription("projects/p1/subscriptions/rest").getMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionStoredWithoutAMessageRetentionIsServedWithTheDefault() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        // A release before the default was stored left the field empty.
+        service.getSubscription("projects/p1/subscriptions/s1").setMessageRetentionDuration(null);
+
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/s1").build(), read);
+        assertEquals(Durations.fromDays(7), read.values.get(0).getMessageRetentionDuration());
+    }
+
+    @Test
+    void updateSubscriptionKeepsTheFractionOfAMessageRetention() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        com.google.protobuf.Duration retention =
+                com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(250_000_000).build();
+
+        RecordingObserver<Subscription> update = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                        .setMessageRetentionDuration(retention))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
+
+        assertNull(update.error.get());
+        assertEquals(retention, update.values.get(0).getMessageRetentionDuration());
+        assertEquals("700.250s",
+                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+    }
+
+    @Test
     void createSubscriptionOverGrpcKeepsAnEmptyRetryPolicyWithItsDefaults() {
         service.createTopic("projects/p1/topics/t1");
 
@@ -1179,6 +1396,192 @@ class PubSubSubscriberControllerTest {
         RecordingObserver<Subscription> omitted = new RecordingObserver<>();
         controller.createSubscription(subscription.clearPushConfig().setName(name + "-omitted").build(), omitted);
         assertFalse(omitted.values.getFirst().hasPushConfig());
+    }
+
+    private static final String ATTRIBUTES_SUB = "projects/p1/subscriptions/attrs";
+    private static final String VERSION = "x-goog-version";
+
+    private RecordingObserver<Subscription> updateAttributesSub(Subscription.Builder subscription, String... paths) {
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription.setName(ATTRIBUTES_SUB))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
+    }
+
+    private Map<String, String> updatedPushAttributes(Subscription.Builder subscription, String... paths) {
+        RecordingObserver<Subscription> updated = updateAttributesSub(subscription, paths);
+        assertNull(updated.error.get());
+        return updated.values.get(0).getPushConfig().getAttributesMap();
+    }
+
+    private static Subscription.Builder withPushAttribute(String key, String value) {
+        return Subscription.newBuilder().setPushConfig(PushConfig.newBuilder().putAttributes(key, value));
+    }
+
+    private static Subscription.Builder withLabel(String key) {
+        return Subscription.newBuilder().putLabels(key, "x");
+    }
+
+    private RecordingObserver<Subscription> createAttributesSub(PushConfig.Builder pushConfig) {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName(ATTRIBUTES_SUB)
+                .setTopic("projects/p1/topics/t1").setPushConfig(pushConfig).build(), created);
+        return created;
+    }
+
+    private static void assertRefusedVersion(RecordingObserver<?> observer, String version) {
+        Status status = Status.fromThrowable(observer.error.get());
+        assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+        assertEquals("Invalid push endpoint version given in push config (version=" + version + ").",
+                status.getDescription());
+    }
+
+    @Test
+    void pushAttributesOfAPullSubscriptionAreReturnedByTheUpdateThatNamesThemAndNotKept() {
+        service.createTopic("projects/p1/topics/t1");
+        RecordingObserver<Subscription> created = createAttributesSub(
+                PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"));
+        assertTrue(created.values.get(0).getPushConfig().getAttributesMap().isEmpty());
+
+        assertEquals(Map.of(VERSION, "v1beta1"), updatedPushAttributes(
+                withPushAttribute(VERSION, "V1BETA1").putLabels("team", "data"), "labels", "push_config.attributes"));
+        assertEquals(Map.of("team", "data"), service.getSubscription(ATTRIBUTES_SUB).getLabels());
+        assertEquals(Map.of(VERSION, "v1beta2"),
+                updatedPushAttributes(withPushAttribute(VERSION, "v1beta2"), "push_config"));
+        assertEquals(Map.of("foo", "bar", VERSION, "v1"),
+                updatedPushAttributes(withPushAttribute("foo", "bar"), "push_config.attributes"));
+        assertEquals(Map.of("X-Goog-Version", "v1beta1", VERSION, "v1"),
+                updatedPushAttributes(withPushAttribute("X-Goog-Version", "v1beta1"), "push_config.attributes"));
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("a"), "labels"));
+        // A mask that leaves the attributes alone reads none from the request.
+        assertEquals(Map.of(VERSION, "v1"),
+                updatedPushAttributes(withPushAttribute(VERSION, "v9").putLabels("b", "x"), "labels"));
+
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(ATTRIBUTES_SUB).build(), read);
+        assertTrue(read.values.get(0).getPushConfig().getAttributesMap().isEmpty());
+        assertNull(service.getSubscription(ATTRIBUTES_SUB).getPushEndpointVersion());
+    }
+
+    @Test
+    void pushEndpointVersionOfAPushSubscriptionIsKeptAndReturnedByCreateAndUpdate() {
+        service.createTopic("projects/p1/topics/t1");
+        RecordingObserver<Subscription> created = createAttributesSub(PushConfig.newBuilder()
+                .setPushEndpoint("http://127.0.0.1:1/hook").putAttributes(VERSION, "V1BETA2").putAttributes("foo", "bar"));
+        assertEquals(Map.of(VERSION, "v1beta2"), created.values.get(0).getPushConfig().getAttributesMap());
+
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(ATTRIBUTES_SUB).build(), read);
+        assertEquals("http://127.0.0.1:1/hook", read.values.get(0).getPushConfig().getPushEndpoint());
+        assertTrue(read.values.get(0).getPushConfig().getAttributesMap().isEmpty());
+
+        assertEquals(Map.of(VERSION, "v1beta2"), updatedPushAttributes(withLabel("a"), "labels"));
+        assertEquals(Map.of(VERSION, "v1beta2"), updatedPushAttributes(Subscription.newBuilder().setPushConfig(
+                PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other")), "push_config.push_endpoint"));
+        assertEquals(Map.of(VERSION, "v1beta1"),
+                updatedPushAttributes(withPushAttribute(VERSION, "v1beta1"), "push_config.attributes"));
+        assertEquals("http://127.0.0.1:1/other", service.getSubscription(ATTRIBUTES_SUB).getPushEndpoint());
+        assertEquals(Map.of(VERSION, "v1beta1"), updatedPushAttributes(withLabel("b"), "labels"));
+        assertEquals(Map.of("foo", "bar", VERSION, "v1"),
+                updatedPushAttributes(withPushAttribute("foo", "bar"), "push_config.attributes"));
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("c"), "labels"));
+
+        updatedPushAttributes(withPushAttribute(VERSION, "v1beta1"), "push_config.attributes");
+        // The whole push config is replaced, so the version goes back to the default.
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(Subscription.newBuilder().setPushConfig(
+                PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")), "push_config"));
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("d"), "labels"));
+    }
+
+    @Test
+    void modifyPushConfigKeepsTheEndpointVersionOfAPushSubscriptionOnly() {
+        service.createTopic("projects/p1/topics/t1");
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("a"), "labels"));
+
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(ATTRIBUTES_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                        .putAttributes(VERSION, "v1beta1")).build(), new RecordingObserver<>());
+        assertEquals(Map.of(VERSION, "v1beta1"), updatedPushAttributes(withLabel("b"), "labels"));
+
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(ATTRIBUTES_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")).build(),
+                new RecordingObserver<>());
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("c"), "labels"));
+
+        // Attributes without an endpoint make it a pull subscription, which keeps no version.
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(ATTRIBUTES_SUB)
+                .setPushConfig(PushConfig.newBuilder().putAttributes(VERSION, "v1beta1")).build(),
+                new RecordingObserver<>());
+        assertFalse(service.getSubscription(ATTRIBUTES_SUB).hasPushEndpoint());
+        assertNull(service.getSubscription(ATTRIBUTES_SUB).getPushEndpointVersion());
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("d"), "labels"));
+    }
+
+    @Test
+    void unknownPushEndpointVersionIsRefusedAfterTheOtherChecksAndChangesNothing() {
+        service.createTopic("projects/p1/topics/t1");
+        for (String version : List.of("v9", "")) {
+            assertRefusedVersion(createAttributesSub(PushConfig.newBuilder().putAttributes(VERSION, version)), version);
+            assertRefusedVersion(createAttributesSub(PushConfig.newBuilder()
+                    .setPushEndpoint("http://127.0.0.1:1/hook").putAttributes(VERSION, version)), version);
+        }
+        assertThrows(GcpException.class, () -> service.getSubscription(ATTRIBUTES_SUB));
+        RecordingObserver<Subscription> missingTopic = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName(ATTRIBUTES_SUB)
+                .setTopic("projects/p1/topics/missing")
+                .setPushConfig(PushConfig.newBuilder().putAttributes(VERSION, "v9")).build(), missingTopic);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missingTopic.error.get()).getCode());
+
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                .putAttributes(VERSION, "v1beta1"));
+        assertEquals(Status.Code.ALREADY_EXISTS, Status.fromThrowable(createAttributesSub(
+                PushConfig.newBuilder().putAttributes(VERSION, "v9")).error.get()).getCode());
+
+        for (String path : List.of("push_config.attributes", "push_config")) {
+            assertRefusedVersion(updateAttributesSub(withPushAttribute(VERSION, "v9").putLabels("a", "x"),
+                    "labels", path), "v9");
+        }
+        RecordingObserver<Subscription> retention = updateAttributesSub(withPushAttribute(VERSION, "v9")
+                .setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "push_config.attributes", "message_retention_duration");
+        assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request, "
+                + "but the value must be between 10m and 744h.",
+                Status.fromThrowable(retention.error.get()).getDescription());
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(withPushAttribute(VERSION, "v9").setName("projects/p1/subscriptions/missing"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("push_config.attributes")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(ATTRIBUTES_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other")
+                        .putAttributes(VERSION, "v9")).build(), modified);
+        assertRefusedVersion(modified, "v9");
+        RecordingObserver<Empty> modifiedMissing = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/missing")
+                .setPushConfig(PushConfig.newBuilder().putAttributes(VERSION, "v9")).build(), modifiedMissing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(modifiedMissing.error.get()).getCode());
+
+        StoredSubscription stored = service.getSubscription(ATTRIBUTES_SUB);
+        assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
+        assertEquals("v1beta1", stored.getPushEndpointVersion());
+        assertNull(stored.getLabels());
+    }
+
+    @Test
+    void pushSubscriptionStoredWithoutAnEndpointVersionIsServedWithV1() {
+        service.createTopic("projects/p1/topics/t1");
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        // A release before the version was kept left the field empty.
+        service.getSubscription(ATTRIBUTES_SUB).setPushEndpointVersion(null);
+
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("a"), "labels"));
+        assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(Subscription.newBuilder().setPushConfig(
+                PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other")), "push_config.push_endpoint"));
     }
 
     private PubSubSubscriberController controllerWithOidcPush() {

@@ -13,6 +13,7 @@ import com.google.pubsub.v1.ListTopicSubscriptionsRequest;
 import com.google.pubsub.v1.ListTopicSubscriptionsResponse;
 import com.google.pubsub.v1.ListTopicsRequest;
 import com.google.pubsub.v1.ListTopicsResponse;
+import com.google.pubsub.v1.MessageStoragePolicy;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PublishResponse;
 import com.google.pubsub.v1.PublisherGrpc;
@@ -32,6 +33,8 @@ import java.util.List;
 public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
 
     private static final Logger LOG = Logger.getLogger(PubSubPublisherController.class);
+    // Pub/Sub's limit on the serialized size of a PublishRequest.
+    private static final int MAX_PUBLISH_REQUEST_BYTES = 10_000_000;
 
     private final PubSubService service;
 
@@ -43,10 +46,13 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void createTopic(Topic request, StreamObserver<Topic> responseObserver) {
         LOG.infof("createTopic name=%s", request.getName());
         try {
-            requireValidMessageRetention(request);
+            if (request.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(request.getMessageRetentionDuration());
+            }
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
-                            ? Durations.toString(request.getMessageRetentionDuration()) : null);
+                            ? Durations.toString(request.getMessageRetentionDuration()) : null,
+                    TopicMessageStoragePolicy.toStored(request));
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -108,6 +114,14 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void publish(PublishRequest request, StreamObserver<PublishResponse> responseObserver) {
         LOG.infof("publish topic=%s count=%d", request.getTopic(), request.getMessagesCount());
         try {
+            int requestSize = request.getSerializedSize();
+            if (requestSize > MAX_PUBLISH_REQUEST_BYTES) {
+                // Pub/Sub reports a missing topic before the size.
+                service.getTopic(request.getTopic());
+                throw GcpException.invalidArgument("The value for request_size is too large. You passed "
+                        + requestSize + " in the request, but the maximum value is "
+                        + MAX_PUBLISH_REQUEST_BYTES + ".");
+            }
             List<String> ids = service.publish(request.getTopic(), request.getMessagesList());
             responseObserver.onNext(PublishResponse.newBuilder().addAllMessageIds(ids).build());
             responseObserver.onCompleted();
@@ -122,7 +136,6 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         LOG.infof("updateTopic name=%s", request.getTopic().getName());
         try {
             FieldMask mask = request.hasUpdateMask() ? request.getUpdateMask() : FieldMask.getDefaultInstance();
-            requireValidMessageRetention(request.getTopic());
             StoredTopic stored = service.updateTopic(request.getTopic().getName(), request.getTopic(), mask);
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
@@ -181,12 +194,6 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         }
     }
 
-    private static void requireValidMessageRetention(Topic topic) {
-        if (topic.hasMessageRetentionDuration() && !Durations.isValid(topic.getMessageRetentionDuration())) {
-            throw GcpException.invalidArgument("Invalid message_retention_duration");
-        }
-    }
-
     private static Topic buildTopic(StoredTopic stored) {
         Topic.Builder builder = Topic.newBuilder().setName(stored.getName());
         if (stored.getLabels() != null) {
@@ -199,6 +206,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                 LOG.debugf(e, "Ignoring invalid message retention duration for topic %s: %s",
                         stored.getName(), stored.getMessageRetentionDuration());
             }
+        }
+        MessageStoragePolicy storagePolicy = TopicMessageStoragePolicy.toProto(stored.getMessageStoragePolicy());
+        if (storagePolicy != null) {
+            builder.setMessageStoragePolicy(storagePolicy);
         }
         return builder.build();
     }

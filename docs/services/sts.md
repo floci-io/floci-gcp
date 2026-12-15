@@ -132,13 +132,48 @@ The CAB parser supports Cloud Storage bucket resources and these permissions:
 - `inRole:roles/storage.legacyObjectReader`
 - `inRole:roles/storage.objectViewer`
 - `inRole:roles/storage.legacyBucketWriter`
+- `inRole:roles/storage.objectUser`
+
+`legacyObjectReader` allows object reads; `objectViewer` allows object reads and
+lists; `legacyBucketWriter` allows object writes, deletes and lists;
+`objectUser` allows object reads, writes, deletes and lists. None of them
+grants `storage.objects.setIamPolicy`, so a downscoped token cannot restore an
+object with `copySourceAcl` on a bucket without uniform bucket-level access.
 
 `availabilityCondition` is optional. Without it, the rule applies to the whole
-bucket. When present, the condition can restrict access to one object prefix
-using `resource.name.startsWith(...)`,
-`api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith(...)`,
-or both expressions joined with `||`. Both expressions must identify the same
-prefix.
+bucket. When present, the condition is one or more of these expressions joined
+with `||`, and the rule applies when any of them holds:
+
+- `resource.name.startsWith('<prefix>')`. For object reads, writes and deletes,
+  `resource.name` is `projects/_/buckets/<bucket>/objects/<object>`. For object
+  lists it is the bucket, `projects/_/buckets/<bucket>`, so an object-level
+  prefix such as `projects/_/buckets/<bucket>/objects/data/` does not allow
+  listing. A prefix of the bucket's own name, such as `''` or
+  `projects/_/buckets/<bucket>`, holds for every request on the bucket.
+- `api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('<prefix>')`.
+  The attribute is the list request's `prefix`, or `''` for an unprefixed list
+  and for every other request, so a non-empty prefix allows only listing.
+
+To allow both object access and listing under one prefix, join the two forms
+with `||`. Each alternative can use its own prefix. Prefixes are compared as
+plain strings, and no `/` is added:
+`resource.name.startsWith('projects/_/buckets/<bucket>/objects/data')` also
+matches the object `data1/file`.
+
+A `resource.name` prefix may also name a hierarchical-namespace folder,
+`projects/_/buckets/<bucket>/folders/<folder>`, as in Google's boundary for
+limiting permissions to a folder. GCS evaluates folder operations against
+folder names and object requests against object names, even for objects inside
+the folder, so a `folders/` prefix grants no object access or listing.
+floci-gcp buckets have no hierarchical namespace and floci-gcp has no folder
+operations, so such an alternative is accepted but never holds. The other
+alternatives of the condition still apply.
+
+`&&` and other CEL operators are rejected with `invalid_grant`, as is a
+`resource.name` prefix that can only match another bucket, such as
+`projects/_/buckets/<otherBucket>/objects/`, or a resource collection other
+than `objects/` and `folders/`, such as `projects/_/buckets/<bucket>/object/`.
+Google STS may accept such a prefix and never match it; floci-gcp rejects it.
 
 ## Token lifetime
 

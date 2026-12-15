@@ -811,6 +811,11 @@ class IamServiceTest {
     }
 
     @Test
+    void bucketWithoutAStoredPolicyKeepsVersionOne() {
+        assertEquals(1, service.getPolicy("buckets/b1").getVersion());
+    }
+
+    @Test
     void unsetPolicyCarriesEmptyPolicyEtag() {
         assertEquals("ACAB", service.getPolicy("projects/p1/resource/r1").getEtag());
     }

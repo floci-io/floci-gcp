@@ -164,7 +164,7 @@ class BigtableDataServiceTest {
                 .addMutations(set("a", "q", 1000, "v")).build()));
         assertCode(Status.Code.INVALID_ARGUMENT, () -> data.mutateRow(MutateRowRequest.newBuilder()
                 .setRowKey(bytes("r1")).addMutations(set("a", "q", 1000, "v")).build()));
-        assertCode(Status.Code.UNIMPLEMENTED, () -> data.mutateRow(MutateRowRequest.newBuilder()
+        assertCode(Status.Code.NOT_FOUND, () -> data.mutateRow(MutateRowRequest.newBuilder()
                 .setAuthorizedViewName(TABLE + "/authorizedViews/v").setRowKey(bytes("r1"))
                 .addMutations(set("a", "q", 1000, "v")).build()));
         assertEquals(List.of(), readAll());
@@ -431,6 +431,19 @@ class BigtableDataServiceTest {
                 .setTableName(TABLE).setRowKey(bytes("r1")).addTrueMutations(set("a", "t", 1000, "t"))
                 .setPredicateFilter(RowFilter.newBuilder().setCellsPerRowLimitFilter(-1)).build()));
         assertEquals(1, readAll().getFirst().getFamilies(0).getColumnsCount());
+    }
+
+    @Test
+    void checkAndMutateRowLimitsEachBranchToMaxMutationsOnItsOwn() {
+        Mutation delete = Mutation.newBuilder().setDeleteFromColumn(Mutation.DeleteFromColumn.newBuilder()
+                .setFamilyName("a").setColumnQualifier(bytes("q"))).build();
+        List<Mutation> limit = Collections.nCopies(BigtableDataService.MAX_MUTATIONS, delete);
+
+        assertDoesNotThrow(() -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addAllTrueMutations(limit).addAllFalseMutations(limit).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).addAllTrueMutations(limit).addTrueMutations(delete)
+                .build()));
     }
 
     @Test

@@ -1,11 +1,16 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
 import com.google.bigtable.admin.v2.BigtableTableAdminGrpc;
 import com.google.bigtable.admin.v2.ColumnFamily;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateBackupRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
+import com.google.bigtable.admin.v2.DeleteAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
+import com.google.bigtable.admin.v2.GetAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
+import com.google.bigtable.admin.v2.ListAuthorizedViewsRequest;
 import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.Table;
 import com.google.bigtable.v2.BigtableGrpc;
@@ -26,6 +31,7 @@ import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.model.StoredPolicy;
@@ -66,6 +72,8 @@ abstract class BigtableIamEnforcementContract {
     BigtableTableService tables;
     @Inject
     BigtableDataService data;
+    @Inject
+    BigtableAuthorizedViewService views;
     @Inject
     IamService policies;
     @Inject
@@ -227,6 +235,60 @@ abstract class BigtableIamEnforcementContract {
         assertEquals(Status.Code.UNIMPLEMENTED, backupPolicy.getStatus().getCode());
     }
 
+    @Test
+    void viewGrantAllowsDataThroughThatViewOnly() {
+        String table = createTable("t");
+        String view = createView(table, "v", "r");
+        String sibling = createView(table, "other", "r");
+        data.mutateRow(setCell(table, "r1"));
+        grant(view, "roles/bigtable.user", null);
+
+        assertEquals(List.of("r1"), readViewKeys(caller, view));
+        caller.mutateRow(viewSetCell(view, "r2"));
+        expectDenied(() -> readKeys(caller, table));
+        expectDenied(() -> readViewKeys(caller, sibling));
+        expectDenied(() -> callerAdmin.deleteAuthorizedView(DeleteAuthorizedViewRequest.newBuilder()
+                .setName(view).build()));
+        assertEquals(List.of("r1", "r2"), readKeys(unauthenticatedReader(), table));
+    }
+
+    @Test
+    void tableGrantsAreInheritedByItsViews() {
+        String table = createTable("t");
+        String view = createView(table, "v", "r");
+        data.mutateRow(setCell(table, "r1"));
+        grant(table, "roles/bigtable.reader", null);
+
+        assertEquals(List.of("r1"), readViewKeys(caller, view));
+        assertEquals(view, callerAdmin.getAuthorizedView(GetAuthorizedViewRequest.newBuilder().setName(view)
+                .build()).getName());
+        expectDenied(() -> caller.mutateRow(viewSetCell(view, "r2")));
+        expectDenied(() -> callerAdmin.createAuthorizedView(CreateAuthorizedViewRequest.newBuilder()
+                .setParent(table).setAuthorizedViewId("new").setAuthorizedView(AuthorizedView.newBuilder()
+                        .setSubsetView(AuthorizedView.SubsetView.getDefaultInstance())).build()));
+        assertEquals(enforced() ? 1 : 2, views.listAuthorizedViews(ListAuthorizedViewsRequest.newBuilder()
+                .setParent(table).build()).getAuthorizedViewsCount());
+    }
+
+    @Test
+    void viewPolicyMethodsNeedTheViewPermissions() {
+        String table = createTable("t");
+        String view = createView(table, "v", "r");
+        grant(view, "roles/bigtable.viewer", null);
+        List<String> requested = List.of("bigtable.authorizedViews.get", "bigtable.authorizedViews.readRows",
+                "bigtable.authorizedViews.setIamPolicy");
+
+        Policy current = callerAdmin.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(view).build());
+        assertEquals(1, current.getBindingsCount());
+        expectDenied(() -> callerAdmin.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource(view)
+                .setPolicy(current.toBuilder().addBindings(Binding.newBuilder().setRole("roles/bigtable.admin")
+                        .addMembers(member))).build()));
+        assertEquals(enforced() ? List.of("bigtable.authorizedViews.get") : requested,
+                callerAdmin.testIamPermissions(TestIamPermissionsRequest.newBuilder().setResource(view)
+                        .addAllPermissions(requested).build()).getPermissionsList());
+        expectDenied(() -> callerAdmin.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(table).build()));
+    }
+
     private void expectDenied(Executable call) {
         if (enforced()) {
             StatusRuntimeException error = assertThrows(StatusRuntimeException.class, call);
@@ -248,6 +310,33 @@ abstract class BigtableIamEnforcementContract {
         return tables.createTable(CreateTableRequest.newBuilder().setParent(instanceName).setTableId(id)
                 .setTable(Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance())).build())
                 .getName();
+    }
+
+    private String createView(String table, String id, String rowPrefix) {
+        try {
+            return views.createAuthorizedView(CreateAuthorizedViewRequest.newBuilder().setParent(table)
+                    .setAuthorizedViewId(id).setAuthorizedView(AuthorizedView.newBuilder()
+                            .setSubsetView(AuthorizedView.SubsetView.newBuilder()
+                                    .addRowPrefixes(ByteString.copyFromUtf8(rowPrefix))
+                                    .putFamilySubsets("cf", AuthorizedView.FamilySubsets.newBuilder()
+                                            .addQualifierPrefixes(ByteString.EMPTY).build())))
+                    .build()).getResponse().unpack(AuthorizedView.class).getName();
+        } catch (InvalidProtocolBufferException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static MutateRowRequest viewSetCell(String view, String key) {
+        return setCell("", key).toBuilder().clearTableName().setAuthorizedViewName(view).build();
+    }
+
+    private static List<String> readViewKeys(BigtableGrpc.BigtableBlockingStub stub, String view) {
+        List<String> keys = new ArrayList<>();
+        stub.readRows(ReadRowsRequest.newBuilder().setAuthorizedViewName(view).build())
+                .forEachRemaining(response -> response.getChunksList().stream()
+                        .filter(chunk -> !chunk.getRowKey().isEmpty())
+                        .forEach(chunk -> keys.add(chunk.getRowKey().toStringUtf8())));
+        return keys;
     }
 
     private static MutateRowRequest setCell(String table, String key) {

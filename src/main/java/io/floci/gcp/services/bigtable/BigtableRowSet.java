@@ -124,7 +124,37 @@ final class BigtableRowSet {
         };
     }
 
-    private static List<Interval> merge(List<Interval> intervals) {
+    /**
+     * The keys in both lists of intervals, as merged intervals. Both lists are merged first, so one pass over them in
+     * order finds every overlap: of two intervals, the one that ends first overlaps nothing after the other.
+     */
+    static List<Interval> intersect(List<Interval> left, List<Interval> right) {
+        List<Interval> lefts = merge(left);
+        List<Interval> rights = merge(right);
+        List<Interval> both = new ArrayList<>();
+        int i = 0;
+        int j = 0;
+        while (i < lefts.size() && j < rights.size()) {
+            Interval a = lefts.get(i);
+            Interval b = rights.get(j);
+            Interval start = laterStart(a, b);
+            Interval end = earlierEnd(a, b);
+            Interval overlap = new Interval(start.start(), start.startInclusive(), end.end(), end.endInclusive());
+            if (!overlap.isEmpty()) {
+                both.add(overlap);
+            }
+            if (end == a) {
+                i++;
+            } else {
+                j++;
+            }
+        }
+        return merge(both);
+    }
+
+    /** Sorts and merges overlapping or adjoining intervals. */
+    static List<Interval> merge(List<Interval> intervals) {
+        intervals = new ArrayList<>(intervals);
         intervals.sort(Comparator.comparing(Interval::start, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(interval -> !interval.startInclusive()));
         List<Interval> merged = new ArrayList<>();
@@ -151,6 +181,34 @@ final class BigtableRowSet {
         }
         int cmp = next.start().compareTo(last.end());
         return cmp < 0 || (cmp == 0 && (last.endInclusive() || next.startInclusive()));
+    }
+
+    private static Interval laterStart(Interval a, Interval b) {
+        if (a.start() == null) {
+            return b;
+        }
+        if (b.start() == null) {
+            return a;
+        }
+        int cmp = a.start().compareTo(b.start());
+        if (cmp != 0) {
+            return cmp > 0 ? a : b;
+        }
+        return a.startInclusive() ? b : a;
+    }
+
+    private static Interval earlierEnd(Interval a, Interval b) {
+        if (a.end() == null) {
+            return b;
+        }
+        if (b.end() == null) {
+            return a;
+        }
+        int cmp = a.end().compareTo(b.end());
+        if (cmp != 0) {
+            return cmp < 0 ? a : b;
+        }
+        return a.endInclusive() ? b : a;
     }
 
     private static Interval laterEnd(Interval a, Interval b) {

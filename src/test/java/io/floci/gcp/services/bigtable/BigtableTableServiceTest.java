@@ -1,13 +1,16 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
 import com.google.bigtable.admin.v2.ChangeStreamConfig;
 import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.ColumnFamily;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
 import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
+import com.google.bigtable.admin.v2.GetAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
 import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.ListTablesResponse;
@@ -717,6 +720,11 @@ class BigtableTableServiceTest {
                 .addInitialSplits(CreateTableRequest.Split.newBuilder().setKey(ByteString.copyFromUtf8("m")))
                 .build());
         String token = token(tables, "t1");
+        Operation view = new BigtableAuthorizedViewService(tables, new BigtableLocks(), IamServices.inMemory())
+                .createAuthorizedView(CreateAuthorizedViewRequest.newBuilder().setParent(name("t1"))
+                        .setAuthorizedViewId("v1").setAuthorizedView(AuthorizedView.newBuilder()
+                                .setSubsetView(AuthorizedView.SubsetView.newBuilder()
+                                        .addRowPrefixes(ByteString.copyFromUtf8("r")))).build());
         BigtableDataService data = new BigtableDataService(tables, new BigtableRowStore(before), new BigtableLocks());
         data.mutateRows(MutateRowsRequest.newBuilder().setTableName(name("t1"))
                 .addEntries(row("r1", "v1")).addEntries(row("r2", "v2")).build());
@@ -741,6 +749,9 @@ class BigtableTableServiceTest {
         assertEquals(List.of("m"), reloaded.requireTable(name("t1")).initialSplits().stream()
                 .map(key -> new String(key, StandardCharsets.UTF_8)).toList());
         assertEquals(token, token(reloaded, "t1"));
+        assertEquals(unpack(view), new BigtableAuthorizedViewService(reloaded, new BigtableLocks(),
+                IamServices.inMemory()).getAuthorizedView(GetAuthorizedViewRequest.newBuilder()
+                .setName(name("t1") + "/authorizedViews/v1").build()));
         assertEquals(List.of("r1"), readKeys(new BigtableDataService(reloaded, rows, new BigtableLocks()), "t1"));
         // The table's max_num_versions(3) rule ran on the writes; the collected cell stays gone.
         assertEquals(List.of(4000L, 3000L, 2000L), cellTimestamps(new BigtableDataService(reloaded, rows,
@@ -888,6 +899,14 @@ class BigtableTableServiceTest {
 
         assertEquals(1, rowBackend.keys().size());
         assertEquals(1, rows.rows(tables.requireTable(instance + "/tables/t1")).size());
+    }
+
+    private static AuthorizedView unpack(Operation operation) {
+        try {
+            return operation.getResponse().unpack(AuthorizedView.class);
+        } catch (InvalidProtocolBufferException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static BigtableTableService tableService(StorageFactory factory) {

@@ -121,6 +121,8 @@ All row filter types are supported, including chains, interleaves, conditions, s
 
 Clients that set the `last_scanned_row_responses` feature flag get a `last_scanned_row_key` after rows the filter drops: every 1000 such rows, and when they end the stream. The proto makes this response optional, and a live instance did not send one when this was checked.
 
+Every data RPC except `PingAndWarm` also accepts an `authorized_view_name` instead of a `table_name`. See [Authorized Views](#authorized-views).
+
 ### Table Admin API
 
 | RPC | Notes |
@@ -130,7 +132,22 @@ Clients that set the `last_scanned_row_responses` feature flag get a `last_scann
 | `ModifyColumnFamilies` | Create, update and drop families, all or none; dropping a family deletes its cells |
 | `DropRowRange` | By row key prefix or the whole table |
 | `GenerateConsistencyToken`, `CheckConsistency` | Always consistent: floci runs a single cluster per instance |
-| `GetIamPolicy`, `SetIamPolicy`, `TestIamPermissions` | Table policies only. `allUsers` and `allAuthenticatedUsers` cannot be granted. `TestIamPermissions` accepts only table permissions and, like Bigtable, does not check that the table exists |
+| `CreateAuthorizedView`, `GetAuthorizedView`, `ListAuthorizedViews`, `UpdateAuthorizedView`, `DeleteAuthorizedView` | Subset views; create and update return completed operations. Etags, update masks and deletion protection |
+| `GetIamPolicy`, `SetIamPolicy`, `TestIamPermissions` | Table and authorized view policies. `allUsers` and `allAuthenticatedUsers` cannot be granted. `TestIamPermissions` accepts only permissions of the resource's type and, like Bigtable, does not check that the resource exists |
+
+### Authorized Views
+
+A subset view lets through the rows starting with one of its row prefixes and, in those rows, the columns of its family subsets' qualifiers and qualifier prefixes. Through a view:
+
+- Reads return only rows inside the row prefixes, without the cells of columns outside the view. A row with no cell in the view is not returned, counted in request stats or reported as `last_scanned_row_key`. Row filters and `CheckAndMutateRow` predicates see only the view's cells.
+- `MutateRow`, `CheckAndMutateRow` and `ReadModifyWriteRow` fail with `PERMISSION_DENIED`, changing nothing, when the row or a column is outside the view. `CheckAndMutateRow` checks the mutations of both branches, whichever the predicate picks. `MutateRows` reports such an entry with its own `PERMISSION_DENIED` status.
+- `DeleteFromRow` is always denied, and `DeleteFromFamily` needs the whole family in the view, through the empty qualifier prefix.
+- `SampleRowKeys` answers, for each row prefix range, the split keys inside it and the range's end. Offsets and sample keys count only the cells in the view.
+- `DropRowRange` is not available: it takes a table name only.
+
+Bigtable's limits on views apply: at most 10 qualifiers and qualifier prefixes in all, no row prefix that starts with another, an update that may narrow the view needs `ignore_warnings`, and a family a view names cannot be dropped.
+
+`GetAuthorizedView` without a `view` returns the full view; `ListAuthorizedViews` returns names only unless asked for more. A protected view cannot be deleted, and neither can its table. Deleting a table deletes its views.
 
 ### Garbage Collection
 
@@ -142,7 +159,7 @@ Unlike Bigtable, whose GC runs some time later, a write applies the rules of the
 
 ## IAM Enforcement
 
-With `floci-gcp.services.iam.authorization-mode=enforce`, gRPC calls made with an emulator-issued service-account credential are checked against the table's policy and the project's policy. Calls without a credential, or with an external one, are not checked, as on the other enforcing services. See [IAM enforcement](iam.md#opt-in-enforcement).
+With `floci-gcp.services.iam.authorization-mode=enforce`, gRPC calls made with an emulator-issued service-account credential are checked against the policies of the authorized view, the table and the project. Calls without a credential, or with an external one, are not checked, as on the other enforcing services. See [IAM enforcement](iam.md#opt-in-enforcement).
 
 | RPC | Permission | Checked on |
 |---|---|---|
@@ -160,16 +177,28 @@ With `floci-gcp.services.iam.authorization-mode=enforce`, gRPC calls made with a
 | `GetIamPolicy` | `bigtable.tables.getIamPolicy` | Table |
 | `SetIamPolicy` | `bigtable.tables.setIamPolicy` | Table |
 | `PingAndWarm` | `bigtable.instances.ping` | Instance |
-| `TestIamPermissions` | none | Table |
+| `TestIamPermissions` | none | Table or authorized view |
+| `CreateAuthorizedView` | `bigtable.authorizedViews.create` | Table |
+| `ListAuthorizedViews` | `bigtable.authorizedViews.list` | Table |
+| `GetAuthorizedView` | `bigtable.authorizedViews.get` | Authorized view |
+| `UpdateAuthorizedView` | `bigtable.authorizedViews.update` | Authorized view |
+| `DeleteAuthorizedView` | `bigtable.authorizedViews.delete` | Authorized view |
+| `MutateRow`, `MutateRows` through a view | `bigtable.authorizedViews.mutateRows` | Authorized view |
+| `ReadRows` through a view | `bigtable.authorizedViews.readRows` | Authorized view |
+| `SampleRowKeys` through a view | `bigtable.authorizedViews.sampleRowKeys` | Authorized view |
+| `CheckAndMutateRow`, `ReadModifyWriteRow` through a view | `bigtable.authorizedViews.readRows` and `bigtable.authorizedViews.mutateRows` | Authorized view |
+| `GetIamPolicy`, `SetIamPolicy` on a view | `bigtable.authorizedViews.getIamPolicy`, `bigtable.authorizedViews.setIamPolicy` | Authorized view |
 
 `roles/bigtable.admin`, `editor`, `user`, `reader` and `viewer`, and the basic roles `owner`, `editor` and `viewer`, grant the permissions above that Bigtable gives them. Unlike `roles/bigtable.viewer`, `roles/viewer` can read rows.
 
-Instances are implicit and have no policy of their own: a check on an instance, and the policy a table inherits, come from the project. IAM conditions see the service `bigtableadmin.googleapis.com`, the types `bigtableadmin.googleapis.com/Instance` and `bigtableadmin.googleapis.com/Table`, and names `projects/{project}/instances/{instance}` and `projects/{project}/instances/{instance}/tables/{table}`. Deleting a table deletes its policy.
+Instances are implicit and have no policy of their own: a check on an instance, and the policy a table inherits, come from the project. An authorized view inherits its table's policy; a grant on a view reaches neither its table nor its sibling views. IAM conditions see the service `bigtableadmin.googleapis.com`, the types `bigtableadmin.googleapis.com/Instance`, `bigtableadmin.googleapis.com/Table` and `bigtableadmin.googleapis.com/AuthorizedView`, and names `projects/{project}/instances/{instance}`, `projects/{project}/instances/{instance}/tables/{table}` and `projects/{project}/instances/{instance}/tables/{table}/authorizedViews/{view}`. Deleting a table deletes its policy and its views' policies; deleting a view deletes its policy.
 
 ## Not Supported
 
 - The instance admin API (`BigtableInstanceAdmin`): instances, clusters and app profiles.
-- Backups, snapshots, authorized views, materialized views, schema bundles and table undelete.
+- The REST admin API (`bigtableadmin.googleapis.com/v2`): floci-gcp serves Bigtable over gRPC only. Terraform's `google_bigtable_table_iam_*` resources call the REST API and do not work; `google_bigtable_table` and `google_bigtable_authorized_view` use gRPC but are not covered by the compatibility suites. gcloud's Bigtable admin commands use REST too and are not expected to work.
+- Backups, snapshots, materialized views, schema bundles and table undelete.
+- `OpenAuthorizedView` and the other session RPCs.
 - Aggregate column families (`AddToCell`, `MergeToCell`), change streams and `ExecuteQuery` (SQL).
-- Instance policies, and IAM policies on backups and authorized views.
-- The REST admin API (`bigtableadmin.googleapis.com/v2`): floci-gcp serves Bigtable over gRPC only. Terraform's `google_bigtable_table_iam_*` resources call the REST API and do not work; `google_bigtable_table` uses gRPC and does. gcloud's Bigtable admin commands use REST too and are not expected to work.
+- Instance policies, and IAM policies on backups.
+- The shared `google.iam.v1.IAMPolicy` gRPC mixin for Bigtable resources, which Bigtable does not have. With enforcement on, the mixin refuses table and view names. With enforcement off it accepts them like any other resource name, without the `allUsers` and `allAuthenticatedUsers` check; use the policy methods of `BigtableTableAdmin` instead.

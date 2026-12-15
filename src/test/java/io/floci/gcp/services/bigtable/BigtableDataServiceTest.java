@@ -166,7 +166,7 @@ class BigtableDataServiceTest {
                 .addMutations(set("a", "q", 1000, "v")).build()));
         assertCode(Status.Code.INVALID_ARGUMENT, () -> data.mutateRow(MutateRowRequest.newBuilder()
                 .setRowKey(bytes("r1")).addMutations(set("a", "q", 1000, "v")).build()));
-        assertCode(Status.Code.UNIMPLEMENTED, () -> data.mutateRow(MutateRowRequest.newBuilder()
+        assertCode(Status.Code.NOT_FOUND, () -> data.mutateRow(MutateRowRequest.newBuilder()
                 .setAuthorizedViewName(TABLE + "/authorizedViews/v").setRowKey(bytes("r1"))
                 .addMutations(set("a", "q", 1000, "v")).build()));
         assertEquals(List.of(), readAll());

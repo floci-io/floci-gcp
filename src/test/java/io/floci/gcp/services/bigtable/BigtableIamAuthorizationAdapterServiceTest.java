@@ -1,8 +1,11 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateBackupRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.UpdateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
 import com.google.bigtable.v2.MutateRowRequest;
 import com.google.bigtable.v2.PingAndWarmRequest;
@@ -15,6 +18,7 @@ import com.google.iam.v1.TestIamPermissionsRequest;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.IamResourceHierarchy;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
@@ -39,6 +43,7 @@ class BigtableIamAuthorizationAdapterServiceTest {
     private static final String PROJECT = "projects/p";
     private static final String INSTANCE = PROJECT + "/instances/i";
     private static final String TABLE = INSTANCE + "/tables/t";
+    private static final String VIEW = TABLE + "/authorizedViews/v";
     private final BigtableIamAuthorizationAdapter adapter = new BigtableIamAuthorizationAdapter();
 
     @Test
@@ -52,9 +57,13 @@ class BigtableIamAuthorizationAdapterServiceTest {
         assertEquals(new IamOperation("PingAndWarm", INSTANCE), adapter.grpcOperation("PingAndWarm",
                 PingAndWarmRequest.newBuilder().setName(INSTANCE).build()));
 
-        GcpException view = assertThrows(GcpException.class, () -> adapter.grpcOperation("MutateRow",
-                MutateRowRequest.newBuilder().setAuthorizedViewName(TABLE + "/authorizedViews/v").build()));
-        assertEquals(Status.Code.UNIMPLEMENTED, view.getGrpcCode());
+        assertEquals(new IamOperation("MutateRow", VIEW), adapter.grpcOperation("MutateRow",
+                MutateRowRequest.newBuilder().setAuthorizedViewName(VIEW).build()));
+        assertEquals(new IamOperation("CreateAuthorizedView", TABLE), adapter.grpcOperation("CreateAuthorizedView",
+                CreateAuthorizedViewRequest.newBuilder().setParent(TABLE).build()));
+        assertEquals(new IamOperation("UpdateAuthorizedView", VIEW), adapter.grpcOperation("UpdateAuthorizedView",
+                UpdateAuthorizedViewRequest.newBuilder().setAuthorizedView(AuthorizedView.newBuilder()
+                        .setName(VIEW)).build()));
         GcpException backup = assertThrows(GcpException.class,
                 () -> adapter.grpcOperation("CreateBackup", CreateBackupRequest.getDefaultInstance()));
         assertEquals(Status.Code.UNIMPLEMENTED, backup.getGrpcCode());
@@ -90,10 +99,16 @@ class BigtableIamAuthorizationAdapterServiceTest {
                 Map.entry("SampleRowKeys", List.of("bigtable.tables.sampleRowKeys")),
                 Map.entry("CheckAndMutateRow", List.of("bigtable.tables.readRows", "bigtable.tables.mutateRows")),
                 Map.entry("ReadModifyWriteRow", List.of("bigtable.tables.readRows", "bigtable.tables.mutateRows")),
-                Map.entry("PingAndWarm", List.of("bigtable.instances.ping")));
+                Map.entry("PingAndWarm", List.of("bigtable.instances.ping")),
+                Map.entry("CreateAuthorizedView", List.of("bigtable.authorizedViews.create")),
+                Map.entry("ListAuthorizedViews", List.of("bigtable.authorizedViews.list")),
+                Map.entry("GetAuthorizedView", List.of("bigtable.authorizedViews.get")),
+                Map.entry("UpdateAuthorizedView", List.of("bigtable.authorizedViews.update")),
+                Map.entry("DeleteAuthorizedView", List.of("bigtable.authorizedViews.delete")));
         for (Map.Entry<String, List<String>> entry : permissions.entrySet()) {
             String resource = switch (entry.getKey()) {
                 case "CreateTable", "ListTables", "PingAndWarm" -> INSTANCE;
+                case "GetAuthorizedView", "UpdateAuthorizedView", "DeleteAuthorizedView" -> VIEW;
                 default -> TABLE;
             };
             List<IamPermissionCheck> checks = adapter.checks(new IamOperation(entry.getKey(), resource));
@@ -104,6 +119,21 @@ class BigtableIamAuthorizationAdapterServiceTest {
             }
         }
         assertEquals(List.of(), adapter.checks(new IamOperation("TestIamPermissions", TABLE)));
+        assertEquals(List.of(), adapter.checks(new IamOperation("TestIamPermissions", VIEW)));
+        Map<String, List<String>> viewPermissions = Map.of(
+                "MutateRow", List.of("bigtable.authorizedViews.mutateRows"),
+                "MutateRows", List.of("bigtable.authorizedViews.mutateRows"),
+                "ReadRows", List.of("bigtable.authorizedViews.readRows"),
+                "SampleRowKeys", List.of("bigtable.authorizedViews.sampleRowKeys"),
+                "CheckAndMutateRow", List.of("bigtable.authorizedViews.readRows", "bigtable.authorizedViews.mutateRows"),
+                "ReadModifyWriteRow",
+                List.of("bigtable.authorizedViews.readRows", "bigtable.authorizedViews.mutateRows"),
+                "GetIamPolicy", List.of("bigtable.authorizedViews.getIamPolicy"),
+                "SetIamPolicy", List.of("bigtable.authorizedViews.setIamPolicy"));
+        viewPermissions.forEach((method, expected) -> assertEquals(expected,
+                adapter.checks(new IamOperation(method, VIEW)).stream().map(IamPermissionCheck::permission).toList(),
+                method));
+        assertThrows(GcpException.class, () -> adapter.checks(new IamOperation("DropRowRange", VIEW)));
         assertThrows(GcpException.class, () -> adapter.checks(new IamOperation("GetIamPolicy", INSTANCE)));
         assertThrows(GcpException.class, () -> adapter.checks(new IamOperation("CreateTable", TABLE)));
         assertThrows(GcpException.class, () -> adapter.checks(new IamOperation("UnknownMethod", TABLE)));
@@ -128,8 +158,22 @@ class BigtableIamAuthorizationAdapterServiceTest {
     }
 
     @Test
+    void viewsInheritTheirTablesPolicyAndTheProjects() {
+        IamResource view = adapter.requireResource(VIEW);
+        assertEquals("bigtableadmin.googleapis.com/AuthorizedView", view.type());
+        assertEquals(VIEW, view.policyResource());
+        assertEquals(List.of(TABLE), view.parentPolicyResources());
+        assertEquals(List.of(VIEW, TABLE, PROJECT), new IamResourceHierarchy().policyResourcesFor(view));
+    }
+
+    @Test
     void rolesGrantOnlyPermissionsTheAdapterChecks() {
-        Set<String> checked = Set.of("bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
+        Set<String> checked = Set.of("bigtable.authorizedViews.create", "bigtable.authorizedViews.delete",
+                "bigtable.authorizedViews.get", "bigtable.authorizedViews.getIamPolicy",
+                "bigtable.authorizedViews.list", "bigtable.authorizedViews.mutateRows",
+                "bigtable.authorizedViews.readRows", "bigtable.authorizedViews.sampleRowKeys",
+                "bigtable.authorizedViews.setIamPolicy", "bigtable.authorizedViews.update",
+                "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
                 "bigtable.tables.checkConsistency", "bigtable.tables.create", "bigtable.tables.delete",
                 "bigtable.tables.generateConsistencyToken", "bigtable.tables.get", "bigtable.tables.getIamPolicy",
                 "bigtable.tables.list", "bigtable.tables.mutateRows", "bigtable.tables.readRows",
@@ -168,6 +212,9 @@ class BigtableIamAuthorizationAdapterServiceTest {
         assertEquals("Permission bigtable.instances.get is not valid for this resource.", invalid(() ->
                 tables.testIamPermissions(TestIamPermissionsRequest.newBuilder().setResource(TABLE)
                         .addPermissions("bigtable.instances.get").build())));
+        assertEquals("Permission bigtable.tables.get is not valid for this resource.", invalid(() ->
+                tables.testIamPermissions(TestIamPermissionsRequest.newBuilder().setResource(VIEW)
+                        .addPermissions("bigtable.tables.get").build())));
         assertEquals("The permission bigtable.* is invalid.", invalid(() -> tables.testIamPermissions(
                 TestIamPermissionsRequest.newBuilder().setResource(TABLE).addPermissions("bigtable.*").build())));
     }

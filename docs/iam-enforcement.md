@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Bigtable tables, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Bigtable tables and authorized views, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -331,10 +331,13 @@ See the [sink IAM inventory](services/logging.md#sink-management-iam).
 ### Cloud Bigtable evidence
 
 - [Bigtable access control](https://docs.cloud.google.com/bigtable/docs/access-control) lists the
-  permission of each table admin and data API method, the predefined roles, and the basic roles'
-  Bigtable permissions. It states that `CheckAndMutateRow` and `ReadModifyWriteRow` need both
-  `bigtable.tables.readRows` and `bigtable.tables.mutateRows`, and that `allUsers` and
+  Bigtable permissions, the predefined roles, and the basic roles' Bigtable permissions. Of the
+  methods, it only states that `CheckAndMutateRow` and `ReadModifyWriteRow` need both
+  `bigtable.tables.readRows` and `bigtable.tables.mutateRows`. It also states that `allUsers` and
   `allAuthenticatedUsers` cannot be granted.
+- The permission of each other method comes from the method-to-permission map of
+  [iam-dataset](https://github.com/iann0036/iam-dataset) (`gcp/map.json`), a third-party crawl,
+  and from the permissions' names.
 - The [Bigtable roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/bigtable)
   gives the permissions of `roles/bigtable.admin`, `editor`, `user`, `reader` and `viewer`.
 - The [IAM Conditions resource attributes](https://docs.cloud.google.com/iam/docs/conditions-resource-attributes)
@@ -348,6 +351,17 @@ Two mappings are inferred, not documented per method: `UpdateTable` checks
 `bigtable.tables.update`, like `ModifyColumnFamilies`, and `PingAndWarm` checks
 `bigtable.instances.ping` on the instance. Neither has been checked against live Bigtable.
 
+For authorized views, the access control page names the `bigtable.authorizedViews.*`
+permissions and the two-permission writes through a view, and the roles reference gives each
+role's view permissions. The permission of each other view RPC follows iam-dataset and the
+table methods. The access control page says IAM conditions can use authorized view attributes,
+but the IAM Conditions resource table lists no view type:
+`bigtableadmin.googleapis.com/AuthorizedView` is inferred from the table type and has not been
+checked against live Bigtable. A view inherits its table's policy, which inherits its project's.
+`UpdateAuthorizedView`
+checking `bigtable.authorizedViews.update` on the view is inferred from the permission's name
+and has not been checked against live Bigtable.
+
 `BigtableIamAuthorizationAdapterServiceTest` inventories every admin and data RPC.
 `BigtableIamEnforceIntegrationTest` and `BigtableIamDisabledIntegrationTest` cover a table
 grant, a sibling table, a forbidden permission on the same table, a project condition, project
@@ -355,6 +369,8 @@ inheritance and cross-project isolation, the two-permission writes, the policy m
 `testIamPermissions`, and the state after each denial. `BigtableIamEnforcementTest` uses the
 official Java admin and data clients in both modes. Temporarily removing every permission check
 made five of the six enforcing integration tests fail with successful requests; restoring them
-made the suite pass. Expired credentials, uncatalogued roles and unsupported CEL go through the
+made the suite pass. Three more cases cover views: a view grant reaches that view's data and no
+table or sibling view, a table grant is inherited by its views, and the view policy methods.
+Temporarily skipping every check on a view made all three fail in enforce mode. Expired credentials, uncatalogued roles and unsupported CEL go through the
 shared evaluator and are not tested again for Bigtable. See the
 [Bigtable IAM inventory](services/bigtable.md#iam-enforcement).

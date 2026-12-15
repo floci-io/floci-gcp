@@ -45,6 +45,7 @@ final class BigtableReadRowsStream implements Runnable {
     private final int prefixLength;
     private final long rowsLimit;
     private final boolean requestStats;
+    private final BigtableAuthorizedView view;
     private final BigtableFilter filter;
     private final boolean reportLastScanned;
     private final ArrayDeque<CellChunk> pending = new ArrayDeque<>();
@@ -55,6 +56,8 @@ final class BigtableReadRowsStream implements Runnable {
     private long cellsReturned;
     private ByteString lastScanned;
     private int scannedSinceReport;
+    private int rowsWithoutChunks;
+    private long rowsRead;
     private volatile boolean done;
 
     /**
@@ -62,18 +65,20 @@ final class BigtableReadRowsStream implements Runnable {
      * @param rows the rows to send, keyed by row-store key
      * @param prefixLength the length of the row-store key prefix in front of the hex row key
      * @param rowsLimit the most rows to send; 0 for no limit
+     * @param view the authorized view the read goes through, whose cells alone the filter sees; null for none
      * @param filter the row filter; null passes every cell
      * @param reportLastScanned whether the client accepts {@code last_scanned_row_key} responses
      */
     BigtableReadRowsStream(ServerCallStreamObserver<ReadRowsResponse> observer, String read,
             Iterator<Map.Entry<String, byte[]>> rows, int prefixLength, long rowsLimit, boolean requestStats,
-            BigtableFilter filter, boolean reportLastScanned) {
+            BigtableAuthorizedView view, BigtableFilter filter, boolean reportLastScanned) {
         this.observer = observer;
         this.read = read;
         this.rows = rows;
         this.prefixLength = prefixLength;
         this.rowsLimit = rowsLimit;
         this.requestStats = requestStats;
+        this.view = view;
         this.filter = filter;
         this.reportLastScanned = reportLastScanned;
     }
@@ -127,18 +132,19 @@ final class BigtableReadRowsStream implements Runnable {
     /**
      * The next response, or null when every row is sent or the call was cancelled while rows were scanned.
      * It holds whole rows up to about {@link #MAX_RESPONSE_BYTES}, a larger row alone, or only a last scanned row key.
-     * Rows found before a run of {@link #SCANNED_ROWS_PER_REPORT} filtered-out rows go out without waiting for its end.
+     * Rows found before a run of {@link #SCANNED_ROWS_PER_REPORT} rows the view or the filter drops go out without
+     * waiting for its end.
      * A row never spans two responses: the Python client takes the first chunk of every response as the start of a row.
      */
     private ReadRowsResponse nextResponse() {
         ReadRowsResponse.Builder response = ReadRowsResponse.newBuilder();
         int size = 0;
         while (size < MAX_RESPONSE_BYTES || !pending.isEmpty()) {
-            if (pending.isEmpty() && scannedSinceReport >= SCANNED_ROWS_PER_REPORT) {
+            if (pending.isEmpty() && rowsWithoutChunks >= SCANNED_ROWS_PER_REPORT) {
                 if (response.getChunksCount() > 0) {
                     break;
                 }
-                if (reportLastScanned && lastScanned != null) {
+                if (reportLastScanned && lastScanned != null && scannedSinceReport >= SCANNED_ROWS_PER_REPORT) {
                     return lastScannedResponse();
                 }
             }
@@ -146,8 +152,8 @@ final class BigtableReadRowsStream implements Runnable {
                 if (!queueNextRow()) {
                     break;
                 }
-                if (rowsSeen % SCANNED_ROWS_PER_REPORT == 0 && (done || observer.isCancelled())) {
-                    // A long scan must not outlive a cancelled call, however few rows the filter keeps.
+                if (rowsRead % SCANNED_ROWS_PER_REPORT == 0 && (done || observer.isCancelled())) {
+                    // A long scan must not outlive a cancelled call, however few rows the view and the filter keep.
                     done = true;
                     return null;
                 }
@@ -176,8 +182,17 @@ final class BigtableReadRowsStream implements Runnable {
             return false;
         }
         Map.Entry<String, byte[]> entry = rows.next();
+        rowsRead++;
         ByteString rowKey = BigtableRowStore.rowKey(entry.getKey(), prefixLength);
         List<FilterCell> cells = BigtableFilter.cells(BigtableRow.parse(entry.getValue()));
+        if (view != null) {
+            cells = view.visible(cells);
+            if (cells.isEmpty()) {
+                // Through the view the row does not exist: it is neither counted nor reported as scanned.
+                rowsWithoutChunks++;
+                return true;
+            }
+        }
         rowsSeen++;
         // Cells seen are the stored cells; an Interleave that outputs a cell twice counts it twice as returned only,
         // so Bigtable can report more cells returned than seen.
@@ -188,6 +203,7 @@ final class BigtableReadRowsStream implements Runnable {
         if (cells.isEmpty()) {
             lastScanned = rowKey;
             scannedSinceReport++;
+            rowsWithoutChunks++;
             return true;
         }
         long bytes = BigtableFilter.outputBytes(cells);
@@ -196,6 +212,7 @@ final class BigtableReadRowsStream implements Runnable {
         }
         lastScanned = null;
         scannedSinceReport = 0;
+        rowsWithoutChunks = 0;
         FilterCell previous = null;
         for (FilterCell cell : cells) {
             CellChunk.Builder chunk = CellChunk.newBuilder().setTimestampMicros(cell.timestamp())

@@ -1,6 +1,5 @@
 package io.floci.gcp.services.bigtable;
 
-import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.Table;
 import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.CheckAndMutateRowRequest;
@@ -87,16 +86,17 @@ public class BigtableDataService {
 
     /** Checks the request in Bigtable's order: mutation count, row key and cell values, then the table. */
     public MutateRowResponse mutateRow(MutateRowRequest request) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(), "");
         checkMutationCount(request.getMutationsCount());
         checkRowKey(request.getRowKey());
         checkCellValues("", "Mutation list", request.getMutationsList());
-        Lock lock = locks.table(name).readLock();
+        Lock lock = locks.table(target.table()).readLock();
         lock.lock();
         try {
-            StoredTable table = tables.requireTable(name);
+            StoredTable table = tables.requireTable(target.table());
             Table schema = BigtableTableService.schemaOf(table);
-            mutate(table, schema, BigtableGc.Policy.of(schema), request.getRowKey(), request.getMutationsList());
+            mutate(table, schema, BigtableGc.Policy.of(schema), target.view(table), request.getRowKey(),
+                    request.getMutationsList());
         } finally {
             lock.unlock();
         }
@@ -106,14 +106,15 @@ public class BigtableDataService {
     /**
      * Applies each entry atomically on its own and reports its status. A malformed entry (no mutations, a bad row
      * key or timestamp, a cell value over 100 MiB) fails the whole request, as on Bigtable. A family the table lacks
-     * fails every entry and applies none, as Bigtable answered for a batch of two. Any other failure fails only its
-     * entry.
+     * fails every entry and applies none, as Bigtable answered for a batch of two; a column outside the view fails
+     * only its entry, and so does any other failure. Through a view, a family the table lacks is outside the view
+     * too, so the answer does not tell which families exist.
      *
      * <p>The checks run in Bigtable's order: the request's mutation count; each entry's mutation count, row key and
      * cell values; the table; each entry's timestamps; and its families.
      */
     public MutateRowsResponse mutateRows(MutateRowsRequest request) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(), "");
         long total = request.getEntriesList().stream().mapToLong(MutateRowsRequest.Entry::getMutationsCount).sum();
         if (total == 0) {
             throw BigtableErrors.invalidArgument("No mutations provided");
@@ -125,19 +126,20 @@ public class BigtableDataService {
             checkEntry(request.getEntries(i), i);
         }
         MutateRowsResponse.Builder response = MutateRowsResponse.newBuilder();
-        Lock lock = locks.table(name).readLock();
+        Lock lock = locks.table(target.table()).readLock();
         lock.lock();
         try {
-            StoredTable table = tables.requireTable(name);
+            StoredTable table = tables.requireTable(target.table());
             Table schema = BigtableTableService.schemaOf(table);
             BigtableGc.Policy gc = BigtableGc.Policy.of(schema);
+            BigtableAuthorizedView view = target.view(table);
             for (int i = 0; i < request.getEntriesCount(); i++) {
                 checkEntryMutations(schema, request.getEntries(i), i);
             }
-            if (namesUnknownFamily(schema, request)) {
+            if (view == null && namesUnknownFamily(schema, request)) {
                 for (int i = 0; i < request.getEntriesCount(); i++) {
                     String message = "Error while mutating the row '" + request.getEntries(i).getRowKey().toStringUtf8()
-                            + "' (" + name + ") : Requested column family not found.";
+                            + "' (" + target.table() + ") : Requested column family not found.";
                     response.addEntries(MutateRowsResponse.Entry.newBuilder().setIndex(i).setStatus(Status.newBuilder()
                             .setCode(Code.NOT_FOUND_VALUE).setMessage(message)));
                 }
@@ -147,12 +149,12 @@ public class BigtableDataService {
                 MutateRowsRequest.Entry entry = request.getEntries(i);
                 Status.Builder status = Status.newBuilder();
                 try {
-                    mutate(table, schema, gc, entry.getRowKey(), entry.getMutationsList());
+                    mutate(table, schema, gc, view, entry.getRowKey(), entry.getMutationsList());
                 } catch (GcpException e) {
                     status.setCode(e.getGrpcCode().value()).setMessage(e.getMessage());
                 } catch (RuntimeException e) {
                     // Earlier entries are applied: failing the whole call would make the client retry them too.
-                    LOG.errorf(e, "mutateRows entry %d of %s failed", i, name);
+                    LOG.errorf(e, "mutateRows entry %d of %s failed", i, target.table());
                     status.setCode(Code.INTERNAL_VALUE).setMessage("Internal error");
                 }
                 response.addEntries(MutateRowsResponse.Entry.newBuilder().setIndex(i).setStatus(status));
@@ -188,7 +190,7 @@ public class BigtableDataService {
     /** The stream that sends the rows; the caller runs it and registers it as the ready handler. */
     public BigtableReadRowsStream readRows(ReadRowsRequest request, FeatureFlags features,
             ServerCallStreamObserver<ReadRowsResponse> observer) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(),
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(),
                 request.getMaterializedViewName());
         if (request.getRowsLimit() < 0) {
             throw BigtableErrors.invalidArgument("rows_limit must not be negative");
@@ -198,28 +200,55 @@ public class BigtableDataService {
         }
         checkReadRequest(request);
         BigtableFilter filter = request.hasFilter() ? BigtableFilter.compile(request.getFilter()) : null;
-        StoredTable table = tables.requireTable(name);
+        StoredTable table = tables.requireTable(target.table());
+        BigtableAuthorizedView view = target.view(table);
         List<BigtableRowSet.Interval> intervals = BigtableRowSet.plan(request.getRows());
+        if (view != null) {
+            intervals = BigtableRowSet.intersect(intervals, view.intervals());
+        }
         Iterator<Map.Entry<String, byte[]>> selected = BigtableRowSet.rows(rows.rows(table),
                 BigtableRowStore.prefix(table), intervals, request.getReversed());
-        return new BigtableReadRowsStream(observer, "table '" + name + "'", selected,
-                BigtableRowStore.prefix(table).length(), request.getRowsLimit(),
+        String read = view == null ? "table '" + target.table() + "'" : "Authorized View '" + target.viewName() + "'";
+        return new BigtableReadRowsStream(observer, read, selected, BigtableRowStore.prefix(table).length(),
+                request.getRowsLimit(),
                 request.getRequestStatsView() == ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL,
-                filter, features.getLastScannedRowResponses());
+                view, filter, features.getLastScannedRowResponses());
     }
 
     /**
      * The split keys given at creation and a key about every {@link #SAMPLE_INTERVAL_BYTES}, each with the size of
      * the rows before it, then the end of the requested range: its end key, or the empty key for the table's end.
+     * Through an authorized view, each of the view's row-prefix ranges is such a range: with splits "apple",
+     * "food", "fool", "good" and the prefix "foo", Bigtable answers "food", "fool", "fop".
      */
     public List<SampleRowKeysResponse> sampleRowKeys(SampleRowKeysRequest request) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(),
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(),
                 request.getMaterializedViewName());
-        StoredTable table = tables.requireTable(name);
+        StoredTable table = tables.requireTable(target.table());
+        BigtableAuthorizedView view = target.view(table);
         BigtableRowSet.Interval range = request.hasRowRange()
                 ? BigtableRowSet.interval(request.getRowRange(), 0) : BigtableRowSet.Interval.ALL;
-        String prefix = BigtableRowStore.prefix(table);
+        List<BigtableRowSet.Interval> ranges = view == null ? List.of(range)
+                : BigtableRowSet.intersect(List.of(range), view.intervals());
+        List<SampleRowKeysResponse> samples = new ArrayList<>();
+        long offset = 0;
+        for (BigtableRowSet.Interval each : ranges) {
+            offset = sample(table, view, each, offset, samples);
+        }
+        if (ranges.isEmpty()) {
+            // The view shares no row with the requested range: still end with the range's end, like every answer.
+            samples.add(sample(range.end() == null ? "" : range.end(), 0));
+        }
+        return samples;
+    }
 
+    /**
+     * Adds the samples of one range to {@code samples}; answers the offset after its rows. Through a view, a row
+     * counts only its cells in the view, and a row with none is passed over.
+     */
+    private long sample(StoredTable table, BigtableAuthorizedView authorizedView, BigtableRowSet.Interval range,
+            long offset, List<SampleRowKeysResponse> samples) {
+        String prefix = BigtableRowStore.prefix(table);
         List<String> splits = new ArrayList<>();
         for (byte[] split : table.initialSplits()) {
             String hex = BigtableRowStore.hex(ByteString.copyFrom(split));
@@ -229,15 +258,26 @@ public class BigtableDataService {
             }
         }
 
-        List<SampleRowKeysResponse> samples = new ArrayList<>();
         int nextSplit = 0;
-        long offset = 0;
         long sinceSample = 0;
         String lastSample = null;
         NavigableMap<String, byte[]> view = range.isEmpty()
                 ? rows.rows(table).subMap(prefix, true, prefix, false) : range.view(rows.rows(table), prefix);
         for (Map.Entry<String, byte[]> entry : view.entrySet()) {
             String hex = entry.getKey().substring(prefix.length());
+            long size = hex.length() / 2;
+            if (authorizedView == null) {
+                size += entry.getValue().length;
+            } else {
+                List<FilterCell> cells = authorizedView.visible(
+                        BigtableFilter.cells(BigtableRow.parse(entry.getValue())));
+                if (cells.isEmpty()) {
+                    continue;
+                }
+                for (FilterCell cell : cells) {
+                    size += cell.family().length() + cell.qualifier().size() + cell.value().size();
+                }
+            }
             while (nextSplit < splits.size() && splits.get(nextSplit).compareTo(hex) <= 0) {
                 lastSample = splits.get(nextSplit++);
                 samples.add(sample(lastSample, offset));
@@ -248,7 +288,6 @@ public class BigtableDataService {
                 samples.add(sample(hex, offset));
                 sinceSample = 0;
             }
-            long size = hex.length() / 2 + entry.getValue().length;
             offset += size;
             sinceSample += size;
         }
@@ -256,7 +295,7 @@ public class BigtableDataService {
             samples.add(sample(splits.get(nextSplit++), offset));
         }
         samples.add(sample(range.end() == null ? "" : range.end(), offset));
-        return samples;
+        return offset;
     }
 
     /**
@@ -266,7 +305,7 @@ public class BigtableDataService {
      * they cover both branches, whichever the predicate picks.
      */
     public CheckAndMutateRowResponse checkAndMutateRow(CheckAndMutateRowRequest request) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(), "");
         checkRowKey(request.getRowKey());
         BigtableFilter predicate = request.hasPredicateFilter()
                 ? BigtableFilter.compile(request.getPredicateFilter()) : null;
@@ -282,17 +321,27 @@ public class BigtableDataService {
         }
         checkCellValues("", "true mutation list", request.getTrueMutationsList());
         checkCellValues("", "false mutation list", request.getFalseMutationsList());
-        Lock lock = locks.table(name).readLock();
+        Lock lock = locks.table(target.table()).readLock();
         lock.lock();
         try {
-            StoredTable table = tables.requireTable(name);
+            StoredTable table = tables.requireTable(target.table());
             Table schema = BigtableTableService.schemaOf(table);
+            BigtableAuthorizedView view = target.view(table);
+            // Both branches are checked up front: Bigtable denies a view mutation even when its branch is not taken.
+            if (view != null) {
+                view.checkRow(request.getRowKey());
+                request.getTrueMutationsList().forEach(view::checkMutation);
+                request.getFalseMutationsList().forEach(view::checkMutation);
+            }
             request.getTrueMutationsList().forEach(mutation -> checkMutation(schema, mutation));
             request.getFalseMutationsList().forEach(mutation -> checkMutation(schema, mutation));
             String key = BigtableRowStore.key(table, request.getRowKey());
             synchronized (locks.row(key)) {
                 byte[] stored = rows.get(table, key);
                 List<FilterCell> cells = stored == null ? List.of() : BigtableFilter.cells(BigtableRow.parse(stored));
+                if (view != null) {
+                    cells = view.visible(cells);
+                }
                 boolean matched = predicate == null
                         ? !cells.isEmpty() : predicate.matches(request.getRowKey(), cells);
                 List<Mutation> mutations = matched ? request.getTrueMutationsList() : request.getFalseMutationsList();
@@ -312,7 +361,7 @@ public class BigtableDataService {
      * cell's timestamp is the server time, or the column's latest timestamp when that is later.
      */
     public ReadModifyWriteRowResponse readModifyWriteRow(ReadModifyWriteRowRequest request) {
-        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        Target target = target(request.getTableName(), request.getAuthorizedViewName(), "");
         if (request.getRulesCount() == 0) {
             throw BigtableErrors.invalidArgument("No rules provided");
         }
@@ -320,12 +369,17 @@ public class BigtableDataService {
             throw BigtableErrors.invalidArgument("Too many rules: " + request.getRulesCount() + ", at most "
                     + MAX_MUTATIONS);
         }
-        Lock lock = locks.table(name).readLock();
+        Lock lock = locks.table(target.table()).readLock();
         lock.lock();
         try {
-            StoredTable table = tables.requireTable(name);
+            StoredTable table = tables.requireTable(target.table());
             Table schema = BigtableTableService.schemaOf(table);
+            BigtableAuthorizedView view = target.view(table);
             checkRowKey(request.getRowKey());
+            if (view != null) {
+                view.checkRow(request.getRowKey());
+                request.getRulesList().forEach(view::checkRule);
+            }
             for (ReadModifyWriteRule rule : request.getRulesList()) {
                 requireFamily(schema, rule.getFamilyName());
                 if (rule.getRuleCase() == ReadModifyWriteRule.RuleCase.RULE_NOT_SET) {
@@ -382,6 +436,58 @@ public class BigtableDataService {
     public PingAndWarmResponse pingAndWarm(PingAndWarmRequest request) {
         BigtableTableService.requireInstanceName(request.getName());
         return PingAndWarmResponse.getDefaultInstance();
+    }
+
+    /** Applies the mutations of one row; the caller has checked its row key. */
+    private void mutate(StoredTable table, Table schema, BigtableGc.Policy gc, BigtableAuthorizedView view,
+            ByteString rowKey, List<Mutation> mutations) {
+        if (view != null) {
+            view.checkRow(rowKey);
+            mutations.forEach(view::checkMutation);
+        }
+        for (Mutation mutation : mutations) {
+            checkMutation(schema, mutation);
+        }
+        long now = serverTimestamp(schema.getGranularity());
+        String key = BigtableRowStore.key(table, rowKey);
+        synchronized (locks.row(key)) {
+            writeRow(table, schema, gc, key, rows.get(table, key), mutations, now);
+        }
+    }
+
+    /**
+     * Applies checked mutations to the stored row, then the families' GC rules; the caller holds the row's
+     * monitor.
+     */
+    private void writeRow(StoredTable table, Table schema, BigtableGc.Policy gc, String key, byte[] stored,
+            List<Mutation> mutations, long now) {
+        BigtableRow row = BigtableRow.decode(stored);
+        for (Mutation mutation : mutations) {
+            apply(row, mutation, schema.getGranularity(), now);
+        }
+        row.collectGarbage(gc.rules(), now);
+        byte[] encoded = row.encode();
+        if (stored != null || encoded != null) {
+            rows.write(table, key, encoded);
+        }
+        long due = Long.MAX_VALUE;
+        for (Mutation mutation : mutations) {
+            if (mutation.hasSetCell()) {
+                long[] ages = gc.ages().get(mutation.getSetCell().getFamilyName());
+                if (ages != null) {
+                    due = Math.min(due, BigtableGc.dueAfter(cellTimestamp(mutation, schema.getGranularity(), now),
+                            ages, now));
+                }
+            }
+        }
+        reportDue(table, due);
+    }
+
+    /** Tells the GC schedule when a cell just written can first be garbage by age. */
+    private void reportDue(StoredTable table, long due) {
+        if (due != Long.MAX_VALUE) {
+            gcSchedule.written(BigtableRowStore.prefix(table), due);
+        }
     }
 
     private static void checkRowKey(ByteString rowKey) {
@@ -444,54 +550,6 @@ public class BigtableDataService {
                 throw BigtableErrors.invalidArgument("Error in field 'entries' : Error in element #" + index
                         + " : Error in field 'Mutation list' : Error in element #" + i + " : " + e.getMessage());
             }
-        }
-    }
-
-    /** Applies the mutations of one row; the caller has checked its row key. */
-    private void mutate(StoredTable table, Table schema, BigtableGc.Policy gc, ByteString rowKey,
-            List<Mutation> mutations) {
-        for (Mutation mutation : mutations) {
-            checkMutation(schema, mutation);
-        }
-        long now = serverTimestamp(schema.getGranularity());
-        String key = BigtableRowStore.key(table, rowKey);
-        synchronized (locks.row(key)) {
-            writeRow(table, schema, gc, key, rows.get(table, key), mutations, now);
-        }
-    }
-
-    /**
-     * Applies checked mutations to the stored row, then the families' GC rules; the caller holds the row's
-     * monitor.
-     */
-    private void writeRow(StoredTable table, Table schema, BigtableGc.Policy gc, String key, byte[] stored,
-            List<Mutation> mutations, long now) {
-        BigtableRow row = BigtableRow.decode(stored);
-        for (Mutation mutation : mutations) {
-            apply(row, mutation, schema.getGranularity(), now);
-        }
-        row.collectGarbage(gc.rules(), now);
-        byte[] encoded = row.encode();
-        if (stored != null || encoded != null) {
-            rows.write(table, key, encoded);
-        }
-        long due = Long.MAX_VALUE;
-        for (Mutation mutation : mutations) {
-            if (mutation.hasSetCell()) {
-                long[] ages = gc.ages().get(mutation.getSetCell().getFamilyName());
-                if (ages != null) {
-                    due = Math.min(due, BigtableGc.dueAfter(cellTimestamp(mutation, schema.getGranularity(), now),
-                            ages, now));
-                }
-            }
-        }
-        reportDue(table, due);
-    }
-
-    /** Tells the GC schedule when a cell just written can first be garbage by age. */
-    private void reportDue(StoredTable table, long due) {
-        if (due != Long.MAX_VALUE) {
-            gcSchedule.written(BigtableRowStore.prefix(table), due);
         }
     }
 
@@ -678,17 +736,29 @@ public class BigtableDataService {
                 + MAX_MUTATIONS);
     }
 
-    private static String dataTableName(String tableName, String authorizedViewName, String materializedViewName) {
-        if (!authorizedViewName.isEmpty()) {
-            throw BigtableErrors.unimplemented("Authorized views are not supported");
+    /** The table a data request reads or writes, and the authorized view it goes through, if any. */
+    private record Target(String table, String viewName) {
+
+        /** The view, or null for a request to the table itself. */
+        BigtableAuthorizedView view(StoredTable stored) {
+            return viewName == null ? null : BigtableAuthorizedViewService.dataView(stored, viewName);
         }
+    }
+
+    private static Target target(String tableName, String authorizedViewName, String materializedViewName) {
         if (!materializedViewName.isEmpty()) {
             throw BigtableErrors.unimplemented("Materialized views are not supported");
+        }
+        if (!authorizedViewName.isEmpty()) {
+            if (!tableName.isEmpty()) {
+                throw BigtableErrors.invalidArgument("Only one of table_name and authorized_view_name may be set");
+            }
+            return new Target(BigtableAuthorizedViewService.tableOf(authorizedViewName), authorizedViewName);
         }
         if (tableName.isEmpty()) {
             throw BigtableErrors.invalidArgument("table_name is required");
         }
-        return BigtableTableService.requireTableName(tableName);
+        return new Target(BigtableTableService.requireTableName(tableName), null);
     }
 
     private static SampleRowKeysResponse sample(String hexRowKey, long offset) {

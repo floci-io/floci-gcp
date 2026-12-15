@@ -12,8 +12,12 @@ import com.google.cloud.Identity;
 import com.google.cloud.Policy;
 import com.google.cloud.Role;
 import com.google.cloud.bigtable.admin.v2.BigtableTableAdminClient;
+import com.google.cloud.bigtable.admin.v2.models.CreateAuthorizedViewRequest;
 import com.google.cloud.bigtable.admin.v2.models.CreateTableRequest;
+import com.google.cloud.bigtable.admin.v2.models.FamilySubsets;
+import com.google.cloud.bigtable.admin.v2.models.SubsetView;
 import com.google.cloud.bigtable.data.v2.BigtableDataClient;
+import com.google.cloud.bigtable.data.v2.models.AuthorizedViewId;
 import com.google.cloud.bigtable.data.v2.models.Row;
 import com.google.cloud.bigtable.data.v2.models.RowMutation;
 import com.google.cloud.bigtable.data.v2.models.TableId;
@@ -34,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Bigtable table IAM through the official admin and data clients, called with an emulator-issued
+ * Bigtable table and authorized view IAM through the official admin and data clients, called with an emulator-issued
  * service-account token. Expects enforcement off unless {@code FLOCI_GCP_IAM_TEST_ENFORCEMENT=true}.
  */
 class BigtableIamEnforcementTest {
@@ -115,6 +119,36 @@ class BigtableIamEnforcementTest {
         expectDenied(callerAdmin::listTables);
         expectDenied(() -> callerAdmin.deleteTable("allowed"));
         assertThat(setup.exists("allowed")).isEqualTo(enforce);
+    }
+
+    @Test
+    void viewGrantReachesOnlyThatViewAndItInheritsTheTable() {
+        setup.createTable(CreateTableRequest.of("viewed").addFamily("cf"));
+        setup.createAuthorizedView(CreateAuthorizedViewRequest.of("viewed", "mine")
+                .setAuthorizedViewType(SubsetView.create().addRowPrefix("r")
+                        .setFamilySubsets("cf", FamilySubsets.create().addQualifierPrefix("")))
+                .setDeletionProtection(false));
+        setup.createAuthorizedView(CreateAuthorizedViewRequest.of("viewed", "other")
+                .setAuthorizedViewType(SubsetView.create().addRowPrefix("r")).setDeletionProtection(false));
+        Policy policy = setup.setAuthorizedViewIamPolicy("viewed", "mine", Policy.newBuilder()
+                .addIdentity(Role.of("bigtable.user"), Identity.serviceAccount(email)).build());
+        assertThat(policy.getBindings().get(Role.of("bigtable.user")))
+                .containsExactly(Identity.serviceAccount(email));
+        AuthorizedViewId mine = AuthorizedViewId.of("viewed", "mine");
+
+        callerData.mutateRow(RowMutation.create(mine, "r1").setCell("cf", "q", "v"));
+        assertThat(callerData.readRow(mine, "r1").getKey().toStringUtf8()).isEqualTo("r1");
+        expectDenied(() -> callerData.readRow(TableId.of("viewed"), "r1"));
+        expectDenied(() -> callerData.readRow(AuthorizedViewId.of("viewed", "other"), "r1"));
+        expectDenied(() -> callerAdmin.setAuthorizedViewIamPolicy("viewed", "mine", policy));
+        List<String> requested = List.of("bigtable.authorizedViews.readRows",
+                "bigtable.authorizedViews.setIamPolicy");
+        assertThat(callerAdmin.testAuthorizedViewIamPermission("viewed", "mine", requested.toArray(String[]::new)))
+                .containsExactlyElementsOf(enforce ? requested.subList(0, 1) : requested);
+
+        setup.setIamPolicy("viewed", Policy.newBuilder()
+                .addIdentity(Role.of("bigtable.reader"), Identity.serviceAccount(email)).build());
+        assertThat(callerData.readRow(AuthorizedViewId.of("viewed", "other"), "r1")).isNull();
     }
 
     @Test

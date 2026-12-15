@@ -1,5 +1,6 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
 import com.google.bigtable.admin.v2.ChangeStreamConfig;
 import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.CheckConsistencyResponse;
@@ -80,8 +81,8 @@ public class BigtableTableService {
     private static final Pattern INSTANCE_NAME = Pattern.compile("projects/" + SEGMENT + "/instances/" + SEGMENT);
     private static final Pattern TABLE_NAME = Pattern.compile(
             "(projects/" + SEGMENT + "/instances/" + SEGMENT + ")/tables/([^/]*)");
-    private static final Pattern TABLE_ID = Pattern.compile("[_a-zA-Z0-9][-_.a-zA-Z0-9]*");
-    private static final int MAX_TABLE_ID_LENGTH = 50;
+    static final Pattern TABLE_ID = Pattern.compile("[_a-zA-Z0-9][-_.a-zA-Z0-9]*");
+    static final int MAX_TABLE_ID_LENGTH = 50;
     private static final Pattern FAMILY_ID = Pattern.compile("[-_.a-zA-Z0-9]+");
     private static final int MAX_FAMILY_ID_LENGTH = 64;
     private static final int MAX_GC_RULE_BYTES = 500;
@@ -257,8 +258,7 @@ public class BigtableTableService {
                 checkRowKeySchema(updated.getRowKeySchema(), updated.getColumnFamiliesMap().keySet());
             }
             checkSettings(updated);
-            StoredTable next = new StoredTable(name, stored.incarnation(), updated.build().toByteArray(),
-                    stored.initialSplits());
+            StoredTable next = stored.withTable(updated.build().toByteArray());
             tableStore.put(name, next);
             LOG.infof("updateTable name=%s paths=%s", name, paths);
             return Operation.newBuilder()
@@ -392,14 +392,27 @@ public class BigtableTableService {
                 throw BigtableErrors.failedPrecondition("Unable to delete table " + name + " because the change"
                         + " stream is enabled. Update the table to disable the change stream and try again.");
             }
-            // The policy goes under its lock, so a table created again under this name starts without the old
-            // bindings. Rows go after the table, and outside the policy lock: a crash in between leaves rows the
-            // startup sweep deletes.
-            iamService.deleteResourceAndPolicy(name, () -> {
-                tableStore.delete(name);
-                if (writeBehind) {
-                    tableStore.checkpoint();
+            List<String> policyResources = new ArrayList<>();
+            policyResources.add(name);
+            for (byte[] view : stored.authorizedViews().values()) {
+                AuthorizedView parsed = BigtableAuthorizedViewService.parse(view);
+                if (parsed.getDeletionProtection()) {
+                    throw BigtableErrors.tableHasProtectedView(name, parsed.getName());
                 }
+                policyResources.add(parsed.getName());
+            }
+            // The policies of the table and its views go under their locks, so a table or view created again under the
+            // same name starts without the old bindings. Rows go after the table, and outside the policy locks: a
+            // crash in between leaves rows the startup sweep deletes.
+            iamService.withPolicyLocks(policyResources, () -> {
+                iamService.deleteResourceAndPolicy(name, () -> {
+                    tableStore.delete(name);
+                    if (writeBehind) {
+                        tableStore.checkpoint();
+                    }
+                    policyResources.subList(1, policyResources.size()).forEach(iamService::deletePolicy);
+                });
+                return null;
             });
             rows.dropTable(stored);
             LOG.infof("deleteTable name=%s", name);
@@ -472,6 +485,7 @@ public class BigtableTableService {
                         if (current.getDeletionProtection()) {
                             throw BigtableErrors.familyProtected(name, id);
                         }
+                        checkNoViewUses(stored, id);
                         if (families.remove(id) == null) {
                             throw BigtableErrors.familyNotFound(id);
                         }
@@ -485,8 +499,7 @@ public class BigtableTableService {
                 checkRowKeySchema(current.getRowKeySchema(), families.keySet());
             }
             Table next = current.toBuilder().clearColumnFamilies().putAllColumnFamilies(families).build();
-            StoredTable updated = new StoredTable(name, stored.incarnation(), next.toByteArray(),
-                    stored.initialSplits());
+            StoredTable updated = stored.withTable(next.toByteArray());
             // Cells go before the family, so a dropped family never shows up again, even after a crash; a crash part
             // way leaves the family in the schema, and dropping it again finishes. A family dropped and created again
             // in one request starts empty.
@@ -541,34 +554,43 @@ public class BigtableTableService {
         return tableStore.scan(name -> true);
     }
 
+    /** Writes a table's new metadata; the caller holds the table's write lock and checked that it exists. */
+    void storeTable(StoredTable table) {
+        tableStore.put(table.name(), table);
+    }
+
     /** The table, or null when it does not exist. */
     StoredTable findTable(String name) {
         return tableStore.get(name).orElse(null);
     }
 
     public Policy getIamPolicy(GetIamPolicyRequest request) {
-        return IamPolicyCodec.toProtoPolicy(iamService.getPolicy(requirePolicyTable(request.getResource())));
+        return IamPolicyCodec.toProtoPolicy(iamService.getPolicy(requirePolicyResource(request.getResource())));
     }
 
     public Policy setIamPolicy(SetIamPolicyRequest request) {
-        String name = requirePolicyTable(request.getResource());
+        String name = requirePolicyResource(request.getResource());
         request.getPolicy().getBindingsList().forEach(binding ->
                 binding.getMembersList().forEach(BigtableIamAuthorizationAdapter::checkMember));
+        if (name.contains("/authorizedViews/") && findTable(BigtableAuthorizedViewService.tableOf(name)) == null) {
+            throw BigtableErrors.viewTableNotFound();
+        }
         return IamPolicyCodec.toProtoPolicy(iamService.setPolicy(name,
                 IamPolicyCodec.toStoredPolicy(request.getPolicy()), request.getUpdateMask().getPathsList()));
     }
 
     /**
-     * The permissions the caller has on the table. Like Bigtable, this does not check that it exists, and rejects a
-     * permission of another resource type.
+     * The permissions the caller has on the table or view. Like Bigtable, this does not check that it exists, and
+     * rejects a permission of another resource type.
      */
     public TestIamPermissionsResponse testIamPermissions(TestIamPermissionsRequest request) {
-        String resource = requirePolicyTable(request.getResource());
+        String resource = requirePolicyResource(request.getResource());
+        String allowed = resource.contains("/authorizedViews/") ? "bigtable.authorizedViews." : "bigtable.tables.";
         for (String permission : request.getPermissionsList()) {
             if (!PERMISSION.matcher(permission).matches()) {
                 throw BigtableErrors.invalidArgument("The permission " + permission + " is invalid.");
             }
-            if (!permission.startsWith("bigtable.tables.")) {
+            if (!permission.startsWith(allowed)) {
                 throw BigtableErrors.invalidArgument("Permission " + permission + " is not valid for this resource.");
             }
         }
@@ -588,11 +610,14 @@ public class BigtableTableService {
         return name;
     }
 
-    /** Table policies are supported; those of backups, authorized views and schema bundles are not. */
-    static String requirePolicyTable(String resource) {
-        if (resource.contains("/backups/") || resource.contains("/authorizedViews/")
-                || resource.contains("/schemaBundles/")) {
-            throw BigtableErrors.unimplemented("IAM policies are supported on tables only, not on " + resource);
+    /** Table and authorized view policies are supported; those of backups and schema bundles are not. */
+    static String requirePolicyResource(String resource) {
+        if (resource.contains("/backups/") || resource.contains("/schemaBundles/")) {
+            throw BigtableErrors.unimplemented(
+                    "IAM policies are supported on tables and authorized views only, not on " + resource);
+        }
+        if (resource.contains("/authorizedViews/")) {
+            return BigtableAuthorizedViewService.requireViewName(resource);
         }
         return requireTableName(resource);
     }
@@ -604,6 +629,21 @@ public class BigtableTableService {
                     + "\": expected projects/{project}/instances/{instance}/tables/{table}");
         }
         return name;
+    }
+
+    /** Bigtable refuses to drop a family an authorized view names, even with ignore_warnings. */
+    private static void checkNoViewUses(StoredTable stored, String family) {
+        List<String> users = new ArrayList<>();
+        stored.authorizedViews().forEach((id, view) -> {
+            if (BigtableAuthorizedViewService.parse(view).getSubsetView().containsFamilySubsets(family)) {
+                users.add(id);
+            }
+        });
+        if (!users.isEmpty()) {
+            throw BigtableErrors.failedPrecondition("Unable to delete the column family: " + family
+                    + " from the table " + stored.name() + " because it is currently referenced by the following"
+                    + " Authorized Views: {" + String.join(", ", users) + "}.");
+        }
     }
 
     static Table schemaOf(StoredTable stored) {
@@ -879,7 +919,7 @@ public class BigtableTableService {
         return List.copyOf(sorted.values());
     }
 
-    private record PageCursor(String lastName, int pageSize) {
+    record PageCursor(String lastName, int pageSize) {
 
         String encode() {
             return Base64.getUrlEncoder().withoutPadding()

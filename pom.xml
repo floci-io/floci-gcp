@@ -295,6 +295,12 @@
             <artifactId>jackson-dataformat-cbor</artifactId>
         </dependency>
 
+        <!-- Avro schema parser for Pub/Sub schemas. The Quarkus BOM manages the version. -->
+        <dependency>
+            <groupId>org.apache.avro</groupId>
+            <artifactId>avro</artifactId>
+        </dependency>
+
         <!-- BouncyCastle — X.509 generation for self-signed TLS certificates -->
         <dependency>
             <groupId>org.bouncycastle</groupId>

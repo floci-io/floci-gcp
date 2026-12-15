@@ -47,6 +47,8 @@ streams again before delivering newly available messages and closes a stream
 if its grant has been revoked. This stream-closing behavior is an emulator
 choice, not a verified behavior of Google Cloud Pub/Sub.
 
+Schema methods are not checked.
+
 Supported predefined roles are `roles/pubsub.admin`, `roles/pubsub.editor`,
 `roles/pubsub.viewer`, `roles/pubsub.publisher`, and `roles/pubsub.subscriber`.
 Admin grants the implemented Pub/Sub permissions. Editor excludes IAM policy
@@ -121,6 +123,19 @@ IAM policy methods are served for topics, subscriptions, and snapshots:
 - `GET /v1/projects/{project}/snapshots/{snapshot}:getIamPolicy`
 - `POST /v1/projects/{project}/snapshots/{snapshot}:setIamPolicy`
 - `POST /v1/projects/{project}/snapshots/{snapshot}:testIamPermissions`
+
+The schema methods are served too, see [Schemas](#schemas):
+
+- `POST /v1/projects/{project}/schemas?schemaId=...`
+- `GET /v1/projects/{project}/schemas/{schema}`
+- `GET /v1/projects/{project}/schemas`
+- `GET /v1/projects/{project}/schemas/{schema}:listRevisions`
+- `POST /v1/projects/{project}/schemas/{schema}:commit`
+- `POST /v1/projects/{project}/schemas/{schema}:rollback`
+- `DELETE /v1/projects/{project}/schemas/{schema}@{revision}:deleteRevision`
+- `DELETE /v1/projects/{project}/schemas/{schema}`
+- `POST /v1/projects/{project}/schemas:validate`
+- `POST /v1/projects/{project}/schemas:validateMessage`
 
 ## Quick Start
 
@@ -406,6 +421,42 @@ the request has no policy, such an update removes the stored one.
 removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
 organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.
 
+## Schemas
+
+The schema service keeps Avro schemas and their revisions, over gRPC and REST. A schema holds up to 20
+revisions, and a commit or rollback past that answers `RESOURCE_EXHAUSTED`. `CommitSchema` compares the
+new definition with the newest revision by the rules Pub/Sub applies, and answers `FAILED_PRECONDITION`
+when they do not fit. `ValidateMessage` checks a JSON or binary message against a stored schema, one of
+its revisions (`{schema}@{revision}`), or a definition sent with the request.
+
+```java
+// Create a schema, then add a revision
+Schema schema = schemaServiceClient.createSchema(
+    ProjectName.of("floci-local"),
+    Schema.newBuilder().setType(Schema.Type.AVRO).setDefinition(definition).build(),
+    "my-schema");
+schemaServiceClient.commitSchema(
+    schema.getName(),
+    Schema.newBuilder().setName(schema.getName()).setType(Schema.Type.AVRO).setDefinition(nextDefinition).build());
+
+// Check a message against it
+schemaServiceClient.validateMessage(ValidateMessageRequest.newBuilder()
+    .setParent(ProjectName.of("floci-local").toString())
+    .setName(schema.getName())
+    .setEncoding(Encoding.JSON)
+    .setMessage(ByteString.copyFromUtf8("{\"name\": \"Alaska\"}"))
+    .build());
+```
+
+Not covered:
+
+- Protocol Buffer schemas. A request with one answers `UNIMPLEMENTED`.
+- Schemas on topics. A topic does not keep `schemaSettings`, and `Publish` does not validate messages.
+- The reason Pub/Sub gives for a definition that is not a valid Avro schema. The answer is
+  `INVALID_ARGUMENT` and starts with `AVRO schema definition is not valid:` as in Pub/Sub, but the rest
+  is the Avro library's wording, except for text that is not JSON.
+- IAM. Schema methods are not checked in `enforce` mode, and schemas have no policy methods.
+
 ## Publish Request Checks
 
 `Publish` answers `INVALID_ARGUMENT` over gRPC and REST for a request that Pub/Sub refuses, and stores
@@ -478,7 +529,7 @@ Policy semantics:
 - `testIamPermissions` returns the caller's granted permissions in `enforce`
   mode. In `disabled` mode and for bypass callers, it echoes the requested
   permissions. A missing resource returns an empty permission set.
-- Schemas are not implemented, so schema IAM paths are not served.
+- Schema IAM paths are not served.
 
 Over gRPC these methods are served by the standalone `google.iam.v1.IAMPolicy`
 service (Pub/Sub declares IAM as a service-config mixin), which the Pub/Sub
@@ -531,6 +582,19 @@ Policy updated = topicAdminClient.setIamPolicy(SetIamPolicyRequest.newBuilder()
 - `UpdateSnapshot`
 - `DeleteSnapshot`
 - `Seek` (a seek to a time only affects unacknowledged messages, because acknowledged messages are not retained here even with `retain_acked_messages`; see [Snapshots](#snapshots) for a seek to a snapshot)
+
+**Schema service:**
+
+- `CreateSchema`
+- `GetSchema`
+- `ListSchemas`
+- `ListSchemaRevisions`
+- `CommitSchema`
+- `RollbackSchema`
+- `DeleteSchemaRevision`
+- `DeleteSchema`
+- `ValidateSchema`
+- `ValidateMessage`
 
 **IAM (`google.iam.v1.IAMPolicy` mixin):**
 

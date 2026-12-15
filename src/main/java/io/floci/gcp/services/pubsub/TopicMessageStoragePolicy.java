@@ -45,11 +45,11 @@ final class TopicMessageStoragePolicy {
         }
         String path = topicPath.isEmpty() ? MASK : topicPath + "." + MASK;
         if (policy instanceof List<?>) {
-            throw notRepeating(key, topicPath);
+            throw PubSubRestJson.notRepeating(key, topicPath);
         }
         if (!(policy instanceof Map<?, ?> fields)) {
             throw GcpException.invalidArgument("Invalid value at '" + path
-                    + "' (type.googleapis.com/google.pubsub.v1.MessageStoragePolicy), " + literal(policy));
+                    + "' (type.googleapis.com/google.pubsub.v1.MessageStoragePolicy), " + PubSubRestJson.literal(policy));
         }
         List<String> regions = new ArrayList<>();
         boolean enforceInTransit = false;
@@ -122,7 +122,7 @@ final class TopicMessageStoragePolicy {
     private static void addRegions(Object value, String policyPath, List<String> regions) {
         String path = policyPath + "." + PROTO_REGIONS;
         if (value instanceof Map<?, ?>) {
-            throw objectOnScalar(policyPath, PROTO_REGIONS);
+            throw PubSubRestJson.objectOnScalar(policyPath, PROTO_REGIONS);
         }
         if (value instanceof List<?> entries) {
             for (Object entry : entries) {
@@ -131,13 +131,13 @@ final class TopicMessageStoragePolicy {
         } else if (value instanceof String region) {
             regions.add(region);
         } else if (value != null) {
-            throw GcpException.invalidArgument("Invalid value at '" + path + "' (TYPE_STRING), " + literal(value));
+            throw GcpException.invalidArgument("Invalid value at '" + path + "' (TYPE_STRING), " + PubSubRestJson.literal(value));
         }
     }
 
     private static void addRegion(Object entry, String path, List<String> regions) {
         if (entry instanceof Map<?, ?>) {
-            throw objectOnScalar(path, PROTO_REGIONS);
+            throw PubSubRestJson.objectOnScalar(path, PROTO_REGIONS);
         }
         if (entry instanceof List<?> nested) {
             for (Object inner : nested) {
@@ -147,7 +147,7 @@ final class TopicMessageStoragePolicy {
             regions.add(region);
         } else if (entry != null) {
             // Pub/Sub names index 0 wherever the entry is.
-            throw GcpException.invalidArgument("Invalid value at '" + path + "[0]' (TYPE_STRING), " + literal(entry));
+            throw GcpException.invalidArgument("Invalid value at '" + path + "[0]' (TYPE_STRING), " + PubSubRestJson.literal(entry));
         }
     }
 
@@ -159,10 +159,10 @@ final class TopicMessageStoragePolicy {
             return enforce;
         }
         if (value instanceof List<?>) {
-            throw notRepeating(name, policyPath);
+            throw PubSubRestJson.notRepeating(name, policyPath);
         }
         if (value instanceof Map<?, ?>) {
-            throw objectOnScalar(policyPath, PROTO_ENFORCE);
+            throw PubSubRestJson.objectOnScalar(policyPath, PROTO_ENFORCE);
         }
         String text = String.valueOf(value);
         if (Set.of("true", "yes").contains(text) || Integer.valueOf(1).equals(value)) {
@@ -172,21 +172,6 @@ final class TopicMessageStoragePolicy {
             return false;
         }
         throw GcpException.invalidArgument("Invalid value at '" + policyPath + "." + PROTO_ENFORCE
-                + "' (TYPE_BOOL), " + literal(value));
-    }
-
-    private static GcpException notRepeating(String name, String parentPath) {
-        return GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + name + "\""
-                + (parentPath.isEmpty() ? "" : " at '" + parentPath + "'")
-                + ": Proto field is not repeating, cannot start list.");
-    }
-
-    private static GcpException objectOnScalar(String path, String field) {
-        return GcpException.invalidArgument("Invalid value at '" + path + "' (" + field
-                + "), Starting an object on a scalar field");
-    }
-
-    private static String literal(Object value) {
-        return value instanceof String ? "\"" + value + "\"" : String.valueOf(value);
+                + "' (TYPE_BOOL), " + PubSubRestJson.literal(value));
     }
 }

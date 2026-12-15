@@ -388,7 +388,7 @@ What is checked, in this order:
 5. The table has to be a table: a view, materialized view, external table or snapshot is `INVALID_ARGUMENT`
    ("The BigQuery table {table} is a VIEW, not a table.").
 6. The schema has to fit, otherwise `INVALID_ARGUMENT`. Without a table schema (`use_topic_schema` is the same,
-   as floci-gcp has no topic schemas) the table needs a `data` column of type `BYTES`, `STRING` or `JSON` that is
+   the schema of the topic is not compared with the table) the table needs a `data` column of type `BYTES`, `STRING` or `JSON` that is
    not `REPEATED`, and no other `REQUIRED` column. With `write_metadata`, the table must have all four metadata
    columns, each not `REPEATED`: `subscription_name` (`STRING`), `message_id` (`STRING`), `publish_time`
    (`TIMESTAMP`) and `attributes` (`STRING` or `JSON`); a missing one is an error. With `use_table_schema`, column
@@ -582,14 +582,46 @@ schemaServiceClient.validateMessage(ValidateMessageRequest.newBuilder()
     .build());
 ```
 
+### Schemas on topics
+
+A topic takes `schemaSettings` on create and update: the schema, the encoding (`JSON` or `BINARY`) and an
+optional range of revisions (`firstRevisionId`, `lastRevisionId`). `Publish` then checks each message
+against the revisions in the range, newest first, and answers `INVALID_ARGUMENT` for the whole request
+when one message fits none. A delivered message carries the attributes `googclient_schemaname`,
+`googclient_schemaencoding` and `googclient_schemarevisionid`, which name the revision it fits.
+
+Messages that floci publishes itself are checked too. A dead letter that does not fit the schema of the
+dead-letter topic is not forwarded, and its subscription delivers it again.
+
+```java
+Topic topic = topicAdminClient.createTopic(Topic.newBuilder()
+    .setName(TopicName.of("floci-local", "my-topic").toString())
+    .setSchemaSettings(SchemaSettings.newBuilder()
+        .setSchema(schema.getName())
+        .setEncoding(Encoding.JSON))
+    .build());
+```
+
+A topic stays bound to its schema when the schema is deleted. It then shows `_deleted-schema_` as its
+schema, and `Publish` answers `NOT_FOUND`, also after a new schema takes the old name. The topic works
+again once an update names a schema that exists or clears the settings. A deleted revision that the
+topic names shows as `_deleted-schema-revision_` and still limits the range by the place it had.
+
+An update with the mask `schema_settings.schema` changes the schema and keeps the revisions the topic
+names. With another schema they show as `_deleted-schema-revision_` and limit the range by the time they
+were made.
+
 Not covered:
 
 - Protocol Buffer schemas. A request with one answers `UNIMPLEMENTED`.
-- Schemas on topics. A topic does not keep `schemaSettings`, and `Publish` does not validate messages.
 - The reason Pub/Sub gives for a definition that is not a valid Avro schema. The answer is
   `INVALID_ARGUMENT` and starts with `AVRO schema definition is not valid:` as in Pub/Sub, but the rest
   is the Avro library's wording, except for text that is not JSON.
-- IAM. Schema methods are not checked in `enforce` mode, and schemas have no policy methods.
+- The delay of Pub/Sub. New schema settings and a deleted schema or revision apply to the next request.
+  Pub/Sub can take more than a minute, and for a while shows either the name or the marker of a deleted
+  schema or revision.
+- IAM. Schema methods are not checked in `enforce` mode, a topic may use any schema, and schemas have no
+  policy methods.
 
 ## Publish Request Checks
 

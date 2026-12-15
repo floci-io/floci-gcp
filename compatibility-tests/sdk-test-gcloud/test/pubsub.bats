@@ -132,3 +132,44 @@ teardown() {
     assert_failure
     assert_output --partial "Field was not found in JSON object: name"
 }
+
+@test "pubsub: topic with a schema checks what is published" {
+    # The topic and the subscription of the setup are made again, so the teardown deletes them.
+    gcloud_cmd pubsub subscriptions delete "$SUB" --quiet >/dev/null
+    gcloud_cmd pubsub topics delete "$TOPIC" --quiet >/dev/null
+    gcloud_cmd pubsub schemas create "$SCHEMA" --type=avro \
+        --definition='{"type": "record", "name": "State", "fields": [{"name": "name", "type": "string"}]}' >/dev/null
+
+    run gcloud_cmd pubsub topics create "$TOPIC" --schema="$SCHEMA" --message-encoding=json
+    assert_success
+
+    run gcloud_cmd pubsub topics describe "$TOPIC" --format="value(schemaSettings.schema,schemaSettings.encoding)"
+    assert_success
+    assert_output --partial "schemas/${SCHEMA}"
+    assert_output --partial "JSON"
+
+    gcloud_cmd pubsub subscriptions create "$SUB" --topic="$TOPIC" >/dev/null
+    run gcloud_cmd pubsub topics publish "$TOPIC" --message='{"name": "Alaska"}'
+    assert_success
+
+    run gcloud_cmd pubsub topics publish "$TOPIC" --message='{"name": 5}'
+    assert_failure
+    assert_output --partial "Message failed schema validation"
+
+    run gcloud_cmd pubsub subscriptions pull "$SUB" --auto-ack --format="json(message.attributes)"
+    assert_success
+    assert_output --partial '"googclient_schemaencoding": "JSON"'
+    assert_output --partial "schemas/${SCHEMA}"
+    assert_output --partial "googclient_schemarevisionid"
+
+    run gcloud_cmd pubsub topics update "$TOPIC" --message-encoding=binary --schema="$SCHEMA"
+    assert_success
+    run gcloud_cmd pubsub topics describe "$TOPIC" --format="value(schemaSettings.encoding)"
+    assert_output --partial "BINARY"
+
+    run gcloud_cmd pubsub topics update "$TOPIC" --clear-schema-settings
+    assert_success
+    run gcloud_cmd pubsub topics describe "$TOPIC" --format="json(schemaSettings)"
+    assert_success
+    refute_output --partial "schemas/${SCHEMA}"
+}

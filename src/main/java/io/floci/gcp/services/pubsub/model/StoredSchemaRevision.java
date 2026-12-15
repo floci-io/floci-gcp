@@ -10,6 +10,8 @@ public class StoredSchemaRevision {
     private String revisionId;
     private String definition;
     private String createTime;
+    // Its place among the revisions of every schema, in the order they were made.
+    private Long order;
 
     public StoredSchemaRevision() {}
 
@@ -27,4 +29,7 @@ public class StoredSchemaRevision {
 
     public String getCreateTime() { return createTime; }
     public void setCreateTime(String createTime) { this.createTime = createTime; }
+
+    public Long getOrder() { return order; }
+    public void setOrder(Long order) { this.order = order; }
 }

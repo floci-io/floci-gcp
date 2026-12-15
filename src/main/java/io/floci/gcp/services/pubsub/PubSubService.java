@@ -10,6 +10,7 @@ import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import io.floci.core.json.CoreJackson;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -22,6 +23,7 @@ import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iamcredentials.IamCredentialsService;
 import io.floci.gcp.services.pubsub.model.StoredMessage;
+import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 import io.floci.gcp.services.pubsub.model.StoredTopic;
@@ -256,13 +258,29 @@ public class PubSubService {
             IamCredentialsService iamCredentialsService,
             Duration streamDeliveryDelay,
             BigQueryExportWriter bigQueryWriter) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                iamCredentialsService, streamDeliveryDelay, bigQueryWriter,
+                new PubSubSchemaService(new InMemoryStorage<>(), clock));
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService,
+            Duration streamDeliveryDelay,
+            BigQueryExportWriter bigQueryWriter,
+            PubSubSchemaService schemaService) {
         this.bigQueryWriter = () -> bigQueryWriter;
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
-        this.schemaService = null;
+        this.schemaService = schemaService;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = pushRetryExecutor;
@@ -357,6 +375,11 @@ public class PubSubService {
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
             Map<String, Object> messageStoragePolicy) {
+        return createTopic(name, labels, messageRetentionDuration, messageStoragePolicy, null);
+    }
+
+    public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
+            Map<String, Object> messageStoragePolicy, TopicSchemaSettings.Values schemaSettings) {
         LOG.infof("createTopic name=%s", name);
         PubSubResourceName.TOPIC.requireValid(name);
         ResourceLabels.requireValid(labels);
@@ -372,9 +395,29 @@ public class PubSubService {
             topic.setLabels(emptyToNull(labels));
             topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
             topic.setMessageStoragePolicy(messageStoragePolicy);
+            if (schemaSettings != null) {
+                topic.setSchemaSettings(schemaService.bind(name, null, schemaSettings, TopicSchemaSettings.Named.ALL));
+            }
             topicStore.put(name, topic);
             return topic;
         }
+    }
+
+    /** Returns the schema settings of a topic as a response shows them, or null when the topic has none. */
+    public TopicSchemaSettings.Values shownSchemaSettings(StoredTopic topic) {
+        return topic.getSchemaSettings() == null ? null : schemaService.shown(topic.getSchemaSettings());
+    }
+
+    // What the topic stores after an update: new settings, or the ones it has when the mask leaves them alone.
+    private StoredSchemaSettings schemaSettingsAfter(StoredTopic topic, TopicSchemaSettings.Values requested,
+            List<String> protoMaskPaths) {
+        StoredSchemaSettings current = topic.getSchemaSettings();
+        if (!TopicSchemaSettings.masked(protoMaskPaths)) {
+            return current;
+        }
+        TopicSchemaSettings.Values wanted = TopicSchemaSettings.merged(current, requested, protoMaskPaths);
+        return wanted == null ? null
+                : schemaService.bind(topic.getName(), current, wanted, TopicSchemaSettings.named(protoMaskPaths));
     }
 
     public StoredTopic getTopic(String name) {
@@ -405,11 +448,17 @@ public class PubSubService {
                 MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
             }
             UpdateMaskPaths.TOPIC.requireMutable(updateMask.getPathsList());
-            if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
-                Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
+            boolean replacePolicy = TopicMessageStoragePolicy.masked(updateMask.getPathsList());
+            Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
+            if (replacePolicy) {
                 TopicMessageStoragePolicy.requireRegions(storagePolicy);
+            }
+            StoredSchemaSettings schemaSettings = schemaSettingsAfter(stored,
+                    TopicSchemaSettings.fromProto(topicProto), updateMask.getPathsList());
+            if (replacePolicy) {
                 stored.setMessageStoragePolicy(storagePolicy);
             }
+            stored.setSchemaSettings(schemaSettings);
             for (String path : updateMask.getPathsList()) {
                 switch (path) {
                     case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
@@ -427,6 +476,12 @@ public class PubSubService {
     public StoredTopic updateTopic(String name, Map<String, String> labels,
             String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
             List<String> updateMaskPaths) {
+        return updateTopic(name, labels, messageRetentionDuration, messageStoragePolicy, null, updateMaskPaths);
+    }
+
+    public StoredTopic updateTopic(String name, Map<String, String> labels,
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
+            TopicSchemaSettings.Values schemaSettings, List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         requireTopicName(name);
         ResourceLabels.requireValid(labels);
@@ -443,6 +498,7 @@ public class PubSubService {
             if (replacePolicy) {
                 TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
             }
+            stored.setSchemaSettings(schemaSettingsAfter(stored, schemaSettings, protoMaskPaths));
             if (masked(updateMaskPaths, "labels")) {
                 stored.setLabels(emptyToNull(labels));
             }
@@ -1225,9 +1281,11 @@ public class PubSubService {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
+        List<PubsubMessage> checked = topic.getSchemaSettings() == null ? messages
+                : checkedAgainstSchema(topic.getSchemaSettings(), messages);
         StreamHold hold = streamDeliveryDelay.isZero() ? null : new StreamHold();
         try {
-            return publish(topic, messages, hold);
+            return publish(topic, checked, hold);
         } finally {
             if (hold != null) {
                 hold.due = clock.instant().plus(streamDeliveryDelay);
@@ -1287,6 +1345,25 @@ public class PubSubService {
             }
         }
         return messageIds;
+    }
+
+    /** Refuses the messages if one does not fit the schema, and returns them with the attributes of the schema. */
+    private List<PubsubMessage> checkedAgainstSchema(StoredSchemaSettings settings, List<PubsubMessage> messages) {
+        List<String> revisionIds = schemaService.revisionsFor(
+                settings, messages.stream().map(message -> message.getData().toByteArray()).toList());
+        List<PubsubMessage> checked = new ArrayList<>();
+        for (int i = 0; i < messages.size(); i++) {
+            PubsubMessage message = messages.get(i);
+            PubsubMessage.Builder named = message.toBuilder()
+                    .putAttributes("googclient_schemaencoding", settings.getEncoding())
+                    .putAttributes("googclient_schemarevisionid", revisionIds.get(i));
+            // Pub/Sub keeps a schema name the publisher sent and replaces the other two.
+            if (!message.containsAttributes("googclient_schemaname")) {
+                named.putAttributes("googclient_schemaname", settings.getSchema());
+            }
+            checked.add(named.build());
+        }
+        return checked;
     }
 
     // HTTP/1.1 like GCP's push: the JDK default offers an h2c upgrade, and servers such as uvicorn drop that body.
@@ -1884,20 +1961,25 @@ public class PubSubService {
 
     private void forwardToDeadLetterTopic(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,
             ConcurrentLinkedDeque<QueuedMessage> queue, List<Lease> deadLetters) {
-        List<PubsubMessage> messages = deadLetters.stream()
-                .map(lease -> deadLetterMessage(sub, lease))
-                .toList();
-        try {
-            publish(sub.getDeadLetterTopic(), messages);
-        } catch (GcpException e) {
-            // The topic was deleted after the threshold check. Redeliver rather than lose the messages.
-            LOG.warnf("dead-letter forwarding failed subscription=%s topic=%s: %s",
-                    sub.getName(), sub.getDeadLetterTopic(), e.getMessage());
+        // One by one, so a message that does not fit the schema of the dead-letter topic does not hold up the others.
+        List<Lease> refused = new ArrayList<>();
+        for (Lease lease : deadLetters) {
+            try {
+                publish(sub.getDeadLetterTopic(), List.of(deadLetterMessage(sub, lease)));
+            } catch (GcpException e) {
+                LOG.warnf("dead-letter forwarding failed subscription=%s topic=%s: %s",
+                        sub.getName(), sub.getDeadLetterTopic(), e.getMessage());
+                refused.add(lease);
+            }
+        }
+        if (!refused.isEmpty()) {
+            // The topic was deleted after the threshold check, or the schema refused the message. Redeliver rather
+            // than lose the messages.
             if (delivered.get(sub.getName()) != deliveredMap) {
                 // Deleted, detached or recreated in the meantime: these messages belong to no live queue.
                 return;
             }
-            List<QueuedMessage> requeued = new ArrayList<>(deadLetters.stream().map(Lease::requeued).toList());
+            List<QueuedMessage> requeued = new ArrayList<>(refused.stream().map(Lease::requeued).toList());
             synchronized (deliveredMap) {
                 requeueAtFront(queue, requeued);
             }

@@ -64,10 +64,11 @@ import java.util.Set;
 public class PubSubRestController {
 
     private static final Logger LOG = Logger.getLogger(PubSubRestController.class);
-    // TopicMessageStoragePolicy and SubscriptionExpiration read both spellings themselves, because their error
-    // texts print the name as sent.
+    // TopicMessageStoragePolicy, TopicSchemaSettings and SubscriptionExpiration read both spellings themselves,
+    // because their error texts print the name as sent.
     private static final Set<String> READ_AS_SENT = Set.of(
-            "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Subscription.expiration_policy");
+            "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Topic.schema_settings",
+            "google.pubsub.v1.Subscription.expiration_policy");
 
     private final PubSubService service;
     private final IamService iamService;
@@ -96,7 +97,7 @@ public class PubSubRestController {
         LOG.infof("REST create Pub/Sub topic name=%s", name);
         StoredTopic topic = service.createTopic(name, labels(body, "", Topic.getDescriptor()),
                 messageRetention(body, "message_retention_duration"),
-                TopicMessageStoragePolicy.fromRest(body, ""));
+                TopicMessageStoragePolicy.fromRest(body, ""), schemaSettings(body, ""));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -114,7 +115,7 @@ public class PubSubRestController {
                                @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredTopic> page = PageToken.paginate(
                 service.listTopics(project), pageSize, pageToken);
-        return listResponse("topics", page.items().stream().map(PubSubRestController::topicResponse).toList(),
+        return listResponse("topics", page.items().stream().map(this::topicResponse).toList(),
                 page.nextPageToken());
     }
 
@@ -131,6 +132,7 @@ public class PubSubRestController {
                 labels(topicBody, "topic", Topic.getDescriptor()),
                 messageRetention(topicBody, "topic.message_retention_duration"),
                 TopicMessageStoragePolicy.fromRest(topicBody, "topic"),
+                schemaSettings(topicBody, "topic"),
                 updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(topicResponse(topic)).build();
     }
@@ -544,7 +546,7 @@ public class PubSubRestController {
         return Response.ok(response).build();
     }
 
-    private static Map<String, Object> topicResponse(StoredTopic topic) {
+    private Map<String, Object> topicResponse(StoredTopic topic) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", topic.getName());
         if (topic.getLabels() != null) {
@@ -555,6 +557,10 @@ public class PubSubRestController {
         }
         if (topic.getMessageStoragePolicy() != null) {
             response.put("messageStoragePolicy", topic.getMessageStoragePolicy());
+        }
+        TopicSchemaSettings.Values schemaSettings = service.shownSchemaSettings(topic);
+        if (schemaSettings != null) {
+            response.put("schemaSettings", TopicSchemaSettings.toRest(schemaSettings));
         }
         return response;
     }
@@ -752,6 +758,12 @@ public class PubSubRestController {
 
     private static Map<String, Object> jsonNames(Map<String, Object> body, Descriptor type) {
         return RestFieldNames.toJsonNames(body, type, READ_AS_SENT);
+    }
+
+    private TopicSchemaSettings.Values schemaSettings(Map<?, ?> topic, String topicPath) {
+        TopicSchemaSettings.Values sent = TopicSchemaSettings.fromRest(topic, topicPath);
+        return sent == null ? null : new TopicSchemaSettings.Values(
+                canonical(sent.schema()), sent.encoding(), sent.firstRevisionId(), sent.lastRevisionId());
     }
 
     private String canonical(String resource) {

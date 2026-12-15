@@ -54,7 +54,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
                             ? Durations.toString(request.getMessageRetentionDuration()) : null,
-                    TopicMessageStoragePolicy.toStored(request));
+                    TopicMessageStoragePolicy.toStored(request), TopicSchemaSettings.fromProto(request));
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -196,7 +196,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         }
     }
 
-    private static Topic buildTopic(StoredTopic stored) {
+    private Topic buildTopic(StoredTopic stored) {
         Topic.Builder builder = Topic.newBuilder().setName(stored.getName());
         if (stored.getLabels() != null) {
             builder.putAllLabels(stored.getLabels());
@@ -212,6 +212,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         MessageStoragePolicy storagePolicy = TopicMessageStoragePolicy.toProto(stored.getMessageStoragePolicy());
         if (storagePolicy != null) {
             builder.setMessageStoragePolicy(storagePolicy);
+        }
+        TopicSchemaSettings.Values schemaSettings = service.shownSchemaSettings(stored);
+        if (schemaSettings != null) {
+            builder.setSchemaSettings(TopicSchemaSettings.toProto(schemaSettings));
         }
         return builder.build();
     }

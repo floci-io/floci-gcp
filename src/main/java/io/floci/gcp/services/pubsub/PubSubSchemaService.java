@@ -5,6 +5,7 @@ import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
+import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.avro.Schema;
@@ -12,11 +13,13 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
@@ -34,6 +37,8 @@ public class PubSubSchemaService {
     private static final String INVALID_ARGUMENT = "Request contains an invalid argument.";
     private static final String SCHEMA_DOCS =
             " Refer to https://cloud.google.com/pubsub/docs/schemas for more information.";
+    private static final String DELETED_SCHEMA = "_deleted-schema_";
+    private static final String DELETED_REVISION = "_deleted-schema-revision_";
 
     private final StorageBackend<String, StoredSchema> store;
     private final Clock clock;
@@ -42,6 +47,8 @@ public class PubSubSchemaService {
     // Nothing else is locked while it is held. A change writes a new record and leaves the stored one as it was,
     // so a reader without the lock sees the record before the change or after it.
     private final Object changes = new Object();
+    // The place of the newest revision of any schema. Read and written with the lock held, negative until first used.
+    private long lastOrder = -1;
 
     /** One revision of a schema under the name a response gives it. */
     public record Revision(String name, String type, String revisionId, String definition, String createTime) {}
@@ -51,6 +58,10 @@ public class PubSubSchemaService {
         this(storageFactory.createGlobal("pubsub-schemas", "pubsub-schemas.json",
                 new TypeReference<Map<String, StoredSchema>>() {}), Clock.systemUTC(),
                 PubSubSchemaService::randomRevisionId);
+    }
+
+    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock) {
+        this(store, clock, PubSubSchemaService::randomRevisionId);
     }
 
     PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, Supplier<String> revisionIds) {
@@ -69,6 +80,7 @@ public class PubSubSchemaService {
                         "Resource already exists in the project (resource=" + name.schema() + ").");
             }
             StoredSchema schema = new StoredSchema(name.schema(), type);
+            schema.setUid(randomUid());
             StoredSchemaRevision revision = newRevision(schema, definition);
             store.put(name.schema(), with(schema, revision));
             return view(schema, revision, name.schema());
@@ -78,7 +90,7 @@ public class PubSubSchemaService {
     /** Returns the newest revision, or the one the name ends with. */
     public Revision get(String name) {
         SchemaName parsed = SchemaName.parse(name);
-        StoredSchema schema = store.get(parsed.schema()).orElseThrow(() -> notFound(name));
+        StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
         if (!parsed.pinned()) {
             return view(schema, newest(schema), parsed.schema());
         }
@@ -97,7 +109,7 @@ public class PubSubSchemaService {
     /** Returns every revision, newest first. */
     public List<Revision> listRevisions(String name) {
         SchemaName parsed = SchemaName.parse(name);
-        StoredSchema schema = store.get(parsed.schema()).orElseThrow(() -> notFound(name));
+        StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
         return schema.getRevisions().reversed().stream()
                 .map(revision -> view(schema, revision, parsed.at(revision.getRevisionId())))
                 .toList();
@@ -112,7 +124,7 @@ public class PubSubSchemaService {
         LOG.infof("commitSchema name=%s", target.schema());
         Schema next = parsed(type, definition);
         synchronized (changes) {
-            StoredSchema schema = store.get(target.schema()).orElseThrow(() -> notFound(requestName));
+            StoredSchema schema = find(target.schema()).orElseThrow(() -> notFound(requestName));
             requireRoom(schema);
             StoredSchemaRevision previous = newest(schema);
             Optional<String> conflict = AvroCompatibility.conflict(
@@ -137,7 +149,7 @@ public class PubSubSchemaService {
         SchemaName parsed = SchemaName.parse(name);
         LOG.infof("rollbackSchema name=%s", parsed.schema());
         synchronized (changes) {
-            StoredSchema schema = store.get(parsed.schema()).orElseThrow(() -> notFound(name));
+            StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
             StoredSchemaRevision source = revision(schema, revisionId).orElseThrow(() -> notFound(parsed.schema()));
             if (source == newest(schema)) {
                 throw GcpException.failedPrecondition("Cannot rollback to the latest revision: (schema=\""
@@ -157,7 +169,7 @@ public class PubSubSchemaService {
         SchemaName parsed = SchemaName.parse(name);
         LOG.infof("deleteSchemaRevision name=%s", parsed.schema());
         synchronized (changes) {
-            StoredSchema schema = store.get(parsed.schema()).orElseThrow(() -> notFound(name));
+            StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
             if (schema.getRevisions().size() == 1) {
                 throw GcpException.failedPrecondition("This schema contains only one revision, which can only be "
                         + "deleted by deleting the parent schema: (schema=\"" + name + "\")." + SCHEMA_DOCS);
@@ -207,6 +219,131 @@ public class PubSubSchemaService {
         AvroMessages.validate(schema, encoding, message);
     }
 
+    /**
+     * Returns what a topic stores for the schema settings it is asked to have. {@code current} is what the topic
+     * stores now, or null. A request that names the schema binds the topic to the schema of that name. Without
+     * that the topic stays with the schema it has, deleted or not. A revision the request names must be in the
+     * schema, unless the topic names it already. A revision the request does not name stays as it is, also when
+     * the topic gets another schema.
+     */
+    public StoredSchemaSettings bind(String topicName, StoredSchemaSettings current,
+            TopicSchemaSettings.Values wanted, TopicSchemaSettings.Named named) {
+        if (wanted.schema().isEmpty() || wanted.encoding().isEmpty()) {
+            throw GcpException.invalidArgument("Schema settings for the topic " + topicName
+                    + " must include both the name and the encoding.");
+        }
+        StoredSchemaSettings bound = new StoredSchemaSettings();
+        bound.setEncoding(wanted.encoding());
+        StoredSchema schema;
+        if (named.schema()) {
+            SchemaName name = SchemaName.parse(wanted.schema());
+            if (name.pinned()) {
+                throw GcpException.invalidArgument(INVALID_ARGUMENT);
+            }
+            schema = find(name.schema()).orElseThrow(() -> notFound(wanted.schema()));
+            bound.setSchema(name.schema());
+            bound.setSchemaUid(schema.getUid());
+        } else {
+            schema = boundSchema(current).orElse(null);
+            bound.setSchema(current.getSchema());
+            bound.setSchemaUid(current.getSchemaUid());
+        }
+        StoredSchemaSettings kept = sameSchema(current, bound) ? current : null;
+        if (!wanted.firstRevisionId().isEmpty()) {
+            bound.setFirstRevisionId(wanted.firstRevisionId());
+            bound.setFirstRevisionOrder(named.firstRevision()
+                    ? order(schema, bound.getSchemaUid(), kept, wanted.firstRevisionId())
+                    : current.getFirstRevisionOrder());
+        }
+        if (!wanted.lastRevisionId().isEmpty()) {
+            bound.setLastRevisionId(wanted.lastRevisionId());
+            bound.setLastRevisionOrder(named.lastRevision()
+                    ? order(schema, bound.getSchemaUid(), kept, wanted.lastRevisionId())
+                    : current.getLastRevisionOrder());
+        }
+        if (bound.getFirstRevisionOrder() != null && bound.getLastRevisionOrder() != null
+                && bound.getLastRevisionOrder() < bound.getFirstRevisionOrder()) {
+            // Pub/Sub prints the revisions as the request names them, and no space after the last one.
+            throw invalidArgumentNamed("Last revision: " + (named.lastRevision() ? bound.getLastRevisionId() : "")
+                    + "is older than first revision: " + (named.firstRevision() ? bound.getFirstRevisionId() : ""));
+        }
+        return bound;
+    }
+
+    /** Returns the settings of a topic as a response shows them. A deleted schema or revision shows a marker. */
+    public TopicSchemaSettings.Values shown(StoredSchemaSettings settings) {
+        StoredSchema schema = boundSchema(settings).orElse(null);
+        return new TopicSchemaSettings.Values(schema == null ? DELETED_SCHEMA : settings.getSchema(),
+                settings.getEncoding(), shownRevision(schema, settings.getFirstRevisionId()),
+                shownRevision(schema, settings.getLastRevisionId()));
+    }
+
+    /**
+     * Checks messages published to a topic with these settings, and returns for each one the newest revision in
+     * the range of the topic that it fits. One message that fits no revision refuses them all.
+     */
+    public List<String> revisionsFor(StoredSchemaSettings settings, List<byte[]> messages) {
+        StoredSchema schema = boundSchema(settings).orElseThrow(
+                () -> GcpException.notFound("The schema associated with the topic has been deleted."));
+        AvroMessages.Encoding encoding = AvroMessages.Encoding.valueOf(settings.getEncoding());
+        List<StoredSchemaRevision> newestFirst = schema.getRevisions().reversed().stream()
+                .filter(revision -> inRange(settings, revision))
+                .toList();
+        List<Schema> parsed = new ArrayList<>();
+        List<String> revisionIds = new ArrayList<>();
+        for (byte[] message : messages) {
+            String fitting = null;
+            for (int i = 0; i < newestFirst.size() && fitting == null; i++) {
+                if (i == parsed.size()) {
+                    parsed.add(AvroDefinition.parse(newestFirst.get(i).getDefinition()));
+                }
+                if (AvroMessages.fits(parsed.get(i), encoding, message)) {
+                    fitting = newestFirst.get(i).getRevisionId();
+                }
+            }
+            if (fitting == null) {
+                throw AvroMessages.refused("Message failed schema validation");
+            }
+            revisionIds.add(fitting);
+        }
+        return revisionIds;
+    }
+
+    // The schema a topic is bound to. Empty once it is deleted, also when another schema has its name now.
+    private Optional<StoredSchema> boundSchema(StoredSchemaSettings settings) {
+        return find(settings.getSchema()).filter(schema -> Objects.equals(schema.getUid(), settings.getSchemaUid()));
+    }
+
+    private static boolean sameSchema(StoredSchemaSettings current, StoredSchemaSettings bound) {
+        return current != null && current.getSchema().equals(bound.getSchema())
+                && Objects.equals(current.getSchemaUid(), bound.getSchemaUid());
+    }
+
+    private static Long order(StoredSchema schema, String schemaUid, StoredSchemaSettings kept, String revisionId) {
+        if (kept != null && revisionId.equals(kept.getFirstRevisionId())) {
+            return kept.getFirstRevisionOrder();
+        }
+        if (kept != null && revisionId.equals(kept.getLastRevisionId())) {
+            return kept.getLastRevisionOrder();
+        }
+        Optional<StoredSchemaRevision> found = schema == null ? Optional.empty() : revision(schema, revisionId);
+        // Pub/Sub names the schema by a number of its own here, without a space before the revision.
+        return found.orElseThrow(() -> notFound("schema_id: " + (schemaUid == null ? "0" : schemaUid)
+                + "revision_id: " + revisionId)).getOrder();
+    }
+
+    private static String shownRevision(StoredSchema schema, String revisionId) {
+        if (revisionId == null) {
+            return "";
+        }
+        return schema != null && revision(schema, revisionId).isPresent() ? revisionId : DELETED_REVISION;
+    }
+
+    private static boolean inRange(StoredSchemaSettings settings, StoredSchemaRevision revision) {
+        return (settings.getFirstRevisionOrder() == null || revision.getOrder() >= settings.getFirstRevisionOrder())
+                && (settings.getLastRevisionOrder() == null || revision.getOrder() <= settings.getLastRevisionOrder());
+    }
+
     private static Schema parsed(String type, String definition) {
         if (type == null || type.isEmpty() || type.equals(TYPE_UNSPECIFIED)) {
             throw GcpException.invalidArgument("The schema's type must be specified.");
@@ -230,7 +367,23 @@ public class PubSubSchemaService {
         while (revision(schema, id).isPresent()) {
             id = revisionIds.get();
         }
-        return new StoredSchemaRevision(id, definition, clock.instant().truncatedTo(ChronoUnit.MILLIS).toString());
+        Instant now = clock.instant();
+        StoredSchemaRevision revision = new StoredSchemaRevision(id, definition,
+                now.truncatedTo(ChronoUnit.MILLIS).toString());
+        revision.setOrder(nextOrder(now));
+        return revision;
+    }
+
+    // Called with the lock held. The time keeps a new revision after every older one when a deleted revision had
+    // the largest number before a restart. The stored numbers do the same when the clock stands still or goes back.
+    private long nextOrder(Instant now) {
+        if (lastOrder < 0) {
+            lastOrder = store.scan(key -> true).stream()
+                    .flatMap(schema -> numbered(schema).getRevisions().stream())
+                    .mapToLong(StoredSchemaRevision::getOrder).max().orElse(0);
+        }
+        lastOrder = Math.max(lastOrder + 1, ChronoUnit.MICROS.between(Instant.EPOCH, now));
+        return lastOrder;
     }
 
     private static StoredSchema with(StoredSchema schema, StoredSchemaRevision added) {
@@ -241,8 +394,30 @@ public class PubSubSchemaService {
 
     private static StoredSchema copy(StoredSchema schema, List<StoredSchemaRevision> revisions) {
         StoredSchema copy = new StoredSchema(schema.getName(), schema.getType());
+        copy.setUid(schema.getUid());
         copy.setRevisions(revisions);
         return copy;
+    }
+
+    private Optional<StoredSchema> find(String name) {
+        return store.get(name).map(PubSubSchemaService::numbered);
+    }
+
+    // A record stored before revisions were numbered gets small numbers in the order of its revisions, so they
+    // sort before every revision made since. Every change starts from this copy, so the numbers are stored with
+    // the next one.
+    private static StoredSchema numbered(StoredSchema schema) {
+        if (schema.getRevisions().stream().allMatch(revision -> revision.getOrder() != null)) {
+            return schema;
+        }
+        List<StoredSchemaRevision> revisions = new ArrayList<>();
+        for (StoredSchemaRevision revision : schema.getRevisions()) {
+            StoredSchemaRevision numbered = new StoredSchemaRevision(revision.getRevisionId(),
+                    revision.getDefinition(), revision.getCreateTime());
+            numbered.setOrder(revisions.size() + 1L);
+            revisions.add(numbered);
+        }
+        return copy(schema, revisions);
     }
 
     private static Optional<StoredSchemaRevision> revision(StoredSchema schema, String revisionId) {
@@ -261,6 +436,11 @@ public class PubSubSchemaService {
 
     private static String randomRevisionId() {
         return String.format("%08x", ThreadLocalRandom.current().nextInt());
+    }
+
+    // A number, like the schema id that Pub/Sub prints when a topic names a revision the schema does not have.
+    private static String randomUid() {
+        return String.valueOf(ThreadLocalRandom.current().nextInt(100_000_000, 1_000_000_000));
     }
 
     private static GcpException notFound(String name) {

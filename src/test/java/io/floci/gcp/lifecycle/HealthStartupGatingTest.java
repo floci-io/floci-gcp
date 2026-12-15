@@ -47,7 +47,7 @@ class HealthStartupGatingTest {
         assertFalse(state.isStartupSeedingCompleted());
         assertFalse(state.isStartupSeedingFailed());
 
-        assertHealthAcrossAllAliases(services, state, 503, "STARTING");
+        assertHealthAcrossAllAliases(services, state, 503, "DOWN");
     }
 
     @Test
@@ -77,7 +77,7 @@ class HealthStartupGatingTest {
 
             assertTrue(state.isBootCompleted());
             assertEquals(InitLifecycleState.StartupSeedingState.PENDING, state.getStartupSeedingState());
-            assertHealthAcrossAllAliases(services, state, 503, "STARTING");
+            assertHealthAcrossAllAliases(services, state, 503, "DOWN");
 
             releaseSeeding.countDown();
             startup.get(10, TimeUnit.SECONDS);
@@ -186,7 +186,7 @@ class HealthStartupGatingTest {
             Future<?> httpStart = executor.submit(() -> lifecycle.onHttpStart(httpServerStart(PORT)));
 
             assertTrue(seedingEntered.await(10, TimeUnit.SECONDS), "seeder did not start");
-            assertHealthAcrossAllAliases(services, state, 503, "STARTING");
+            assertHealthAcrossAllAliases(services, state, 503, "DOWN");
             assertFalse(startHookSawUp.get(), "START hook must not run before seeding completes");
             assertFalse(readyHookSawUp.get(), "READY hook must not run before seeding completes");
 

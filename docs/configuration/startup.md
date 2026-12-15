@@ -56,7 +56,7 @@ Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and 
 
 The Compose example stores changes in `./data` on the host. With the default `memory` mode, edits disappear on restart and the emulator recreates the resources from the startup file. Mounting the directory alone does not enable [persistent storage](storage.md).
 
-After BOOT hooks run and persisted data loads, floci-gcp creates missing resources before START and READY hooks run. While seeding is pending or if it fails, [`/_floci/health`](control-plane.md) (along with `/health` and `/_floci-gcp/health`) answers `503` (`STARTING` or `DOWN`) without blocking; it switches to `200` (`UP`) once seeding succeeds and before START and READY hooks run. To wait for START and READY hooks as well, check `completed.ready` at [`/_floci/init`](control-plane.md).
+After BOOT hooks run and persisted data loads, floci-gcp creates missing resources before START and READY hooks run. While seeding is pending or if it fails, [`/_floci/health`](control-plane.md) (along with `/health` and `/_floci-gcp/health`) answers `503` (`DOWN`) without blocking; it switches to `200` (`UP`) once seeding succeeds and before START and READY hooks run. To wait for START and READY hooks as well, check `completed.ready` at [`/_floci/init`](control-plane.md).
 
 Existing resources with matching identities keep their settings: a bucket in the same project, a topic with the same name, or a subscription attached to the same topic. Project IDs and project numbers are canonicalized when comparing identities. Editing a label or deadline in the file has no effect on an existing resource. Removing a declaration leaves the resource alone. Deleting a resource while keeping its declaration recreates it on the next boot.
 

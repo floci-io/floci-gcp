@@ -49,8 +49,8 @@ class FlociControlPlaneIntegrationTest {
         InitLifecycleState.StartupSeedingState previous = initLifecycleState.getStartupSeedingState();
         try {
             initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.PENDING);
-            assertControllerHealth(healthController.health(), 503, "STARTING");
-            assertControllerHealth(controlPlaneController.health(), 503, "STARTING");
+            assertControllerHealth(healthController.health(), 503, "DOWN");
+            assertControllerHealth(controlPlaneController.health(), 503, "DOWN");
 
             initLifecycleState.setStartupSeedingState(InitLifecycleState.StartupSeedingState.FAILED);
             assertControllerHealth(healthController.health(), 503, "DOWN");
@@ -101,7 +101,7 @@ class FlociControlPlaneIntegrationTest {
                     .then()
                     .statusCode(503)
                     .contentType("application/json")
-                    .body("status", equalTo("STARTING"))
+                    .body("status", equalTo("DOWN"))
                     .body("cloud", equalTo("gcp"))
                     .body("version", notNullValue())
                     .body("services.pubsub", equalTo("running"));

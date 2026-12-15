@@ -46,8 +46,7 @@ public class HealthController {
                                     InitLifecycleState.StartupSeedingState seedingState) {
         String status = switch (seedingState) {
             case COMPLETED -> "UP";
-            case PENDING -> "STARTING";
-            case FAILED -> "DOWN";
+            case PENDING, FAILED -> "DOWN";
         };
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", status);

@@ -27,16 +27,18 @@ public class BigtableService {
     private final GrpcServerManager grpcServerManager;
     private final BigtableTableService tableService;
     private final BigtableDataService dataService;
+    private final BigtableAuthorizedViewService authorizedViewService;
 
     @Inject
     public BigtableService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             GrpcServerManager grpcServerManager, BigtableTableService tableService,
-            BigtableDataService dataService) {
+            BigtableDataService dataService, BigtableAuthorizedViewService authorizedViewService) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.tableService = tableService;
         this.dataService = dataService;
+        this.authorizedViewService = authorizedViewService;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -51,7 +53,7 @@ public class BigtableService {
                 .build());
         if (enabled) {
             grpcServerManager.bind(new BigtableController(dataService), new BigtableFeatureFlags());
-            grpcServerManager.bindForApi(new BigtableTableAdminController(tableService),
+            grpcServerManager.bindForApi(new BigtableTableAdminController(tableService, authorizedViewService),
                     "bigtableadmin.googleapis.com", "Cloud Bigtable Admin API", ServiceUsageAdapter.GENERIC);
         }
     }

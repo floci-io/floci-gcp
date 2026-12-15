@@ -263,6 +263,16 @@
             <artifactId>proto-google-cloud-datastore-v1</artifactId>
         </dependency>
 
+        <!-- Bigtable gRPC stubs (BigtableGrpc and BigtableTableAdminGrpc ImplBase) -->
+        <dependency>
+            <groupId>com.google.api.grpc</groupId>
+            <artifactId>grpc-google-cloud-bigtable-v2</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.api.grpc</groupId>
+            <artifactId>grpc-google-cloud-bigtable-admin-v2</artifactId>
+        </dependency>
+
         <!-- cron-utils for Cloud Scheduler unix-cron schedule parsing -->
         <dependency>
             <groupId>com.cronutils</groupId>

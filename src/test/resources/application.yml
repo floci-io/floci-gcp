@@ -33,6 +33,8 @@ floci-gcp:
       allow-private-oidc-discovery: false
     datastore:
       enabled: true
+    bigtable:
+      enabled: true
     kafka:
       enabled: true
       mock: true

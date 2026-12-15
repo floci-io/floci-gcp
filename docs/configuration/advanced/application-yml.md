@@ -70,6 +70,8 @@ floci-gcp:
       enabled: true
     datastore:
       enabled: true
+    bigtable:
+      enabled: true
     iam:
       enabled: true
     iamcredentials:

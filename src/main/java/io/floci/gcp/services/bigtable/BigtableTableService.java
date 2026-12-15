@@ -6,6 +6,7 @@ import com.google.bigtable.admin.v2.CheckConsistencyResponse;
 import com.google.bigtable.admin.v2.ColumnFamily;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
+import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenResponse;
@@ -42,21 +43,25 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Table metadata of {@code google.bigtable.admin.v2.BigtableTableAdmin}. Instances are implicit: any
  * {@code projects/{project}/instances/{instance}} works.
  *
- * <p>Invariant: every table mutation (create, update, delete, column-family changes) reads, checks and writes the
- * stored table under that table's lock, so two mutations of one table never interleave. Reads take no lock: a
- * stored table is an immutable value.
+ * <p>Invariant: every table mutation (create, update, delete, column-family changes, DropRowRange) reads, checks
+ * and writes the stored table and its rows under the table's write lock, so it never interleaves with another table
+ * mutation or with a row mutation (see {@link BigtableLocks}). Reads take no lock: a stored table is an immutable
+ * value.
  */
 @ApplicationScoped
 public class BigtableTableService {
@@ -86,19 +91,40 @@ public class BigtableTableService {
             "automated_backup_policy.keep_hot_duration", "automated_backup_policy.disabled",
             "tiered_storage_config");
 
-    private static final int LOCK_STRIPES = 256;
-    private final Object[] locks = createLocks();
-
     private final StorageBackend<String, StoredTable> tableStore;
+    private final BigtableRowStore rows;
+    private final BigtableLocks locks;
+    private final boolean writeBehind;
 
     @Inject
-    public BigtableTableService(StorageFactory storageFactory) {
+    public BigtableTableService(StorageFactory storageFactory, BigtableRowStore rows, BigtableLocks locks) {
         this(storageFactory.createGlobal(BigtableService.STORAGE_SERVICE, "bigtable-tables.json",
-                new TypeReference<Map<String, StoredTable>>() {}));
+                new TypeReference<Map<String, StoredTable>>() {}), rows, locks,
+                "hybrid".equals(storageFactory.mode(BigtableService.STORAGE_SERVICE)));
+        storageFactory.afterLoad(this::rebuildRowIndexes);
     }
 
-    BigtableTableService(StorageBackend<String, StoredTable> tableStore) {
+    BigtableTableService(StorageBackend<String, StoredTable> tableStore, BigtableRowStore rows,
+            BigtableLocks locks) {
+        this(tableStore, rows, locks, false);
+    }
+
+    /**
+     * @param writeBehind whether the stores write their files in the background ({@code hybrid}), so a change one
+     *                    store relies on must be checkpointed before the other store's change
+     */
+    BigtableTableService(StorageBackend<String, StoredTable> tableStore, BigtableRowStore rows,
+            BigtableLocks locks, boolean writeBehind) {
         this.tableStore = tableStore;
+        this.writeBehind = writeBehind;
+        this.rows = rows;
+        this.locks = locks;
+    }
+
+    /** Indexes the rows of every table and deletes the rows of tables that no longer exist. */
+    void rebuildRowIndexes() {
+        rows.rebuild(tableStore.scan(name -> true).stream().map(BigtableRowStore::prefix)
+                .collect(Collectors.toSet()));
     }
 
     public Table createTable(CreateTableRequest request) {
@@ -114,7 +140,9 @@ public class BigtableTableService {
         String name = parent + "/tables/" + tableId;
         Table schema = newSchema(request.getTable());
         List<byte[]> splits = initialSplits(request.getInitialSplitsList());
-        synchronized (lockFor(name)) {
+        Lock lock = locks.table(name).writeLock();
+        lock.lock();
+        try {
             if (tableStore.get(name).isPresent()) {
                 throw BigtableErrors.tableAlreadyExists(name);
             }
@@ -128,6 +156,8 @@ public class BigtableTableService {
                 }
             });
             return created.build();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -188,7 +218,9 @@ public class BigtableTableService {
                 throw BigtableErrors.invalidArgument("Unsupported update_mask path \"" + path + "\"");
             }
         }
-        synchronized (lockFor(name)) {
+        Lock lock = locks.table(name).writeLock();
+        lock.lock();
+        try {
             StoredTable stored = requireTable(name);
             Table current = schemaOf(stored);
             Table.Builder updated = current.toBuilder();
@@ -214,6 +246,8 @@ public class BigtableTableService {
                     .setDone(true)
                     .setResponse(pack(Table.getDescriptor(), render(next, Table.View.FULL)))
                     .build();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -321,7 +355,9 @@ public class BigtableTableService {
 
     public void deleteTable(DeleteTableRequest request) {
         String name = requireTableName(request.getName());
-        synchronized (lockFor(name)) {
+        Lock lock = locks.table(name).writeLock();
+        lock.lock();
+        try {
             StoredTable stored = requireTable(name);
             Table schema = schemaOf(stored);
             if (schema.getDeletionProtection()) {
@@ -331,8 +367,42 @@ public class BigtableTableService {
                 throw BigtableErrors.failedPrecondition("Unable to delete table " + name + " because the change"
                         + " stream is enabled. Update the table to disable the change stream and try again.");
             }
+            // Rows go after the table: a crash in between leaves rows the startup sweep deletes.
             tableStore.delete(name);
+            if (writeBehind) {
+                tableStore.checkpoint();
+            }
+            rows.dropTable(stored);
             LOG.infof("deleteTable name=%s", name);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Deletes the rows with a key prefix, or every row. */
+    public void dropRowRange(DropRowRangeRequest request) {
+        String name = requireTableName(request.getName());
+        ByteString prefix = switch (request.getTargetCase()) {
+            case ROW_KEY_PREFIX -> {
+                if (request.getRowKeyPrefix().isEmpty()) {
+                    throw BigtableErrors.invalidArgument("Prefix cannot be zero length");
+                }
+                yield request.getRowKeyPrefix();
+            }
+            case DELETE_ALL_DATA_FROM_TABLE -> request.getDeleteAllDataFromTable() ? ByteString.EMPTY : null;
+            case TARGET_NOT_SET -> throw BigtableErrors.invalidArgument(
+                    "One of row_key_prefix or delete_all_data_from_table must be set");
+        };
+        Lock lock = locks.table(name).writeLock();
+        lock.lock();
+        try {
+            StoredTable stored = requireTable(name);
+            if (prefix != null) {
+                rows.deleteRows(stored, prefix);
+                LOG.infof("dropRowRange name=%s prefix=%s", name, BigtableRowStore.hex(prefix));
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -342,10 +412,14 @@ public class BigtableTableService {
         if (request.getModificationsCount() == 0) {
             throw BigtableErrors.invalidArgument("modifications must not be empty");
         }
-        synchronized (lockFor(name)) {
+        Lock lock = locks.table(name).writeLock();
+        lock.lock();
+        try {
             StoredTable stored = requireTable(name);
             Table current = schemaOf(stored);
             TreeMap<String, ColumnFamily> families = new TreeMap<>(current.getColumnFamiliesMap());
+            Set<String> dropped = new HashSet<>();
+            boolean created = false;
             for (ModifyColumnFamiliesRequest.Modification modification : request.getModificationsList()) {
                 String id = modification.getId();
                 switch (modification.getModCase()) {
@@ -355,6 +429,7 @@ public class BigtableTableService {
                             throw BigtableErrors.familyAlreadyExists(id);
                         }
                         families.put(id, family);
+                        created = true;
                     }
                     case UPDATE -> {
                         ColumnFamily existing = families.get(id);
@@ -371,6 +446,7 @@ public class BigtableTableService {
                         if (families.remove(id) == null) {
                             throw BigtableErrors.familyNotFound(id);
                         }
+                        dropped.add(id);
                     }
                     case MOD_NOT_SET -> throw BigtableErrors.invalidArgument(
                             "Modification of family \"" + id + "\" sets none of create, update or drop");
@@ -382,9 +458,34 @@ public class BigtableTableService {
             Table next = current.toBuilder().clearColumnFamilies().putAllColumnFamilies(families).build();
             StoredTable updated = new StoredTable(name, stored.incarnation(), next.toByteArray(),
                     stored.initialSplits());
+            // Cells go before the family, so a dropped family never shows up again, even after a crash; a crash part
+            // way leaves the family in the schema, and dropping it again finishes. A family dropped and created again
+            // in one request starts empty.
+            if (!dropped.isEmpty()) {
+                rows.rewriteRows(stored, row -> {
+                    // Most rows lack the dropped families: a parse, which copies nothing, tells without a decode.
+                    if (BigtableRow.parse(row).getFamiliesList().stream()
+                            .noneMatch(family -> dropped.contains(family.getName()))) {
+                        return row;
+                    }
+                    BigtableRow decoded = BigtableRow.decode(row);
+                    decoded.deleteFamilies(dropped);
+                    return decoded.encode();
+                });
+                if (writeBehind) {
+                    rows.checkpoint();
+                }
+            }
             tableStore.put(name, updated);
+            // A new family goes before its cells: the startup sweep removes rows of a lost table, not cells of a
+            // lost family.
+            if (created && writeBehind) {
+                tableStore.checkpoint();
+            }
             LOG.infof("modifyColumnFamilies name=%s families=%s", name, families.keySet());
             return render(updated, Table.View.SCHEMA_VIEW);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -677,18 +778,6 @@ public class BigtableTableService {
             }
         }
         return List.copyOf(sorted.values());
-    }
-
-    private Object lockFor(String name) {
-        return locks[Math.floorMod(name.hashCode(), LOCK_STRIPES)];
-    }
-
-    private static Object[] createLocks() {
-        Object[] stripes = new Object[LOCK_STRIPES];
-        for (int i = 0; i < LOCK_STRIPES; i++) {
-            stripes[i] = new Object();
-        }
-        return stripes;
     }
 
     private record PageCursor(String lastName, int pageSize) {

@@ -5,6 +5,7 @@ import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.CheckConsistencyResponse;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
+import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenResponse;
 import com.google.bigtable.admin.v2.GetTableRequest;
@@ -61,6 +62,14 @@ public class BigtableTableAdminController extends BigtableTableAdminGrpc.Bigtabl
     @Override
     public void modifyColumnFamilies(ModifyColumnFamiliesRequest request, StreamObserver<Table> responseObserver) {
         GcpGrpcController.respondBlocking(responseObserver, () -> tables.modifyColumnFamilies(request));
+    }
+
+    @Override
+    public void dropRowRange(DropRowRangeRequest request, StreamObserver<Empty> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> {
+            tables.dropRowRange(request);
+            return Empty.getDefaultInstance();
+        });
     }
 
     @Override

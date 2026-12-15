@@ -23,6 +23,7 @@ class GcsScopedTokenRestIntegrationTest {
 	private static final String READER = "inRole:roles/storage.legacyObjectReader";
 	private static final String VIEWER = "inRole:roles/storage.objectViewer";
 	private static final String WRITER = "inRole:roles/storage.legacyBucketWriter";
+	private static final String USER = "inRole:roles/storage.objectUser";
 
 	@Inject
 	CredentialTokenService tokenService;
@@ -222,6 +223,77 @@ class GcsScopedTokenRestIntegrationTest {
 				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "c/file.txt")
 				.then()
 				.statusCode(403);
+	}
+
+	@Test
+	void folderBoundaryWithObjectUserGrantsObjectsAndListingUnderTheFolder() {
+		upload(null, "other/file.txt", "other").statusCode(200);
+		String bucketName = "projects/_/buckets/" + bucket;
+		String authorization = bearer(exchange(boundary(boundaryRule(USER,
+				"resource.name.startsWith('" + bucketName + "/objects/folder/')"
+						+ " || resource.name.startsWith('" + bucketName + "/folders/folder/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('folder/')"))));
+
+		upload(authorization, "folder/file.txt", "data").statusCode(200);
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "folder/file.txt")
+				.then()
+				.statusCode(200)
+				.body(equalTo("data"));
+		given()
+				.header("Authorization", authorization)
+				.queryParam("prefix", "folder/")
+				.when().get("/storage/v1/b/{bucket}/o", bucket)
+				.then()
+				.statusCode(200)
+				.body("items.name", equalTo(List.of("folder/file.txt")));
+		given()
+				.header("Authorization", authorization)
+				.when().delete("/storage/v1/b/{bucket}/o/{object}", bucket, "folder/file.txt")
+				.then()
+				.statusCode(204);
+
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o/{object}?alt=media", bucket, "other/file.txt")
+				.then()
+				.statusCode(403);
+		given()
+				.header("Authorization", authorization)
+				.when().get("/storage/v1/b/{bucket}/o", bucket)
+				.then()
+				.statusCode(403);
+	}
+
+	@Test
+	void restoreWithCopySourceAclRejectsDownscopedTokens() {
+		bucket = "scoped-restore-" + System.nanoTime();
+		given()
+				.contentType("application/json")
+				.queryParam("project", "test-project")
+				.body(Map.of("name", bucket, "softDeletePolicy", Map.of("retentionDurationSeconds", "604800")))
+				.when().post("/storage/v1/b")
+				.then()
+				.statusCode(200);
+		String generation = upload(null, "folder/file.txt", "data").statusCode(200).extract().path("generation");
+		given().when().delete("/storage/v1/b/{bucket}/o/{object}", bucket, "folder/file.txt").then().statusCode(204);
+		String authorization = bearer(mint("folder/", USER));
+
+		given()
+				.header("Authorization", authorization)
+				.queryParam("generation", generation)
+				.queryParam("copySourceAcl", true)
+				.when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "folder/file.txt")
+				.then()
+				.statusCode(403)
+				.body("error.status", equalTo("PERMISSION_DENIED"));
+		given()
+				.header("Authorization", authorization)
+				.queryParam("generation", generation)
+				.when().post("/storage/v1/b/{bucket}/o/{object}/restore", bucket, "folder/file.txt")
+				.then()
+				.statusCode(200);
 	}
 
 	@Test

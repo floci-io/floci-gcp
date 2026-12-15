@@ -24,13 +24,15 @@ public class GcsAuthorizationService {
 		lookupDownscopedToken(authorization)
 				.ifPresent(token -> requireMatchingObject(token, bucket, objectName,
 						List.of(CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
-								CredentialAccessBoundaryParser.OBJECT_VIEWER)));
+								CredentialAccessBoundaryParser.OBJECT_VIEWER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireObjectWrite(String authorization, String bucket, String objectName) {
 		lookupDownscopedToken(authorization)
 				.ifPresent(token -> requireMatchingObject(token, bucket, objectName,
-						List.of(CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER)));
+						List.of(CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireObjectDelete(String authorization, String bucket, String objectName) {
@@ -42,7 +44,8 @@ public class GcsAuthorizationService {
 				.ifPresent(token -> requireMatchingRule(token, bucket,
 						CredentialAccessBoundaryRule.bucketResourceName(bucket), prefix == null ? "" : prefix,
 						List.of(CredentialAccessBoundaryParser.OBJECT_VIEWER,
-								CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER)));
+								CredentialAccessBoundaryParser.LEGACY_BUCKET_WRITER,
+								CredentialAccessBoundaryParser.OBJECT_USER)));
 	}
 
 	public void requireSourceReadAndDestinationWrite(String authorization, String srcBucket, String srcObject,

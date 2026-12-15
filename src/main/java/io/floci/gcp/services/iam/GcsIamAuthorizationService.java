@@ -162,6 +162,8 @@ public class GcsIamAuthorizationService {
             requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.restore");
             requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.create");
             if (copiesSourceAcl) {
+                // No Credential Access Boundary role floci-gcp supports grants storage.objects.setIamPolicy.
+                cabAuthorization.rejectDownscopedToken(authorizationHeader);
                 requireObjectIamPermission(authorizationHeader, bucket, object, "storage.objects.setIamPolicy");
             }
             return mutation.apply(deferredObjectDelete(authorizationHeader, bucket, object));

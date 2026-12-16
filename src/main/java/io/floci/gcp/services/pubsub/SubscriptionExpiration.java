@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
+import com.google.pubsub.v1.ExpirationPolicy;
 import io.floci.gcp.core.common.GcpException;
 
 import java.text.ParseException;
@@ -20,43 +21,77 @@ final class SubscriptionExpiration {
     private static final String JSON_NAME = "expirationPolicy";
     private static final String PROTO_NAME = "expiration_policy";
     private static final String TTL_PATH = PROTO_NAME + "." + TTL;
+    private static final String SECONDS_PATH = TTL_PATH + ".seconds";
+    private static final String NANOS_PATH = TTL_PATH + ".nanos";
     private static final Duration MINIMUM_TTL = Durations.fromHours(24);
     private static final String DEFAULT_TTL = Durations.toString(Durations.fromDays(31));
 
     private SubscriptionExpiration() {}
 
-    /** How an update mask names the policy. */
-    enum Mask {
-        NONE, TTL, WHOLE;
+    /** The parts of the policy that an update mask names. */
+    record Mask(boolean whole, boolean ttl, boolean seconds, boolean nanos) {
 
-        /** Reads proto field paths. A child of the policy other than the TTL is refused. */
+        static final Mask WHOLE = new Mask(true, false, false, false);
+
+        /** Reads proto field paths. The first one below the policy that names no field is refused. */
         static Mask of(List<String> paths) {
-            Mask mask = NONE;
             for (String path : paths) {
-                if (path.equals(PROTO_NAME)) {
-                    mask = WHOLE;
-                } else if (path.equals(TTL_PATH) || path.startsWith(TTL_PATH + ".")) {
-                    mask = mask == WHOLE ? WHOLE : TTL;
-                } else if (path.startsWith(PROTO_NAME + ".")) {
+                if (path.startsWith(PROTO_NAME + ".") && !path.equals(TTL_PATH)
+                        && !path.equals(SECONDS_PATH) && !path.equals(NANOS_PATH)) {
                     throw GcpException.invalidArgument("Invalid update_mask provided in the"
                             + " UpdateSubscriptionRequest: '" + path + "' is not a known Subscription field. Note"
                             + " that field paths must be of the form 'push_config' rather than 'pushConfig'.");
                 }
             }
-            return mask;
+            return new Mask(paths.contains(PROTO_NAME), paths.contains(TTL_PATH), paths.contains(SECONDS_PATH),
+                    paths.contains(NANOS_PATH));
+        }
+
+        boolean namesPolicy() {
+            return whole || ttl || seconds || nanos;
         }
     }
 
     /**
-     * The policy an update leaves, in the stored form. Without a policy in the request, a mask of the whole
-     * policy gives the default and a mask of the TTL alone gives a policy that never expires.
+     * The policy an update leaves, in the stored form, after a check of its TTL. Null as the request means it has
+     * no policy. Then a mask of the whole policy gives the default, and a mask of the TTL a policy that never
+     * expires. A mask of the seconds or the nanos alone changes that part of the TTL the subscription has.
      */
-    static Map<String, Object> updated(Mask mask, Map<String, Object> requested, Map<String, Object> stored) {
-        return switch (mask) {
-            case NONE -> stored;
-            case WHOLE -> requested == null ? null : new LinkedHashMap<>(requested);
-            case TTL -> requested == null ? new LinkedHashMap<>() : new LinkedHashMap<>(requested);
-        };
+    static Map<String, Object> updated(Mask mask, ExpirationPolicy requested, Map<String, Object> stored) {
+        if (!mask.namesPolicy()) {
+            return stored;
+        }
+        if (mask.whole() && requested == null) {
+            return null;
+        }
+        Duration ttl = requested != null && requested.hasTtl() ? requested.getTtl() : null;
+        if (!mask.whole() && !mask.ttl()) {
+            ttl = withParts(mask, ttl, parsed(served(stored).get(TTL)));
+        }
+        if (ttl != null) {
+            requireTtl(ttl);
+        }
+        return PubSubService.storedExpirationPolicy(policyWith(ttl));
+    }
+
+    private static Duration withParts(Mask mask, Duration requested, Duration current) {
+        Duration source = requested == null ? Duration.getDefaultInstance() : requested;
+        Duration.Builder merged = current == null ? Duration.newBuilder() : current.toBuilder();
+        if (mask.seconds()) {
+            merged.setSeconds(source.getSeconds());
+        }
+        if (mask.nanos()) {
+            merged.setNanos(source.getNanos());
+        }
+        return merged.build();
+    }
+
+    static ExpirationPolicy toProto(Map<String, Object> stored) {
+        return stored == null ? null : policyWith(parsed(stored.get(TTL)));
+    }
+
+    private static ExpirationPolicy policyWith(Duration ttl) {
+        return ttl == null ? ExpirationPolicy.getDefaultInstance() : ExpirationPolicy.newBuilder().setTtl(ttl).build();
     }
 
     /** A subscription stored without a policy has the default of 31 days. */

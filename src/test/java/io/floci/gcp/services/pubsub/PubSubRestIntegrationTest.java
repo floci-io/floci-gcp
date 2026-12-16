@@ -1396,16 +1396,26 @@ class PubSubRestIntegrationTest {
                 .body("expirationPolicy.ttl", equalTo("86400s"))
                 .body("messageRetentionDuration", equalTo("86400s"));
 
-        refusedSubscription("PATCH", base + "/subscriptions/week",
-                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000s\"}},"
-                        + " \"updateMask\": \"expirationPolicy.bogus\"}",
-                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'expiration_policy.bogus' is not a"
-                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
-                        + " than 'pushConfig'.");
+        for (String unknown : List.of("bogus", "ttl.bogus")) {
+            refusedSubscription("PATCH", base + "/subscriptions/week",
+                    "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000s\"}},"
+                            + " \"updateMask\": \"expirationPolicy." + unknown + "\"}",
+                    "Invalid update_mask provided in the UpdateSubscriptionRequest: 'expiration_policy." + unknown
+                            + "' is not a known Subscription field. Note that field paths must be of the form"
+                            + " 'push_config' rather than 'pushConfig'.");
+        }
         given().contentType("application/json")
                 .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}}, \"updateMask\": \"expirationPolicy.ttl\"}")
                 .when().patch(base + "/subscriptions/week")
                 .then().statusCode(200).body("expirationPolicy", anEmptyMap());
+        Map<String, String> partMasks = new LinkedHashMap<>();
+        partMasks.put("seconds", "864000s");
+        partMasks.put("nanos", "864000.250s");
+        partMasks.forEach((part, ttl) -> given().contentType("application/json")
+                .body("{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000.250s\"}},"
+                        + " \"updateMask\": \"expirationPolicy.ttl." + part + "\"}")
+                .when().patch(base + "/subscriptions/week")
+                .then().statusCode(200).body("expirationPolicy", equalTo(Map.of("ttl", ttl))));
         given().contentType("application/json")
                 .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}}, \"updateMask\": \"expirationPolicy\"}")
                 .when().patch(base + "/subscriptions/week")

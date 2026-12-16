@@ -518,23 +518,19 @@ public class PubSubService {
             throw filterNotMutable(stored.getName());
         }
         SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
-        boolean policyMasked = policyMask != SubscriptionExpiration.Mask.NONE;
+        boolean policyMasked = policyMask.namesPolicy();
         boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
-        Map<String, Object> expirationPolicy = stored.getExpirationPolicy();
-        if (policyMasked) {
-            if (subProto.getExpirationPolicy().hasTtl()) {
-                SubscriptionExpiration.requireTtl(subProto.getExpirationPolicy().getTtl());
-            }
-            expirationPolicy = SubscriptionExpiration.updated(policyMask, subProto.hasExpirationPolicy()
-                    ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null, expirationPolicy);
-        }
+        Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
+                subProto.hasExpirationPolicy() ? subProto.getExpirationPolicy() : null, stored.getExpirationPolicy());
+        // Outside the mask the retention may be no valid duration.
+        String requestedRetention = null;
         if (retentionMasked && subProto.hasMessageRetentionDuration()) {
             MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
+            requestedRetention = Durations.toString(subProto.getMessageRetentionDuration());
         }
         if (policyMasked || retentionMasked) {
-            SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
-                    subProto.hasMessageRetentionDuration()
-                            ? Durations.toString(subProto.getMessageRetentionDuration()) : null), expirationPolicy);
+            SubscriptionExpiration.requireRetentionWithinTtl(
+                    retentionAfterUpdate(stored, retentionMasked, requestedRetention), expirationPolicy);
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
@@ -668,13 +664,10 @@ public class PubSubService {
         SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
                 : SubscriptionExpiration.Mask.of(updateMaskPaths.stream()
                         .map(PubSubService::jsonMaskToProtoMask).toList());
-        boolean policyMasked = policyMask != SubscriptionExpiration.Mask.NONE;
+        boolean policyMasked = policyMask.namesPolicy();
         boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
-        if (policyMasked) {
-            SubscriptionExpiration.requireTtl(expirationPolicy);
-        }
-        Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask, expirationPolicy,
-                stored.getExpirationPolicy());
+        Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
+                SubscriptionExpiration.toProto(expirationPolicy), stored.getExpirationPolicy());
         if (retentionMasked) {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         }

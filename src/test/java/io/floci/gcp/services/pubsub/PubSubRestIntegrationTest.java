@@ -581,6 +581,64 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void ackRequestsWithoutAnIdOrWithABadIdAreRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-ack-ids";
+        String worker = "projects/pubsub-rest-ack-ids/subscriptions/worker";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        for (String name : List.of("worker", "other")) {
+            given().contentType("application/json")
+                    .body("{\"topic\": \"projects/pubsub-rest-ack-ids/topics/events\", \"ackDeadlineSeconds\": 600}")
+                    .when().put(base + "/subscriptions/" + name).then().statusCode(200);
+        }
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"messages\": [{\"data\": \"b25l\"}]}")
+                .when().post(base + "/topics/events:publish").then().statusCode(200);
+        String own = pulledAckId(base + "/subscriptions/worker");
+        String foreign = pulledAckId(base + "/subscriptions/other");
+
+        for (String method : List.of(":acknowledge", ":modifyAckDeadline")) {
+            for (String body : List.of("{}", "{\"ackIds\": []}", "{\"ackIds\": null}", "{\"ackIds\": [null]}")) {
+                refusedAck(base + "/subscriptions/worker" + method, body, 400, "INVALID_ARGUMENT",
+                        "You have not specified an ack ID in the request.");
+                refusedAck(base + "/subscriptions/missing" + method, body, 400, "INVALID_ARGUMENT",
+                        "You have not specified an ack ID in the request.");
+            }
+            for (String ackIds : List.of("[\"x\"]", "\"x\"", "[\"" + own + "\", \"x\"]")) {
+                refusedAck(base + "/subscriptions/worker" + method, "{\"ackIds\": " + ackIds + "}", 400,
+                        "INVALID_ARGUMENT", "You have passed an invalid ack ID to the service (ack_id=x).");
+            }
+            refusedAck(base + "/subscriptions/worker" + method, "{\"ackIds\": [\"" + foreign + "\"]}", 400,
+                    "INVALID_ARGUMENT", "You have passed a subscription that does not belong to the given ack ID"
+                            + " (resource=" + worker + ").");
+            refusedAck(base + "/subscriptions/missing" + method, "{\"ackIds\": [\"x\"]}", 404, "NOT_FOUND",
+                    "Subscription not found: projects/pubsub-rest-ack-ids/subscriptions/missing");
+        }
+
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"ackIds\": \"" + own + "\"}")
+                .when().post(base + "/subscriptions/worker:modifyAckDeadline").then().statusCode(200);
+        String redelivered = pulledAckId(base + "/subscriptions/worker");
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"ackIds\": \"" + redelivered + "\"}")
+                .when().post(base + "/subscriptions/worker:acknowledge").then().statusCode(200);
+    }
+
+    private static String pulledAckId(String subscriptionPath) {
+        return given().urlEncodingEnabled(false).contentType("application/json").body("{\"maxMessages\": 10}")
+                .when().post(subscriptionPath + ":pull")
+                .then().statusCode(200).body("receivedMessages.size()", equalTo(1))
+                .extract().path("receivedMessages[0].ackId");
+    }
+
+    private static void refusedAck(String path, String body, int code, String status, String message) {
+        given().urlEncodingEnabled(false).contentType("application/json").body(body)
+                .when().post(path)
+                .then().statusCode(code)
+                .body("error.status", equalTo(status))
+                .body("error.message", equalTo(message));
+    }
+
+    @Test
     void pullReportsDeliveryAttemptsAndNacksMoveTheMessageToTheDeadLetterTopic() {
         String project = "pubsub-rest-dlq-it";
         String base = "/v1/projects/" + project;

@@ -5,6 +5,7 @@ import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
+import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -288,8 +289,8 @@ class PubSubSubscriberControllerTest {
                     .addModifyDeadlineAckIds(ackId).addModifyDeadlineSeconds(0).build());
 
             assertEquals(Status.Code.PERMISSION_DENIED, Status.fromThrowable(responses.error.get()).getCode());
-            verify(observed, never()).acknowledgeWithoutNotification(eq(subscription), anyList());
-            verify(observed, never()).modifyAckDeadlineWithoutNotification(eq(subscription), anyList(), anyInt());
+            verify(observed, never()).applyAcks(eq(subscription), anyList());
+            verify(observed, never()).applyAckDeadline(eq(subscription), anyList(), anyInt());
         } finally {
             context.detach(previous);
         }
@@ -358,6 +359,28 @@ class PubSubSubscriberControllerTest {
         assertEquals(1, redelivered.size());
         assertEquals("hello", redelivered.get(0).getMessage().getData().toStringUtf8());
         assertEquals(first.get(0).getMessage().getMessageId(), redelivered.get(0).getMessage().getMessageId());
+    }
+
+    @Test
+    void acknowledgeOverGrpcRefusesAMalformedAckIdAndAMissingSubscription() {
+        String topic = "projects/p1/topics/t1";
+        String subscription = "projects/p1/subscriptions/s1";
+        service.createTopic(topic);
+        service.createSubscription(subscription, topic, 10);
+
+        RecordingObserver<Empty> malformed = new RecordingObserver<>();
+        controller.acknowledge(AcknowledgeRequest.newBuilder()
+                .setSubscription(subscription).addAckIds("x").build(), malformed);
+        RecordingObserver<Empty> missing = new RecordingObserver<>();
+        controller.acknowledge(AcknowledgeRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/missing").addAckIds("x").build(), missing);
+
+        Status status = Status.fromThrowable(malformed.error.get());
+        assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+        assertEquals("You have passed an invalid ack ID to the service (ack_id=x).", status.getDescription());
+        assertTrue(malformed.values.isEmpty());
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertTrue(missing.values.isEmpty());
     }
 
     @Test
@@ -767,6 +790,104 @@ class PubSubSubscriberControllerTest {
         Throwable error = responseObserver.error.get();
         assertNotNull(error);
         assertEquals(Status.Code.INVALID_ARGUMENT, ((StatusRuntimeException) error).getStatus().getCode());
+    }
+
+    @Test
+    void streamRequestWithABadAckOrDeadlineEndsTheStreamAndAppliesNothing() {
+        String topic = "projects/p1/topics/t1";
+        String subscription = "projects/p1/subscriptions/s1";
+        service.createTopic(topic);
+        service.createSubscription(subscription, topic, 600);
+        service.publish(topic, List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("kept")).build()));
+        String ackId = service.pull(subscription, 1).getFirst().getAckId();
+        String badId = "You have passed an invalid ack ID to the service (ack_id=x).";
+        String badDeadline = "Invalid ack deadline given (ack_deadline=601). The ack deadline must be between 0 and"
+                + " 600 seconds.";
+        String badCount = "Invalid arguments provided: the number of ack ids to modify must be equal to the number"
+                + " of ack deadlines.";
+
+        assertStreamEnds(subscription, badId, streamAcks(List.of(ackId, "x"), List.of(), List.of()));
+        assertStreamEnds(subscription, badId, streamAcks(List.of(ackId), List.of("x"), List.of(20)));
+        assertStreamEnds(subscription, badDeadline, streamAcks(List.of(ackId), List.of(ackId), List.of(601)));
+        assertStreamEnds(subscription, badCount, streamAcks(List.of(ackId), List.of(ackId), List.of()));
+        assertStreamEnds(subscription, badCount, streamAcks(List.of(), List.of(), List.of(20)));
+        // The acks are checked first, then the two lists, then each deadline with its ack ID.
+        assertStreamEnds(subscription, badId, streamAcks(List.of("x"), List.of(ackId), List.of()));
+        assertStreamEnds(subscription, badCount, streamAcks(List.of(), List.of("x"), List.of()));
+        assertStreamEnds(subscription, badDeadline, streamAcks(List.of(), List.of("x"), List.of(601)));
+        assertStreamEnds(subscription, badDeadline, streamAcks(List.of(), List.of(ackId, "x"), List.of(20, 601)));
+        assertStreamEnds(subscription, badId, streamAcks(List.of(), List.of("x", ackId), List.of(20, 601)));
+        assertTrue(service.pull(subscription, 10).isEmpty(), "the message must still be leased");
+
+        service.modifyAckDeadline(subscription, List.of(ackId), 0);
+        assertEquals(1, service.pull(subscription, 10).size(), "no refused request may ack the message");
+    }
+
+    @Test
+    void firstStreamRequestWithABadAckIdEndsTheStreamUnlessTheSubscriptionIsMissing() {
+        String topic = "projects/p1/topics/t1";
+        String subscription = "projects/p1/subscriptions/s1";
+        service.createTopic(topic);
+        service.createSubscription(subscription, topic, 600);
+
+        RecordingObserver<StreamingPullResponse> refused = new RecordingObserver<>();
+        controller.streamingPull(refused).onNext(StreamingPullRequest.newBuilder()
+                .setSubscription(subscription).addAckIds("x").build());
+        RecordingObserver<StreamingPullResponse> missing = new RecordingObserver<>();
+        controller.streamingPull(missing).onNext(StreamingPullRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/missing").addAckIds("x").build());
+
+        Status badId = Status.fromThrowable(refused.error.get());
+        assertEquals(Status.Code.INVALID_ARGUMENT, badId.getCode());
+        assertEquals("You have passed an invalid ack ID to the service (ack_id=x).", badId.getDescription());
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+    }
+
+    @Test
+    void ackIdOfAnotherSubscriptionOnAStreamIsIgnored() {
+        String topic = "projects/p1/topics/t1";
+        String subscription = "projects/p1/subscriptions/s1";
+        String other = "projects/p1/subscriptions/s2";
+        service.createTopic(topic);
+        service.createSubscription(subscription, topic, 600);
+        service.createSubscription(other, topic, 600);
+        service.publish(topic, List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("one")).build()));
+        String own = service.pull(subscription, 1).getFirst().getAckId();
+        String foreign = service.pull(other, 1).getFirst().getAckId();
+
+        RecordingObserver<StreamingPullResponse> responses = new RecordingObserver<>();
+        StreamObserver<StreamingPullRequest> requests = controller.streamingPull(responses);
+        requests.onNext(StreamingPullRequest.newBuilder().setSubscription(subscription).build());
+        requests.onNext(streamAcks(List.of(foreign), List.of(foreign), List.of(0)));
+        requests.onNext(streamAcks(List.of(foreign, own), List.of(), List.of()));
+
+        assertNull(responses.error.get());
+        requests.onCompleted();
+        service.modifyAckDeadline(subscription, List.of(own), 0);
+        assertTrue(service.pull(subscription, 10).isEmpty(), "the ack next to the foreign ID must count");
+        assertTrue(service.pull(other, 10).isEmpty(), "the other subscription must keep its lease");
+        service.modifyAckDeadline(other, List.of(foreign), 0);
+        assertEquals(1, service.pull(other, 10).size());
+    }
+
+    private void assertStreamEnds(String subscription, String message, StreamingPullRequest request) {
+        RecordingObserver<StreamingPullResponse> responses = new RecordingObserver<>();
+        StreamObserver<StreamingPullRequest> requests = controller.streamingPull(responses);
+        requests.onNext(StreamingPullRequest.newBuilder().setSubscription(subscription).build());
+        assertNull(responses.error.get());
+
+        requests.onNext(request);
+
+        Status status = Status.fromThrowable(responses.error.get());
+        assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+        assertEquals(message, status.getDescription());
+        assertTrue(responses.values.isEmpty());
+    }
+
+    private static StreamingPullRequest streamAcks(List<String> ackIds, List<String> modifiedIds,
+            List<Integer> deadlines) {
+        return StreamingPullRequest.newBuilder().addAllAckIds(ackIds).addAllModifyDeadlineAckIds(modifiedIds)
+                .addAllModifyDeadlineSeconds(deadlines).build();
     }
 
     @Test

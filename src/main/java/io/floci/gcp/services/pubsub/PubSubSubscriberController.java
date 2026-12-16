@@ -300,12 +300,20 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
 
     private record StreamDelivery(PubSubService.MessageListener listener, StreamFlowControl flowControl) {}
 
-    private void modifyStreamingAckDeadlines(String sub, StreamingPullRequest request, List<Runnable> followUps) {
+    // Pub/Sub refuses a stream request before it applies any part of it.
+    private static void requireValidAcks(StreamingPullRequest request) {
+        request.getAckIdsList().forEach(AckId::requireWellFormed);
         if (request.getModifyDeadlineAckIdsCount() != request.getModifyDeadlineSecondsCount()) {
-            throw GcpException.invalidArgument("modify_deadline_ack_ids has " + request.getModifyDeadlineAckIdsCount()
-                    + " entries but modify_deadline_seconds has " + request.getModifyDeadlineSecondsCount()
-                    + "; the two lists must have the same size.");
+            throw GcpException.invalidArgument("Invalid arguments provided: the number of ack ids to modify must be"
+                    + " equal to the number of ack deadlines.");
         }
+        for (int i = 0; i < request.getModifyDeadlineAckIdsCount(); i++) {
+            PubSubService.requireAckDeadlineInRange(request.getModifyDeadlineSeconds(i));
+            AckId.requireWellFormed(request.getModifyDeadlineAckIds(i));
+        }
+    }
+
+    private void modifyStreamingAckDeadlines(String sub, StreamingPullRequest request, List<Runnable> followUps) {
         LOG.debugf("streamingPull modifyAckDeadline subscription=%s ackIds=%d",
                 sub, request.getModifyDeadlineAckIdsCount());
         Map<Integer, List<String>> ackIdsByDeadline = new LinkedHashMap<>();
@@ -314,7 +322,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     .add(request.getModifyDeadlineAckIds(i));
         }
         for (Map.Entry<Integer, List<String>> entry : ackIdsByDeadline.entrySet()) {
-            followUps.add(service.modifyAckDeadlineWithoutNotification(sub, entry.getValue(), entry.getKey()));
+            followUps.add(service.applyAckDeadline(sub, entry.getValue(), entry.getKey()));
         }
     }
 
@@ -334,11 +342,12 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     if (closed.get()) {
                         return;
                     }
+                    requireValidAcks(request);
                     if (!request.getAckIdsList().isEmpty()) {
                         LOG.debugf("streamingPull ack subscription=%s ackIds=%d", sub, request.getAckIdsCount());
-                        followUps.add(service.acknowledgeWithoutNotification(sub, request.getAckIdsList()));
+                        followUps.add(service.applyAcks(sub, request.getAckIdsList()));
                     }
-                    if (request.getModifyDeadlineAckIdsCount() > 0 || request.getModifyDeadlineSecondsCount() > 0) {
+                    if (request.getModifyDeadlineAckIdsCount() > 0) {
                         modifyStreamingAckDeadlines(sub, request, followUps);
                     }
                     while (true) {

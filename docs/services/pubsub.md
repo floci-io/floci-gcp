@@ -438,6 +438,16 @@ A stream gets a message `stream-delivery-delay` after its `Publish` call has end
 a client that publishes and subscribes has the message ID before the message arrives. Pub/Sub does not
 promise that order. Unary `Pull` and redeliveries are not delayed.
 
+## Ack IDs
+
+`Acknowledge` and `ModifyAckDeadline` answer `INVALID_ARGUMENT` for a request without an ack ID, with
+a malformed one or with one of another subscription, and change nothing. An ack ID that expired or was
+already acknowledged is accepted.
+
+A malformed ack ID on `StreamingPull` ends the stream with `INVALID_ARGUMENT`, and nothing of that
+request is applied. An ack ID of another subscription is ignored on a stream. Pub/Sub does not refuse
+it either, but was seen to acknowledge the same message in the subscription of the stream.
+
 ## IAM Policies
 
 IAM policies on topics, subscriptions, and snapshots are stored and returned.

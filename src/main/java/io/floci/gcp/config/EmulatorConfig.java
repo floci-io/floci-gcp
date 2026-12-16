@@ -228,6 +228,8 @@ public interface EmulatorConfig {
 
         DatastoreServiceConfig datastore();
 
+        BigtableServiceConfig bigtable();
+
         IamServiceConfig iam();
 
         IamCredentialsServiceConfig iamcredentials();
@@ -436,6 +438,11 @@ public interface EmulatorConfig {
     }
 
     interface DatastoreServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface BigtableServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

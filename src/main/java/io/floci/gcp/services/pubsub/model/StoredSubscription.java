@@ -20,6 +20,7 @@ public class StoredSubscription {
     private String pushEndpoint;
     private String pushOidcServiceAccountEmail;
     private String pushOidcAudience;
+    private String pushEndpointVersion;
     private boolean retainAckedMessages;
     private String messageRetentionDuration;
     private Map<String, Object> bigQueryConfig;
@@ -70,6 +71,9 @@ public class StoredSubscription {
 
     public String getPushOidcAudience() { return pushOidcAudience; }
     public void setPushOidcAudience(String audience) { this.pushOidcAudience = audience; }
+
+    public String getPushEndpointVersion() { return pushEndpointVersion; }
+    public void setPushEndpointVersion(String version) { this.pushEndpointVersion = version; }
 
     public boolean isRetainAckedMessages() { return retainAckedMessages; }
     public void setRetainAckedMessages(boolean retainAckedMessages) { this.retainAckedMessages = retainAckedMessages; }

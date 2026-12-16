@@ -110,6 +110,44 @@ class CredentialAccessBoundaryParserTest {
 	}
 
 	@Test
+	void parsesFolderBoundaryWithObjectUser() {
+		List<CredentialAccessBoundaryRule> rules = parser.parse(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_USER,
+				"resource.name.startsWith('projects/_/buckets/bucket/objects/example-folder/')"
+						+ " || resource.name.startsWith('projects/_/buckets/bucket/folders/example-folder/')"
+						+ " || api.getAttribute('storage.googleapis.com/objectListPrefix', '').startsWith('example-folder/')"));
+
+		assertEquals(List.of(
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/objects/example-folder/"),
+						CredentialAccessBoundaryCondition.resourceName("projects/_/buckets/bucket/folders/example-folder/"),
+						CredentialAccessBoundaryCondition.listPrefix("example-folder/")),
+				rules.getFirst().getConditions());
+		assertEquals(List.of(CredentialAccessBoundaryParser.OBJECT_USER),
+				rules.getFirst().getAvailablePermissions());
+	}
+
+	@Test
+	void rejectsResourceNamePrefixOfAnUnknownCollection() {
+		assertInvalidGrant(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
+				"resource.name.startsWith('projects/_/buckets/bucket/foobar/data/')"));
+		assertInvalidGrant(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.LEGACY_OBJECT_READER,
+				"resource.name.startsWith('projects/_/buckets/bucket/object/data/')"));
+	}
+
+	@Test
+	void rejectsFolderPrefixOfAnotherBucket() {
+		assertInvalidGrant(cab(
+				"bucket",
+				CredentialAccessBoundaryParser.OBJECT_USER,
+				"resource.name.startsWith('projects/_/buckets/bucket-other/folders/data/')"));
+	}
+
+	@Test
 	void parsesBucketWideRuleWithoutAvailabilityCondition() {
 		List<CredentialAccessBoundaryRule> rules = parser.parse(cabWithoutCondition(
 				"bucket", CredentialAccessBoundaryParser.OBJECT_VIEWER));

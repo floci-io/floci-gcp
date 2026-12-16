@@ -84,11 +84,12 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     request.getFilter(),
                     request.hasPushConfig() ? request.getPushConfig().getPushEndpoint() : null,
                     PubSubService.PushOidcToken.of(request.getPushConfig()),
+                    request.getPushConfig().getAttributesMap(),
                     storedBigQueryConfig(request), storedExpirationPolicy(request),
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
                     request.getEnableMessageOrdering(), request.getEnableExactlyOnceDelivery());
-            responseObserver.onNext(buildSubscription(stored));
+            responseObserver.onNext(buildSubscription(stored, PushAttributes.ofCreated(stored)));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("createSubscription failed: %s", e.getMessage());
@@ -182,7 +183,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         try {
             FieldMask mask = request.hasUpdateMask() ? request.getUpdateMask() : FieldMask.getDefaultInstance();
             StoredSubscription stored = service.updateSubscription(request.getSubscription(), mask);
-            responseObserver.onNext(buildSubscription(stored));
+            responseObserver.onNext(buildSubscription(stored, PushAttributes.ofUpdated(
+                    PushAttributes.masked(mask.getPathsList()),
+                    request.getSubscription().getPushConfig().getAttributesMap(), stored)));
             responseObserver.onCompleted();
         } catch (Exception e) {
             LOG.warnf("updateSubscription failed: %s", e.getMessage());
@@ -523,6 +526,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     }
 
     private static Subscription buildSubscription(StoredSubscription stored) {
+        return buildSubscription(stored, null);
+    }
+
+    private static Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
         Subscription.Builder builder = Subscription.newBuilder()
                 .setName(stored.getName())
                 .setTopic(stored.getTopic())
@@ -548,6 +555,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                 pushConfig.setOidcToken(oidc);
             }
             builder.setPushConfig(pushConfig);
+        }
+        if (pushAttributes != null && stored.getBigQueryConfig() == null) {
+            builder.getPushConfigBuilder().putAllAttributes(pushAttributes);
         }
         String retention = MessageRetention.ofSubscription(
                 stored.getMessageRetentionDuration(), stored.getExpirationPolicy());

@@ -168,6 +168,8 @@ gcloud services enable pubsub.googleapis.com secretmanager.googleapis.com --proj
 | Cloud Storage (JSON, XML, gRPC) | `storage.googleapis.com` |
 | Firestore (gRPC) | `firestore.googleapis.com` |
 | Datastore (gRPC + REST) | `datastore.googleapis.com` |
+| Cloud Bigtable data API (gRPC) | `bigtable.googleapis.com` |
+| Cloud Bigtable table admin API (gRPC) | `bigtableadmin.googleapis.com` |
 | Cloud Tasks (gRPC) | `cloudtasks.googleapis.com` |
 | Cloud Scheduler (gRPC + REST) | `cloudscheduler.googleapis.com` |
 | Cloud KMS (gRPC + REST) | `cloudkms.googleapis.com` |

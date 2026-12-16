@@ -52,9 +52,9 @@ class StorageCheckpointTest {
         Path invalidParent = tempDir.resolve("not-a-directory-" + mode);
         Files.writeString(invalidParent, "file");
         StorageBackend<String, String> storage = open(mode, invalidParent.resolve("store"), STRING_MAP, 60_000);
-        if (mode == StorageMode.WAL) {
-            // floci-core's WAL write failures throw StorageException, which StorageExceptionMapper answers, and
-            // leave memory unchanged: the put that cannot reach the log fails, not a later checkpoint.
+        if (mode != StorageMode.HYBRID) {
+            // floci-core's persistent and WAL write failures throw StorageException, which StorageExceptionMapper
+            // answers, and leave memory unchanged: the put that cannot be saved fails, not a later checkpoint.
             assertThrows(StorageException.class, () -> storage.put("key", "value"));
             assertTrue(storage.get("key").isEmpty());
             close(storage);

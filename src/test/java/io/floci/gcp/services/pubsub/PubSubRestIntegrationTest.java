@@ -2197,4 +2197,49 @@ class PubSubRestIntegrationTest {
     private static String quoted(List<String> values) {
         return "[\"" + String.join("\", \"", values) + "\"]";
     }
+
+    @Test
+    void publishRefusesARequestThatPubSubRefusesAndStoresNoneOfItsMessages() {
+        String project = "rest-publish-checks";
+        String base = "/v1/projects/" + project;
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(200);
+
+        publish(base + "/topics/events", "{\"messages\": [{\"data\": \"eA==\"}, {}]}", 400,
+                "One or more messages in the publish request is empty. Each message must contain either"
+                        + " non-empty data, or at least one attribute.");
+        publish(base + "/topics/events", "{\"messages\": [{\"orderingKey\": \"k\"}]}", 400,
+                "One or more messages in the publish request is empty. Each message must contain either"
+                        + " non-empty data, or at least one attribute.");
+        publish(base + "/topics/events", "{}", 400,
+                "The value for message_count is too small. You passed 0 in the request, but the minimum value is 1.");
+        publish(base + "/topics/events", "{\"messages\": [{\"data\": \"eA==\", \"attributes\": {\"goog\": \"v\"}}]}",
+                400, "The request contains an attribute key that is not valid (key=goog). Attribute keys must be"
+                        + " non-empty and must not begin with 'goog' (case-insensitive).");
+        publish(base + "/topics/missing", "{\"messages\": [{}]}", 404,
+                "Topic not found: projects/" + project + "/topics/missing");
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"messages\": [{\"attributes\": {\"k\": null, \"googclient_traceparent\": \"t\"}}]}")
+                .when().post(base + "/topics/events:publish")
+                .then().statusCode(200).body("messageIds", hasSize(1));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"maxMessages\": 10}")
+                .when().post(base + "/subscriptions/reader:pull")
+                .then().statusCode(200)
+                .body("receivedMessages", hasSize(1))
+                .body("receivedMessages[0].message.attributes.k", equalTo(""))
+                .body("receivedMessages[0].message.attributes.googclient_traceparent", equalTo("t"));
+    }
+
+    private static void publish(String topicPath, String body, int status, String message) {
+        given().urlEncodingEnabled(false).contentType("application/json").body(body)
+                .when().post(topicPath + ":publish")
+                .then().statusCode(status)
+                .body("error.code", equalTo(status))
+                .body("error.message", equalTo(message));
+    }
 }

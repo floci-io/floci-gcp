@@ -145,7 +145,7 @@ public class PubSubRestController {
                             @PathParam("topic") String topicId,
                             Map<String, Object> body) {
         List<PubsubMessage> messages = messages(RestFieldNames.toJsonNames(body, PublishRequest.getDescriptor()));
-        List<String> ids = service.publish(topicName(project, topicId), messages);
+        List<String> ids = service.publishRequest(topicName(project, topicId), messages);
         return Response.ok(Map.of("messageIds", ids)).build();
     }
 
@@ -651,10 +651,7 @@ public class PubSubRestController {
                 if (data != null) {
                     builder.setData(ByteString.copyFrom(ProtoJsonBytes.decode(data, "messages[" + i + "].data")));
                 }
-                Map<String, String> attributes = stringMap(map, "attributes");
-                if (attributes != null) {
-                    builder.putAllAttributes(attributes);
-                }
+                builder.putAllAttributes(messageAttributes(map));
                 String orderingKey = stringValue(map, "orderingKey");
                 if (orderingKey != null) {
                     builder.setOrderingKey(orderingKey);
@@ -663,6 +660,18 @@ public class PubSubRestController {
             }
         }
         return messages;
+    }
+
+    // Pub/Sub reads a null attribute value as an empty string.
+    private static Map<String, String> messageAttributes(Map<?, ?> message) {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        if (value(message, "attributes") instanceof Map<?, ?> raw) {
+            for (Map.Entry<?, ?> entry : raw.entrySet()) {
+                attributes.put(String.valueOf(entry.getKey()),
+                        entry.getValue() == null ? "" : entry.getValue().toString());
+            }
+        }
+        return attributes;
     }
 
     private static List<String> updateMaskPaths(String updateMask) {

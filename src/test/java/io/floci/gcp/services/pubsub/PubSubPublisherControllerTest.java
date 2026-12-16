@@ -1,11 +1,15 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.ListTopicsRequest;
 import com.google.pubsub.v1.ListTopicsResponse;
 import com.google.pubsub.v1.MessageStoragePolicy;
+import com.google.pubsub.v1.PublishRequest;
+import com.google.pubsub.v1.PublishResponse;
+import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateTopicRequest;
 import io.floci.core.storage.InMemoryStorage;
@@ -386,6 +390,42 @@ class PubSubPublisherControllerTest {
         controller.updateTopic(UpdateTopicRequest.newBuilder().setTopic(topic)
                 .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(maskPaths))).build(), recorder);
         return recorder.only();
+    }
+
+    @Test
+    void publishRefusesARequestWithAnEmptyMessageAndStoresNoneOfItsMessages() {
+        String subscription = "projects/p1/subscriptions/s1";
+        service.createTopic(TOPIC);
+        service.createSubscription(subscription, TOPIC, 10);
+        PubsubMessage valid = PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("x")).build();
+
+        Recorder<PublishResponse> refused = new Recorder<>();
+        controller.publish(PublishRequest.newBuilder().setTopic(TOPIC)
+                .addMessages(valid).addMessages(PubsubMessage.getDefaultInstance()).build(), refused);
+
+        assertEquals(Status.Code.INVALID_ARGUMENT, refused.failure());
+        assertEquals("One or more messages in the publish request is empty. Each message must contain either"
+                + " non-empty data, or at least one attribute.", refused.description());
+        assertEquals(List.of(), service.pull(subscription, 10));
+
+        Recorder<PublishResponse> published = new Recorder<>();
+        controller.publish(PublishRequest.newBuilder().setTopic(TOPIC).addMessages(valid).build(), published);
+        assertEquals(1, published.only().getMessageIdsCount());
+        assertEquals(1, service.pull(subscription, 10).size());
+    }
+
+    @Test
+    void publishReportsAMissingTopicBeforeARequestWithoutMessages() {
+        Recorder<PublishResponse> missing = new Recorder<>();
+        controller.publish(PublishRequest.newBuilder().setTopic(TOPIC).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, missing.failure());
+
+        service.createTopic(TOPIC);
+        Recorder<PublishResponse> refused = new Recorder<>();
+        controller.publish(PublishRequest.newBuilder().setTopic(TOPIC).build(), refused);
+        assertEquals(Status.Code.INVALID_ARGUMENT, refused.failure());
+        assertEquals("The value for message_count is too small. You passed 0 in the request, but the minimum"
+                + " value is 1.", refused.description());
     }
 
     private static final class Recorder<T> implements StreamObserver<T> {

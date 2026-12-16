@@ -395,6 +395,22 @@ the request has no policy, such an update removes the stored one.
 removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
 organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.
 
+## Publish Request Checks
+
+`Publish` answers `INVALID_ARGUMENT` over gRPC and REST for a request that Pub/Sub refuses, and stores
+none of its messages:
+
+- no message, or more than 1000 messages
+- a message without data and without attributes
+- an attribute key that is empty, or that starts with `goog` in any case. The `googclient_` keys that the
+  client libraries send for tracing and schemas are accepted
+- an attribute key over 256 bytes, an attribute value over 1024 bytes, or more than 100 attributes on a
+  message
+- an ordering key over 1024 bytes
+
+Messages that floci publishes itself, such as dead letters, Cloud Storage notifications and Cloud Scheduler
+jobs, are not checked.
+
 ## Publish Request Size
 
 gRPC `Publish` accepts a request of up to 10,000,000 bytes and answers `INVALID_ARGUMENT` for a larger

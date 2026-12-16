@@ -1084,6 +1084,11 @@ public class PubSubService {
     // ── Pull ───────────────────────────────────────────────────────────────────
 
     public List<ReceivedMessage> pull(String subName, int maxMessages) {
+        // Pub/Sub reports this before a missing subscription.
+        if (maxMessages <= 0) {
+            throw GcpException.invalidArgument(
+                    "You have passed an invalid argument to the service (argument=max_messages).");
+        }
         return pull(subName, maxMessages, 0).messages();
     }
 

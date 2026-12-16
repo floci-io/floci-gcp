@@ -151,8 +151,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void pull(PullRequest request, StreamObserver<PullResponse> responseObserver) {
         LOG.debugf("pull subscription=%s maxMessages=%d", request.getSubscription(), request.getMaxMessages());
         try {
-            int max = request.getMaxMessages() > 0 ? request.getMaxMessages() : 1;
-            List<ReceivedMessage> messages = service.pull(request.getSubscription(), max);
+            List<ReceivedMessage> messages = service.pull(request.getSubscription(), request.getMaxMessages());
             LOG.debugf("pull subscription=%s returned=%d", request.getSubscription(), messages.size());
             responseObserver.onNext(PullResponse.newBuilder().addAllReceivedMessages(messages).build());
             responseObserver.onCompleted();

@@ -255,13 +255,12 @@ public class PubSubRestController {
                          @PathParam("subscription") String subscriptionId,
                          Map<String, Object> body) {
         body = RestFieldNames.toJsonNames(body, PullRequest.getDescriptor());
-        int maxMessages = int32Value(body, "maxMessages", "max_messages");
         List<Map<String, Object>> messages = service.pull(
-                        subscriptionName(project, subscriptionId), maxMessages > 0 ? maxMessages : 1)
+                        subscriptionName(project, subscriptionId), int32Value(body, "maxMessages", "max_messages"))
                 .stream()
                 .map(PubSubRestController::receivedMessageResponse)
                 .toList();
-        return Response.ok(Map.of("receivedMessages", messages)).build();
+        return Response.ok(messages.isEmpty() ? Map.of() : Map.of("receivedMessages", messages)).build();
     }
 
     @POST

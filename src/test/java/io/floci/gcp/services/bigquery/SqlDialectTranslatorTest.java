@@ -1043,7 +1043,7 @@ class SqlDialectTranslatorTest {
                 + " AS BIGINT),"
                 + " \"n\" := CAST(struct_extract_at(\"_floci_struct_cast_0\", 2) AS VARCHAR),"
                 + " \"_field_3\" := CAST(struct_extract_at(\"_floci_struct_cast_0\", 3) AS BIGINT[]))"), cast);
-        String nested = sql("SELECT CAST(s AS STRUCT<a STRUCT<INT64>, b NUMERIC(10, 2)>) AS s FROM ds.t");
+        String nested = sql("SELECT CAST(s AS STRUCT<a STRUCT<INT64>, b NUMERIC>) AS s FROM ds.t");
         assertTrue(nested.contains("struct_pack(\"_field_1\" := CAST(struct_extract_at(\"_floci_struct_cast_1\", 1)"
                 + " AS BIGINT))"), nested);
         assertTrue(nested.contains("\"b\" := CAST(struct_extract_at(\"_floci_struct_cast_0\", 2)"

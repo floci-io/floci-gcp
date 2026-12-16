@@ -131,6 +131,12 @@ public class PubSubService {
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
+    // Runs the stream deliveries of a due wake, so that they do not hold up the lease expiry thread.
+    private final ExecutorService streamWakeExecutor;
+    private final Set<String> pendingStreamWakes = ConcurrentHashMap.newKeySet();
+    // How long a stream waits for a message after its Publish call has ended, so that a publisher
+    // has the message ID before its subscriber gets the message.
+    private final Duration streamDeliveryDelay;
     private final Clock clock;
     // Null outside tests: a push then waits the subscription's ack deadline.
     private final Duration pushRequestTimeoutOverride;
@@ -152,8 +158,11 @@ public class PubSubService {
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
+        this.streamWakeExecutor = Executors.newCachedThreadPool();
         this.clock = Clock.systemUTC();
         this.pushRequestTimeoutOverride = null;
+        Duration configuredDelay = config.services().pubsub().streamDeliveryDelay();
+        this.streamDeliveryDelay = configuredDelay.isNegative() ? Duration.ZERO : configuredDelay;
         this.topicStore = storageFactory.createGlobal("pubsub-topics", "pubsub-topics.json",
                 new TypeReference<Map<String, StoredTopic>>() {});
         this.subStore = storageFactory.createGlobal("pubsub-subs", "pubsub-subs.json",
@@ -196,6 +205,19 @@ public class PubSubService {
             ScheduledExecutorService pushRetryExecutor,
             Duration pushRequestTimeoutOverride,
             IamCredentialsService iamCredentialsService) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                iamCredentialsService, Duration.ZERO);
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService,
+            Duration streamDeliveryDelay) {
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
@@ -205,8 +227,10 @@ public class PubSubService {
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = pushRetryExecutor;
         this.leaseExpiryExecutor = Executors.newSingleThreadScheduledExecutor();
+        this.streamWakeExecutor = Executors.newCachedThreadPool();
         this.clock = clock;
         this.pushRequestTimeoutOverride = pushRequestTimeoutOverride;
+        this.streamDeliveryDelay = streamDeliveryDelay;
         this.serviceRegistry = null;
         this.config = null;
         this.grpcServerManager = null;
@@ -224,6 +248,7 @@ public class PubSubService {
         leaseExpiryExecutor.shutdownNow();
         pushRetryExecutor.shutdownNow();
         pushDeliveryExecutor.shutdownNow();
+        streamWakeExecutor.shutdownNow();
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -844,7 +869,17 @@ public class PubSubService {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
+        StreamHold hold = streamDeliveryDelay.isZero() ? null : new StreamHold();
+        try {
+            return publish(topicName, messages, hold);
+        } finally {
+            if (hold != null) {
+                hold.due = clock.instant().plus(streamDeliveryDelay);
+            }
+        }
+    }
 
+    private List<String> publish(String topicName, List<PubsubMessage> messages, StreamHold hold) {
         List<String> messageIds = new ArrayList<>();
         Instant publishedAt = clock.instant();
         String now = publishedAt.toString();
@@ -877,7 +912,7 @@ public class PubSubService {
                             submitPush(sub, stored);
                         } else {
                             queues.computeIfAbsent(entry, k -> new ConcurrentLinkedDeque<>())
-                                    .add(new QueuedMessage(stored, 0));
+                                    .add(new QueuedMessage(stored, 0, hold));
                             queued.add(entry);
                         }
                         fanOut++;
@@ -1096,8 +1131,10 @@ public class PubSubService {
     }
 
     // A stream gets no more than its flow control allows, and one response serializes to maxBytes at most
-    // unless its first message is larger. Pub/Sub sends the messages of an ordering key down one stream:
-    // here the oldest open stream of a subscription with message ordering gets them all.
+    // unless its first message is larger. A message whose Publish call ended less than the stream delivery
+    // delay ago stays in the queue, and the streams are woken when it is due. Pub/Sub sends the messages
+    // of an ordering key down one stream: here the oldest open stream of a subscription with message
+    // ordering gets them all.
     PullResult pullForStream(String subName, long maxBytes, int streamAckDeadlineSeconds,
             MessageListener stream, StreamFlowControl flowControl) {
         return pull(subName, Integer.MAX_VALUE, maxBytes, streamAckDeadlineSeconds, stream, flowControl);
@@ -1124,6 +1161,7 @@ public class PubSubService {
         List<ReceivedMessage> result = new ArrayList<>();
         int count = 0;
         long resultBytes = 0;
+        Duration streamWait = Duration.ZERO;
         while (count < maxMessages) {
             String ackId = UUID.randomUUID().toString();
             Lease lease;
@@ -1139,6 +1177,12 @@ public class PubSubService {
                 }
                 if (flowControl != null && !flowControl.hasRoom(deliveredMap.keySet())) {
                     break;
+                }
+                if (flowControl != null) {
+                    streamWait = streamDeliveryWait(queued.hold());
+                    if (streamWait.isPositive()) {
+                        break;
+                    }
                 }
                 resultBytes += responseBytes;
                 // Only holders of this lock change the head of the queue, so this takes the message peeked at.
@@ -1175,6 +1219,9 @@ public class PubSubService {
             count++;
         }
         LOG.debugf("pull subscription=%s returned=%d", subName, result.size());
+        if (streamWait.isPositive()) {
+            wakeStreamsAfter(subName, streamWait);
+        }
         return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
@@ -1185,6 +1232,43 @@ public class PubSubService {
         }
         Iterator<MessageListener> open = subscriptionListeners.iterator();
         return !open.hasNext() || open.next() == stream;
+    }
+
+    private Duration streamDeliveryWait(StreamHold hold) {
+        if (hold == null) {
+            return Duration.ZERO;
+        }
+        Instant due = hold.due;
+        if (due == null) {
+            return streamDeliveryDelay;
+        }
+        Duration wait = Duration.between(clock.instant(), due);
+        // A wait over the delay means the clock went back: deliver instead of holding the message.
+        return wait.compareTo(streamDeliveryDelay) > 0 ? Duration.ZERO : wait;
+    }
+
+    private void wakeStreamsAfter(String subName, Duration wait) {
+        if (!pendingStreamWakes.add(subName)) {
+            return;
+        }
+        try {
+            leaseExpiryExecutor.schedule(() -> wakeStreams(subName), wait.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            pendingStreamWakes.remove(subName);
+            LOG.debugf("stream wake dropped, the service is shutting down: subscription=%s", subName);
+        }
+    }
+
+    private void wakeStreams(String subName) {
+        try {
+            streamWakeExecutor.execute(() -> {
+                pendingStreamWakes.remove(subName);
+                notifyListeners(subName);
+            });
+        } catch (RejectedExecutionException e) {
+            pendingStreamWakes.remove(subName);
+            LOG.debugf("stream wake dropped, the service is shutting down: subscription=%s", subName);
+        }
     }
 
     private static long flowControlBytes(StoredMessage message) {
@@ -1452,7 +1536,19 @@ public class PubSubService {
 
     // A message waiting in one subscription's queue. The count is per subscription, which a shared StoredMessage
     // can't hold, and it survives nacks, expiry and seeks like GCP's delivery attempt does.
-    private record QueuedMessage(StoredMessage message, int deliveryCount) {}
+    // The hold is set on a first delivery only, so a redelivery goes to a stream at once.
+    private record QueuedMessage(StoredMessage message, int deliveryCount, StreamHold hold) {
+        QueuedMessage(StoredMessage message, int deliveryCount) {
+            this(message, deliveryCount, null);
+        }
+    }
+
+    // One Publish call. Its messages stay out of the streams until the call has stored them all and the
+    // stream delivery delay has passed after that, however long the call takes.
+    private static final class StreamHold {
+        // Null while the call runs.
+        volatile Instant due;
+    }
 
     // A snapshot's retained messages. Guarded by the topic's lock; the expiry follows UpdateSnapshot.
     private static final class Backlog {

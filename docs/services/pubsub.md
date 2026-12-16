@@ -8,6 +8,7 @@ It also exposes the Pub/Sub REST v1 JSON surface used by tools such as Terraform
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_PUBSUB_ENABLED` | `true` | Enable/disable Pub/Sub |
+| `FLOCI_GCP_SERVICES_PUBSUB_STREAM_DELIVERY_DELAY` | `10ms` | How long after Publish a message stays out of StreamingPull. `0` delivers it at once |
 
 ## Emulator Variable
 
@@ -432,6 +433,10 @@ different size, so it can stop a few messages earlier or later than the emulator
 
 On a subscription with message ordering, the oldest open stream receives every message. Pub/Sub
 spreads the ordering keys over the open streams.
+
+A stream gets a message `stream-delivery-delay` after its `Publish` call has ended, 10 ms by default, so
+a client that publishes and subscribes has the message ID before the message arrives. Pub/Sub does not
+promise that order. Unary `Pull` and redeliveries are not delayed.
 
 ## IAM Policies
 

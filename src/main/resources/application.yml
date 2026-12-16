@@ -110,6 +110,7 @@ floci-gcp:
       soft-delete-sweep-interval-seconds: 3600
     pubsub:
       enabled: true
+      stream-delivery-delay: 10ms          # StreamingPull gets a message this long after Publish, 0 delivers it at once
     firestore:
       enabled: true
     datastore:

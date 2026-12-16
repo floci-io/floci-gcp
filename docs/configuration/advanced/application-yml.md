@@ -66,6 +66,7 @@ floci-gcp:
       upload-session-sweep-interval-seconds: 3600   # 0 disables the sweeper
     pubsub:
       enabled: true
+      stream-delivery-delay: 10ms                   # StreamingPull gets a message this long after Publish
     firestore:
       enabled: true
     datastore:

@@ -478,5 +478,9 @@ class CloudDnsServiceTest {
                 new PersistentStorage<>(file, new TypeReference<Map<String, RecordSet>>() {});
         reloaded.load();
         assertEquals(savedRecordSets.keys(), reloaded.keys());
+        // The batch replaces a set under the same key, so the saved address is what shows a write that slipped through.
+        assertEquals(List.of(List.of("10.0.0.1")), reloaded.scan(key -> true).stream()
+                .filter(set -> set.name().equals("www.unit.example.") && set.type().equals("A"))
+                .map(RecordSet::rrdatas).toList());
     }
 }

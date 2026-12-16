@@ -1,6 +1,7 @@
 package io.floci.gcp.services.clouddns;
 
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
@@ -444,9 +445,11 @@ public class CloudDnsService {
     }
 
     /**
-     * Checks the whole change against the stored sets, then applies it: deletions before
-     * additions, so one change can replace a set. Every check runs before the first write, so a
-     * refused change leaves the stored sets as they were. Caller holds the write lock.
+     * Checks the whole change against the stored sets, then applies it as one batch: deletions
+     * before additions, so one change can replace a set. Every check runs before the write, so a
+     * refused change leaves the stored sets as they were, and a batch that cannot be saved throws
+     * without applying any of it. Caller holds the write lock and records the change only after
+     * this returns.
      */
     private void applyChange(String zoneKey, Map<String, Object> zone,
                              List<RecordSet> deletions, Function<RecordSet, String> deletionField,
@@ -485,8 +488,7 @@ public class CloudDnsService {
                         + type + "' at the apex.").withReason("invalidZoneApex");
             }
         }
-        removed.keySet().forEach(recordSets::delete);
-        added.forEach(recordSets::put);
+        recordSets.apply(StorageBatch.of(added, removed.keySet()));
     }
 
     /** A name holds either one CNAME set or sets of other types, as DNS requires and Cloud DNS enforces. */

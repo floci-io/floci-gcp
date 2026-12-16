@@ -1640,6 +1640,7 @@ final class SqlDialectTranslator {
         collectCteNames();
         typeDecimalLiterals();
         castNumericAverages();
+        refuseParameterizedTypedLiterals("; failed to parse CREATE [TEMP] FUNCTION statement");
         rewriteTypedArrayLiterals();
         refuseParameterizedCasts();
         rewriteArraySubscripts();
@@ -3301,6 +3302,7 @@ final class SqlDialectTranslator {
         coerceLowercaseTemporalParameters();
         typeDecimalLiterals();
         castNumericAverages();
+        refuseParameterizedTypedLiterals("");
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
@@ -4351,6 +4353,7 @@ final class SqlDialectTranslator {
         rewriteUnpivotStars();
         augmentPivotStarExclusions();
         nameNestedDuplicateOutputs();
+        refuseParameterizedTypedLiterals("");
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
@@ -13144,6 +13147,36 @@ final class SqlDialectTranslator {
                 if (target.get(k).kind == Kind.IDENT && COERCION_TYPE_NAMES.containsKey(target.get(k).upper())
                         && target.get(k + 1).isPunct("(")) {
                     throw invalidQuery("Parameterized types are not allowed in CAST expressions.");
+                }
+            }
+        }
+    }
+
+    /**
+     * BigQuery refuses a parameterized type in a typed literal's declared type, {@code ARRAY<STRING(10)>['a']} or
+     * {@code STRUCT<a STRING(10)>('x')}, before it checks the values, while DuckDB would run it with the parameter
+     * dropped. A literal is recognized as {@link #rewriteTypedArrayLiterals} and
+     * {@link #rewriteTypedStructConstructors} recognize it, before they write it as a CAST, so
+     * {@link #refuseParameterizedCasts} sees only the casts the query wrote. {@code suffix} ends the message, as
+     * BigQuery ends it in a temporary function's body.
+     */
+    private void refuseParameterizedTypedLiterals(String suffix) {
+        for (int i = 0; i < tokens.size(); i++) {
+            boolean array = tokens.get(i).isKeyword("ARRAY");
+            if (!array && !tokens.get(i).isKeyword("STRUCT")) {
+                continue;
+            }
+            int openAngle = nextSignificant(i + 1, tokens.size());
+            int closeAngle = openAngle < 0 || !tokens.get(openAngle).isPunct("<") ? -1 : matchingTypeAngle(openAngle);
+            int value = closeAngle < 0 ? -1 : nextSignificant(closeAngle + 1, tokens.size());
+            if (value < 0 || !tokens.get(value).isPunct(array ? "[" : "(")) {
+                continue;
+            }
+            List<Token> type = significant(openAngle + 1, closeAngle);
+            for (int k = 0; k + 1 < type.size(); k++) {
+                if (type.get(k).kind == Kind.IDENT && COERCION_TYPE_NAMES.containsKey(type.get(k).upper())
+                        && type.get(k + 1).isPunct("(")) {
+                    throw invalidQuery("Parameterized types are not supported in literal value construction" + suffix);
                 }
             }
         }

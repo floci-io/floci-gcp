@@ -1,12 +1,18 @@
 package io.floci.gcp.services.clouddns;
 
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageException;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.clouddns.model.ManagedZoneRecord;
 import io.floci.gcp.services.clouddns.model.RecordSet;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -444,5 +450,33 @@ class CloudDnsServiceTest {
 
         assertEquals(404, refused(() -> service.getZone("other-project", id)).getHttpStatus());
         assertEquals(404, refused(() -> service.createRecordSet("other-project", id, WWW)).getHttpStatus());
+    }
+
+    @Test
+    void changeWhoseRecordSetsCannotBeSavedLeavesTheZoneAsItWas(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("clouddns-rrsets.json");
+        PersistentStorage<String, RecordSet> savedRecordSets =
+                new PersistentStorage<>(file, new TypeReference<Map<String, RecordSet>>() {});
+        CloudDnsService saving = new CloudDnsService(zones, savedRecordSets, changes, operations, null, null);
+        saving.createZone(PROJECT, ZONE);
+        saving.createRecordSet(PROJECT, "unit", WWW);
+        int changesBefore = ((List<?>) saving.listChanges(PROJECT, "unit", null, null, null, null)
+                .get("changes")).size();
+        // A directory where the store writes its temporary file makes every save of the store fail.
+        Files.createDirectory(tempDir.resolve("clouddns-rrsets.json.tmp"));
+
+        assertThrows(StorageException.class, () -> saving.createChange(PROJECT, "unit", Map.of(
+                "deletions", List.of(WWW), "additions", List.of(a("www.unit.example.", "10.0.0.2")))));
+
+        assertEquals(List.of("10.0.0.1"), saving.getRecordSet(PROJECT, "unit", "www.unit.example.", "A")
+                .get("rrdatas"));
+        assertTrue(names(saving.listRecordSets(PROJECT, "unit", null, null, null, null), "rrsets", "name")
+                .contains("www.unit.example."));
+        assertEquals(changesBefore, ((List<?>) saving.listChanges(PROJECT, "unit", null, null, null, null)
+                .get("changes")).size());
+        PersistentStorage<String, RecordSet> reloaded =
+                new PersistentStorage<>(file, new TypeReference<Map<String, RecordSet>>() {});
+        reloaded.load();
+        assertEquals(savedRecordSets.keys(), reloaded.keys());
     }
 }

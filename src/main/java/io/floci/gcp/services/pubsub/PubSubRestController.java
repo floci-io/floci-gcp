@@ -3,8 +3,18 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
+import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.ModifyAckDeadlineRequest;
+import com.google.pubsub.v1.ModifyPushConfigRequest;
+import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PubsubMessage;
+import com.google.pubsub.v1.PullRequest;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.Subscription;
+import com.google.pubsub.v1.Topic;
+import com.google.pubsub.v1.UpdateSnapshotRequest;
+import com.google.pubsub.v1.UpdateSubscriptionRequest;
+import com.google.pubsub.v1.UpdateTopicRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
@@ -71,6 +81,7 @@ public class PubSubRestController {
     public Response createTopic(@PathParam("project") String project,
                                 @PathParam("topic") String topicId,
                                 Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, Topic.getDescriptor());
         String name = topicName(project, topicId);
         LOG.infof("REST create Pub/Sub topic name=%s", name);
         StoredTopic topic = service.createTopic(name, stringMap(body, "labels"),
@@ -108,11 +119,14 @@ public class PubSubRestController {
     public Response updateTopic(@PathParam("project") String project,
                                 @PathParam("topic") String topicId,
                                 @QueryParam("updateMask") String updateMask,
+                                @QueryParam("update_mask") String protoUpdateMask,
                                 Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, UpdateTopicRequest.getDescriptor());
         Map<String, Object> topicBody = updateResource(body, "topic");
         StoredTopic topic = service.updateTopic(topicName(project, topicId),
                 stringMap(topicBody, "labels"), messageRetention(topicBody, "topic.message_retention_duration"),
-                TopicMessageStoragePolicy.fromRest(topicBody, "topic"), updateMaskPaths(updateMask(updateMask, body)));
+                TopicMessageStoragePolicy.fromRest(topicBody, "topic"),
+                updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -130,7 +144,7 @@ public class PubSubRestController {
     public Response publish(@PathParam("project") String project,
                             @PathParam("topic") String topicId,
                             Map<String, Object> body) {
-        List<PubsubMessage> messages = messages(body);
+        List<PubsubMessage> messages = messages(RestFieldNames.toJsonNames(body, PublishRequest.getDescriptor()));
         List<String> ids = service.publish(topicName(project, topicId), messages);
         return Response.ok(Map.of("messageIds", ids)).build();
     }
@@ -140,13 +154,14 @@ public class PubSubRestController {
     public Response createSubscription(@PathParam("project") String project,
                                        @PathParam("subscription") String subscriptionId,
                                        Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, Subscription.getDescriptor());
         String name = subscriptionName(project, subscriptionId);
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         StoredSubscription subscription = service.createSubscription(
                 name,
                 topic,
-                intValue(body, "ackDeadlineSeconds"),
+                int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"),
                 stringMap(body, "labels"),
                 booleanValue(body, "retainAckedMessages"),
                 messageRetention(body, "message_retention_duration"),
@@ -158,7 +173,7 @@ public class PubSubRestController {
                 expirationPolicy(body),
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
-                maxDeliveryAttempts(body),
+                maxDeliveryAttempts(body, "dead_letter_policy"),
                 booleanValue(body, "enableMessageOrdering"),
                 booleanValue(body, "enableExactlyOnceDelivery"));
         return Response.ok(subscriptionResponse(subscription, PushAttributes.ofCreated(subscription))).build();
@@ -194,13 +209,16 @@ public class PubSubRestController {
     public Response updateSubscription(@PathParam("project") String project,
                                        @PathParam("subscription") String subscriptionId,
                                        @QueryParam("updateMask") String updateMask,
+                                       @QueryParam("update_mask") String protoUpdateMask,
                                        Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, UpdateSubscriptionRequest.getDescriptor());
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
-        List<String> maskPaths = updateMaskPaths(updateMask(updateMask, body));
+        List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
+        int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
-                intValue(subscriptionBody, "ackDeadlineSeconds"),
+                int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
                 stringMap(subscriptionBody, "labels"),
                 optionalBooleanValue(subscriptionBody, "retainAckedMessages"),
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
@@ -212,7 +230,7 @@ public class PubSubRestController {
                 expirationPolicy(subscriptionBody),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
-                maxDeliveryAttempts(subscriptionBody) == 0 ? null : maxDeliveryAttempts(subscriptionBody),
+                maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
                 maskPaths);
@@ -236,7 +254,8 @@ public class PubSubRestController {
     public Response pull(@PathParam("project") String project,
                          @PathParam("subscription") String subscriptionId,
                          Map<String, Object> body) {
-        int maxMessages = intValue(body, "maxMessages");
+        body = RestFieldNames.toJsonNames(body, PullRequest.getDescriptor());
+        int maxMessages = int32Value(body, "maxMessages", "max_messages");
         List<Map<String, Object>> messages = service.pull(
                         subscriptionName(project, subscriptionId), maxMessages > 0 ? maxMessages : 1)
                 .stream()
@@ -250,6 +269,7 @@ public class PubSubRestController {
     public Response acknowledge(@PathParam("project") String project,
                                 @PathParam("subscription") String subscriptionId,
                                 Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, AcknowledgeRequest.getDescriptor());
         service.acknowledge(subscriptionName(project, subscriptionId), stringList(body, "ackIds"));
         return Response.ok(Map.of()).build();
     }
@@ -259,6 +279,7 @@ public class PubSubRestController {
     public Response modifyAckDeadline(@PathParam("project") String project,
                                       @PathParam("subscription") String subscriptionId,
                                       Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, ModifyAckDeadlineRequest.getDescriptor());
         service.modifyAckDeadline(subscriptionName(project, subscriptionId),
                 stringList(body, "ackIds"), int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
         return Response.ok(Map.of()).build();
@@ -282,6 +303,7 @@ public class PubSubRestController {
     public Response modifyPushConfig(@PathParam("project") String project,
                                      @PathParam("subscription") String subscriptionId,
                                      Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, ModifyPushConfigRequest.getDescriptor());
         String endpoint = pushEndpoint(body);
         if (endpoint == null && value(body, "pushConfig") instanceof Map<?, ?>) {
             endpoint = "";
@@ -341,13 +363,15 @@ public class PubSubRestController {
     public Response updateSnapshot(@PathParam("project") String project,
                                    @PathParam("snapshot") String snapshotId,
                                    @QueryParam("updateMask") String updateMask,
+                                   @QueryParam("update_mask") String protoUpdateMask,
                                    Map<String, Object> body) {
+        body = RestFieldNames.toJsonNames(body, UpdateSnapshotRequest.getDescriptor());
         Map<String, Object> snapshotBody = updateResource(body, "snapshot");
         String expireTime = stringValue(snapshotBody, "expireTime");
         StoredSnapshot snapshot = service.updateSnapshot(snapshotName(project, snapshotId),
                 stringMap(snapshotBody, "labels"),
                 expireTime == null ? null : timestampInstant(expireTime, "expireTime"),
-                updateMaskPaths(updateMask(updateMask, body)));
+                updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(snapshotResponse(snapshot)).build();
     }
 
@@ -651,8 +675,15 @@ public class PubSubRestController {
                 .toList();
     }
 
-    private static String updateMask(String queryParam, Map<String, Object> body) {
-        return queryParam == null || queryParam.isBlank() ? stringValue(body, "updateMask") : queryParam;
+    // Pub/Sub applies every mask of a request, the ones in the query and the one in the body.
+    private static String updateMask(Map<String, Object> body, String jsonQueryMask, String protoQueryMask) {
+        List<String> masks = new ArrayList<>();
+        for (String mask : new String[] {jsonQueryMask, protoQueryMask, stringValue(body, "updateMask")}) {
+            if (mask != null && !mask.isBlank()) {
+                masks.add(mask);
+            }
+        }
+        return String.join(",", masks);
     }
 
     private static Map<String, Object> updateResource(Map<String, Object> body, String key) {
@@ -682,9 +713,10 @@ public class PubSubRestController {
                 ? SubscriptionRetryPolicy.toStored(policy) : null;
     }
 
-    private static int maxDeliveryAttempts(Map<String, Object> body) {
+    private static int maxDeliveryAttempts(Map<String, Object> body, String policyPath) {
         Map<String, Object> deadLetterPolicy = objectMap(body, "deadLetterPolicy");
-        return deadLetterPolicy == null ? 0 : intValue(deadLetterPolicy, "maxDeliveryAttempts");
+        return deadLetterPolicy == null ? 0
+                : int32Value(deadLetterPolicy, "maxDeliveryAttempts", policyPath + ".max_delivery_attempts");
     }
 
     private String canonical(String resource) {
@@ -748,17 +780,6 @@ public class PubSubRestController {
     private static String stringValue(Map<?, ?> body, String key) {
         Object value = value(body, key);
         return value == null ? null : value.toString();
-    }
-
-    private static int intValue(Map<String, Object> body, String key) {
-        Object value = value(body, key);
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        if (value instanceof String string && !string.isBlank()) {
-            return Integer.parseInt(string);
-        }
-        return 0;
     }
 
     // proto3 JSON: a missing or null int32 is 0, a numeric string or an integral float is accepted,

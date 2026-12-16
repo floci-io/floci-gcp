@@ -12,6 +12,8 @@ import com.google.pubsub.v1.GetSubscriptionRequest;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PubsubMessage;
+import com.google.pubsub.v1.PullRequest;
+import com.google.pubsub.v1.PullResponse;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
@@ -1270,6 +1272,36 @@ class PubSubSubscriberControllerTest {
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
                 .setSubscription("projects/p1/subscriptions/s1").build(), read);
         assertEquals(Durations.fromDays(7), read.values.get(0).getMessageRetentionDuration());
+    }
+
+    @Test
+    void pullRefusesACountThatIsNotPositiveBeforeItLooksForTheSubscription() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.publish("projects/p1/topics/t1", List.of(PubsubMessage.newBuilder().putAttributes("k", "v").build()));
+
+        for (String subscription : List.of("projects/p1/subscriptions/s1", "projects/p1/subscriptions/missing")) {
+            for (int count : List.of(0, -1)) {
+                RecordingObserver<PullResponse> refused = new RecordingObserver<>();
+                controller.pull(PullRequest.newBuilder()
+                        .setSubscription(subscription).setMaxMessages(count).build(), refused);
+                Status status = Status.fromThrowable(refused.error.get());
+                assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+                assertEquals("You have passed an invalid argument to the service (argument=max_messages).",
+                        status.getDescription());
+            }
+        }
+        RecordingObserver<PullResponse> missing = new RecordingObserver<>();
+        controller.pull(PullRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/missing").setMaxMessages(1).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+
+        // A refused pull leased nothing, and a count above what is there is no error.
+        RecordingObserver<PullResponse> pulled = new RecordingObserver<>();
+        controller.pull(PullRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/s1").setMaxMessages(Integer.MAX_VALUE).build(), pulled);
+        assertNull(pulled.error.get());
+        assertEquals(1, pulled.values.get(0).getReceivedMessagesCount());
     }
 
     @Test

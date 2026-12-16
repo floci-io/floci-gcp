@@ -1376,6 +1376,30 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(35)
+    void pullWithoutAPositiveMessageCountIsRefused() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("pull-count-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("pull-count"));
+        SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
+                .setTransportChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 10);
+            for (int count : List.of(0, -1)) {
+                assertThatThrownBy(() -> subscriberStub.pullCallable().call(PullRequest.newBuilder()
+                        .setSubscription(subName.toString()).setMaxMessages(count).build()))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining(
+                                "You have passed an invalid argument to the service (argument=max_messages).");
+            }
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void updateSubscriptionPreservesPushConfigPresence(boolean explicitConfig) throws Exception {

@@ -546,7 +546,7 @@ class PubSubRestIntegrationTest {
                 .when().post(base + "/subscriptions/worker:pull")
                 .then()
                 .statusCode(200)
-                .body("receivedMessages", empty());
+                .body("$", anEmptyMap());
 
         given()
                 .urlEncodingEnabled(false)
@@ -643,7 +643,7 @@ class PubSubRestIntegrationTest {
                 .when().post(base + "/subscriptions/worker:pull")
                 .then()
                 .statusCode(200)
-                .body("receivedMessages", empty());
+                .body("$", anEmptyMap());
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
@@ -725,7 +725,7 @@ class PubSubRestIntegrationTest {
                 .when().post(base + "/subscriptions/worker:pull")
                 .then()
                 .statusCode(200)
-                .body("receivedMessages", empty());
+                .body("$", anEmptyMap());
 
         given()
                 .urlEncodingEnabled(false)
@@ -944,7 +944,7 @@ class PubSubRestIntegrationTest {
                 .when().post(base + "/subscriptions/all:pull")
                 .then()
                 .statusCode(200)
-                .body("receivedMessages", empty());
+                .body("$", anEmptyMap());
     }
 
     @Test
@@ -2058,7 +2058,7 @@ class PubSubRestIntegrationTest {
                 .body("{\"ackIds\": " + quotedAckIds + ", \"ackDeadlineSeconds\": 0}")
                 .when().post(sub + ":modifyAckDeadline").then().statusCode(200);
         given().urlEncodingEnabled(false).contentType("application/json").body("{\"maxMessages\": 2}")
-                .when().post(sub + ":pull").then().statusCode(200).body("receivedMessages", empty());
+                .when().post(sub + ":pull").then().statusCode(200).body("$", anEmptyMap());
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"push_config\": {\"push_endpoint\": \"" + hook + "\", "
@@ -2192,6 +2192,37 @@ class PubSubRestIntegrationTest {
                 .body("{\"subscription\": {\"ackDeadlineSeconds\": 30.0}, \"updateMask\": \"ackDeadlineSeconds\"}")
                 .when().patch(base + "/subscriptions/s").then().statusCode(200)
                 .body("ackDeadlineSeconds", equalTo(30));
+    }
+
+    @Test
+    void pullRefusesARequestWithoutAPositiveCountAndAnswersAnEmptyObjectWhenNothingIsThere() {
+        String base = "/v1/projects/pubsub-rest-pull-checks";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/pubsub-rest-pull-checks/topics/t\"}")
+                .when().put(base + "/subscriptions/s").then().statusCode(200);
+
+        // Reported before a missing subscription.
+        for (String subscription : List.of("s", "missing")) {
+            for (String body : List.of("{}", "{\"maxMessages\": 0}", "{\"maxMessages\": -1}",
+                    "{\"max_messages\": 0}", "{\"returnImmediately\": true}")) {
+                given().urlEncodingEnabled(false).contentType("application/json").body(body)
+                        .when().post(base + "/subscriptions/" + subscription + ":pull")
+                        .then().statusCode(400)
+                        .body("error.status", equalTo("INVALID_ARGUMENT"))
+                        .body("error.message", equalTo(
+                                "You have passed an invalid argument to the service (argument=max_messages)."));
+            }
+        }
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"maxMessages\": 1}")
+                .when().post(base + "/subscriptions/missing:pull").then().statusCode(404);
+
+        for (String count : List.of("1", "1001", "2147483647")) {
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body("{\"maxMessages\": " + count + ", \"returnImmediately\": true}")
+                    .when().post(base + "/subscriptions/s:pull")
+                    .then().statusCode(200).body(equalTo("{}"));
+        }
     }
 
     private static String quoted(List<String> values) {

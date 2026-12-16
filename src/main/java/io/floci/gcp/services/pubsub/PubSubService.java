@@ -833,9 +833,8 @@ public class PubSubService {
     /** Publish for a client. The messages that the emulator publishes itself are not checked. */
     public List<String> publishRequest(String topicName, List<PubsubMessage> messages) {
         // Pub/Sub reports a missing topic before a bad request.
-        if (topicStore.get(topicName).isPresent()) {
-            PublishRequestCheck.check(messages);
-        }
+        getTopic(topicName);
+        PublishRequestCheck.check(messages);
         return publish(topicName, messages);
     }
 

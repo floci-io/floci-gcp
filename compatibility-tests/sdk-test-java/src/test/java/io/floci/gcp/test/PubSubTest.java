@@ -1456,10 +1456,10 @@ class PubSubTest {
                 ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-other"));
         ProjectSubscriptionName missing =
                 ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-missing"));
-        topicAdminClient.createTopic(topicName);
-        subscriptionAdminClient.createSubscription(sub, topicName, PushConfig.getDefaultInstance(), 60);
-        subscriptionAdminClient.createSubscription(other, topicName, PushConfig.getDefaultInstance(), 60);
         try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(sub, topicName, PushConfig.getDefaultInstance(), 60);
+            subscriptionAdminClient.createSubscription(other, topicName, PushConfig.getDefaultInstance(), 60);
             publishOne(topicName, "ack-id");
             String own = subscriptionAdminClient.pull(sub, 1).getReceivedMessages(0).getAckId();
             String foreign = subscriptionAdminClient.pull(other, 1).getReceivedMessages(0).getAckId();
@@ -1482,9 +1482,8 @@ class PubSubTest {
             subscriptionAdminClient.acknowledge(sub, List.of(own));
             subscriptionAdminClient.modifyAckDeadline(sub.toString(), List.of(own), 0);
         } finally {
-            subscriptionAdminClient.deleteSubscription(sub);
-            subscriptionAdminClient.deleteSubscription(other);
-            topicAdminClient.deleteTopic(topicName);
+            deleteQuietly(sub, topicName);
+            deleteQuietly(other, topicName);
         }
     }
 

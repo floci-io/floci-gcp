@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -417,18 +418,21 @@ class SecretManagerRestIntegrationTest {
                     .body("error.message",
                             equalTo("Invalid value at 'payload.data_crc32c' (TYPE_INT64), " + malformed));
         }
+        addVersion(base + "/checked", "2591144780.0000003").statusCode(400)
+                .body("error.message", startsWith("Invalid value at 'payload.data_crc32c' (TYPE_INT64), "));
         addVersion(base + "/missing", "\"1\"").statusCode(404);
         addVersion(base + "/missing", "\"abc\"").statusCode(400);
 
         int number = 1;
-        for (String right : List.of("\"2591144780\"", "2591144780", "2591144780.0")) {
+        // A JSON number is read as a double, which rounds the last one.
+        for (String right : List.of("\"2591144780\"", "2591144780", "2591144780.0", "2591144780.0000001")) {
             addVersion(base + "/checked", right).statusCode(200)
                     .body("name", endsWith("/versions/" + number++))
                     .body("clientSpecifiedPayloadChecksum", equalTo(true));
         }
         addVersion(base + "/checked", "null").statusCode(200)
                 .body("$", not(hasKey("clientSpecifiedPayloadChecksum")));
-        given().urlEncodingEnabled(false).when().get(base + "/checked/versions/4:access")
+        given().urlEncodingEnabled(false).when().get(base + "/checked/versions/5:access")
                 .then().statusCode(200)
                 .body("payload.data", equalTo("aGVsbG8="))
                 .body("payload.dataCrc32c", equalTo("2591144780"));

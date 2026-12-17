@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -122,7 +123,9 @@ public class GcsHmacKeyController {
 
     private ObjectNode metadata(GcsHmacKey key, String baseUrl) {
         ObjectNode response = objectMapper.valueToTree(key);
-        response.put("selfLink", baseUrl + "/storage/v1/projects/" + key.getProjectId() + "/hmacKeys/" + key.getAccessId());
+        response.put("selfLink", UriBuilder.fromUri(baseUrl)
+                .path("storage/v1/projects/{project}/hmacKeys/{accessId}")
+                .build(key.getProjectId(), key.getAccessId()).toASCIIString());
         return response;
     }
 

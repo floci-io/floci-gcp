@@ -101,6 +101,30 @@ class GcsHmacKeyControllerTest {
     }
 
     @Test
+    void theKeyResourceLinkEncodesTheProjectPathSegment() {
+        String collection = "/storage/v1/projects/test%20project/hmacKeys";
+        ExtractableResponse<Response> created = given().urlEncodingEnabled(false)
+                .queryParam("serviceAccountEmail", EMAIL).post(collection)
+                .then().statusCode(200)
+                .body("metadata.projectId", equalTo("test project"))
+                .extract();
+        String id = created.path("metadata.accessId");
+        String keyPath = collection + "/" + id;
+        try {
+            String link = created.path("metadata.selfLink");
+            assertEquals(testBaseUri.resolve(keyPath).toString(), link);
+            given().urlEncodingEnabled(false).get(link)
+                    .then().statusCode(200)
+                    .body("accessId", equalTo(id))
+                    .body("projectId", equalTo("test project"));
+        } finally {
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body(Map.of("state", "INACTIVE")).put(keyPath).then().statusCode(200);
+            given().urlEncodingEnabled(false).delete(keyPath).then().statusCode(204);
+        }
+    }
+
+    @Test
     void listIncludesTheCreatedKey() {
         String accessId = createKey();
         given().when().get("/storage/v1/projects/" + PROJECT + "/hmacKeys")

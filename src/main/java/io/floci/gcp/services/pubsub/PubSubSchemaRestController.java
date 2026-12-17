@@ -4,6 +4,7 @@ import com.google.pubsub.v1.RollbackSchemaRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,17 +48,20 @@ public class PubSubSchemaRestController {
     private static final Set<String> SCHEMA_FIELDS = Set.of("name", "type", "definition", "revisionId",
             "revision_id", "revisionCreateTime", "revision_create_time");
     private static final List<String> SCHEMA_SPEC = List.of("name", "schema");
-    private static final Pattern DIGITS = Pattern.compile("[0-9]{1,9}");
+    private static final Pattern DIGITS = Pattern.compile("\\+?[0-9]{1,9}");
 
     private final PubSubSchemaService service;
+    private final ProjectRegistry projects;
 
     PubSubSchemaRestController() {
         this.service = null;
+        this.projects = null;
     }
 
     @Inject
-    public PubSubSchemaRestController(PubSubSchemaService service) {
+    public PubSubSchemaRestController(PubSubSchemaService service, ProjectRegistry projects) {
         this.service = service;
+        this.projects = projects;
     }
 
     @POST
@@ -103,7 +107,8 @@ public class PubSubSchemaRestController {
                                  @PathParam("schema") @Encoded String schema,
                                  Map<String, Object> body) {
         Map<?, ?> committed = object(body, "schema");
-        Revision revision = service.commit(name(project, schema), text(committed, "name", "schema.name"),
+        Revision revision = service.commit(name(project, schema),
+                projects.canonicalResourceName(text(committed, "name", "schema.name")),
                 type(committed), definition(committed));
         return Response.ok(schema(revision, true)).build();
     }
@@ -151,7 +156,8 @@ public class PubSubSchemaRestController {
         String type = schema == null ? null
                 : Objects.requireNonNullElse(type(schema), PubSubSchemaService.TYPE_UNSPECIFIED);
         String encoding = enumName(value(body, "encoding"), ENCODINGS, "encoding", ENCODING);
-        service.validateMessage("projects/" + project, text(body, "name", "name"), type,
+        service.validateMessage("projects/" + project,
+                projects.canonicalResourceName(text(body, "name", "name")), type,
                 schema == null ? null : definition(schema),
                 encoding == null || encoding.equals(ENCODINGS.getFirst())
                         ? null : AvroMessages.Encoding.valueOf(encoding),
@@ -241,25 +247,22 @@ public class PubSubSchemaRestController {
 
     /**
      * Reads a proto enum the way the JSON front end does: by name in any case, or by number, also as a string.
-     * A number the enum does not have reads as its first value.
+     * A number the enum does not have reads as its first value, and is refused as a string.
      */
     private static String enumName(Object value, List<String> names, String path, String protoType) {
         if (value == null) {
             return null;
         }
-        Integer number = null;
         if (value instanceof String text) {
             String name = text.toUpperCase(Locale.ROOT);
             if (names.contains(name)) {
                 return name;
             }
-            if (DIGITS.matcher(text).matches()) {
-                number = Integer.valueOf(text);
+            if (DIGITS.matcher(text).matches() && Integer.parseInt(text) < names.size()) {
+                return names.get(Integer.parseInt(text));
             }
         } else if (value instanceof Number given && given.doubleValue() == given.intValue()) {
-            number = given.intValue();
-        }
-        if (number != null) {
+            int number = given.intValue();
             return number >= 0 && number < names.size() ? names.get(number) : names.getFirst();
         }
         throw GcpException.invalidArgument("Invalid value at '" + path + "' (type.googleapis.com/" + protoType

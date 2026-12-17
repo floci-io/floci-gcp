@@ -18,6 +18,7 @@ import com.google.pubsub.v1.ValidateMessageRequest;
 import com.google.pubsub.v1.ValidateMessageResponse;
 import com.google.pubsub.v1.ValidateSchemaRequest;
 import com.google.pubsub.v1.ValidateSchemaResponse;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -47,6 +48,8 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -332,6 +335,30 @@ class PubSubSchemaIntegrationTest {
     }
 
     @Test
+    void schemaNamedByTheProjectNumberIsFoundOverBothTransports() {
+        String project = "pubsub-schema-number";
+        String name = "projects/" + project + "/schemas/states";
+        String byNumber = "projects/" + ProjectNumbers.of(project) + "/schemas/states";
+        String base = "/v1/projects/" + ProjectNumbers.of(project) + "/schemas";
+        String message = base64("{\"name\": \"Alaska\"}");
+        rest().contentType("application/json").body(Map.of("type", "AVRO", "definition", V1))
+                .when().post("/v1/projects/" + project + "/schemas?schemaId=states").then().statusCode(200);
+
+        rest().contentType("application/json")
+                .body(Map.of("schema", Map.of("name", byNumber, "type", "AVRO", "definition", V1)))
+                .when().post(base + "/states:commit")
+                .then().statusCode(200).body("name", startsWith(name + "@"));
+        rest().contentType("application/json").body(Map.of("name", byNumber, "encoding", "JSON", "message", message))
+                .when().post(base + ":validateMessage").then().statusCode(200);
+
+        assertTrue(schemas.commitSchema(CommitSchemaRequest.newBuilder().setName(byNumber)
+                .setSchema(avro(V1).setName(byNumber)).build()).getName().startsWith(name + "@"));
+        assertDoesNotThrow(() -> schemas.validateMessage(ValidateMessageRequest.newBuilder()
+                .setParent("projects/" + ProjectNumbers.of(project)).setName(byNumber).setEncoding(Encoding.JSON)
+                .setMessage(ByteString.copyFromUtf8("{\"name\": \"Alaska\"}")).build()));
+    }
+
+    @Test
     void enumIsReadByNameInAnyCaseOrByNumberOverRest() {
         String project = "pubsub-schema-rest-enums";
         String base = "/v1/projects/" + project + "/schemas";
@@ -342,7 +369,15 @@ class PubSubSchemaIntegrationTest {
                 .when().post(base + "?schemaId=by-number").then().statusCode(200).body("type", equalTo("AVRO"));
         rest().contentType("application/json").body(Map.of("type", "2", "definition", V1))
                 .when().post(base + "?schemaId=by-number-text").then().statusCode(200).body("type", equalTo("AVRO"));
-        // A number the enum does not have reads as unspecified.
+        rest().contentType("application/json").body(Map.of("type", "+2", "definition", V1))
+                .when().post(base + "?schemaId=by-signed-text").then().statusCode(200).body("type", equalTo("AVRO"));
+        for (String number : List.of("3", "-1", "1000000000", "99999999999999999999")) {
+            refusedOverRest(rest().contentType("application/json").body(Map.of("type", number, "definition", V1))
+                    .when().post(base + "?schemaId=by-unknown-text"), 400, "INVALID_ARGUMENT",
+                    "Invalid value at 'schema.type' (type.googleapis.com/google.pubsub.v1.Schema.Type), \"" + number
+                            + "\"");
+        }
+        // A number the enum does not have reads as unspecified when it is not in a string.
         refusedOverRest(rest().contentType("application/json").body(Map.of("type", 99, "definition", V1))
                 .when().post(base + "?schemaId=by-unknown-number"), 400, "INVALID_ARGUMENT",
                 "The schema's type must be specified.");
@@ -353,6 +388,8 @@ class PubSubSchemaIntegrationTest {
         rest().when().get(base + "/by-number?view=1").then().statusCode(200).body("$", not(hasKey("definition")));
         rest().when().get(base + "/by-number?view=basic").then().statusCode(200)
                 .body("$", not(hasKey("definition")));
+        refusedOverRest(rest().when().get(base + "/by-number?view=3"), 400, "INVALID_ARGUMENT",
+                "Invalid value at 'view' (type.googleapis.com/google.pubsub.v1.SchemaView), \"3\"");
         refusedOverRest(rest().when().get(base + "/by-number?view=NOPE"), 400, "INVALID_ARGUMENT",
                 "Invalid value at 'view' (type.googleapis.com/google.pubsub.v1.SchemaView), \"NOPE\"");
         refusedOverRest(rest().contentType("application/json")

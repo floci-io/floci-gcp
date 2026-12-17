@@ -97,6 +97,29 @@ class AvroBinaryMessageTest {
         assertAnswer(ACCEPTED, "{\"type\": \"map\", \"values\": \"int\"}", "02026b0600");
     }
 
+    @Test
+    void blockSizeIsNotCheckedAndTheSmallestCountIsRefused() {
+        String ints = "{\"type\": \"array\", \"items\": \"int\"}";
+        String map = "{\"type\": \"map\", \"values\": \"int\"}";
+
+        assertAnswer(ACCEPTED, ints, "01010a00");
+        assertAnswer(ACCEPTED, ints, "01120a00");
+        assertAnswer(ACCEPTED, map, "010902610a00");
+        assertAnswer("Minimum long is not a valid block size..", ints, "ffffffffffffffffff010000");
+        assertAnswer("Minimum long is not a valid block size..", map, "ffffffffffffffffff010000");
+    }
+
+    @Test
+    void arrayItemThatTakesNoBytesIsRefused() {
+        String nulls = "{\"type\": \"array\", \"items\": \"null\"}";
+        String refusal = "Parsing array entry failed to consume any data..";
+
+        assertAnswer(ACCEPTED, nulls, "00");
+        assertAnswer(refusal, nulls, "0600");
+        assertAnswer(refusal, nulls, "050000");
+        assertAnswer(refusal, nulls, "feffffffffffffffff01");
+    }
+
     /** floci's own limit: Pub/Sub was not asked how deep a message may nest. */
     @Test
     void messageThatNestsWithoutEndIsRefusedBeforeTheStackRunsOut() {
@@ -109,18 +132,6 @@ class AvroBinaryMessageTest {
 
         GcpException thrown = assertThrows(GcpException.class,
                 () -> AvroBinaryMessage.validate(AvroDefinition.parse(list), nested.toByteArray()));
-
-        assertEquals("INVALID_ARGUMENT", thrown.getGcpStatus());
-    }
-
-    /** floci's own limit: a value of type null takes no bytes, so a count alone could keep the check busy. */
-    @Test
-    void arrayThatClaimsMoreValuesThanAMessageCanHoldIsRefused() {
-        // The count 2^62, then nothing.
-        String endless = "8080808080808080807f";
-
-        GcpException thrown = assertThrows(GcpException.class, () -> AvroBinaryMessage.validate(
-                AvroDefinition.parse("{\"type\": \"array\", \"items\": \"null\"}"), HexFormat.of().parseHex(endless)));
 
         assertEquals("INVALID_ARGUMENT", thrown.getGcpStatus());
     }

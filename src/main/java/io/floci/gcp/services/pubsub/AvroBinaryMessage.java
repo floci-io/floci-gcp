@@ -21,16 +21,19 @@ final class AvroBinaryMessage {
     // What Pub/Sub reports as needed when the data ends inside a number.
     private static final int INT_BYTES_NEEDED = 5;
     private static final int LONG_BYTES_NEEDED = 9;
-    // A schema that calls itself can nest without end, and a value can take no bytes.
+    // A schema that calls itself can nest without end, and records can hold many values that take no bytes.
     private static final int MOST_DEPTH = 1_000;
-    private static final long MOST_VALUES = 100_000_000L;
+    private static final long VALUES_FOR_NO_DATA = 1_000_000;
+    private static final long VALUES_PER_BYTE = 100;
 
     private final byte[] data;
+    private final long mostValues;
     private int position;
     private long values;
 
     private AvroBinaryMessage(byte[] data) {
         this.data = data;
+        this.mostValues = VALUES_FOR_NO_DATA + VALUES_PER_BYTE * data.length;
     }
 
     static void validate(Schema schema, byte[] data) {
@@ -45,8 +48,8 @@ final class AvroBinaryMessage {
         if (depth > MOST_DEPTH) {
             throw AvroMessages.refused("The message nests deeper than " + MOST_DEPTH + " levels");
         }
-        if (++values > MOST_VALUES) {
-            throw AvroMessages.refused("The message has more than " + MOST_VALUES + " values");
+        if (++values > mostValues) {
+            throw AvroMessages.refused("The message has more than " + mostValues + " values");
         }
         switch (schema.getType()) {
             case NULL -> { }
@@ -74,7 +77,13 @@ final class AvroBinaryMessage {
                             + schema.getName() + ": " + index);
                 }
             }
-            case ARRAY -> readBlocks(() -> read(schema.getElementType(), depth + 1));
+            case ARRAY -> readBlocks(() -> {
+                int start = position;
+                read(schema.getElementType(), depth + 1);
+                if (position == start) {
+                    throw AvroMessages.refused("Parsing array entry failed to consume any data.");
+                }
+            });
             case MAP -> readBlocks(() -> {
                 readString();
                 read(schema.getValueType(), depth + 1);
@@ -99,7 +108,10 @@ final class AvroBinaryMessage {
         long count = readLong();
         while (count != 0) {
             if (count < 0) {
-                // A negative count is followed by the size of the block in bytes.
+                if (count == Long.MIN_VALUE) {
+                    throw AvroMessages.refused("Minimum long is not a valid block size.");
+                }
+                // A negative count is followed by the size of the block in bytes, which Pub/Sub does not check.
                 count = -count;
                 readLong();
             }

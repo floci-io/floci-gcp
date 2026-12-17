@@ -20,6 +20,7 @@ import com.google.pubsub.v1.ValidateMessageRequest;
 import com.google.pubsub.v1.ValidateMessageResponse;
 import com.google.pubsub.v1.ValidateSchemaRequest;
 import com.google.pubsub.v1.ValidateSchemaResponse;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpGrpcController;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
@@ -135,14 +136,14 @@ public class PubSubSchemaController extends SchemaServiceGrpc.SchemaServiceImplB
     }
 
     private static <T> void respond(String method, StreamObserver<T> responseObserver, Supplier<T> call) {
-        try {
-            T response = call.get();
-            responseObserver.onNext(response);
-            responseObserver.onCompleted();
-        } catch (Exception e) {
-            LOG.warnf("%s failed: %s", method, e.getMessage());
-            GcpGrpcController.grpcError(responseObserver, e);
-        }
+        GcpGrpcController.respondBlocking(responseObserver, () -> {
+            try {
+                return call.get();
+            } catch (GcpException e) {
+                LOG.warnf("%s failed: %s", method, e.getMessage());
+                throw e;
+            }
+        });
     }
 
     private static String type(Schema schema) {

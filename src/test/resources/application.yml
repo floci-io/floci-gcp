@@ -12,6 +12,7 @@ floci-gcp:
   port: 4588
   max-grpc-message-size: 10485760
   default-project-id: test-project
+  startup-config-path: target/absent-startup.yaml
   locations:
     strict: false
   projects:

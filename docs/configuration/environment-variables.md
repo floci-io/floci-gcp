@@ -14,6 +14,7 @@ Variable names follow the config path, uppercased with dots and dashes replaced 
 | `FLOCI_GCP_BASE_URL` | `http://localhost:4588` | Base URL embedded in service responses (GCS object URLs, pre-signed URLs, etc.) |
 | `FLOCI_GCP_HOSTNAME` | _(none)_ | Overrides only the hostname part of `FLOCI_GCP_BASE_URL`. Set to the Compose/container service name so other containers can reach floci-gcp by DNS |
 | `FLOCI_GCP_DEFAULT_PROJECT_ID` | `floci-local` | Default GCP project ID used when no project is specified in the request |
+| `FLOCI_GCP_STARTUP_CONFIG_PATH` | `/etc/floci-gcp/startup.yaml` | Optional [startup file](startup.md) for GCS buckets, Pub/Sub topics and subscriptions. A missing file is ignored. |
 | `FLOCI_GCP_PROJECTS_STRICT` | `false` | Only the default project and projects created via Resource Manager exist; REST requests for other projects return 403 `PERMISSION_DENIED` ([details](../services/resource-manager.md#strict-mode)) |
 | `FLOCI_GCP_MAX_REQUEST_SIZE` | `512` | Maximum request body size, in **megabytes** (applies to uploads, e.g. GCS objects) |
 | `FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE` | `10485760` | Largest gRPC request message, in **bytes**; larger messages fail with `RESOURCE_EXHAUSTED`. Raise it for Cloud Bigtable, whose clients send bulk writes of up to 20 MB and cells of up to 100 MB |

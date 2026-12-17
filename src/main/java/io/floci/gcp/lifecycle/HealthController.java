@@ -16,24 +16,40 @@ import java.util.Map;
 public class HealthController {
 
     private final ServiceRegistry serviceRegistry;
+    private final InitLifecycleState initLifecycleState;
 
     @Inject
-    public HealthController(ServiceRegistry serviceRegistry) {
+    public HealthController(ServiceRegistry serviceRegistry, InitLifecycleState initLifecycleState) {
         this.serviceRegistry = serviceRegistry;
+        this.initLifecycleState = initLifecycleState;
     }
 
     @GET
     public Response health() {
-        return Response.ok(body(serviceRegistry)).build();
+        return response(serviceRegistry, initLifecycleState);
     }
 
     /**
-     * The control-plane health body shared by {@code /health}, {@code /_floci/health} and
-     * {@code /_floci-gcp/health}. floci-gcp has no failure signal of its own, so it is always UP.
+     * The control-plane health response shared by {@code /health}, {@code /_floci/health} and
+     * {@code /_floci-gcp/health}. Returns 503 while startup loading and seeding are pending or
+     * failed, and 200 once startup seeding succeeds (before START and READY hooks run).
      */
-    static Map<String, Object> body(ServiceRegistry serviceRegistry) {
+    static Response response(ServiceRegistry serviceRegistry, InitLifecycleState initLifecycleState) {
+        InitLifecycleState.StartupSeedingState seedingState = initLifecycleState.getStartupSeedingState();
+        Response.Status httpStatus = seedingState == InitLifecycleState.StartupSeedingState.COMPLETED
+                ? Response.Status.OK
+                : Response.Status.SERVICE_UNAVAILABLE;
+        return Response.status(httpStatus).entity(body(serviceRegistry, seedingState)).build();
+    }
+
+    static Map<String, Object> body(ServiceRegistry serviceRegistry,
+                                    InitLifecycleState.StartupSeedingState seedingState) {
+        String status = switch (seedingState) {
+            case COMPLETED -> "UP";
+            case PENDING, FAILED -> "DOWN";
+        };
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("status", "UP");
+        body.put("status", status);
         body.put("cloud", EmulatorInfoController.CLOUD);
         body.put("services", serviceRegistry.getServices());
         body.put("version", resolveVersion());

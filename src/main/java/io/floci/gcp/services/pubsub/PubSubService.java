@@ -75,9 +75,11 @@ public class PubSubService {
 
     private static final Predicate<Map<String, String>> NEVER_MATCHES = attributes -> false;
 
-    private static final int MAX_ACK_DEADLINE_SECONDS = 600;
+    public static final int MIN_ACK_DEADLINE_SECONDS = 10;
 
-    private static final int MIN_STREAM_ACK_DEADLINE_SECONDS = 10;
+    public static final int MAX_ACK_DEADLINE_SECONDS = 600;
+
+    private static final int MIN_STREAM_ACK_DEADLINE_SECONDS = MIN_ACK_DEADLINE_SECONDS;
 
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
@@ -466,7 +468,7 @@ public class PubSubService {
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
-        int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : 10;
+        int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : MIN_ACK_DEADLINE_SECONDS;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
@@ -966,13 +968,27 @@ public class PubSubService {
                 .build();
     }
 
+    /**
+     * Validates an explicit subscription {@code ackDeadlineSeconds} against Pub/Sub's allowed range
+     * (10 to 600 seconds) before narrowing it to {@code int}.
+     */
+    public static int validateSubscriptionAckDeadlineSeconds(long ackDeadlineSeconds) {
+        if (ackDeadlineSeconds < MIN_ACK_DEADLINE_SECONDS || ackDeadlineSeconds > MAX_ACK_DEADLINE_SECONDS) {
+            throw GcpException.invalidArgument("Invalid ack deadline given (ack_deadline=" + ackDeadlineSeconds
+                    + "). The ack deadline must be between " + MIN_ACK_DEADLINE_SECONDS
+                    + " and " + MAX_ACK_DEADLINE_SECONDS + " seconds.");
+        }
+        return (int) ackDeadlineSeconds;
+    }
+
     // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
     // endpoint": https://cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions#Subscription
     Duration pushRequestTimeout(StoredSubscription subscription) {
         if (pushRequestTimeoutOverride != null) {
             return pushRequestTimeoutOverride;
         }
-        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(), 10, MAX_ACK_DEADLINE_SECONDS));
+        return Duration.ofSeconds(Math.clamp(subscription.getAckDeadlineSeconds(),
+                MIN_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS));
     }
 
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {

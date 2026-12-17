@@ -321,6 +321,26 @@ class IamCredentialsServiceTest {
     }
 
     @Test
+    void acceptsStorageFullControlScope() {
+        IamCredentialsService.GeneratedAccessToken token = service.generateAccessToken(
+                SERVICE_ACCOUNT,
+                List.of(IamCredentialsService.DEVSTORAGE_FULL_CONTROL_SCOPE),
+                "60s");
+
+        assertTrue(token.accessToken().startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
+    @Test
+    void acceptsStorageReadOnlyScope() {
+        IamCredentialsService.GeneratedAccessToken token = service.generateAccessToken(
+                SERVICE_ACCOUNT,
+                List.of(IamCredentialsService.DEVSTORAGE_READ_ONLY_SCOPE),
+                "60s");
+
+        assertTrue(token.accessToken().startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
+    @Test
     void rejectsBlankServiceAccount() {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.generateAccessToken(

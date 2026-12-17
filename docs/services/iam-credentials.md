@@ -40,7 +40,7 @@ Request body:
 
 | Field | Behavior |
 |---|---|
-| `scope` | Required. Must include at least one of `https://www.googleapis.com/auth/cloud-platform` or `https://www.googleapis.com/auth/devstorage.read_write`; a request containing neither is rejected with `INVALID_ARGUMENT` |
+| `scope` | Required. Must include at least one of `https://www.googleapis.com/auth/cloud-platform`, `https://www.googleapis.com/auth/devstorage.read_write`, `https://www.googleapis.com/auth/devstorage.full_control` or `https://www.googleapis.com/auth/devstorage.read_only`; a request containing none of them is rejected with `INVALID_ARGUMENT` |
 | `lifetime` | Optional `"<n>s"` duration string. Defaults to `3600s`; values above 3600s are capped; non-positive values are rejected |
 | `delegates` | Empty or omitted for direct requests. Non-empty chains are unsupported and fail with `FAILED_PRECONDITION` for evaluated callers in enforce mode; bypass/disabled callers retain the previous ignored behavior |
 

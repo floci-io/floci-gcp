@@ -114,6 +114,21 @@ class IamCredentialsRestIntegrationTest {
                 .body("accessToken", startsWith(IamCredentialsService.TOKEN_PREFIX));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            IamCredentialsService.DEVSTORAGE_FULL_CONTROL_SCOPE,
+            IamCredentialsService.DEVSTORAGE_READ_ONLY_SCOPE})
+    void storageScopesReturnAnAccessToken(String scope) {
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .body(Map.of("scope", List.of(scope)))
+                .when().post(PATH)
+                .then()
+                .statusCode(200)
+                .body("accessToken", startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
     @Test
     void malformedLifetimeReturnsGcpStyleError() {
         given()

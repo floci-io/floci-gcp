@@ -350,6 +350,16 @@ request and answers with the one the subscription has. As in Pub/Sub, a push sub
 leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
 the request, for a pull subscription too. floci-gcp sends the same request body for every version.
 
+## Subscription Expiration Policy
+
+A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.
+An empty policy means the subscription never expires. A TTL under 24 hours is `INVALID_ARGUMENT`, and so
+is a message retention longer than the TTL. An update checks these only when its mask names the policy
+or the retention. The mask `expiration_policy.ttl` changes the TTL alone, and without a TTL in the
+request it leaves a policy that never expires.
+
+floci does not delete a subscription when its TTL passes.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message

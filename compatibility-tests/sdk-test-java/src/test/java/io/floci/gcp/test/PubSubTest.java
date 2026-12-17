@@ -1301,6 +1301,60 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(34)
+    void subscriptionExpirationPolicyDefaultsToThirtyOneDaysAndLimitsTheRetention() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("expiration-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("expiration"));
+        Subscription named = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString()).build();
+        Subscription unset = Subscription.newBuilder().setName(subName.toString()).build();
+        try {
+            topicAdminClient.createTopic(topicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(named.toBuilder()
+                    .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(seconds(3600))).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You passed 1h in the request, but the minimum value is 24h.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(named.toBuilder()
+                    .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(seconds(86400)))
+                    .setMessageRetentionDuration(seconds(172800)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("message retention duration (172800 seconds) cannot be greater than the"
+                            + " TTL in the subscription's expiration policy (86400 seconds)");
+
+            Subscription created = subscriptionAdminClient.createSubscription(named);
+            assertThat(created.getExpirationPolicy().getTtl()).isEqualTo(seconds(2678400));
+            assertThat(subscriptionAdminClient.getSubscription(subName).getExpirationPolicy().getTtl())
+                    .isEqualTo(seconds(2678400));
+
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(
+                    UpdateSubscriptionRequest.newBuilder()
+                            .setSubscription(unset.toBuilder()
+                                    .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(seconds(172800))))
+                            .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
+                            .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("message retention duration (604800 seconds) cannot be greater than the"
+                            + " TTL in the subscription's expiration policy (172800 seconds)");
+
+            Subscription never = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset)
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy.ttl"))
+                    .build());
+            assertThat(never.hasExpirationPolicy()).isTrue();
+            assertThat(never.getExpirationPolicy().hasTtl()).isFalse();
+
+            Subscription back = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(unset)
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
+                    .build());
+            assertThat(back.getExpirationPolicy().getTtl()).isEqualTo(seconds(2678400));
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static Duration seconds(long seconds) {
         return Duration.newBuilder().setSeconds(seconds).build();
     }

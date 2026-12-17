@@ -280,6 +280,24 @@ class PubSubServiceTest {
     }
 
     @Test
+    void createSubscriptionRefusesATtlUnderADayAndARetentionAboveTheTtl() {
+        service.createTopic("projects/p1/topics/t1");
+
+        GcpException tooSmall = assertThrows(GcpException.class, () -> service.createSubscription(
+                "projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false, null, null, null, null,
+                Map.of("ttl", "3600s"), null, null, 0, false, false));
+        assertEquals("The value for expiration duration is too small. You passed 1h in the request, but the"
+                + " minimum value is 24h.", tooSmall.getMessage());
+        GcpException aboveTheTtl = assertThrows(GcpException.class, () -> service.createSubscription(
+                "projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false, "172800s", null, null,
+                null, Map.of("ttl", "86400s"), null, null, 0, false, false));
+        assertEquals("The subscription's message retention duration (172800 seconds) cannot be greater than the"
+                + " TTL in the subscription's expiration policy (86400 seconds), since messages cannot be retained"
+                + " past subscription expiration.", aboveTheTtl.getMessage());
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+    }
+
+    @Test
     void createSubscriptionWithoutAnExpirationPolicyKeepsNone() {
         service.createTopic("projects/p1/topics/t1");
 

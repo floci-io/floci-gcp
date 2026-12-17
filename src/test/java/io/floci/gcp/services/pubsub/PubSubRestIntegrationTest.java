@@ -463,7 +463,9 @@ class PubSubRestIntegrationTest {
 
         given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
                 .when().put(base + "/subscriptions/absent")
-                .then().statusCode(200).body("$", not(hasKey("expirationPolicy")));
+                .then().statusCode(200).body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")));
+        given().when().get(base + "/subscriptions/absent")
+                .then().statusCode(200).body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")));
 
         given().contentType("application/json")
                 .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {}}")
@@ -1353,11 +1355,6 @@ class PubSubRestIntegrationTest {
                 .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {}}")
                 .when().put(base + "/subscriptions/never")
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
-        // Pub/Sub refuses a TTL under 24 hours. The emulator takes it, and it must not become the retention.
-        given().contentType("application/json")
-                .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"300s\"}}")
-                .when().put(base + "/subscriptions/five-minutes")
-                .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
 
         given().contentType("application/json")
                 .body("{\"topic\": \"" + topic + "\", \"expirationPolicy\": {\"ttl\": \"259200s\"}}")
@@ -1367,7 +1364,7 @@ class PubSubRestIntegrationTest {
                 .body("{\"subscription\": {}, \"updateMask\": \"expirationPolicy\"}")
                 .when().patch(base + "/subscriptions/three-days")
                 .then().statusCode(200)
-                .body("$", not(hasKey("expirationPolicy")))
+                .body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")))
                 .body("messageRetentionDuration", equalTo("259200s"));
 
         given().contentType("application/json")
@@ -1384,6 +1381,202 @@ class PubSubRestIntegrationTest {
                         + " \"updateMask\": \"messageRetentionDuration,expirationPolicy\"}")
                 .when().patch(base + "/subscriptions/worker")
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
+    }
+
+    private static void refusedSubscription(String method, String path, String body, String message) {
+        given().contentType("application/json").body(body)
+                .when().request(method, path)
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(message));
+    }
+
+    @Test
+    void expirationTtlUnderADayAndARetentionAboveTheTtlAreRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-expiration-checks";
+        String topic = "\"topic\": \"projects/pubsub-rest-expiration-checks/topics/events\"";
+        String tooSmall = "The value for expiration duration is too small. You passed 1h in the request, "
+                + "but the minimum value is 24h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                "{" + topic + ", \"expirationPolicy\": {\"ttl\": \"3600s\"}}", tooSmall);
+        // The TTL comes before the retention range and the retry policy.
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{" + topic
+                + ", \"expirationPolicy\": {\"ttl\": \"3600s\"}, \"messageRetentionDuration\": \"1s\","
+                + " \"retryPolicy\": {\"minimumBackoff\": \"660s\"}}", tooSmall);
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{" + topic
+                + ", \"expirationPolicy\": {\"ttl\": \"86400s\"}, \"messageRetentionDuration\": \"172800s\","
+                + " \"retryPolicy\": {\"minimumBackoff\": \"660s\"}}",
+                "The subscription's message retention duration (172800 seconds) cannot be greater than the TTL in the"
+                        + " subscription's expiration policy (86400 seconds), since messages cannot be retained past"
+                        + " subscription expiration.");
+        // The retention range comes before the limit of the TTL.
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{" + topic
+                + ", \"expirationPolicy\": {\"ttl\": \"86400s\"}, \"messageRetentionDuration\": \"2880000s\"}",
+                "The value for message retention duration is out of bounds. You passed 800h in the request, but the"
+                        + " value must be between 10m and 744h.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{" + topic + ", \"expirationPolicy\": {\"ttl\": \"86400s\"},"
+                        + " \"messageRetentionDuration\": \"86400s\"}")
+                .when().put(base + "/subscriptions/day")
+                .then().statusCode(200)
+                .body("expirationPolicy.ttl", equalTo("86400s"))
+                .body("messageRetentionDuration", equalTo("86400s"));
+        given().contentType("application/json").body("{" + topic + "}")
+                .when().put(base + "/subscriptions/week").then().statusCode(200);
+
+        refusedSubscription("PATCH", base + "/subscriptions/week",
+                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"3600s\"}}, \"updateMask\": \"expirationPolicy\"}",
+                tooSmall);
+        refusedSubscription("PATCH", base + "/subscriptions/week",
+                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"345600s\"}},"
+                        + " \"updateMask\": \"expirationPolicy.ttl\"}",
+                "The subscription's message retention duration (604800 seconds) cannot be greater than the TTL in the"
+                        + " subscription's expiration policy (345600 seconds), since messages cannot be retained past"
+                        + " subscription expiration.");
+        refusedSubscription("PATCH", base + "/subscriptions/day",
+                "{\"subscription\": {\"messageRetentionDuration\": \"172800s\"},"
+                        + " \"updateMask\": \"messageRetentionDuration\"}",
+                "The subscription's message retention duration (172800 seconds) cannot be greater than the TTL in the"
+                        + " subscription's expiration policy (86400 seconds), since messages cannot be retained past"
+                        + " subscription expiration.");
+        // A mask that leaves the policy alone does not read it.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}, \"expirationPolicy\": {\"ttl\": \"3600s\"},"
+                        + " \"messageRetentionDuration\": \"172800s\"}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/subscriptions/day")
+                .then().statusCode(200)
+                .body("labels", equalTo(Map.of("a", "b")))
+                .body("expirationPolicy.ttl", equalTo("86400s"))
+                .body("messageRetentionDuration", equalTo("86400s"));
+
+        for (String unknown : List.of("bogus", "ttl.bogus")) {
+            refusedSubscription("PATCH", base + "/subscriptions/week",
+                    "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000s\"}},"
+                            + " \"updateMask\": \"expirationPolicy." + unknown + "\"}",
+                    "Invalid update_mask provided in the UpdateSubscriptionRequest: 'expiration_policy." + unknown
+                            + "' is not a known Subscription field. Note that field paths must be of the form"
+                            + " 'push_config' rather than 'pushConfig'.");
+        }
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}}, \"updateMask\": \"expirationPolicy.ttl\"}")
+                .when().patch(base + "/subscriptions/week")
+                .then().statusCode(200).body("expirationPolicy", anEmptyMap());
+        Map<String, String> partMasks = new LinkedHashMap<>();
+        partMasks.put("seconds", "864000s");
+        partMasks.put("nanos", "864000.250s");
+        partMasks.forEach((part, ttl) -> given().contentType("application/json")
+                .body("{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000.250s\"}},"
+                        + " \"updateMask\": \"expirationPolicy.ttl." + part + "\"}")
+                .when().patch(base + "/subscriptions/week")
+                .then().statusCode(200).body("expirationPolicy", equalTo(Map.of("ttl", ttl))));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}}, \"updateMask\": \"expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/week")
+                .then().statusCode(200).body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")));
+        given().when().get(base + "/subscriptions/week").then().statusCode(200)
+                .body("$", not(hasKey("labels")))
+                .body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")))
+                .body("messageRetentionDuration", equalTo("604800s"));
+    }
+
+    @Test
+    void expirationPolicyOfTheWrongShapeIsRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-expiration-shape";
+        String topic = "\"topic\": \"projects/pubsub-rest-expiration-shape/topics/events\"";
+        String duration = " (type.googleapis.com/google.protobuf.Duration), Field 'ttl', ";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body("{" + topic + "}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200);
+
+        Map<String, String> refusedPolicies = new LinkedHashMap<>();
+        refusedPolicies.put("{\"ttl\": \"abc\"}", "Invalid value at 'subscription.expiration_policy.ttl'" + duration
+                + "Illegal duration format; duration must end with 's'");
+        refusedPolicies.put("{\"ttl\": 86400}", "Invalid value at 'subscription.expiration_policy.ttl'" + duration
+                + "Invalid data type for duration, value is 86400");
+        refusedPolicies.put("\"86400s\"", "Invalid value at 'subscription.expiration_policy'"
+                + " (type.googleapis.com/google.pubsub.v1.ExpirationPolicy), \"86400s\"");
+        refusedPolicies.put("[]", "Invalid JSON payload received. Unknown name \"expirationPolicy\" at 'subscription':"
+                + " Proto field is not repeating, cannot start list.");
+        refusedPolicies.put("{\"ttl\": \"864000s\", \"bogus\": 1}", "Invalid JSON payload received. Unknown name"
+                + " \"bogus\" at 'subscription.expiration_policy': Cannot find field.");
+        refusedPolicies.put("true", "Invalid value at 'subscription.expiration_policy'"
+                + " (type.googleapis.com/google.pubsub.v1.ExpirationPolicy), true");
+        refusedPolicies.put("7", "Invalid value at 'subscription.expiration_policy'"
+                + " (type.googleapis.com/google.pubsub.v1.ExpirationPolicy), 7");
+        refusedPolicies.forEach((policy, message) -> refusedSubscription("PATCH", base + "/subscriptions/worker",
+                "{\"subscription\": {\"expirationPolicy\": " + policy + "}, \"updateMask\": \"expirationPolicy\"}",
+                message));
+        // The list error prints the name as sent.
+        refusedSubscription("PATCH", base + "/subscriptions/worker",
+                "{\"subscription\": {\"expiration_policy\": []}, \"updateMask\": \"expirationPolicy\"}",
+                "Invalid JSON payload received. Unknown name \"expiration_policy\" at 'subscription': Proto field is"
+                        + " not repeating, cannot start list.");
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{" + topic + ", \"expiration_policy\": []}",
+                "Invalid JSON payload received. Unknown name \"expiration_policy\": Proto field is not repeating,"
+                        + " cannot start list.");
+        // Each spelling is read when a body has both, and the checks see what the two leave.
+        refusedSubscription("PATCH", base + "/subscriptions/worker",
+                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"864000s\"}, \"expiration_policy\": []},"
+                        + " \"updateMask\": \"expirationPolicy\"}",
+                "Invalid JSON payload received. Unknown name \"expiration_policy\" at 'subscription': Proto field is"
+                        + " not repeating, cannot start list.");
+        refusedSubscription("PATCH", base + "/subscriptions/worker",
+                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"1382400s\"},"
+                        + " \"expiration_policy\": {\"ttl\": \"3600s\"}}, \"updateMask\": \"expirationPolicy\"}",
+                "The value for expiration duration is too small. You passed 1h in the request, but the minimum value"
+                        + " is 24h.");
+        // The JSON is read whatever the mask names, and before the subscription is looked up.
+        refusedSubscription("PATCH", base + "/subscriptions/worker",
+                "{\"subscription\": {\"labels\": {\"a\": \"b\"}, \"expirationPolicy\": {\"ttl\": \"abc\"}},"
+                        + " \"updateMask\": \"labels\"}",
+                "Invalid value at 'subscription.expiration_policy.ttl'" + duration
+                        + "Illegal duration format; duration must end with 's'");
+        refusedSubscription("PATCH", base + "/subscriptions/missing",
+                "{\"subscription\": {\"expirationPolicy\": {\"ttl\": \"abc\"}}, \"updateMask\": \"expirationPolicy\"}",
+                "Invalid value at 'subscription.expiration_policy.ttl'" + duration
+                        + "Illegal duration format; duration must end with 's'");
+        refusedSubscription("PUT", base + "/subscriptions/worker",
+                "{" + topic + ", \"expirationPolicy\": {\"ttl\": \"abc\"}}",
+                "Invalid value at 'expiration_policy.ttl'" + duration
+                        + "Illegal duration format; duration must end with 's'");
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("$", not(hasKey("labels")))
+                .body("expirationPolicy", equalTo(Map.of("ttl", "2678400s")));
+
+        Map<String, Object> acceptedPolicies = new LinkedHashMap<>();
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"864000.5s\"}", Map.of("ttl", "864000.500s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \" 864001s\"}", Map.of("ttl", "864001s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": null}", Map.of());
+        acceptedPolicies.put("\"expiration_policy\": {\"ttl\": \"864000s\"}", Map.of("ttl", "864000s"));
+        acceptedPolicies.put("\"expirationPolicy\": null", Map.of("ttl", "2678400s"));
+        // In both spellings the later TTL wins, and a later policy without one leaves the earlier TTL.
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"864000s\"},"
+                + " \"expiration_policy\": {\"ttl\": \"950400s\"}", Map.of("ttl", "950400s"));
+        acceptedPolicies.put("\"expiration_policy\": {\"ttl\": \"950400s\"},"
+                + " \"expirationPolicy\": {\"ttl\": \"864000s\"}", Map.of("ttl", "864000s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"1036800s\"}, \"expiration_policy\": {}",
+                Map.of("ttl", "1036800s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"1209600s\"},"
+                + " \"expiration_policy\": {\"ttl\": null}", Map.of("ttl", "1209600s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"1296000s\"}, \"expiration_policy\": null",
+                Map.of("ttl", "1296000s"));
+        acceptedPolicies.put("\"expirationPolicy\": {\"ttl\": \"3600s\"},"
+                + " \"expiration_policy\": {\"ttl\": \"1382400s\"}", Map.of("ttl", "1382400s"));
+        acceptedPolicies.forEach((policy, served) -> given().contentType("application/json")
+                .body("{\"subscription\": {" + policy + "}, \"updateMask\": \"expirationPolicy\"}")
+                .when().patch(base + "/subscriptions/worker")
+                .then().statusCode(200).body("expirationPolicy", equalTo(served)));
+        given().contentType("application/json").body("{" + topic + ", \"expirationPolicy\": {\"ttl\": null}}")
+                .when().put(base + "/subscriptions/never")
+                .then().statusCode(200)
+                .body("expirationPolicy", anEmptyMap())
+                .body("messageRetentionDuration", equalTo("604800s"));
     }
 
     @Test

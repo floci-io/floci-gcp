@@ -454,7 +454,7 @@ public class PubSubService {
             boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
         String retention = blankToNull(messageRetentionDuration);
-        MessageRetention.requireInRange(retention);
+        SubscriptionExpiration.requireValid(expirationPolicy, retention);
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -516,9 +516,20 @@ public class PubSubService {
         if (updateMask.getPathsList().contains("filter")) {
             throw filterNotMutable(stored.getName());
         }
-        if (updateMask.getPathsList().contains("message_retention_duration")
-                && subProto.hasMessageRetentionDuration()) {
+        SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
+        boolean policyMasked = policyMask.namesPolicy();
+        boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
+        Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
+                subProto.hasExpirationPolicy() ? subProto.getExpirationPolicy() : null, stored.getExpirationPolicy());
+        // Outside the mask the retention may be no valid duration.
+        String requestedRetention = null;
+        if (retentionMasked && subProto.hasMessageRetentionDuration()) {
             MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
+            requestedRetention = Durations.toString(subProto.getMessageRetentionDuration());
+        }
+        if (policyMasked || retentionMasked) {
+            SubscriptionExpiration.requireRetentionWithinTtl(
+                    retentionAfterUpdate(stored, retentionMasked, requestedRetention), expirationPolicy);
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
@@ -527,6 +538,10 @@ public class PubSubService {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
             setPushEndpointVersion(stored, pushConfigChange.version());
+        }
+        if (policyMasked) {
+            keepDefaultRetention(stored);
+            stored.setExpirationPolicy(expirationPolicy);
         }
         for (String path : updateMask.getPathsList()) {
             switch (path) {
@@ -544,11 +559,6 @@ public class PubSubService {
                         subProto.getEnableMessageOrdering());
                 case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                         subProto.getEnableExactlyOnceDelivery());
-                case "expiration_policy" -> {
-                    keepDefaultRetention(stored);
-                    stored.setExpirationPolicy(subProto.hasExpirationPolicy()
-                            ? storedExpirationPolicy(subProto.getExpirationPolicy()) : null);
-                }
                 case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                         subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 case "dead_letter_policy" -> {
@@ -566,6 +576,13 @@ public class PubSubService {
         }
         subStore.put(subProto.getName(), stored);
         return stored;
+    }
+
+    // The retention an update leaves, to check against the TTL. An update that unsets it gives the default,
+    // which never passes the TTL, so that case is null.
+    private static String retentionAfterUpdate(StoredSubscription stored, boolean masked, String requested) {
+        return masked ? requested
+                : MessageRetention.ofSubscription(stored.getMessageRetentionDuration(), stored.getExpirationPolicy());
     }
 
     // A subscription stored before the default was written gets it from the expiration policy it has
@@ -643,9 +660,19 @@ public class PubSubService {
         if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
             throw filterNotMutable(stored.getName());
         }
+        SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
+                : SubscriptionExpiration.Mask.of(updateMaskPaths.stream()
+                        .map(PubSubService::jsonMaskToProtoMask).toList());
+        boolean policyMasked = policyMask.namesPolicy();
         boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+        Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
+                SubscriptionExpiration.toProto(expirationPolicy), stored.getExpirationPolicy());
         if (retentionMasked) {
             MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+        }
+        if (policyMasked || retentionMasked) {
+            SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
+                    blankToNull(messageRetentionDuration)), newExpirationPolicy);
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                 blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
@@ -671,9 +698,9 @@ public class PubSubService {
         if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
             stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
         }
-        if (replaceAll || masked(updateMaskPaths, "expiration_policy")) {
+        if (policyMasked) {
             keepDefaultRetention(stored);
-            stored.setExpirationPolicy(copyOrNull(expirationPolicy));
+            stored.setExpirationPolicy(newExpirationPolicy);
         }
         // After the expiration policy, so that the default follows a policy from the same request.
         if (retentionMasked) {

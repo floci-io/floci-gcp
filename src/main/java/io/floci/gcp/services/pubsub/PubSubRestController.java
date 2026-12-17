@@ -158,19 +158,23 @@ public class PubSubRestController {
         String name = subscriptionName(project, subscriptionId);
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
+        Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
+        String messageRetention = messageRetention(body, "message_retention_duration");
+        // Before the retry policy is read, which Pub/Sub checks after these.
+        SubscriptionExpiration.requireValid(expirationPolicy, messageRetention);
         StoredSubscription subscription = service.createSubscription(
                 name,
                 topic,
                 int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"),
                 stringMap(body, "labels"),
                 booleanValue(body, "retainAckedMessages"),
-                messageRetention(body, "message_retention_duration"),
+                messageRetention,
                 stringValue(body, "filter"),
                 pushEndpoint(body),
                 pushOidcToken(body),
                 pushAttributes(body, "push_config"),
                 objectMap(body, "bigqueryConfig"),
-                expirationPolicy(body),
+                expirationPolicy,
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
                 maxDeliveryAttempts(body, "dead_letter_policy"),
@@ -227,7 +231,7 @@ public class PubSubRestController {
                 pushOidcToken(subscriptionBody),
                 pushAttributes,
                 objectMap(subscriptionBody, "bigqueryConfig"),
-                expirationPolicy(subscriptionBody),
+                SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
@@ -600,9 +604,7 @@ public class PubSubRestController {
             bigQueryConfig.putIfAbsent("state", "ACTIVE");
             response.put("bigqueryConfig", bigQueryConfig);
         }
-        if (subscription.getExpirationPolicy() != null) {
-            response.put("expirationPolicy", subscription.getExpirationPolicy());
-        }
+        response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {
             response.put("retryPolicy", SubscriptionRetryPolicy.served(subscription.getRetryPolicy()));
         }
@@ -762,12 +764,6 @@ public class PubSubRestController {
             }
         }
         return out;
-    }
-
-    // Unlike objectMap, keeps an empty policy: it means "never expires" and an absent one does not.
-    private static Map<String, Object> expirationPolicy(Map<String, Object> body) {
-        Map<String, Object> policy = objectMap(body, "expirationPolicy");
-        return policy == null && value(body, "expirationPolicy") instanceof Map<?, ?> ? Map.of() : policy;
     }
 
     private static List<String> stringList(Map<String, Object> body, String key) {

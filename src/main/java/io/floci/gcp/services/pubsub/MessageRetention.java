@@ -48,8 +48,8 @@ final class MessageRetention {
 
     /**
      * Pub/Sub gives a subscription 7 days, or the TTL of its expiration policy when that is shorter. It
-     * stores the result, so a later change of the TTL does not move it. Pub/Sub accepts no TTL under 24
-     * hours. The emulator does, and a TTL under the shortest retention does not shorten the default.
+     * stores the result, so a later change of the TTL does not move it. A subscription stored by an earlier
+     * release can have a TTL under 24 hours, and one under the shortest retention does not shorten the default.
      */
     static String subscriptionDefault(Map<String, Object> expirationPolicy) {
         Duration ttl = ttl(expirationPolicy);

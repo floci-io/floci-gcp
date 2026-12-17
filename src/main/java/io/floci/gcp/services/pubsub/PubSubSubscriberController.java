@@ -72,20 +72,27 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            if (request.getExpirationPolicy().hasTtl()) {
+                SubscriptionExpiration.requireTtl(request.getExpirationPolicy().getTtl());
+            }
             if (request.hasMessageRetentionDuration()) {
                 MessageRetention.requireInRange(request.getMessageRetentionDuration());
             }
+            Map<String, Object> expirationPolicy = storedExpirationPolicy(request);
+            String messageRetention = request.hasMessageRetentionDuration()
+                    ? Durations.toString(request.getMessageRetentionDuration()) : null;
+            // Before the retry policy is read, which Pub/Sub checks after this.
+            SubscriptionExpiration.requireRetentionWithinTtl(messageRetention, expirationPolicy);
             DeadLetterPolicy deadLetterPolicy = request.getDeadLetterPolicy();
             StoredSubscription stored = service.createSubscription(
                     request.getName(), request.getTopic(), request.getAckDeadlineSeconds(),
                     request.getLabelsMap(), request.getRetainAckedMessages(),
-                    request.hasMessageRetentionDuration()
-                            ? Durations.toString(request.getMessageRetentionDuration()) : null,
+                    messageRetention,
                     request.getFilter(),
                     request.hasPushConfig() ? request.getPushConfig().getPushEndpoint() : null,
                     PubSubService.PushOidcToken.of(request.getPushConfig()),
                     request.getPushConfig().getAttributesMap(),
-                    storedBigQueryConfig(request), storedExpirationPolicy(request),
+                    storedBigQueryConfig(request), expirationPolicy,
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
                     request.getEnableMessageOrdering(), request.getEnableExactlyOnceDelivery());
@@ -598,19 +605,16 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             }
             builder.setBigqueryConfig(bigQuery.build());
         }
-        if (stored.getExpirationPolicy() != null) {
-            ExpirationPolicy.Builder policy = ExpirationPolicy.newBuilder();
-            Object ttl = stored.getExpirationPolicy().get("ttl");
-            if (ttl != null) {
-                try {
-                    policy.setTtl(Durations.parse(ttl.toString()));
-                } catch (ParseException e) {
-                    LOG.debugf(e, "Ignoring invalid expiration TTL for subscription %s: %s",
-                            stored.getName(), ttl);
-                }
+        ExpirationPolicy.Builder expirationPolicy = ExpirationPolicy.newBuilder();
+        Object ttl = SubscriptionExpiration.served(stored.getExpirationPolicy()).get("ttl");
+        if (ttl != null) {
+            try {
+                expirationPolicy.setTtl(Durations.parse(ttl.toString()));
+            } catch (ParseException e) {
+                LOG.debugf(e, "Ignoring invalid expiration TTL for subscription %s: %s", stored.getName(), ttl);
             }
-            builder.setExpirationPolicy(policy.build());
         }
+        builder.setExpirationPolicy(expirationPolicy.build());
         if (stored.getDeadLetterTopic() != null) {
             builder.setDeadLetterPolicy(DeadLetterPolicy.newBuilder()
                     .setDeadLetterTopic(stored.getDeadLetterTopic())

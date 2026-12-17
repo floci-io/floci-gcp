@@ -10,6 +10,7 @@ import java.security.PublicKey;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import java.util.List;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -120,6 +121,36 @@ class CloudKmsImportRestIntegrationTest {
                 .when().post(key + "/cryptoKeyVersions:import")
                 .then().statusCode(200)
                 .body("state", equalTo("ENABLED"));
+    }
+
+    @Test
+    void importReadsTheProtoFieldNames() throws Exception {
+        ensureKeyRing();
+        String pem = json().queryParam("importJobId", "job-proto-names")
+                .body("{\"import_method\": \"RSA_OAEP_4096_SHA256_AES_256\", \"protection_level\": \"SOFTWARE\"}")
+                .when().post(KEY_RING + "/importJobs")
+                .then().statusCode(200)
+                .body("importMethod", equalTo("RSA_OAEP_4096_SHA256_AES_256"))
+                .extract().path("publicKey.pem");
+        json().queryParam("cryptoKeyId", "imported-proto-names").queryParam("skipInitialVersionCreation", true)
+                .body("{\"purpose\": \"ENCRYPT_DECRYPT\", \"import_only\": true}")
+                .when().post(KEY_RING + "/cryptoKeys")
+                .then().statusCode(200)
+                .body("importOnly", equalTo(true));
+        String versions = KEY_RING + "/cryptoKeys/imported-proto-names/cryptoKeyVersions";
+
+        for (String field : List.of("wrapped_key", "rsa_aes_wrapped_key")) {
+            json().body("{\"algorithm\": \"GOOGLE_SYMMETRIC_ENCRYPTION\","
+                            + " \"import_job\": \"" + KEY_RING_NAME + "/importJobs/job-proto-names\","
+                            + " \"" + field + "\": \"" + b64(rsaAesWrap(pem, aes256())) + "\"}")
+                    .when().post(versions + ":import")
+                    .then().statusCode(200)
+                    .body("state", equalTo("ENABLED"));
+        }
+        json().body("{\"crypto_key_version\": \"" + versions.substring("/v1/".length()) + "/1\"}")
+                .when().post(versions + ":import")
+                .then().statusCode(501)
+                .body("error.status", equalTo("UNIMPLEMENTED"));
     }
 
     @Test

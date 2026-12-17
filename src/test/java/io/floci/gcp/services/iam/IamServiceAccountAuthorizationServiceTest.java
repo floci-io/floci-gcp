@@ -1,8 +1,8 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class IamServiceAccountAuthorizationServiceTest {
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private IamServiceAccountAuthorizationAdapter adapter;
     private IamService iam;
 

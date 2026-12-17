@@ -1,5 +1,11 @@
 package io.floci.gcp.config;
 
+import io.floci.core.config.CoreDnsConfig;
+import io.floci.core.config.CoreDockerConfig;
+import io.floci.core.config.CoreInitHooksConfig;
+import io.floci.core.config.CoreStorageConfig;
+import io.floci.core.config.CoreTlsConfig;
+import io.floci.core.config.FlociCoreConfig;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
@@ -8,14 +14,17 @@ import java.util.List;
 import java.util.Optional;
 
 @ConfigMapping(prefix = "floci-gcp")
-public interface EmulatorConfig {
+public interface EmulatorConfig extends FlociCoreConfig {
 
+    @Override
     @WithDefault("4588")
     int port();
 
+    @Override
     @WithDefault("http://localhost:4588")
     String baseUrl();
 
+    @Override
     Optional<String> hostname();
 
     @WithDefault("floci-local")
@@ -41,18 +50,23 @@ public interface EmulatorConfig {
      * TLS settings. When {@code tls().enabled()} is true the TlsProxyServer serves HTTP and
      * HTTPS on the same public {@link #port()}.
      */
+    @Override
     TlsConfig tls();
 
+    @Override
     DnsConfig dns();
 
+    @Override
     StorageConfig storage();
 
     ProjectsConfig projects();
 
     ServicesConfig services();
 
+    @Override
     DockerConfig docker();
 
+    @Override
     InitHooksConfig initHooks();
 
     LocationsConfig locations();
@@ -67,90 +81,29 @@ public interface EmulatorConfig {
         boolean strict();
     }
 
-    interface TlsConfig {
-        /** Enable TLS/HTTPS. When true, both HTTP and HTTPS are served on the same public port. */
-        @WithDefault("false")
-        boolean enabled();
-
-        /** Path to PEM certificate file. */
-        Optional<String> certPath();
-
-        /** Path to PEM private key file. */
-        Optional<String> keyPath();
-
-        /** Auto-generate a self-signed certificate when no cert-path/key-path provided. */
-        @WithDefault("true")
-        boolean selfSigned();
-
-        /**
-         * Additional port the TLS proxy binds for HTTPS traffic, alongside the public
-         * floci-gcp {@link EmulatorConfig#port()}.
-         *
-         * <p>GCP SDKs and gcloud default to {@code https://} endpoints on the conventional 443
-         * unless an explicit port is configured. Binding 443 here (with the same HTTP/HTTPS
-         * protocol detection used on the main port) lets clients that assume GCP lives on 443
-         * reach floci-gcp.
-         *
-         * <p>Default {@code 443}. Set to {@code 0} to disable the extra binding (e.g. when
-         * floci-gcp runs unprivileged or another process owns 443). When equal to
-         * {@link EmulatorConfig#port()} only a single listener is started.
-         * Env: FLOCI_GCP_TLS_HTTPS_PORT
-         */
-        @WithDefault("443")
-        int httpsPort();
+    /**
+     * Core's TLS keys. {@code tls.https-port} (default 443) is the additional port the TLS proxy binds for HTTPS,
+     * alongside the public port: GCP SDKs and gcloud default to {@code https://} on 443. Set it to {@code 0} to
+     * disable the extra binding. Env: FLOCI_GCP_TLS_HTTPS_PORT
+     */
+    interface TlsConfig extends CoreTlsConfig {
     }
 
-    interface DnsConfig {
-        Optional<List<String>> extraSuffixes();
-
-        /**
-         * When {@code true} (default), the configured {@link #containerFallbackServers()} are
-         * appended after floci-gcp's embedded DNS to every spawned container's
-         * {@code HostConfig.Dns}. This gives Cloud Run/GKE/sidecar containers a real secondary
-         * resolver so public hostnames still resolve if floci-gcp's embedded forwarder cannot
-         * answer — mirroring the {@code docker run --dns <flociIp> --dns 8.8.8.8} workaround.
-         *
-         * <p>Disable (via {@code FLOCI_GCP_DNS_CONTAINER_FALLBACK_ENABLED=false}) in offline or
-         * locked-down networks where the public resolvers are unreachable/blocked.
-         */
-        @WithDefault("true")
-        boolean containerFallbackEnabled();
-
-        /**
-         * Ordered list of public DNS resolvers injected into spawned containers as secondary
-         * resolvers when {@link #containerFallbackEnabled()} is set.
-         *
-         * <p>Via environment variable (comma-separated):
-         * <pre>
-         * FLOCI_GCP_DNS_CONTAINER_FALLBACK_SERVERS=1.1.1.1,1.0.0.1
-         * </pre>
-         */
-        @WithDefault("8.8.8.8,8.8.4.4")
-        List<String> containerFallbackServers();
+    /**
+     * Core's DNS keys. When {@code dns.container-fallback-enabled} is true (default), the
+     * {@code dns.container-fallback-servers} are appended after floci-gcp's embedded DNS to every spawned container's
+     * {@code HostConfig.Dns}, so public hostnames still resolve if the embedded forwarder cannot answer. Disable it in
+     * offline networks where the public resolvers are unreachable.
+     */
+    interface DnsConfig extends CoreDnsConfig {
     }
 
-    interface StorageConfig {
-
-        /** Supported modes: memory, persistent, hybrid, wal */
-        @WithDefault("memory")
-        String mode();
-
-        @WithDefault("./data")
-        String persistentPath();
-
+    /** Core's storage keys, with floci-gcp's default host path. */
+    interface StorageConfig extends CoreStorageConfig {
         /** The path on the host machine where data is stored. Useful for Docker-in-Docker. */
+        @Override
         @WithDefault("./data")
         String hostPersistentPath();
-
-        @WithDefault("false")
-        boolean pruneVolumesOnDelete();
-
-        WalConfig wal();
-    }
-
-    interface WalConfig {
-        @WithDefault("30000")
-        long compactionIntervalMs();
     }
 
     interface ComputeServiceConfig {
@@ -217,9 +170,6 @@ public interface EmulatorConfig {
     }
 
     interface ServicesConfig {
-
-        /** Shared Docker network for sidecar containers. */
-        Optional<String> dockerNetwork();
 
         ComputeServiceConfig compute();
 
@@ -628,27 +578,13 @@ public interface EmulatorConfig {
         long tickIntervalSeconds();
     }
 
-    interface DockerConfig {
+    /** Core's Docker keys plus floci-gcp's. */
+    interface DockerConfig extends CoreDockerConfig {
 
-        @WithDefault("10m")
-        String logMaxSize();
-
-        @WithDefault("3")
-        String logMaxFile();
-
-        @WithDefault("unix:///var/run/docker.sock")
-        String dockerHost();
-
-        @WithDefault("30s")
+        /** floci-gcp's Docker API timeout: 30 s (core's default is 300 s). */
+        @Override
+        @WithDefault("PT30S")
         Duration apiTimeout();
-
-        Optional<String> dockerConfigPath();
-
-        /**
-         * Optional namespace inserted into Floci-managed sidecar container and volume names.
-         * Useful when multiple Floci processes share one Docker daemon.
-         */
-        Optional<String> resourceNamespace();
 
         /**
          * Optional registry/repository base for every Docker image floci-gcp launches.
@@ -674,15 +610,7 @@ public interface EmulatorConfig {
         }
     }
 
-    interface InitHooksConfig {
-
-        @WithDefault("/bin/sh")
-        String shellExecutable();
-
-        @WithDefault("2")
-        long shutdownGracePeriodSeconds();
-
-        @WithDefault("30")
-        long timeoutSeconds();
+    /** Core's init-hook keys; floci-gcp adds none. */
+    interface InitHooksConfig extends CoreInitHooksConfig {
     }
 }

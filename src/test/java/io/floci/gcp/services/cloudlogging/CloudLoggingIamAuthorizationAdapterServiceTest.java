@@ -12,7 +12,7 @@ import com.google.logging.v2.LogMetric;
 import com.google.logging.v2.LogSink;
 import com.google.logging.v2.UpdateLogMetricRequest;
 import com.google.logging.v2.UpdateSinkRequest;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -42,7 +42,7 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
 
         Map<String, String> parent = Map.of("parentType", "projects", "parentId", "test-project");
         Map<String, String> sink = Map.of("parentType", "projects", "parentId", "test-project", "sinkId", "one");
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         assertCheck(adapter.restOperation("createSink", parent, mapper.createObjectNode().put("name", "one")),
                 "logging.sinks.create", "projects/test-project/sinks/one");
         assertCheck(adapter.restOperation("listSinks", parent, mapper.createObjectNode()), "logging.sinks.list",
@@ -81,7 +81,7 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
                 "deleteLogMetric"), handlers);
         assertTrue(adapter.grpcServices().contains("google.logging.v2.MetricsServiceV2"));
 
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         Map<String, String> project = Map.of("project", "test-project");
         Map<String, String> metric = Map.of("project", "test-project", "metricId", "nginx/requests");
         String name = "projects/test-project/metrics/nginx/requests";
@@ -122,7 +122,7 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
         assertThrows(RuntimeException.class,
                 () -> adapter.checks(new IamOperation("CreateSink", "folders/123")));
         assertThrows(RuntimeException.class,
-                () -> adapter.restOperation("futureMethod", Map.of(), JacksonConfig.jsonMapper().createObjectNode()));
+                () -> adapter.restOperation("futureMethod", Map.of(), CoreJackson.jsonMapper().createObjectNode()));
         String sink = "projects/test-project/sinks/one";
         assertFalse(adapter.supportsIamPolicyMethod("TestIamPermissions", sink));
         assertFalse(adapter.supportsIamPolicyMethod("GetIamPolicy", sink));
@@ -133,7 +133,7 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
                 "projects/example.com:my-project/sinks/one").name());
         assertCheck(adapter.restOperation("createSink",
                         Map.of("parentType", "projects", "parentId", "example.com:my-project"),
-                        JacksonConfig.jsonMapper().createObjectNode().put("name", "one")),
+                        CoreJackson.jsonMapper().createObjectNode().put("name", "one")),
                 "logging.sinks.create", "projects/example.com:my-project/sinks/one");
         assertThrows(RuntimeException.class,
                 () -> adapter.checks(new IamOperation("SetIamPolicy", sink)));

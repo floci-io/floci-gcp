@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.compute.ComputeMetadataTree.Dir;
@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @ApplicationScoped
 @Path("/computeMetadata/v1")
 public class ComputeMetadataController {
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final String TEXT = "application/text";
     private static final String JSON_TYPE = "application/json";
     private static final long POLL_MILLIS = 250;

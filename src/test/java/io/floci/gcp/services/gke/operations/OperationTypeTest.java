@@ -1,6 +1,6 @@
 package io.floci.gcp.services.gke.operations;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -30,7 +30,7 @@ class OperationTypeTest {
             "SET_MASTER_AUTH", "SET_NODE_POOL_SIZE", "SET_NETWORK_POLICY", "SET_MAINTENANCE_POLICY",
             "RESIZE_CLUSTER", "FLEET_FEATURE_UPGRADE");
 
-    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper objectMapper = CoreJackson.jsonMapper();
 
     @ParameterizedTest
     @EnumSource(OperationType.class)

@@ -1,9 +1,9 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.iam.model.StoredRole;
@@ -59,7 +59,7 @@ class IamRoleServiceTest {
         assertEquals(ROLE, created.getName());
         assertEquals(List.of("pubsub.topics.get"), created.getIncludedPermissions());
         assertNotNull(created.getEtag());
-        Map<String, Object> json = JacksonConfig.jsonMapper().convertValue(created, new TypeReference<>() {});
+        Map<String, Object> json = CoreJackson.jsonMapper().convertValue(created, new TypeReference<>() {});
         assertEquals(Set.of("name", "title", "includedPermissions", "etag"), json.keySet());
 
         StoredRole ga = service.create("organizations/42", "reader", Map.of("stage", "GA"));
@@ -152,7 +152,7 @@ class IamRoleServiceTest {
 
     @Test
     void stageAcceptsItsNumberOfAnyNumericTypeAndRejectsUndefinedNumbers() throws Exception {
-        Map<String, Object> json = JacksonConfig.jsonMapper().readValue(
+        Map<String, Object> json = CoreJackson.jsonMapper().readValue(
                 "{\"stage\": 4294967298, \"description\": \"long\"}", new TypeReference<>() {});
         assertEquals(Long.class, json.get("stage").getClass());
 

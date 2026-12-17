@@ -1,5 +1,6 @@
 package io.floci.gcp.core.common;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -164,7 +165,7 @@ public class LocationCatalog {
             if (in == null) {
                 throw new IllegalStateException("Missing classpath resource " + RESOURCE);
             }
-            return JacksonConfig.jsonMapper().readTree(in);
+            return CoreJackson.jsonMapper().readTree(in);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (JacksonException e) {

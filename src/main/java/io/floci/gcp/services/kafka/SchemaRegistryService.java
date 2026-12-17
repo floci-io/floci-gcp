@@ -1,10 +1,10 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
@@ -53,7 +53,7 @@ public class SchemaRegistryService {
     private static final List<String> SCHEMA_TYPE_BY_NUMBER = List.of("SCHEMA_TYPE_UNSPECIFIED", "AVRO", "JSON",
             "PROTOBUF");
     private static final String DEFAULT_CONTEXT = ".";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /**
      * What a data call addresses: a registry, and optionally a context ({@code null} when the

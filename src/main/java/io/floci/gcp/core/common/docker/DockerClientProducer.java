@@ -1,6 +1,7 @@
 package io.floci.gcp.core.common.docker;
 
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.core.docker.DockerClients;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
@@ -15,7 +16,7 @@ import java.io.IOException;
 import java.time.Duration;
 
 @ApplicationScoped
-public class DockerClientProducer {
+public class DockerClientProducer implements DockerClients {
 
     private static final Logger LOG = Logger.getLogger(DockerClientProducer.class);
 
@@ -67,6 +68,7 @@ public class DockerClientProducer {
         return client();
     }
 
+    @Override
     public DockerClient client() {
         DockerClient existing = dockerClient;
         if (existing != null) {

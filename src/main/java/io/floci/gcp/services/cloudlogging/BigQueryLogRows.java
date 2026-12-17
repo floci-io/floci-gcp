@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import tools.jackson.databind.ObjectMapper;
 
@@ -30,7 +30,7 @@ final class BigQueryLogRows {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("uuuuMMdd").withZone(ZoneOffset.UTC);
     private static final int MAX_NAME = 128;
     private static final String TYPE_PREFIX = "type.googleapis.com/";
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     /** The documented "Original [TYPE]" to "Modified [TYPE]" shortenings for audit log payloads. */
     private static final Map<String, String> AUDIT_TYPES = Map.ofEntries(

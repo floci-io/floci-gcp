@@ -1,5 +1,6 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.config.CoreStorageConfig;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StorageSettings;
@@ -16,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -205,8 +208,11 @@ class StorageFactoryLockTest {
     private static StorageFactory factory(String mode, Path dir, long compactionIntervalMs) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
-        EmulatorConfig.WalConfig wal = mock(EmulatorConfig.WalConfig.class);
+        CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
+        CoreStorageConfig.Hybrid hybrid = mock(CoreStorageConfig.Hybrid.class);
         when(config.storage()).thenReturn(storage);
+        lenient().when(storage.hybrid()).thenReturn(hybrid);
+        lenient().when(hybrid.flushInterval()).thenReturn(Duration.ofSeconds(5));
         when(storage.mode()).thenReturn(mode);
         when(storage.persistentPath()).thenReturn(dir.toString());
         when(storage.wal()).thenReturn(wal);
@@ -221,7 +227,7 @@ class StorageFactoryLockTest {
             @Override public String mode() { return "persistent"; }
             @Override public long walCompactionIntervalMs() { return 60_000L; }
             @Override public WalDialect walDialect() { return WalDialect.PUT_DELETE; }
-            @Override public String configPrefix() { return EmulatorStorageSettings.CONFIG_PREFIX; }
+            @Override public String configPrefix() { return "floci-gcp"; }
         });
     }
 

@@ -1,9 +1,9 @@
 package io.floci.gcp.services.cloudsql;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.RequestContext;
 import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import jakarta.enterprise.inject.Instance;
@@ -38,7 +38,7 @@ class CloudSqlServiceTest {
                 projectAwareStore(),
                 projectAwareStore(),
                 projectAwareStore(),
-                JacksonConfig.jsonMapper(),
+                CoreJackson.jsonMapper(),
                 "http://localhost:4588");
     }
 
@@ -117,7 +117,7 @@ class CloudSqlServiceTest {
     void strictLocationsRejectZonesOutsideTheInstanceRegion() {
         withProject("project-a");
         CloudSqlService strict = new CloudSqlService(projectAwareStore(), projectAwareStore(),
-                projectAwareStore(), projectAwareStore(), JacksonConfig.jsonMapper(), "http://localhost:4588",
+                projectAwareStore(), projectAwareStore(), CoreJackson.jsonMapper(), "http://localhost:4588",
                 CloudSqlDataPlane.noop(), false, true);
 
         GcpException zone = assertThrows(GcpException.class, () -> strict.createInstance("project-a", Map.of(
@@ -203,7 +203,7 @@ class CloudSqlServiceTest {
                 projectAwareStore(),
                 projectAwareStore(),
                 projectAwareStore(),
-                JacksonConfig.jsonMapper(),
+                CoreJackson.jsonMapper(),
                 "http://localhost:4588",
                 dataPlane,
                 true);
@@ -243,7 +243,7 @@ class CloudSqlServiceTest {
                 projectAwareStore(),
                 projectAwareStore(),
                 projectAwareStore(),
-                JacksonConfig.jsonMapper(),
+                CoreJackson.jsonMapper(),
                 "http://localhost:4588",
                 dataPlane,
                 true);
@@ -382,7 +382,7 @@ class CloudSqlServiceTest {
         RecordingDataPlane dataPlane = new RecordingDataPlane();
         CloudSqlService dataPlaneService = new CloudSqlService(
                 projectAwareStore(), projectAwareStore(), projectAwareStore(), projectAwareStore(),
-                JacksonConfig.jsonMapper(), "http://localhost:4588", dataPlane, true);
+                CoreJackson.jsonMapper(), "http://localhost:4588", dataPlane, true);
         dataPlaneService.createInstance("project-a", Map.of("name", "my-main", "databaseVersion", "MYSQL_8_0"));
         dataPlaneService.createDatabase("project-a", "my-main", Map.of("name", "appdb"));
 
@@ -494,7 +494,7 @@ class CloudSqlServiceTest {
         RecordingDataPlane dataPlane = new RecordingDataPlane();
         CloudSqlService dataPlaneService = new CloudSqlService(
                 projectAwareStore(), projectAwareStore(), projectAwareStore(), projectAwareStore(),
-                JacksonConfig.jsonMapper(), "http://localhost:4588", dataPlane, true);
+                CoreJackson.jsonMapper(), "http://localhost:4588", dataPlane, true);
         dataPlaneService.createInstance("project-a", Map.of("name", "my-main", "databaseVersion", "MYSQL_8_0"));
 
         // root at another host is an ordinary account: created on the server and deletable.
@@ -535,7 +535,7 @@ class CloudSqlServiceTest {
         RecordingDataPlane dataPlane = new RecordingDataPlane();
         CloudSqlService dataPlaneService = new CloudSqlService(
                 projectAwareStore(), projectAwareStore(), projectAwareStore(), projectAwareStore(),
-                JacksonConfig.jsonMapper(), "http://localhost:4588", dataPlane, true);
+                CoreJackson.jsonMapper(), "http://localhost:4588", dataPlane, true);
         dataPlaneService.createInstance("project-a", Map.of("name", "my-main", "databaseVersion", "MYSQL_8_0"));
 
         // The plane logs in over the Unix socket, which the server authenticates as
@@ -563,7 +563,7 @@ class CloudSqlServiceTest {
         RecordingDataPlane dataPlane = new RecordingDataPlane();
         CloudSqlService dataPlaneService = new CloudSqlService(
                 projectAwareStore(), projectAwareStore(), projectAwareStore(), projectAwareStore(),
-                JacksonConfig.jsonMapper(), "http://localhost:4588", dataPlane, true);
+                CoreJackson.jsonMapper(), "http://localhost:4588", dataPlane, true);
         dataPlaneService.createInstance("project-a", Map.of("name", "my-main", "databaseVersion", "MYSQL_8_0"));
 
         dataPlaneService.createDatabase("project-a", "my-main", Map.of("name", "latin", "charset", "latin1"));
@@ -612,7 +612,7 @@ class CloudSqlServiceTest {
         instances.put("instances/legacy", new java.util.LinkedHashMap<>(Map.of(
                 "name", "legacy", "project", "project-a", "databaseVersion", "POSTGRES_16")));
         CloudSqlService upgraded = new CloudSqlService(instances, projectAwareStore(), users,
-                projectAwareStore(), JacksonConfig.jsonMapper(), "http://localhost:4588");
+                projectAwareStore(), CoreJackson.jsonMapper(), "http://localhost:4588");
 
         upgraded.backfillBuiltInUsers();
 
@@ -636,7 +636,7 @@ class CloudSqlServiceTest {
         instances.put("instances/legacy-mysql", new java.util.LinkedHashMap<>(Map.of(
                 "name", "legacy-mysql", "project", "project-a", "databaseVersion", "MYSQL_8_0")));
         CloudSqlService upgraded = new CloudSqlService(instances, projectAwareStore(), users,
-                projectAwareStore(), JacksonConfig.jsonMapper(), "http://localhost:4588");
+                projectAwareStore(), CoreJackson.jsonMapper(), "http://localhost:4588");
 
         upgraded.backfillBuiltInUsers();
         assertEquals("%", upgraded.getUser("project-a", "legacy-mysql", "root", "%").get("host"));
@@ -647,7 +647,7 @@ class CloudSqlServiceTest {
         upgraded.createInstance("project-a", Map.of("name", "fresh", "databaseVersion", "MYSQL_8_4"));
         upgraded.deleteUser("project-a", "fresh", "root", null);
         CloudSqlService restarted = new CloudSqlService(instances, projectAwareStore(), users,
-                projectAwareStore(), JacksonConfig.jsonMapper(), "http://localhost:4588");
+                projectAwareStore(), CoreJackson.jsonMapper(), "http://localhost:4588");
         restarted.backfillBuiltInUsers();
         assertEquals(0, ((List<?>) restarted.listUsers("project-a", "legacy-mysql").get("items")).size());
         assertEquals(0, ((List<?>) restarted.listUsers("project-a", "fresh").get("items")).size());

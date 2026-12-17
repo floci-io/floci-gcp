@@ -7,8 +7,8 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import com.google.type.Expr;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import tools.jackson.core.JacksonException;
@@ -28,7 +28,7 @@ public final class IamPolicyCodec {
 
     // Strict, so an unknown field or log type is refused rather than dropped from the stored configuration.
     private static final JsonFormat.Parser AUDIT_CONFIG_PARSER = JsonFormat.parser();
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private IamPolicyCodec() {}
 

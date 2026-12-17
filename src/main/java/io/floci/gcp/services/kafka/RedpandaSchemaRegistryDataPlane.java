@@ -1,12 +1,12 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
@@ -48,7 +48,7 @@ public class RedpandaSchemaRegistryDataPlane implements SchemaRegistryDataPlane 
     private static final int SCHEMA_REGISTRY_PORT = 8081;
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final String CONTENT_TYPE = "application/vnd.schemaregistry.v1+json";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;

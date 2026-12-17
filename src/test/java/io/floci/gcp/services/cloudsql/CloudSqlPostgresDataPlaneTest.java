@@ -1,9 +1,9 @@
 package io.floci.gcp.services.cloudsql;
 
+import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -61,7 +61,8 @@ class CloudSqlPostgresDataPlaneTest {
         when(storageConfig.hostPersistentPath()).thenReturn("./data");
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.cloudsql()).thenReturn(cloudSqlConfig);
-        when(servicesConfig.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(cloudSqlConfig.postgres18Image()).thenReturn("postgres:18.4-alpine");
         when(cloudSqlConfig.startupTimeoutSeconds()).thenReturn(0);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
@@ -103,7 +104,8 @@ class CloudSqlPostgresDataPlaneTest {
         when(storageConfig.hostPersistentPath()).thenReturn("./data");
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.cloudsql()).thenReturn(cloudSqlConfig);
-        when(servicesConfig.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(cloudSqlConfig.postgres18Image()).thenReturn("postgres:18.4-alpine");
         when(cloudSqlConfig.startupTimeoutSeconds()).thenReturn(0);
         when(config.docker()).thenReturn(dockerConfig);
@@ -144,7 +146,8 @@ class CloudSqlPostgresDataPlaneTest {
         when(storageConfig.hostPersistentPath()).thenReturn("./data");
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.cloudsql()).thenReturn(cloudSqlConfig);
-        when(servicesConfig.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker()).thenReturn(dockerConfig);
+        when(dockerConfig.network()).thenReturn(Optional.empty());
         when(cloudSqlConfig.postgres18Image()).thenReturn("postgres:18.4-alpine");
         when(cloudSqlConfig.startupTimeoutSeconds()).thenReturn(0);
         when(config.docker()).thenReturn(dockerConfig);

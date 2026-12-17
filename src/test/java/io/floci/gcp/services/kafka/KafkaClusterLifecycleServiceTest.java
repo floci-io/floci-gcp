@@ -1,9 +1,9 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.services.kafka.model.AclEntry;
@@ -44,7 +44,7 @@ class KafkaClusterLifecycleServiceTest {
     private static final String P = "p";
     private static final String L = "us-central1";
     private static final String NAME = "projects/p/locations/us-central1/clusters/c1";
-    private static final ObjectMapper MAPPER = JacksonConfig.isoDateMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 
     private final List<Runnable> background = new ArrayList<>();
     private InMemoryStorage<String, StoredCluster> clusters;

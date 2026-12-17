@@ -9,9 +9,9 @@ import com.google.cloud.tasks.v2.RetryConfig;
 import com.google.cloud.tasks.v2.StackdriverLoggingConfig;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.tasks.model.StoredQueue;
 import io.floci.gcp.services.tasks.model.StoredTask;
 import io.floci.gcp.testing.ThreadStates;
@@ -235,7 +235,7 @@ class CloudTasksServiceTest {
                 {"name":"%s","state":"RUNNING","createTime":"2026-01-01T00:00:00Z","purgeTime":null,
                  "maxDispatchesPerSecond":250.0,"maxConcurrentDispatches":10,"maxBurstSize":500,"maxAttempts":5}
                 """.formatted(QUEUE);
-        StoredQueue loaded = JacksonConfig.jsonMapper().readValue(legacy, StoredQueue.class);
+        StoredQueue loaded = CoreJackson.jsonMapper().readValue(legacy, StoredQueue.class);
 
         Queue queue = QueueMapper.toProto(loaded);
         assertEquals(250.0, queue.getRateLimits().getMaxDispatchesPerSecond());
@@ -254,7 +254,7 @@ class CloudTasksServiceTest {
                 {"name":"%s","state":"RUNNING","createTime":"2026-01-01T00:00:00Z",
                  "maxDispatchesPerSecond":1000.0,"maxConcurrentDispatches":10000,"maxBurstSize":500,"maxAttempts":5}
                 """.formatted(QUEUE);
-        StoredQueue loaded = JacksonConfig.jsonMapper().readValue(legacy, StoredQueue.class);
+        StoredQueue loaded = CoreJackson.jsonMapper().readValue(legacy, StoredQueue.class);
 
         Queue queue = QueueMapper.toProto(loaded);
         assertEquals(1000.0, queue.getRateLimits().getMaxDispatchesPerSecond());
@@ -381,7 +381,7 @@ class CloudTasksServiceTest {
      * waits for {@link #release} before storing.
      */
     private static final class PausableQueueStore extends InMemoryStorage<String, StoredQueue> {
-        private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+        private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
         final CountDownLatch entered = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);

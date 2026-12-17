@@ -1,7 +1,7 @@
 package io.floci.gcp.services.sts;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -33,7 +33,7 @@ class OidcSubjectTokenVerifierTest {
     private static final String PROVIDER_NAME =
             "projects/123456789/locations/global/workloadIdentityPools/gh-pool/providers/gh-provider";
 
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private final OidcSubjectTokenVerifier verifier =
             new OidcSubjectTokenVerifier(mapper, Clock.fixed(NOW, ZoneOffset.UTC));
 

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class ComputeJsonValidationIntegrationTest extends ComputeTestSupport {
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private void invalid(String path, ObjectNode body) {
         post(path, body.toString()).then().statusCode(400)

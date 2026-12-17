@@ -1,9 +1,9 @@
 package io.floci.gcp.services.cloudsql;
 
+import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -111,7 +111,7 @@ abstract class CloudSqlContainerDataPlane implements CloudSqlDataPlane {
         }
         specBuilder = specBuilder
                 .withLogRotation()
-                .withDockerNetwork(config.services().dockerNetwork());
+                .withDockerNetwork(config.docker().network());
 
         if (!containerDetector.isRunningInContainer()) {
             specBuilder.withDynamicPort(port());

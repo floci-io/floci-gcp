@@ -1,5 +1,6 @@
 package io.floci.gcp.core.common;
 
+import io.floci.core.json.CoreJackson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -20,7 +21,7 @@ class JsonNodesTest {
 
     @Test
     void matchesJackson2() {
-        JsonNode root = JacksonConfig.jsonMapper().readTree(DOCUMENT);
+        JsonNode root = CoreJackson.jsonMapper().readTree(DOCUMENT);
         List<String> mismatches = new ArrayList<>();
         check(mismatches, root, "text", "text", "abc");
         check(mismatches, root, "text", "textDefault", "abc");

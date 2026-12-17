@@ -1,7 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.bigquery.model.ErrorProto;
 import io.floci.gcp.services.bigquery.model.TableCell;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
@@ -30,7 +30,7 @@ import java.util.Map;
  */
 final class RowCodec {
 
-    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON_MAPPER = CoreJackson.jsonMapper();
 
     private RowCodec() {}
 

@@ -1,9 +1,9 @@
 package io.floci.gcp.services.firebaseauth;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
@@ -49,7 +49,7 @@ import static io.floci.gcp.services.firebaseauth.FirebaseAuthException.invalidAr
 public class FirebaseAuthService {
 
     private static final Logger LOG = Logger.getLogger(FirebaseAuthService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final String ALPHANUMERIC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

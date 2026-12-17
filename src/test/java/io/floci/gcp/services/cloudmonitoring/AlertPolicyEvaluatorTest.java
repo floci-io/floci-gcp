@@ -15,8 +15,8 @@ import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
 import com.google.pubsub.v1.PubsubMessage;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.services.pubsub.PubSubService;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +42,7 @@ class AlertPolicyEvaluatorTest {
     private static final Instant NOW = Instant.parse("2026-11-17T12:00:00Z");
 
     private final List<String> posts = new ArrayList<>();
-    private final ObjectMapper json = JacksonConfig.jsonMapper();
+    private final ObjectMapper json = CoreJackson.jsonMapper();
     private CloudMonitoringService monitoring;
     private NotificationChannelService channels;
     private AlertPolicyService policies;

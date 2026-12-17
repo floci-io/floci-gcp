@@ -57,7 +57,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1168,7 +1167,7 @@ public class PubSubService {
         long resultBytes = 0;
         Duration streamWait = Duration.ZERO;
         while (count < maxMessages) {
-            String ackId = UUID.randomUUID().toString();
+            String ackId = AckId.create(subName);
             Lease lease;
             synchronized (deliveredMap) {
                 QueuedMessage queued = queue.peek();
@@ -1306,6 +1305,20 @@ public class PubSubService {
 
     // The returned follow-up lets streams send what the acks made room for. Run it once no lock is held.
     Runnable acknowledgeWithoutNotification(String subName, List<String> ackIds) {
+        requireAckIds(ackIds);
+        getSubscription(subName);
+        AckId.requireOf(subName, ackIds);
+        return applyAcks(subName, ackIds);
+    }
+
+    private static void requireAckIds(List<String> ackIds) {
+        if (ackIds.isEmpty()) {
+            throw GcpException.invalidArgument("You have not specified an ack ID in the request.");
+        }
+    }
+
+    // Ignores an ack ID that has no lease here, also one of another subscription, which a stream may send.
+    Runnable applyAcks(String subName, List<String> ackIds) {
         LOG.debugf("acknowledge subscription=%s ackIds=%d", subName, ackIds.size());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.get(subName);
         if (deliveredMap == null) {
@@ -1324,24 +1337,26 @@ public class PubSubService {
     // ── ModifyAckDeadline ──────────────────────────────────────────────────────
 
     public void modifyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
-        modifyAckDeadlineWithoutNotification(subName, ackIds, ackDeadlineSeconds).run();
+        requireAckIds(ackIds);
+        getSubscription(subName);
+        requireAckDeadlineInRange(ackDeadlineSeconds);
+        AckId.requireOf(subName, ackIds);
+        applyAckDeadline(subName, ackIds, ackDeadlineSeconds).run();
     }
 
-    // The returned follow-up wakes streams and publishes dead letters. Run it once no lock is held.
-    Runnable modifyAckDeadlineWithoutNotification(String subName, List<String> ackIds, int ackDeadlineSeconds) {
-        LOG.debugf("modifyAckDeadline subscription=%s ackIds=%d deadline=%d",
-                subName, ackIds.size(), ackDeadlineSeconds);
+    static void requireAckDeadlineInRange(int ackDeadlineSeconds) {
         if (ackDeadlineSeconds < 0 || ackDeadlineSeconds > MAX_ACK_DEADLINE_SECONDS) {
             throw GcpException.invalidArgument("Invalid ack deadline given (ack_deadline=" + ackDeadlineSeconds
                     + "). The ack deadline must be between 0 and " + MAX_ACK_DEADLINE_SECONDS + " seconds.");
         }
-        if (ackIds.isEmpty()) {
-            throw GcpException.invalidArgument("You have not specified an ack ID in the request.");
-        }
-        StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
-            LOG.warnf("modifyAckDeadline failed: subscription not found name=%s", subName);
-            return GcpException.notFound("Subscription not found: " + subName);
-        });
+    }
+
+    // Ignores ack IDs like applyAcks. The returned follow-up wakes streams and publishes dead letters. Run it once
+    // no lock is held.
+    Runnable applyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
+        LOG.debugf("modifyAckDeadline subscription=%s ackIds=%d deadline=%d",
+                subName, ackIds.size(), ackDeadlineSeconds);
+        StoredSubscription sub = getSubscription(subName);
         if (ackDeadlineSeconds > 0) {
             extendLeases(subName, ackIds, ackDeadlineSeconds);
             return NO_FOLLOW_UP;

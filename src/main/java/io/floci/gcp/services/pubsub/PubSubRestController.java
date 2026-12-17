@@ -269,7 +269,7 @@ public class PubSubRestController {
                                 @PathParam("subscription") String subscriptionId,
                                 Map<String, Object> body) {
         body = RestFieldNames.toJsonNames(body, AcknowledgeRequest.getDescriptor());
-        service.acknowledge(subscriptionName(project, subscriptionId), stringList(body, "ackIds"));
+        service.acknowledge(subscriptionName(project, subscriptionId), ackIds(body));
         return Response.ok(Map.of()).build();
     }
 
@@ -280,7 +280,7 @@ public class PubSubRestController {
                                       Map<String, Object> body) {
         body = RestFieldNames.toJsonNames(body, ModifyAckDeadlineRequest.getDescriptor());
         service.modifyAckDeadline(subscriptionName(project, subscriptionId),
-                stringList(body, "ackIds"), int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
+                ackIds(body), int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
         return Response.ok(Map.of()).build();
     }
 
@@ -779,6 +779,11 @@ public class PubSubRestController {
                 .filter(item -> item != null)
                 .map(Object::toString)
                 .toList();
+    }
+
+    // Pub/Sub reads one string as a list of one.
+    private static List<String> ackIds(Map<String, Object> body) {
+        return value(body, "ackIds") instanceof String ackId ? List.of(ackId) : stringList(body, "ackIds");
     }
 
     private static String messageRetention(Map<?, ?> body, String path) {

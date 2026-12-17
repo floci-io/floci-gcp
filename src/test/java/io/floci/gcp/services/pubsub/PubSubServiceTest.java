@@ -627,7 +627,8 @@ class PubSubServiceTest {
         String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
         service.acknowledge("projects/p1/subscriptions/s1", List.of(ackId));
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId, "never-issued"), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/s1",
+                List.of(ackId, AckId.create("projects/p1/subscriptions/s1")), 0);
 
         assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
     }
@@ -1178,6 +1179,62 @@ class PubSubServiceTest {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.modifyAckDeadline("projects/p1/subscriptions/missing", List.of("ack"), 0));
         assertEquals("NOT_FOUND", ex.getGcpStatus());
+    }
+
+    @Test
+    void ackRequestsAreCheckedForIdsThenTheSubscriptionThenTheDeadlineThenEachId() {
+        String subscription = "projects/p1/subscriptions/s1";
+        String missing = "projects/p1/subscriptions/missing";
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(subscription, "projects/p1/topics/t1", 10);
+        String noIds = "You have not specified an ack ID in the request.";
+        String notFound = "Subscription not found: " + missing;
+        String malformed = "You have passed an invalid ack ID to the service (ack_id=x).";
+
+        assertRefused("INVALID_ARGUMENT", noIds, () -> service.acknowledge(missing, List.of()));
+        assertRefused("INVALID_ARGUMENT", noIds, () -> service.modifyAckDeadline(missing, List.of(), 601));
+        assertRefused("NOT_FOUND", notFound, () -> service.acknowledge(missing, List.of("x")));
+        assertRefused("NOT_FOUND", notFound, () -> service.modifyAckDeadline(missing, List.of("x"), 601));
+        assertRefused("INVALID_ARGUMENT", "Invalid ack deadline given (ack_deadline=601). The ack deadline must be"
+                + " between 0 and 600 seconds.", () -> service.modifyAckDeadline(subscription, List.of("x"), 601));
+        assertRefused("INVALID_ARGUMENT", malformed, () -> service.acknowledge(subscription, List.of("x")));
+        assertRefused("INVALID_ARGUMENT", malformed,
+                () -> service.modifyAckDeadline(subscription, List.of("x"), 10));
+    }
+
+    @Test
+    void ackRequestWithOneBadIdChangesNoLease() {
+        String subscription = "projects/p1/subscriptions/s1";
+        String other = "projects/p1/subscriptions/s2";
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(subscription, "projects/p1/topics/t1", 10);
+        service.createSubscription(other, "projects/p1/topics/t1", 10);
+        service.publish("projects/p1/topics/t1",
+                List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
+        String ackId = pullOne(subscription).getAckId();
+        String foreign = pullOne(other).getAckId();
+        String malformedError = "You have passed an invalid ack ID to the service (ack_id=x).";
+        String foreignError = "You have passed a subscription that does not belong to the given ack ID (resource="
+                + subscription + ").";
+
+        assertRefused("INVALID_ARGUMENT", malformedError,
+                () -> service.modifyAckDeadline(subscription, List.of(ackId, "x"), 0));
+        assertRefused("INVALID_ARGUMENT", foreignError,
+                () -> service.modifyAckDeadline(subscription, List.of(ackId, foreign), 0));
+        assertTrue(service.pull(subscription, 10).isEmpty(), "a refused nack must not release the message");
+        assertRefused("INVALID_ARGUMENT", malformedError,
+                () -> service.acknowledge(subscription, List.of(ackId, "x")));
+        assertRefused("INVALID_ARGUMENT", foreignError,
+                () -> service.acknowledge(subscription, List.of(ackId, foreign)));
+
+        service.modifyAckDeadline(subscription, List.of(ackId), 0);
+        assertEquals("msg", pullOne(subscription).getMessage().getData().toStringUtf8());
+    }
+
+    private static void assertRefused(String status, String message, Runnable request) {
+        GcpException refused = assertThrows(GcpException.class, request::run);
+        assertEquals(status, refused.getGcpStatus());
+        assertEquals(message, refused.getMessage());
     }
 
     // ── IAM policies ───────────────────────────────────────────────────────────

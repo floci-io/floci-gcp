@@ -1447,6 +1447,46 @@ class PubSubTest {
                 .isEqualTo(push.toBuilder().putAttributes("x-goog-version", "v1").build());
     }
 
+    @Test
+    @Order(36)
+    void ackIdsThatAreNotOfTheSubscriptionAreRefused() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-sub"));
+        ProjectSubscriptionName other =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-other"));
+        ProjectSubscriptionName missing =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ack-id-missing"));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(sub, topicName, PushConfig.getDefaultInstance(), 60);
+            subscriptionAdminClient.createSubscription(other, topicName, PushConfig.getDefaultInstance(), 60);
+            publishOne(topicName, "ack-id");
+            String own = subscriptionAdminClient.pull(sub, 1).getReceivedMessages(0).getAckId();
+            String foreign = subscriptionAdminClient.pull(other, 1).getReceivedMessages(0).getAckId();
+
+            assertThatThrownBy(() -> subscriptionAdminClient.acknowledge(sub, List.of()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You have not specified an ack ID in the request.");
+            assertThatThrownBy(() -> subscriptionAdminClient.acknowledge(missing, List.of("x")))
+                    .isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> subscriptionAdminClient.acknowledge(sub, List.of(own, "x")))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You have passed an invalid ack ID to the service (ack_id=x).");
+            assertThatThrownBy(() ->
+                    subscriptionAdminClient.modifyAckDeadline(sub.toString(), List.of(own, foreign), 0))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("You have passed a subscription that does not belong to the given ack ID"
+                            + " (resource=" + sub + ").");
+
+            subscriptionAdminClient.acknowledge(sub, List.of(own));
+            subscriptionAdminClient.acknowledge(sub, List.of(own));
+            subscriptionAdminClient.modifyAckDeadline(sub.toString(), List.of(own), 0);
+        } finally {
+            deleteQuietly(sub, topicName);
+            deleteQuietly(other, topicName);
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

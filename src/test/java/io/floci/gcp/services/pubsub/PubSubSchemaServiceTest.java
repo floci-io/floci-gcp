@@ -365,6 +365,28 @@ class PubSubSchemaServiceTest {
         assertEquals("0000abcd", service.commit(NAME, NAME, AVRO, V2).revisionId());
     }
 
+    /** Without the lock both creates would find the name free, and the second would replace the first schema. */
+    @Test
+    void createThatStartsDuringAnotherOfTheSameNameWaitsForItAndIsRefused() throws Exception {
+        AtomicReference<String> refusal = new AtomicReference<>();
+        Paused first = pauseAtNextClockRead(() -> service.create(PARENT, "states", AVRO, V1));
+
+        Thread second = start(() -> {
+            try {
+                service.create(PARENT, "states", AVRO, V2);
+            } catch (GcpException e) {
+                refusal.set(e.getGcpStatus());
+            }
+        });
+        ThreadStates.awaitBlocked(second);
+        first.resume();
+        second.join(PATIENCE);
+
+        assertNull(first.failure.get());
+        assertEquals("ALREADY_EXISTS", refusal.get());
+        assertEquals(List.of(V1), service.listRevisions(NAME).stream().map(Revision::definition).toList());
+    }
+
     /**
      * The first commit stops inside the service, at the point where it has read the schema and not yet written
      * it. Without the lock the second commit would read the same record, and one of the two revisions would be lost.

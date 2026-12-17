@@ -57,7 +57,7 @@ class IamCredentialsRestIntegrationTest {
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
-                .body(Map.of("scope", List.of("https://www.googleapis.com/auth/userinfo.email")))
+                .body(Map.of("scope", List.of("https://example.com/auth/not-a-google-scope")))
                 .when().post(PATH)
                 .then()
                 .statusCode(400)
@@ -95,7 +95,7 @@ class IamCredentialsRestIntegrationTest {
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
-                .body(Map.of("scope", List.of("https://www.googleapis.com/auth/userinfo.email")))
+                .body(Map.of("scope", List.of("https://example.com/auth/not-a-google-scope")))
                 .when().post(PATH)
                 .then()
                 .statusCode(400)
@@ -123,6 +123,18 @@ class IamCredentialsRestIntegrationTest {
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .body(Map.of("scope", List.of(scope)))
+                .when().post(PATH)
+                .then()
+                .statusCode(200)
+                .body("accessToken", startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
+    @Test
+    void aScopeOfAnotherGoogleApiReturnsAnAccessToken() {
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .body(Map.of("scope", List.of("https://www.googleapis.com/auth/bigquery")))
                 .when().post(PATH)
                 .then()
                 .statusCode(200)

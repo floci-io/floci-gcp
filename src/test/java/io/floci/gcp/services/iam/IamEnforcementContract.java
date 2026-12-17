@@ -421,6 +421,33 @@ abstract class IamEnforcementContract {
     }
 
     @Test
+    void orgPolicyMethodsNeedTheirOwnPermissions() {
+        String constraint = "constraints/compute.disableSerialPortAccess";
+        Map<String, Object> policy = Map.of("policy", Map.of("constraint", constraint,
+                "booleanPolicy", Map.of("enforced", true)));
+        grant(project, "roles/browser", null);
+
+        restDenied(orgPolicyCall("setOrgPolicy", policy));
+        restDenied(orgPolicyCall("clearOrgPolicy", Map.of("constraint", constraint)));
+        restDenied(orgPolicyCall("getOrgPolicy", Map.of("constraint", constraint)));
+        restDenied(orgPolicyCall("listOrgPolicies", Map.of()));
+
+        grant(project, "roles/orgpolicy.policyViewer", null);
+        orgPolicyCall("getOrgPolicy", Map.of("constraint", constraint)).then().statusCode(200);
+        orgPolicyCall("listOrgPolicies", Map.of()).then().statusCode(200);
+        restDenied(orgPolicyCall("setOrgPolicy", policy));
+
+        grant(project, "roles/orgpolicy.policyAdmin", null);
+        orgPolicyCall("setOrgPolicy", policy).then().statusCode(200);
+        orgPolicyCall("clearOrgPolicy", Map.of("constraint", constraint)).then().statusCode(200);
+    }
+
+    private Response orgPolicyCall(String method, Map<String, Object> body) {
+        return request().header("Authorization", credential).contentType("application/json")
+                .body(body).post("/v1/" + project + ":" + method);
+    }
+
+    @Test
     void projectNumberAndProjectIdShareOnePolicy() {
         String id = project.substring("projects/".length());
         String byNumber = "projects/" + ProjectNumbers.of(id);

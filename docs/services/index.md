@@ -26,7 +26,7 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 | [Cloud Scheduler](scheduler.md) | gRPC + REST JSON | `google.cloud.scheduler.v1.CloudScheduler`, `/v1/projects/{project}/locations/{location}/jobs` |
 | [Cloud Monitoring](cloud-monitoring.md) | gRPC + REST JSON | `google.monitoring.v3.MetricService`, `/v3/projects/{project}` |
 | [Service Usage](service-usage.md) | REST JSON | `/v1/projects/{project}/services` |
-| [Resource Manager](resource-manager.md) | REST JSON | `/v1/projects`, `/v1/projects/{projectId}`, IAM policy mixins |
+| [Resource Manager](resource-manager.md) | REST JSON | `/v1/projects`, `/v1/projects/{projectId}`, IAM policy mixins, organization policy methods |
 | [Cloud Billing](cloud-billing.md) | REST JSON | `/v1/projects/{project}/billingInfo` |
 | [Cloud Billing Budgets](billing-budgets.md) | REST JSON | `/v1/billingAccounts/{account}/budgets` |
 | [Cloud DNS](cloud-dns.md) | REST JSON | `/dns/v1/projects/{project}/managedZones` |

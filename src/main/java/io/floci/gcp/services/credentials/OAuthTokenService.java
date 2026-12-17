@@ -231,6 +231,11 @@ public class OAuthTokenService {
         return false;
     }
 
+    /** Whether Google defines the scope, according to the bundled scope catalog. */
+    public static boolean isGoogleScope(String scope) {
+        return GOOGLE_SCOPES.contains(scope);
+    }
+
     private static Set<String> loadScopes() {
         try (InputStream in = OAuthTokenService.class.getClassLoader().getResourceAsStream(SCOPE_CATALOG)) {
             if (in == null) {

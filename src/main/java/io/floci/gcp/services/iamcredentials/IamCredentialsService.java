@@ -10,6 +10,7 @@ import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.services.credentials.CredentialAuthenticationException;
 import io.floci.gcp.services.credentials.CredentialTokenService;
+import io.floci.gcp.services.credentials.OAuthTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.model.StoredServiceAccount;
@@ -31,7 +32,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -51,8 +51,6 @@ public class IamCredentialsService {
     /** iamcredentials names a service account only through the {@code -} project wildcard. */
     private static final String WILDCARD_PROJECT = "-";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final Set<String> SUPPORTED_SCOPES = Set.of(DEVSTORAGE_READ_WRITE_SCOPE,
-            DEVSTORAGE_FULL_CONTROL_SCOPE, DEVSTORAGE_READ_ONLY_SCOPE, CLOUD_PLATFORM_SCOPE);
 
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
@@ -276,7 +274,7 @@ public class IamCredentialsService {
             throw GcpException.invalidArgument("scope is required");
         }
         boolean supported = scopes.stream()
-                .anyMatch(SUPPORTED_SCOPES::contains);
+                .anyMatch(scope -> scope instanceof String name && OAuthTokenService.isGoogleScope(name));
         if (!supported) {
             throw GcpException.invalidArgument("unsupported scope");
         }

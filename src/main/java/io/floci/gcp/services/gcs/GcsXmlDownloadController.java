@@ -112,6 +112,7 @@ public class GcsXmlDownloadController {
             byte[] body) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("PUT", bucket, objectPath, uriInfo, headers, body); }
         GcsSignedUrl.checkNotExpired(uriInfo);
+        GcsContentLengthRange.check(headers, body != null ? body.length : 0);
         String contentType = headers.getHeaderString(HttpHeaders.CONTENT_TYPE);
         String baseUrl = RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
         Function<GcsIamAuthorizationService.OverwriteAuthorization, Response> upload = overwriteAuthorization -> {

@@ -1,10 +1,13 @@
 package io.floci.gcp.services.secretmanager;
 
+import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
+import com.google.cloud.secretmanager.v1.Secret;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.FieldMaskUtil;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
+import io.floci.gcp.core.common.RestFieldNames;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.secretmanager.model.StoredSecret;
 import io.floci.gcp.services.secretmanager.model.StoredSecretVersion;
@@ -139,6 +142,7 @@ public class SecretManagerHttpController {
         LOG.debugf("REST addSecretVersion project=%s secretId=%s", project, secretId);
         try {
             String secretName = "projects/" + project + "/secrets/" + secretId;
+            body = RestFieldNames.toJsonNames(body, AddSecretVersionRequest.getDescriptor());
             byte[] payload = extractPayloadData(body);
             Long crc32c = extractCrc32c(body);
             StoredSecretVersion version = service.addSecretVersion(secretName, payload, crc32c);
@@ -358,7 +362,8 @@ public class SecretManagerHttpController {
      * without {@code replication} gets {@code absentReplication}; an update leaves it null.
      */
     private static SecretFields secretFields(Map<String, Object> body, String absentReplication) {
-        Map<String, Object> secret = body == null ? Map.of() : body;
+        Map<String, Object> secret = body == null
+                ? Map.of() : RestFieldNames.toJsonNames(body, Secret.getDescriptor());
         if (secret.get("ttl") != null && secret.get("expireTime") != null) {
             throw GcpException.invalidArgument("Invalid value at 'secret' (oneof), oneof field 'expiration' is "
                     + "already set. Cannot set 'expireTime'");

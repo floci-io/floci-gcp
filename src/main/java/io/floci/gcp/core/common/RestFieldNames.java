@@ -1,4 +1,4 @@
-package io.floci.gcp.services.pubsub;
+package io.floci.gcp.core.common;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
@@ -10,32 +10,40 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pub/Sub REST reads a field of a request body by its proto name as well as by its JSON name. This gives a
- * body the JSON names only, so that the controller looks for one spelling.
+ * GCP REST reads a field of a request body by its proto name as well as by its JSON name. This gives a body the
+ * JSON names only, so that a controller looks for one spelling.
  */
-final class RestFieldNames {
+public final class RestFieldNames {
 
-    // TopicMessageStoragePolicy and SubscriptionExpiration read both spellings themselves, because their error
-    // texts print the name as sent.
-    private static final Set<String> READ_AS_SENT = Set.of(
-            "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Subscription.expiration_policy");
     private static final String FIELD_MASK = "google.protobuf.FieldMask";
 
-    private RestFieldNames() {}
+    private final Set<String> readAsSent;
+
+    private RestFieldNames(Set<String> readAsSent) {
+        this.readAsSent = readAsSent;
+    }
 
     /** Returns the body with the JSON name of every field of {@code type} that it names in either spelling. */
-    static Map<String, Object> toJsonNames(Map<?, ?> body, Descriptor type) {
-        return body == null ? null : named(type, List.of(body));
+    public static Map<String, Object> toJsonNames(Map<?, ?> body, Descriptor type) {
+        return toJsonNames(body, type, Set.of());
+    }
+
+    /**
+     * Like {@link #toJsonNames(Map, Descriptor)}, but leaves the fields in {@code readAsSent}, given by their full
+     * proto names, with the name and the value they are sent with.
+     */
+    public static Map<String, Object> toJsonNames(Map<?, ?> body, Descriptor type, Set<String> readAsSent) {
+        return body == null ? null : new RestFieldNames(readAsSent).named(type, List.of(body));
     }
 
     // Later bodies are read after earlier ones, as if their fields followed in one body.
-    private static Map<String, Object> named(Descriptor type, List<Map<?, ?>> bodies) {
+    private Map<String, Object> named(Descriptor type, List<Map<?, ?>> bodies) {
         Map<String, Object> named = new LinkedHashMap<>();
         for (Map<?, ?> body : bodies) {
             for (Map.Entry<?, ?> entry : body.entrySet()) {
                 String sent = String.valueOf(entry.getKey());
                 FieldDescriptor field = field(type, sent);
-                if (field == null || READ_AS_SENT.contains(field.getFullName())) {
+                if (field == null || readAsSent.contains(field.getFullName())) {
                     named.put(sent, entry.getValue());
                     continue;
                 }
@@ -60,7 +68,7 @@ final class RestFieldNames {
         return null;
     }
 
-    private static Object value(Object sent, FieldDescriptor field) {
+    private Object value(Object sent, FieldDescriptor field) {
         if (!isMessage(field)) {
             return sent;
         }
@@ -84,7 +92,7 @@ final class RestFieldNames {
     }
 
     // One field in both spellings: messages and maps are merged, lists and masks add up, the later scalar wins.
-    private static Object both(Object first, Object second, FieldDescriptor field) {
+    private Object both(Object first, Object second, FieldDescriptor field) {
         if (first == null || second == null) {
             return second == null ? first : second;
         }

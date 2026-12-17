@@ -5,6 +5,7 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectRegistry;
+import io.floci.gcp.core.common.RestFieldNames;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

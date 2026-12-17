@@ -1,9 +1,19 @@
 package io.floci.gcp.services.cloudkms;
 
+import com.google.cloud.kms.v1.AsymmetricDecryptRequest;
+import com.google.cloud.kms.v1.AsymmetricSignRequest;
 import com.google.cloud.kms.v1.CryptoKey;
 import com.google.cloud.kms.v1.CryptoKeyVersion;
+import com.google.cloud.kms.v1.DecryptRequest;
+import com.google.cloud.kms.v1.EncryptRequest;
+import com.google.cloud.kms.v1.GenerateRandomBytesRequest;
+import com.google.cloud.kms.v1.ImportCryptoKeyVersionRequest;
 import com.google.cloud.kms.v1.ImportJob;
+import com.google.cloud.kms.v1.MacSignRequest;
+import com.google.cloud.kms.v1.MacVerifyRequest;
 import com.google.cloud.kms.v1.ProtectionLevel;
+import com.google.cloud.kms.v1.UpdateCryptoKeyPrimaryVersionRequest;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
@@ -13,6 +23,7 @@ import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ProtoJsonEnums;
+import io.floci.gcp.core.common.RestFieldNames;
 import io.floci.gcp.services.cloudkms.model.StoredCryptoKey;
 import io.floci.gcp.services.cloudkms.model.StoredCryptoKeyVersion;
 import io.floci.gcp.services.cloudkms.model.StoredImportJob;
@@ -120,7 +131,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @QueryParam("cryptoKeyId") String cryptoKeyId,
             @QueryParam("skipInitialVersionCreation") @DefaultValue("false") boolean skip, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, CryptoKey.getDescriptor());
             String purpose = enumField(body, "purpose", CryptoKey.CryptoKeyPurpose.getDescriptor(),
                     "crypto_key.purpose");
             boolean importOnly = body != null && Boolean.TRUE.equals(body.get("importOnly"));
@@ -164,7 +175,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @QueryParam("updateMask") String updateMask, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, CryptoKey.getDescriptor());
             Set<String> paths;
             if (updateMask != null && !updateMask.isBlank()) {
                 paths = CloudKmsService.snakeCasePaths(Arrays.asList(updateMask.split(",")));
@@ -184,6 +195,7 @@ public class CloudKmsHttpController {
     public Response updatePrimaryVersion(@PathParam("project") String project, @PathParam("location") String location,
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey, Map<String, Object> body) {
         try {
+            body = RestFieldNames.toJsonNames(body, UpdateCryptoKeyPrimaryVersionRequest.getDescriptor());
             String versionId = body != null ? (String) body.get("cryptoKeyVersionId") : null;
             StoredCryptoKey stored = service.updateCryptoKeyPrimaryVersion(
                     cryptoKeyName(project, location, keyRing, cryptoKey), versionId);
@@ -213,7 +225,7 @@ public class CloudKmsHttpController {
     public Response importCryptoKeyVersion(@PathParam("project") String project, @PathParam("location") String location,
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, ImportCryptoKeyVersionRequest.getDescriptor());
             if (body != null && body.get("cryptoKeyVersion") instanceof String existing && !existing.isEmpty()) {
                 throw GcpException.unimplemented("Re-importing into an existing CryptoKeyVersion is not supported");
             }
@@ -265,7 +277,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @PathParam("version") String version, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, CryptoKeyVersion.getDescriptor());
             String state = enumField(body, "state", CryptoKeyVersion.CryptoKeyVersionState.getDescriptor(),
                     "crypto_key_version.state");
             StoredCryptoKeyVersion v = service.updateCryptoKeyVersionState(
@@ -333,7 +345,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @QueryParam("importJobId") String importJobId,
             String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, ImportJob.getDescriptor());
             String importMethod = enumField(body, "importMethod", ImportJob.ImportMethod.getDescriptor(),
                     "import_job.import_method");
             String protectionLevel = enumField(body, "protectionLevel", ProtectionLevel.getDescriptor(),
@@ -378,7 +390,7 @@ public class CloudKmsHttpController {
     public Response encrypt(@PathParam("project") String project, @PathParam("location") String location,
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, EncryptRequest.getDescriptor());
             byte[] plaintext = decodeField(body, "plaintext");
             byte[] aad = decodeField(body, "additionalAuthenticatedData");
             boolean verifiedPlaintext = verifyCrc32c(body, "plaintextCrc32c", plaintext);
@@ -403,7 +415,7 @@ public class CloudKmsHttpController {
     public Response decrypt(@PathParam("project") String project, @PathParam("location") String location,
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, DecryptRequest.getDescriptor());
             byte[] ciphertext = decodeField(body, "ciphertext");
             byte[] aad = decodeField(body, "additionalAuthenticatedData");
             verifyCrc32c(body, "ciphertextCrc32c", ciphertext);
@@ -427,7 +439,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @PathParam("version") String version, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, AsymmetricSignRequest.getDescriptor());
             String digestField = null;
             byte[] digest = new byte[0];
             if (body != null && body.get("digest") instanceof Map<?, ?> d) {
@@ -463,7 +475,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @PathParam("version") String version, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, AsymmetricDecryptRequest.getDescriptor());
             byte[] ciphertext = decodeField(body, "ciphertext");
             boolean verifiedCiphertext = verifyCrc32c(body, "ciphertextCrc32c", ciphertext);
             byte[] plaintext = service.asymmetricDecrypt(
@@ -485,7 +497,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @PathParam("version") String version, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, MacSignRequest.getDescriptor());
             byte[] data = decodeField(body, "data");
             boolean verifiedData = verifyCrc32c(body, "dataCrc32c", data);
             String name = versionName(project, location, keyRing, cryptoKey, version);
@@ -508,7 +520,7 @@ public class CloudKmsHttpController {
             @PathParam("keyRing") String keyRing, @PathParam("cryptoKey") String cryptoKey,
             @PathParam("version") String version, String rawBody) {
         try {
-            Map<String, Object> body = parseBody(rawBody);
+            Map<String, Object> body = parseBody(rawBody, MacVerifyRequest.getDescriptor());
             byte[] data = decodeField(body, "data");
             byte[] mac = decodeField(body, "mac");
             boolean verifiedData = verifyCrc32c(body, "dataCrc32c", data);
@@ -534,6 +546,7 @@ public class CloudKmsHttpController {
     public Response generateRandomBytes(@PathParam("project") String project, @PathParam("location") String location,
             Map<String, Object> body) {
         try {
+            body = RestFieldNames.toJsonNames(body, GenerateRandomBytesRequest.getDescriptor());
             int length = body != null && body.get("lengthBytes") instanceof Number n ? n.intValue() : 0;
             byte[] data = service.generateRandomBytes(length);
             Map<String, Object> response = new LinkedHashMap<>();
@@ -766,14 +779,15 @@ public class CloudKmsHttpController {
      * Parses a request whose int64 checksums or enum numbers must be read exactly. The shared mapper
      * turns a JSON number with a fraction or exponent into a double, which can round a non-integral
      * literal such as {@code 1e-324} to {@code 0} or {@code 1.0000000000000001} to {@code 1};
-     * reading floats as BigDecimal keeps the literal.
+     * reading floats as BigDecimal keeps the literal. The fields of {@code type} get their JSON names.
      */
-    private static Map<String, Object> parseBody(String rawBody) {
+    private static Map<String, Object> parseBody(String rawBody, Descriptor type) {
         if (rawBody == null || rawBody.isBlank()) {
             return null;
         }
         try {
-            return EXACT_NUMBERS.readValue(rawBody, new TypeReference<Map<String, Object>>() {});
+            return RestFieldNames.toJsonNames(
+                    EXACT_NUMBERS.readValue(rawBody, new TypeReference<Map<String, Object>>() {}), type);
         } catch (JacksonException e) {
             throw GcpException.invalidArgument("Invalid JSON payload received: " + e.getOriginalMessage());
         }

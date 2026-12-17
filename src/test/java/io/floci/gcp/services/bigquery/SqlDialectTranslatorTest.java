@@ -3953,6 +3953,17 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void integerLiteralArithmeticIsTypedAsBigintForDuckDb() {
+        assertEquals("SELECT CAST(2147483647 AS BIGINT) + CAST(1 AS BIGINT) AS v,"
+                        + " CAST(65536 AS BIGINT) * CAST(65536 AS BIGINT) AS w",
+                sql("SELECT 2147483647 + 1 AS v, 65536 * 65536 AS w"));
+        assertEquals("SELECT CAST(2147483647 AS BIGINT) + CAST(1 AS BIGINT) AS v",
+                sql("SELECT 0x7FFFFFFF + 0x1 AS v"));
+        assertEquals("SELECT d + INTERVAL 1 DAY AS \"name\" FROM \"ds\".\"t\"",
+                sql("SELECT d + INTERVAL 1 DAY name FROM ds.t"));
+    }
+
+    @Test
     void implicitAliasAfterAParameterIsKept() {
         List<Map<String, Object>> named = List.of(param("p", "STRING", "abc"), param("n", "INT64", "5"));
         assertEquals("SELECT CAST('abc' AS VARCHAR) AS \"x\", CAST(5 AS BIGINT) AS \"n2\"",

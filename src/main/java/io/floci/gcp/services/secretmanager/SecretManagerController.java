@@ -142,7 +142,7 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
     public void addSecretVersion(AddSecretVersionRequest request, StreamObserver<SecretVersion> responseObserver) {
         LOG.infof("addSecretVersion parent=%s", request.getParent());
         try {
-            byte[] payload = request.getPayload().getData().toByteArray();
+            byte[] payload = request.hasPayload() ? request.getPayload().getData().toByteArray() : null;
             Long crc32c = request.getPayload().hasDataCrc32C() ? request.getPayload().getDataCrc32C() : null;
             StoredSecretVersion version = service.addSecretVersion(secretName(request.getParent()), payload, crc32c);
             responseObserver.onNext(toVersionProto(version));

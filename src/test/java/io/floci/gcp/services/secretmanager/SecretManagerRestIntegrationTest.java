@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,22 +128,6 @@ class SecretManagerRestIntegrationTest {
         given().when().get(base + "/versions")
                 .then().statusCode(200)
                 .body("versions", empty());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"{\"payload\":{\"data\":\"\"}}", "{\"payload\":{}}", "{}"})
-    void emptyOrMissingPayloadDataRemainsEmpty(String body) {
-        String base = createPayloadSecret();
-        String version = given().urlEncodingEnabled(false).contentType("application/json")
-                .body(body)
-                .when().post(base + ":addVersion")
-                .then().statusCode(200)
-                .extract().path("name");
-
-        given().urlEncodingEnabled(false)
-                .when().get("/v1/" + version + ":access")
-                .then().statusCode(200)
-                .body("payload.data", equalTo(""));
     }
 
     @ParameterizedTest
@@ -438,9 +423,40 @@ class SecretManagerRestIntegrationTest {
                 .body("payload.dataCrc32c", equalTo("2591144780"));
     }
 
+    @Test
+    void payloadThatIsMissingOrEmptyOrTooLongIsRefusedBeforeTheSecretIsLookedUp() {
+        String base = "/v1/projects/secret-payload-rest-it/secrets";
+        given().contentType("application/json").body("{\"replication\":{\"automatic\":{}}}")
+                .queryParam("secretId", "sized")
+                .when().post(base).then().statusCode(200);
+        Base64.Encoder base64 = Base64.getEncoder();
+        String tooLong = "{\"payload\":{\"data\":\"" + base64.encodeToString(new byte[65537]) + "\"}}";
+        String longest = "{\"payload\":{\"data\":\"" + base64.encodeToString(new byte[65536]) + "\"}}";
+
+        for (String secret : List.of(base + "/sized", base + "/missing")) {
+            for (String body : List.of("", "{}", "{\"payload\":null}")) {
+                assertPayloadRefused(secret, body, "Field [payload] is required.");
+            }
+            for (String payload : List.of("{}", "{\"data\":\"\"}", "{\"data\":null}", "{\"dataCrc32c\":\"1\"}")) {
+                assertPayloadRefused(secret, "{\"payload\":" + payload + "}", "Secret Payload cannot be empty.");
+            }
+            assertPayloadRefused(secret, tooLong, "Secret payload data length must be at most [65536] bytes.");
+        }
+        postVersion(base + "/sized", longest).statusCode(200).body("name", endsWith("/versions/1"));
+    }
+
+    private static void assertPayloadRefused(String secret, String body, String message) {
+        postVersion(secret, body).statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(message));
+    }
+
     private static ValidatableResponse addVersion(String secret, String dataCrc32c) {
-        return given().urlEncodingEnabled(false).contentType("application/json")
-                .body("{\"payload\":{\"data\":\"aGVsbG8=\",\"dataCrc32c\":" + dataCrc32c + "}}")
+        return postVersion(secret, "{\"payload\":{\"data\":\"aGVsbG8=\",\"dataCrc32c\":" + dataCrc32c + "}}");
+    }
+
+    private static ValidatableResponse postVersion(String secret, String body) {
+        return given().urlEncodingEnabled(false).contentType("application/json").body(body)
                 .when().post(secret + ":addVersion").then();
     }
 

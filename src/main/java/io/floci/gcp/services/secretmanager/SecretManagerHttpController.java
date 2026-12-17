@@ -26,6 +26,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.text.ParseException;
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -338,6 +339,9 @@ public class SecretManagerHttpController {
         if (version.getDestroyTime() != null) {
             response.put("destroyTime", version.getDestroyTime());
         }
+        if (version.getDataCrc32c() != null) {
+            response.put("clientSpecifiedPayloadChecksum", true);
+        }
         return response;
     }
 
@@ -347,9 +351,7 @@ public class SecretManagerHttpController {
         Map<String, Object> payload = new LinkedHashMap<>();
         if (version.getPayload() != null) {
             payload.put("data", Base64.getEncoder().encodeToString(version.getPayload()));
-            if (version.getDataCrc32c() != null) {
-                payload.put("dataCrc32c", String.valueOf(version.getDataCrc32c()));
-            }
+            payload.put("dataCrc32c", String.valueOf(SecretManagerService.crc32c(version.getPayload())));
         }
         response.put("payload", payload);
         return response;
@@ -476,17 +478,21 @@ public class SecretManagerHttpController {
             return null;
         }
         Object crc = payload.get("dataCrc32c");
-        if (crc instanceof Number) {
-            return ((Number) crc).longValue();
+        if (crc == null) {
+            return null;
         }
-        if (crc instanceof String) {
-            try {
-                return Long.parseLong((String) crc);
-            } catch (NumberFormatException e) {
-                return null;
+        try {
+            if (crc instanceof String text) {
+                return Long.parseLong(text);
             }
+            if (crc instanceof Number number) {
+                return new BigDecimal(number.toString()).longValueExact();
+            }
+        } catch (NumberFormatException | ArithmeticException e) {
+            LOG.debugf("Refused dataCrc32c %s: %s", crc, e.getMessage());
         }
-        return null;
+        throw GcpException.invalidArgument("Invalid value at 'payload.data_crc32c' (TYPE_INT64), "
+                + (crc instanceof String ? "\"" + crc + "\"" : crc));
     }
 
     private static Response gcpError(int code, String message, String status) {

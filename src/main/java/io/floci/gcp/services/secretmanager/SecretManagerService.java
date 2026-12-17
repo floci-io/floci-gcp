@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32C;
 
 @ApplicationScoped
 public class SecretManagerService {
@@ -397,11 +398,16 @@ public class SecretManagerService {
 
     // ── Versions ───────────────────────────────────────────────────────────────
 
+    /** Adds a version. {@code dataCrc32c} is the CRC32C the client sent for the payload, or null. */
     public StoredSecretVersion addSecretVersion(String secretName, byte[] payload, Long dataCrc32c) {
         LOG.infof("addSecretVersion secret=%s", secretName);
         synchronized (secretLock(secretName)) {
             return authorized("AddSecretVersion", secretName, () -> {
                 requireSecretExists(secretName);
+                if (dataCrc32c != null && dataCrc32c != crc32c(payload)) {
+                    throw GcpException.invalidArgument(
+                            "Provided SecretPayload.data crc32c does not match calculated crc32c.");
+                }
                 int versionNumber = nextVersionNumber(secretName);
                 String versionName = secretName + "/versions/" + versionNumber;
                 StoredSecretVersion version = new StoredSecretVersion(versionName, versionNumber,
@@ -483,6 +489,12 @@ public class SecretManagerService {
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    static long crc32c(byte[] payload) {
+        CRC32C crc = new CRC32C();
+        crc.update(payload);
+        return crc.getValue();
+    }
 
     private int nextVersionNumber(String secretName) {
         String prefix = secretName + "/versions/";

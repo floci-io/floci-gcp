@@ -245,6 +245,10 @@ refused. A secret takes at most 64 labels, whose keys and values must be lowerca
 Google requires, and annotation keys must match `[a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*` and be shorter than 64
 characters.
 
+`AddSecretVersion` checks `payload.data_crc32c` when the request has it and refuses a wrong value with
+`INVALID_ARGUMENT`. The version then carries `client_specified_payload_checksum`, which gcloud expects.
+`AccessSecretVersion` always returns the checksum of the payload.
+
 `UpdateSecret` requires `update_mask` (`updateMask` over REST, in either `expire_time` or `expireTime` spelling) and
 applies only the fields it names: `labels`, `annotations`, and `ttl` or `expire_time`. A named field the request
 leaves out is cleared, and the expiration is read only from the member the mask names. `create_time` is output only and ignored. Changing `replication` is refused, as Google

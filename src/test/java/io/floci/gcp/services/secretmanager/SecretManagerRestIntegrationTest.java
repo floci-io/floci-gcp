@@ -2,6 +2,7 @@ package io.floci.gcp.services.secretmanager;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -390,10 +392,56 @@ class SecretManagerRestIntegrationTest {
                 .body("{\"payload\":{\"data\":\"aGVsbG8=\",\"data_crc32c\":\"2591144780\"}}")
                 .when().post(base + "/named:addVersion")
                 .then().statusCode(200)
-                .body("name", endsWith("/versions/1"));
+                .body("name", endsWith("/versions/1"))
+                .body("clientSpecifiedPayloadChecksum", equalTo(true));
         given().urlEncodingEnabled(false).when().get(base + "/named/versions/1:access")
                 .then().statusCode(200)
                 .body("payload.dataCrc32c", equalTo("2591144780"));
+    }
+
+    @Test
+    void payloadChecksumIsVerifiedAndReturned() {
+        String base = "/v1/projects/secret-checksum-rest-it/secrets";
+        given().contentType("application/json").body("{\"replication\":{\"automatic\":{}}}")
+                .queryParam("secretId", "checked")
+                .when().post(base).then().statusCode(200);
+
+        for (String wrong : List.of("\"1\"", "0", "\"0\"", "-1")) {
+            addVersion(base + "/checked", wrong).statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message",
+                            equalTo("Provided SecretPayload.data crc32c does not match calculated crc32c."));
+        }
+        for (String malformed : List.of("\"abc\"", "\"\"", "true", "1.5", "\"2591144780e0\"",
+                "\"9223372036854775808\"", "9223372036854775808")) {
+            addVersion(base + "/checked", malformed).statusCode(400)
+                    .body("error.message",
+                            equalTo("Invalid value at 'payload.data_crc32c' (TYPE_INT64), " + malformed));
+        }
+        addVersion(base + "/checked", "2591144780.0000003").statusCode(400)
+                .body("error.message", startsWith("Invalid value at 'payload.data_crc32c' (TYPE_INT64), "));
+        addVersion(base + "/missing", "\"1\"").statusCode(404);
+        addVersion(base + "/missing", "\"abc\"").statusCode(400);
+
+        int number = 1;
+        // A JSON number is read as a double, which rounds the last one.
+        for (String right : List.of("\"2591144780\"", "2591144780", "2591144780.0", "2591144780.0000001")) {
+            addVersion(base + "/checked", right).statusCode(200)
+                    .body("name", endsWith("/versions/" + number++))
+                    .body("clientSpecifiedPayloadChecksum", equalTo(true));
+        }
+        addVersion(base + "/checked", "null").statusCode(200)
+                .body("$", not(hasKey("clientSpecifiedPayloadChecksum")));
+        given().urlEncodingEnabled(false).when().get(base + "/checked/versions/5:access")
+                .then().statusCode(200)
+                .body("payload.data", equalTo("aGVsbG8="))
+                .body("payload.dataCrc32c", equalTo("2591144780"));
+    }
+
+    private static ValidatableResponse addVersion(String secret, String dataCrc32c) {
+        return given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"payload\":{\"data\":\"aGVsbG8=\",\"dataCrc32c\":" + dataCrc32c + "}}")
+                .when().post(secret + ":addVersion").then();
     }
 
     @Test

@@ -1,4 +1,4 @@
-package io.floci.gcp.services.pubsub;
+package io.floci.gcp.core.common;
 
 import com.google.firestore.v1.MapValue;
 import com.google.pubsub.v1.AcknowledgeRequest;
@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -138,7 +139,6 @@ class RestFieldNamesTest {
                         Subscription.getDescriptor()));
     }
 
-    // Pub/Sub has no field of these two kinds today, so other request types stand in.
     @Test
     void typeOfGoogleProtobufAndValuesOfAMapKeepTheirNames() {
         Map<String, Object> details = map("details", List.of(map("type_url", "t")));
@@ -149,30 +149,20 @@ class RestFieldNamesTest {
     }
 
     @Test
-    void storagePolicyOfATopicIsLeftAsSent() {
+    void namedFieldsAreLeftAsSentAtEveryDepth() {
+        Set<String> readAsSent = Set.of("google.pubsub.v1.Topic.message_storage_policy");
         Map<String, Object> policy = map("allowed_persistence_regions", List.of("us-central1"));
 
         assertEquals(map("message_storage_policy", policy, "messageRetentionDuration", "600s"),
                 RestFieldNames.toJsonNames(
                         map("message_storage_policy", policy, "message_retention_duration", "600s"),
-                        Topic.getDescriptor()));
+                        Topic.getDescriptor(), readAsSent));
         assertEquals(map("topic", map("message_storage_policy", policy), "updateMask", "message_storage_policy"),
                 RestFieldNames.toJsonNames(
                         map("topic", map("message_storage_policy", policy), "update_mask", "message_storage_policy"),
-                        UpdateTopicRequest.getDescriptor()));
-    }
-
-    @Test
-    void expirationPolicyOfASubscriptionIsLeftAsSent() {
-        Map<String, Object> policy = map("ttl", "864000s");
-
-        assertEquals(map("expiration_policy", policy, "ackDeadlineSeconds", 20),
-                RestFieldNames.toJsonNames(
-                        map("expiration_policy", policy, "ack_deadline_seconds", 20), Subscription.getDescriptor()));
-        assertEquals(map("subscription", map("expiration_policy", policy), "updateMask", "expiration_policy"),
-                RestFieldNames.toJsonNames(
-                        map("subscription", map("expiration_policy", policy), "update_mask", "expiration_policy"),
-                        UpdateSubscriptionRequest.getDescriptor()));
+                        UpdateTopicRequest.getDescriptor(), readAsSent));
+        assertEquals(map("messageStoragePolicy", map("allowedPersistenceRegions", List.of("us-central1"))),
+                RestFieldNames.toJsonNames(map("message_storage_policy", policy), Topic.getDescriptor()));
     }
 
     private static Map<String, Object> map(Object... pairs) {

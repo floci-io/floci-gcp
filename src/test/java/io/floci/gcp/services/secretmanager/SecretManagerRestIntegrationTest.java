@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -357,6 +358,42 @@ class SecretManagerRestIntegrationTest {
                 .then().statusCode(400)
                 .body("error.status", equalTo("INVALID_ARGUMENT"));
         given().when().get(base + "/refused").then().statusCode(404);
+    }
+
+    @Test
+    void protoFieldNamesOfABodyAreRead() {
+        String base = "/v1/projects/secret-field-names-rest-it/secrets";
+        given().contentType("application/json")
+                .body("""
+                        {"replication":{"user_managed":{"replicas":[{"location":"us-central1"}]}},
+                         "expire_time":"2099-01-01T00:00:00Z","labels":{"expire_time":"kept"}}
+                        """)
+                .queryParam("secretId", "named")
+                .when().post(base)
+                .then().statusCode(200)
+                .body("replication", hasKey("userManaged"))
+                .body("expireTime", equalTo("2099-01-01T00:00:00Z"))
+                .body("labels.expire_time", equalTo("kept"));
+        given().contentType("application/json").body("{\"expire_time\":\"2099-02-01T00:00:00Z\"}")
+                .queryParam("updateMask", "expireTime")
+                .when().patch(base + "/named")
+                .then().statusCode(200)
+                .body("expireTime", equalTo("2099-02-01T00:00:00Z"));
+        given().contentType("application/json")
+                .body("{\"expire_time\":\"2099-03-01T00:00:00Z\",\"ttl\":\"3600s\"}")
+                .queryParam("updateMask", "expireTime")
+                .when().patch(base + "/named")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"payload\":{\"data\":\"aGVsbG8=\",\"data_crc32c\":\"2591144780\"}}")
+                .when().post(base + "/named:addVersion")
+                .then().statusCode(200)
+                .body("name", endsWith("/versions/1"));
+        given().urlEncodingEnabled(false).when().get(base + "/named/versions/1:access")
+                .then().statusCode(200)
+                .body("payload.dataCrc32c", equalTo("2591144780"));
     }
 
     @Test

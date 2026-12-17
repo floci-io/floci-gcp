@@ -391,6 +391,13 @@ class PubSubRestIntegrationTest {
                     .body("error.status", equalTo("INVALID_ARGUMENT"))
                     .body("error.message", equalTo(shape.getValue()));
         }
+        // The list error prints the name as sent.
+        given().contentType("application/json")
+                .body("{\"topic\": {\"message_storage_policy\": []}, \"updateMask\": \"messageStoragePolicy\"}")
+                .when().patch(base + "/topics/t")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid JSON payload received. Unknown name"
+                        + " \"message_storage_policy\" at 'topic': Proto field is not repeating, cannot start list."));
         given().when().get(base + "/topics/t")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));

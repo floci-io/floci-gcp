@@ -31,12 +31,9 @@ environment only (no `gcloud config` mutation):
 ## Known limitations (gcloud-surfaced gaps)
 
 `gcloud` enforces stricter client-side integrity/lookups than the SDK suites, which
-surfaces a few emulator gaps. These operations are intentionally not asserted here
-(tracked for follow-up); the underlying data paths are covered by the SDK suites:
+surfaces an emulator gap. This operation is intentionally not asserted here
+(tracked for follow-up); the underlying data path is covered by the SDK suites:
 
-- **Secret Manager `versions add`** — gcloud's payload CRC32C check makes the command
-  exit non-zero; the version is still created correctly (the test asserts the
-  round-tripped payload via `versions access`).
 - **IAM `service-accounts describe`/`delete` by email** — return `NOT_FOUND` even
   though create + list work.
 

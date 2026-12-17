@@ -18,7 +18,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -41,24 +40,22 @@ import java.util.Map;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsHmacKeyController {
 
-    @Context
-    UriInfo uriInfo;
-
-    @Context
-    HttpHeaders headers;
-
     private final EmulatorConfig config;
     private final ObjectMapper objectMapper;
     private final GcsHmacKeyService service;
     private final RequestContext requestContext;
+    private final UriInfo uriInfo;
+    private final HttpHeaders headers;
 
     @Inject
     public GcsHmacKeyController(GcsHmacKeyService service, RequestContext requestContext,
-            EmulatorConfig config, ObjectMapper objectMapper) {
+            EmulatorConfig config, ObjectMapper objectMapper, UriInfo uriInfo, HttpHeaders headers) {
         this.config = config;
         this.objectMapper = objectMapper;
         this.service = service;
         this.requestContext = requestContext;
+        this.uriInfo = uriInfo;
+        this.headers = headers;
     }
 
     @OPTIONS

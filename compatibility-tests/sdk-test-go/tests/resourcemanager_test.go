@@ -109,3 +109,46 @@ func TestResourceManagerProjectLifecycle(t *testing.T) {
 	_, err = rm.Projects.Delete(projectID).Do()
 	require.NoError(t, err)
 }
+
+func TestResourceManagerOrgPolicies(t *testing.T) {
+	ctx := context.Background()
+	rm, err := crm.NewService(ctx, option.WithEndpoint(iamEndpoint()+"/"), option.WithoutAuthentication())
+	require.NoError(t, err)
+
+	resource := "projects/" + uniqueName("go-orgpol")
+	constraint := "constraints/compute.disableSerialPortAccess"
+
+	unset, err := rm.Projects.GetOrgPolicy(resource, &crm.GetOrgPolicyRequest{Constraint: constraint}).Do()
+	require.NoError(t, err)
+	assert.Equal(t, constraint, unset.Constraint)
+	assert.Nil(t, unset.BooleanPolicy)
+
+	set, err := rm.Projects.SetOrgPolicy(resource, &crm.SetOrgPolicyRequest{
+		Policy: &crm.OrgPolicy{
+			Constraint:    constraint,
+			BooleanPolicy: &crm.BooleanPolicy{Enforced: true},
+		},
+	}).Do()
+	require.NoError(t, err)
+	assert.Equal(t, constraint, set.Constraint)
+	assert.NotEmpty(t, set.Etag)
+	assert.NotEmpty(t, set.UpdateTime)
+
+	got, err := rm.Projects.GetOrgPolicy(resource, &crm.GetOrgPolicyRequest{Constraint: constraint}).Do()
+	require.NoError(t, err)
+	require.NotNil(t, got.BooleanPolicy)
+	assert.True(t, got.BooleanPolicy.Enforced)
+	assert.Equal(t, set.Etag, got.Etag)
+
+	listed, err := rm.Projects.ListOrgPolicies(resource, &crm.ListOrgPoliciesRequest{}).Do()
+	require.NoError(t, err)
+	require.Len(t, listed.Policies, 1)
+	assert.Equal(t, constraint, listed.Policies[0].Constraint)
+
+	_, err = rm.Projects.ClearOrgPolicy(resource, &crm.ClearOrgPolicyRequest{Constraint: constraint}).Do()
+	require.NoError(t, err)
+
+	cleared, err := rm.Projects.ListOrgPolicies(resource, &crm.ListOrgPoliciesRequest{}).Do()
+	require.NoError(t, err)
+	assert.Empty(t, cleared.Policies)
+}

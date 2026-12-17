@@ -306,6 +306,8 @@ class BigtableTableServiceTest {
                 create("t1", Table.newBuilder().setAutomatedBackupPolicy(Table.AutomatedBackupPolicy.newBuilder()
                         .setKeepHotDuration(twelveHours)).build())));
 
+        // table.proto says the change stream retention "will be truncated to microsecond granularity", but live
+        // Bigtable keeps the nanoseconds: an UpdateTable to 1 day + 1 ns read back as {seconds: 86400 nanos: 1}.
         Duration odd = Duration.newBuilder().setSeconds(86_400).setNanos(1_999).build();
         Table created = create("t1", Table.newBuilder().setChangeStreamConfig(ChangeStreamConfig.newBuilder()
                 .setRetentionPeriod(odd)).build());

@@ -245,8 +245,9 @@ refused. A secret takes at most 64 labels, whose keys and values must be lowerca
 Google requires, and annotation keys must match `[a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*` and be shorter than 64
 characters.
 
-`AddSecretVersion` checks `payload.data_crc32c` when the request has it and refuses a wrong value with
-`INVALID_ARGUMENT`. The version then carries `client_specified_payload_checksum`, which gcloud expects.
+`AddSecretVersion` takes a payload of 1 to 65536 bytes and checks `payload.data_crc32c` when the request has it. It
+refuses another length or a wrong checksum with `INVALID_ARGUMENT`. A version whose checksum was sent carries
+`client_specified_payload_checksum`, which gcloud expects.
 `AccessSecretVersion` always returns the checksum of the payload.
 
 `UpdateSecret` requires `update_mask` (`updateMask` over REST, in either `expire_time` or `expireTime` spelling) and

@@ -186,6 +186,30 @@ class SecretManagerGrpcIntegrationTest {
         }
     }
 
+    @Test
+    void payloadThatIsMissingOrEmptyOrTooLongIsRefusedBeforeTheSecretIsLookedUp() {
+        String parent = "projects/grpc-payload-project";
+        stub.createSecret(createRequest(parent, "sized"));
+
+        for (String secret : new String[]{parent + "/secrets/sized", parent + "/secrets/missing"}) {
+            assertEquals("Field [payload] is required.", assertStatus(Status.Code.INVALID_ARGUMENT,
+                    () -> stub.addSecretVersion(AddSecretVersionRequest.newBuilder().setParent(secret).build()))
+                    .getStatus().getDescription());
+            assertEquals("Secret Payload cannot be empty.", assertStatus(Status.Code.INVALID_ARGUMENT,
+                    () -> addVersion(secret, SecretPayload.newBuilder().setDataCrc32C(1).build()))
+                    .getStatus().getDescription());
+            assertEquals("Secret payload data length must be at most [65536] bytes.",
+                    assertStatus(Status.Code.INVALID_ARGUMENT, () -> addVersion(secret, payloadOf(65537)))
+                            .getStatus().getDescription());
+        }
+        assertEquals(parent + "/secrets/sized/versions/1",
+                addVersion(parent + "/secrets/sized", payloadOf(65536)).getName());
+    }
+
+    private static SecretPayload payloadOf(int bytes) {
+        return SecretPayload.newBuilder().setData(ByteString.copyFrom(new byte[bytes])).build();
+    }
+
     private SecretVersion addVersion(String secret, SecretPayload payload) {
         return stub.addSecretVersion(
                 AddSecretVersionRequest.newBuilder().setParent(secret).setPayload(payload).build());

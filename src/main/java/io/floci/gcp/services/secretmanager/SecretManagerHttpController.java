@@ -452,14 +452,15 @@ public class SecretManagerHttpController {
         return policy.containsKey("userManaged") ? "user_managed" : "automatic";
     }
 
+    /** Returns null when the body has no payload. */
     @SuppressWarnings("unchecked")
     private static byte[] extractPayloadData(Map<String, Object> body) {
         if (body == null) {
-            return new byte[0];
+            return null;
         }
         Map<String, Object> payload = (Map<String, Object>) body.get("payload");
         if (payload == null) {
-            return new byte[0];
+            return null;
         }
         String data = (String) payload.get("data");
         if (data == null || data.isEmpty()) {

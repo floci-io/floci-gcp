@@ -4134,6 +4134,27 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void anOuterQueryReadsADeclaredFieldNMovedByARepeatLikeBigQuery() {
+        String[][] rows = {
+                {"WITH q AS (SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(1, 'q', TRUE) AS s)"
+                        + " SELECT q.s._field_2 AS v FROM q", "true"},
+                {"SELECT t.s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s) t", "1"},
+                {"SELECT t.s._field_5 AS v FROM (SELECT STRUCT(1 AS _field_5, 2 AS a, 3 AS a) AS s) t", "1"},
+                {"SELECT t.s.m._field_3 AS v FROM (SELECT STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS m) AS s) t",
+                        "1"},
+                {"SELECT s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)", "1"},
+                {"SELECT 'hit' AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s UNION ALL"
+                        + " SELECT STRUCT(4, 5, 6)) t WHERE t.s._field_3 = 1", "hit"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows.collect { it.f[0].v }", equalTo(List.of(row[1])));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

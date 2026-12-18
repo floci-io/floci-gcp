@@ -1524,6 +1524,13 @@ class PubSubRestIntegrationTest {
                 .when().put(exporting).then().statusCode(200);
         refusedSubscription("PATCH", exporting,
                 "{\"subscription\": {" + once + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}", withBigQuery);
+        // An update over REST clears the BigQuery config that its mask names.
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + "},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,bigqueryConfig\"}")
+                .when().patch(exporting).then().statusCode(200)
+                .body("$", not(hasKey("bigqueryConfig")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
     }
 
     @Test

@@ -2408,7 +2408,11 @@ class PubSubSubscriberControllerTest {
 
         // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
         assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), BIGQUERY_WITH_EXACTLY_ONCE);
+        // An update over gRPC does not clear the BigQuery config that its mask names.
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config"),
+                BIGQUERY_WITH_EXACTLY_ONCE);
         assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
     }
 
     private static final class RecordingObserver<T> implements StreamObserver<T> {

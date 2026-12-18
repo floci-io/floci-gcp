@@ -539,12 +539,13 @@ public class PubSubService {
         boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
         boolean bigQueryMasked = masked(updateMask.getPathsList(), "bigquery_config");
         if (exactlyOnceMasked || bigQueryMasked || masked(updateMask.getPathsList(), PushConfigChange.ROOT)) {
+            // This update stores no BigQuery config, so the one the subscription has stays.
             requirePullWithExactlyOnce(
                     exactlyOnceMasked
                             ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
                     PushConfigChange.endpointAfter(updateMask.getPathsList(), false, stored, requestedEndpoint),
-                    bigQueryMasked
-                            ? !subProto.getBigqueryConfig().getTable().isEmpty() : stored.getBigQueryConfig() != null);
+                    stored.getBigQueryConfig() != null
+                            || bigQueryMasked && !subProto.getBigqueryConfig().getTable().isEmpty());
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                 requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),

@@ -1,6 +1,8 @@
 package io.floci.gcp.lifecycle.inithook;
 
-import io.floci.gcp.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
+import io.floci.gcp.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -23,11 +25,13 @@ public class InitializationHooksRunner {
 
     private final HookScriptExecutor executor;
     private final InitLifecycleState state;
+    private final String root;
 
     @Inject
-    public InitializationHooksRunner(HookScriptExecutor executor, InitLifecycleState state) {
+    public InitializationHooksRunner(HookScriptExecutor executor, InitLifecycleState state, EmulatorConfig config) {
         this.executor = executor;
         this.state = state;
+        this.root = InitializationHook.root(config.initHooks());
     }
 
     public boolean hasHooks(InitializationHook hook) {
@@ -48,9 +52,9 @@ public class InitializationHooksRunner {
         }
     }
 
-    private static List<File> mergedScripts(InitializationHook hook) {
+    private List<File> mergedScripts(InitializationHook hook) {
         Map<String, File> merged = new LinkedHashMap<>();
-        for (File dir : hook.getPrimaryPaths()) {
+        for (File dir : hook.getPrimaryPaths(root)) {
             collectScripts(dir, merged);
         }
         for (File dir : hook.getCompatPaths()) {

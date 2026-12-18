@@ -1,6 +1,6 @@
 package io.floci.gcp.services.pubsub;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import org.apache.avro.Schema;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -16,7 +16,7 @@ import java.util.List;
  */
 final class AvroJsonMessage {
 
-    private static final ObjectMapper STRICT_JSON = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper STRICT_JSON = CoreJackson.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final BigInteger LARGEST_UNSIGNED = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     private static final BigInteger SMALLEST_SIGNED = BigInteger.valueOf(Long.MIN_VALUE);

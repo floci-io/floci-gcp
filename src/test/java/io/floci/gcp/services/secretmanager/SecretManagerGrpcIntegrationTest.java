@@ -52,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class SecretManagerGrpcIntegrationTest {
 
+    private static final long HELLO_CRC32C = 2_591_144_780L;
     private static final String REGIONAL_MESSAGE =
             "Regional secrets (projects/*/locations/*) are not supported by the floci Secret Manager emulator";
 
@@ -153,6 +154,65 @@ class SecretManagerGrpcIntegrationTest {
         assertEquals(1, stub.listSecrets(ListSecretsRequest.newBuilder()
                 .setParent("projects/" + project).build()).getSecretsCount());
         stub.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(secretName).build());
+    }
+
+    @Test
+    void payloadChecksumIsVerifiedAndReturned() {
+        String parent = "projects/grpc-checksum-project";
+        String secret = parent + "/secrets/checked";
+        stub.createSecret(createRequest(parent, "checked"));
+        SecretPayload hello = SecretPayload.newBuilder().setData(ByteString.copyFromUtf8("hello")).build();
+
+        for (long wrong : new long[]{0, 1, HELLO_CRC32C - (1L << 32)}) {
+            StatusRuntimeException refused = assertStatus(Status.Code.INVALID_ARGUMENT,
+                    () -> addVersion(secret, hello.toBuilder().setDataCrc32C(wrong).build()));
+            assertEquals("Provided SecretPayload.data crc32c does not match calculated crc32c.",
+                    refused.getStatus().getDescription());
+        }
+        assertStatus(Status.Code.NOT_FOUND,
+                () -> addVersion(parent + "/secrets/missing", hello.toBuilder().setDataCrc32C(1).build()));
+
+        SecretVersion checked = addVersion(secret, hello.toBuilder().setDataCrc32C(HELLO_CRC32C).build());
+        assertEquals(secret + "/versions/1", checked.getName());
+        assertTrue(checked.getClientSpecifiedPayloadChecksum());
+        assertFalse(addVersion(secret, hello).getClientSpecifiedPayloadChecksum());
+        for (int number = 1; number <= 2; number++) {
+            String name = secret + "/versions/" + number;
+            assertEquals(HELLO_CRC32C, stub.accessSecretVersion(
+                    AccessSecretVersionRequest.newBuilder().setName(name).build()).getPayload().getDataCrc32C());
+            assertEquals(number == 1, stub.destroySecretVersion(
+                    DestroySecretVersionRequest.newBuilder().setName(name).build())
+                    .getClientSpecifiedPayloadChecksum());
+        }
+    }
+
+    @Test
+    void payloadThatIsMissingOrEmptyOrTooLongIsRefusedBeforeTheSecretIsLookedUp() {
+        String parent = "projects/grpc-payload-project";
+        stub.createSecret(createRequest(parent, "sized"));
+
+        for (String secret : new String[]{parent + "/secrets/sized", parent + "/secrets/missing"}) {
+            assertEquals("Field [payload] is required.", assertStatus(Status.Code.INVALID_ARGUMENT,
+                    () -> stub.addSecretVersion(AddSecretVersionRequest.newBuilder().setParent(secret).build()))
+                    .getStatus().getDescription());
+            assertEquals("Secret Payload cannot be empty.", assertStatus(Status.Code.INVALID_ARGUMENT,
+                    () -> addVersion(secret, SecretPayload.newBuilder().setDataCrc32C(1).build()))
+                    .getStatus().getDescription());
+            assertEquals("Secret payload data length must be at most [65536] bytes.",
+                    assertStatus(Status.Code.INVALID_ARGUMENT, () -> addVersion(secret, payloadOf(65537)))
+                            .getStatus().getDescription());
+        }
+        assertEquals(parent + "/secrets/sized/versions/1",
+                addVersion(parent + "/secrets/sized", payloadOf(65536)).getName());
+    }
+
+    private static SecretPayload payloadOf(int bytes) {
+        return SecretPayload.newBuilder().setData(ByteString.copyFrom(new byte[bytes])).build();
+    }
+
+    private SecretVersion addVersion(String secret, SecretPayload payload) {
+        return stub.addSecretVersion(
+                AddSecretVersionRequest.newBuilder().setParent(secret).setPayload(payload).build());
     }
 
     @ParameterizedTest

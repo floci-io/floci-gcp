@@ -9,8 +9,8 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
 import com.ibm.icu.text.Normalizer2;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -42,7 +42,7 @@ final class SinkLogEntryFilter {
     /** A trailing offset written without its colon, such as {@code -0400}. */
     private static final Pattern BASIC_OFFSET = Pattern.compile("([+-][0-9]{2})([0-9]{2})$");
     private static final Normalizer2 STRING_NORMALIZER = Normalizer2.getNFKCCasefoldInstance();
-    private static final JsonMapper JSON = JacksonConfig.jsonMapperBuilder()
+    private static final JsonMapper JSON = CoreJackson.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern DURATION =
             Pattern.compile("([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))(ns|us|ms|s|m|h)");
@@ -210,7 +210,7 @@ final class SinkLogEntryFilter {
      * URL-encoded within logName" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), and URL
      * encoding keeps a literal plus sign, which {@link URLDecoder} would read as a space.
      */
-    private static String decodedLogId(String name) {
+    static String decodedLogId(String name) {
         int marker = name == null ? -1 : name.indexOf("/logs/");
         if (marker < 0) {
             return null;

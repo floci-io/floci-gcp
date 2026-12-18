@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam.authorization;
 
 import com.google.cloud.audit.AuthorizationInfo.PermissionType;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +32,7 @@ public record AuditedMethod(String serviceName, String methodName, String resour
         String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
         Map<String, PermissionType> otherPermissionTypes, String auditConfigService) {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     /** An Admin Activity method. */
     public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,

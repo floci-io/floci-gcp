@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -34,11 +35,20 @@ class FlociControlPlaneIntegrationTest {
     @Inject
     InitLifecycleState initLifecycleState;
 
+    // The two lifecycle types must resolve to the same bean despite their matching simple names.
+    @Inject
+    io.floci.core.lifecycle.InitLifecycleState sharedInitLifecycleState;
+
     @Inject
     HealthController healthController;
 
     @Inject
     FlociControlPlaneController controlPlaneController;
+
+    @Test
+    void sharedHookStateAndGcpReadinessUseTheSameBean() {
+        assertSame(initLifecycleState, sharedInitLifecycleState);
+    }
 
     @Test
     void injectedHealthControllersReflectStartupSeedingStateTransitions() {

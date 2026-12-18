@@ -1,7 +1,7 @@
 package io.floci.gcp.services.pubsub;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import org.apache.avro.AvroRuntimeException;
 import org.apache.avro.Schema;
 import tools.jackson.core.JacksonException;
@@ -16,7 +16,7 @@ final class AvroDefinition {
 
     static final String INVALID_JSON = "Tried to parse invalid JSON.";
 
-    private static final ObjectMapper STRICT_JSON = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper STRICT_JSON = CoreJackson.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     private AvroDefinition() {}

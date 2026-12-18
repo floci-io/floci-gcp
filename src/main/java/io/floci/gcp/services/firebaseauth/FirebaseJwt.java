@@ -1,6 +1,6 @@
 package io.floci.gcp.services.firebaseauth;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -14,7 +14,7 @@ import java.util.Map;
  */
 final class FirebaseJwt {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
 
     private FirebaseJwt() {}

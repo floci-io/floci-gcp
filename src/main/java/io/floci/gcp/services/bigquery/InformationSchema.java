@@ -1,6 +1,6 @@
 package io.floci.gcp.services.bigquery;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.bigquery.model.Dataset;
 import io.floci.gcp.services.bigquery.model.StoredTableData;
 import io.floci.gcp.services.bigquery.model.Table;
@@ -39,7 +39,7 @@ final class InformationSchema {
     static final String SCHEMA = "_floci_information_schema";
 
     private static final Map<String, List<TableFieldSchema>> VIEWS = new LinkedHashMap<>();
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final DateTimeFormatter TIMESTAMP_OPTION_FORMAT = DateTimeFormatter
             .ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 

@@ -1,5 +1,6 @@
 package io.floci.gcp.test;
 
+import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.cloud.secretmanager.v1.AccessSecretVersionResponse;
 import com.google.cloud.secretmanager.v1.AddSecretVersionRequest;
 import com.google.cloud.secretmanager.v1.CreateSecretRequest;
@@ -28,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SecretManagerTest {
@@ -155,6 +157,16 @@ class SecretManagerTest {
 
     @Test
     @Order(8)
+    void emptyPayloadIsRefused() {
+        SecretName secretName = SecretName.of(PROJECT_ID, SECRET_ID);
+
+        assertThatThrownBy(() -> client.addSecretVersion(secretName, SecretPayload.getDefaultInstance()))
+                .isInstanceOf(InvalidArgumentException.class)
+                .hasMessageContaining("Secret Payload cannot be empty.");
+    }
+
+    @Test
+    @Order(9)
     void deleteSecret() {
         SecretName secretName = SecretName.of(PROJECT_ID, SECRET_ID);
 

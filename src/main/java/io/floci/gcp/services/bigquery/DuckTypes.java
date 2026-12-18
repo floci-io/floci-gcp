@@ -1,6 +1,6 @@
 package io.floci.gcp.services.bigquery;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
  */
 final class DuckTypes {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /** How a result column must be projected so floci-duck returns its value losslessly. */
     enum Projection { RAW, VARCHAR, EPOCH_MICROS, BASE64, JSON }

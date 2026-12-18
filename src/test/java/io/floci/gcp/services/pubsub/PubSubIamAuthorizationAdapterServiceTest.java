@@ -3,7 +3,7 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import com.google.pubsub.v1.StreamingPullRequest;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 import jakarta.ws.rs.Path;
@@ -33,7 +33,7 @@ class PubSubIamAuthorizationAdapterServiceTest {
         when(service.getSubscription(SUBSCRIPTION))
                 .thenReturn(new StoredSubscription(SUBSCRIPTION, TOPIC, 10));
         PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(service);
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         Map<String, String> path = Map.of("project", "iam-inventory", "topic", "topic",
                 "subscription", "subscription", "snapshot", "snapshot");
         ObjectNode body = mapper.createObjectNode().put("topic", TOPIC).put("subscription", SUBSCRIPTION);

@@ -40,11 +40,9 @@ teardown() {
 @test "secrets: add a second version" {
     printf 'v1' | gcloud_cmd secrets create "$SECRET" --data-file=- >/dev/null
 
-    # NOTE: gcloud's client-side payload CRC32C check makes `versions add` exit
-    # non-zero against floci-gcp (AddSecretVersion does not echo data_crc32c yet —
-    # see README "Known limitations"). The version is still created correctly, so we
-    # assert on the round-tripped payload rather than the add command's exit status.
-    printf 'v2' | gcloud secrets versions add "$SECRET" --data-file=- >/dev/null 2>&1 || true
+    run bash -c "printf 'v2' | gcloud secrets versions add '$SECRET' --data-file=- 2>&1"
+    assert_success
+    assert_output --partial "Created version [2]"
 
     run gcloud_cmd secrets versions access latest --secret="$SECRET"
     assert_success

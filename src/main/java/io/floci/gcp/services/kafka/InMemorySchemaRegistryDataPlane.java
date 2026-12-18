@@ -1,8 +1,8 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -43,7 +43,7 @@ public class InMemorySchemaRegistryDataPlane implements SchemaRegistryDataPlane 
             "FORWARD_TRANSITIVE", "FULL", "FULL_TRANSITIVE");
     static final Set<String> MODES = Set.of("READONLY", "READWRITE", "IMPORT");
     private static final String DEFAULT_CONTEXT = ".";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final StorageBackend<String, RegistryData> store;
 

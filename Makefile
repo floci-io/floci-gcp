@@ -75,7 +75,7 @@ test: build
 # ── Docker-based compat tests (requires: docker compose up -d) ────────────────
 # Runs every suite against the single shared compose emulator with ALL mocks off
 # (real Redpanda / Postgres / Cloud Run). The emulator's
-# FLOCI_GCP_SERVICES_DOCKER_NETWORK (set in docker-compose.yml) attaches spawned
+# FLOCI_GCP_DOCKER_NETWORK (set in docker-compose.yml) attaches spawned
 # sidecars to the compose network so they are reachable. Per-service
 # *_EMULATOR_HOST values are baked into each suite Dockerfile, so only the shared
 # endpoint vars + the Cloud Run execution gate are passed here.

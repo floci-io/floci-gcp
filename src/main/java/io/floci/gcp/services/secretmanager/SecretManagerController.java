@@ -142,7 +142,7 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
     public void addSecretVersion(AddSecretVersionRequest request, StreamObserver<SecretVersion> responseObserver) {
         LOG.infof("addSecretVersion parent=%s", request.getParent());
         try {
-            byte[] payload = request.getPayload().getData().toByteArray();
+            byte[] payload = request.hasPayload() ? request.getPayload().getData().toByteArray() : null;
             Long crc32c = request.getPayload().hasDataCrc32C() ? request.getPayload().getDataCrc32C() : null;
             StoredSecretVersion version = service.addSecretVersion(secretName(request.getParent()), payload, crc32c);
             responseObserver.onNext(toVersionProto(version));
@@ -196,10 +196,8 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
         try {
             StoredSecretVersion version = service.accessSecretVersion(secretVersionName(request.getName()));
             SecretPayload.Builder payloadBuilder = SecretPayload.newBuilder()
-                    .setData(ByteString.copyFrom(version.getPayload()));
-            if (version.getDataCrc32c() != null) {
-                payloadBuilder.setDataCrc32C(version.getDataCrc32c());
-            }
+                    .setData(ByteString.copyFrom(version.getPayload()))
+                    .setDataCrc32C(SecretManagerService.crc32c(version.getPayload()));
             responseObserver.onNext(AccessSecretVersionResponse.newBuilder()
                     .setName(version.getName())
                     .setPayload(payloadBuilder.build())
@@ -342,7 +340,8 @@ public class SecretManagerController extends SecretManagerServiceGrpc.SecretMana
         SecretVersion.Builder builder = SecretVersion.newBuilder()
                 .setName(stored.getName())
                 .setCreateTime(toTimestamp(stored.getCreateTime()))
-                .setState(SecretVersion.State.valueOf(stored.getState()));
+                .setState(SecretVersion.State.valueOf(stored.getState()))
+                .setClientSpecifiedPayloadChecksum(stored.getDataCrc32c() != null);
         if (stored.getDestroyTime() != null) {
             builder.setDestroyTime(toTimestamp(stored.getDestroyTime()));
         }

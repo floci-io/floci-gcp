@@ -4,7 +4,7 @@ import com.google.monitoring.v3.AlertPolicy;
 import com.google.monitoring.v3.NotificationChannel;
 import com.google.protobuf.ByteString;
 import com.google.pubsub.v1.PubsubMessage;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.services.pubsub.PubSubService;
@@ -44,7 +44,7 @@ public class AlertNotifier {
 
     private final PubSubService pubsub;
     private final Webhook webhook;
-    private final ObjectMapper json = JacksonConfig.jsonMapper();
+    private final ObjectMapper json = CoreJackson.jsonMapper();
 
     @Inject
     public AlertNotifier(PubSubService pubsub) {

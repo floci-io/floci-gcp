@@ -1,8 +1,8 @@
 package io.floci.gcp.services.firebaseauth;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.iam.IamRoleCatalog;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -59,7 +59,7 @@ class FirebaseAuthIamAuthorizationAdapterServiceTest {
         handlers.forEach((name, method) -> {
             boolean projectInPath = method.getAnnotation(Path.class).value().contains("{project}");
             IamOperation operation = adapter.restOperation(name,
-                    projectInPath ? Map.of("project", "p") : Map.of(), JacksonConfig.jsonMapper().createObjectNode());
+                    projectInPath ? Map.of("project", "p") : Map.of(), CoreJackson.jsonMapper().createObjectNode());
             List<IamPermissionCheck> checks = adapter.checks(operation);
 
             assertEquals(PERMISSIONS.get(name), checks.stream().map(IamPermissionCheck::permission).toList(), name);

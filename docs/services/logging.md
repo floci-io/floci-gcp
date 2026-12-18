@@ -112,6 +112,15 @@ the API endpoint / transport channel and disabling credentials:
     entries.forEach((e) => console.log(e.textPayload));
     ```
 
+## Resource names
+
+`ListLogEntries` lists the entries of the projects, organizations, folders and billing accounts its
+`resourceNames` name. [entries.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list)
+also accepts "specific `LogViews`" (`projects/[PROJECT_ID]/locations/[LOCATION_ID]/buckets/[BUCKET_ID]/views/[VIEW_ID]`),
+whose entries are those the [view's filter](https://docs.cloud.google.com/logging/docs/logs-views) selects in its
+log bucket. The emulator has no log buckets, so a view name fails with HTTP 501 or gRPC `UNIMPLEMENTED` rather than
+answering an empty page; any other name fails with `INVALID_ARGUMENT`.
+
 ## Filters
 
 `ListLogEntries` evaluates the same subset of the
@@ -375,10 +384,11 @@ credentials on each of its `resourceNames`, as
 more of the following IAM permissions on the specified resource resourceNames": `logging.logEntries.list`,
 `logging.privateLogEntries.list` or `logging.views.access`. A caller without one of them on one of the resources
 gets HTTP 403 or gRPC `PERMISSION_DENIED`. The policy evaluated is the resource container's (a project, which
-inherits its recorded organization's policy, an organization, a folder or a billing account; for a log view, its
-container's). Anonymous and external credentials keep the emulator's bypass.
+inherits its recorded organization's policy, an organization, a folder or a billing account). Anonymous and
+external credentials keep the emulator's bypass.
 
-Data Access audit entries (`cloudaudit.googleapis.com%2Fdata_access`) are listed only to callers with
+Data Access audit entries (log ID `cloudaudit.googleapis.com/data_access`, compared URL-decoded as the `log_id`
+filter compares it, so `cloudaudit.googleapis.com%2Fdata_access` and `%2f` alike) are listed only to callers with
 `logging.privateLogEntries.list` on their resource: the
 [Logs Viewer role](https://docs.cloud.google.com/logging/docs/access-control) "lets a principal access all log
 data stored in the `_Required` and `_Default` log buckets, except for data access logs", which need the Private
@@ -629,5 +639,5 @@ and audit entries of other services, are not written.
 ## Not Yet Supported
 
 `TailLogEntries` (streaming), `protoPayload` types other than AuditLog, the `split` field,
-monitored-resource-descriptor catalog, log-based metric backfill, log buckets and other `ConfigServiceV2`
-methods, advanced filter operators, and retention/dedup semantics.
+monitored-resource-descriptor catalog, log-based metric backfill, log buckets, log views (and listing entries
+through them) and other `ConfigServiceV2` methods, advanced filter operators, and retention/dedup semantics.

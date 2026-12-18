@@ -315,6 +315,11 @@ because signatures are not cryptographically verified, these requests are treate
 as anonymous and require an `allUsers` grant. The default `disabled` mode retains
 the usual emulator behavior.
 
+An XML API `PUT` that carries `x-goog-content-length-range: MIN,MAX`, as a signed URL does
+to limit an upload, is refused with `400` `EntityTooLarge` or `EntityTooSmall` when its body
+is outside the inclusive range, and nothing is stored. A value that is not a pair of
+non-negative integers is not enforced.
+
 ## Virtual-Hosted Style URLs
 
 floci-gcp supports virtual-hosted style GCS URLs:

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.credentials;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.iam.model.StoredServiceAccountKey;
@@ -50,7 +50,7 @@ import static org.mockito.Mockito.doAnswer;
 @TestProfile(IamEnforceProfile.class)
 class OAuthTokenEnforceRestIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String AUDIENCE = "https://oauth2.googleapis.com/token";
     private static final String SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 

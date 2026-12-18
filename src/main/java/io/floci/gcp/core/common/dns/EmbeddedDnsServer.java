@@ -1,7 +1,7 @@
 package io.floci.gcp.core.common.dns;
 
+import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;

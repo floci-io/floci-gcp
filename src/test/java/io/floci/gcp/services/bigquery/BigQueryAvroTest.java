@@ -1,6 +1,6 @@
 package io.floci.gcp.services.bigquery;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -29,7 +29,7 @@ class BigQueryAvroTest {
 
     @Test
     void schemaFollowsTheDocumentedTypeMapping() throws Exception {
-        JsonNode schema = JacksonConfig.jsonMapper().readTree(BigQueryAvro.schema(List.of(
+        JsonNode schema = CoreJackson.jsonMapper().readTree(BigQueryAvro.schema(List.of(
                 field("id", "INTEGER", "REQUIRED"),
                 field("amount", "NUMERIC", "NULLABLE"),
                 field("at", "TIMESTAMP", "NULLABLE"),

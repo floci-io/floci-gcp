@@ -18,8 +18,8 @@ import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ProtoJsonEnums;
@@ -79,7 +79,7 @@ public class CloudKmsHttpController {
     /** The JCA hash of each {@code Digest} field an AsymmetricSign request may carry. */
     private static final Map<String, String> DIGEST_HASHES =
             Map.of("sha256", "SHA-256", "sha384", "SHA-384", "sha512", "SHA-512");
-    private static final ObjectMapper EXACT_NUMBERS = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper EXACT_NUMBERS = CoreJackson.jsonMapperBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
 

@@ -1,8 +1,8 @@
 package io.floci.gcp.services.iamcredentials;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProtoJsonBytes;
 import io.floci.gcp.core.common.ServiceDescriptor;
@@ -38,6 +38,8 @@ import java.util.function.Function;
 public class IamCredentialsService {
 
     static final String DEVSTORAGE_READ_WRITE_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write";
+    static final String DEVSTORAGE_FULL_CONTROL_SCOPE = "https://www.googleapis.com/auth/devstorage.full_control";
+    static final String DEVSTORAGE_READ_ONLY_SCOPE = "https://www.googleapis.com/auth/devstorage.read_only";
     static final String CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
     static final String TOKEN_PREFIX = CredentialTokenService.IMPERSONATED_TOKEN_PREFIX;
     static final long DEFAULT_LIFETIME_SECONDS = 3600;
@@ -48,8 +50,9 @@ public class IamCredentialsService {
     static final String ID_TOKEN_ISSUER = "https://accounts.google.com";
     /** iamcredentials names a service account only through the {@code -} project wildcard. */
     private static final String WILDCARD_PROJECT = "-";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final Set<String> SUPPORTED_SCOPES = Set.of(DEVSTORAGE_READ_WRITE_SCOPE, CLOUD_PLATFORM_SCOPE);
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+    private static final Set<String> SUPPORTED_SCOPES = Set.of(DEVSTORAGE_READ_WRITE_SCOPE,
+            DEVSTORAGE_FULL_CONTROL_SCOPE, DEVSTORAGE_READ_ONLY_SCOPE, CLOUD_PLATFORM_SCOPE);
 
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;

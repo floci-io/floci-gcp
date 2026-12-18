@@ -1,6 +1,8 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.MediaTypes;
+import io.floci.gcp.core.common.RequestBaseUrl;
 import io.floci.gcp.core.common.RequestContext;
 import io.floci.gcp.services.gcs.model.GcsHmacKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,8 +18,13 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriBuilder;
+import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,13 +40,22 @@ import java.util.Map;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class GcsHmacKeyController {
 
+    private final EmulatorConfig config;
+    private final ObjectMapper objectMapper;
     private final GcsHmacKeyService service;
     private final RequestContext requestContext;
+    private final UriInfo uriInfo;
+    private final HttpHeaders headers;
 
     @Inject
-    public GcsHmacKeyController(GcsHmacKeyService service, RequestContext requestContext) {
+    public GcsHmacKeyController(GcsHmacKeyService service, RequestContext requestContext,
+            EmulatorConfig config, ObjectMapper objectMapper, UriInfo uriInfo, HttpHeaders headers) {
+        this.config = config;
+        this.objectMapper = objectMapper;
         this.service = service;
         this.requestContext = requestContext;
+        this.uriInfo = uriInfo;
+        this.headers = headers;
     }
 
     @OPTIONS
@@ -58,7 +74,7 @@ public class GcsHmacKeyController {
         GcsHmacKeyService.CreatedKey created = service.create(project(), serviceAccountEmail);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "storage#hmacKey");
-        response.put("metadata", created.metadata());
+        response.put("metadata", metadata(created.metadata(), requestBaseUrl()));
         response.put("secret", created.secret());
         return Response.ok(response).build();
     }
@@ -66,7 +82,10 @@ public class GcsHmacKeyController {
     @GET
     public Response list(@QueryParam("serviceAccountEmail") String serviceAccountEmail,
             @QueryParam("showDeletedKeys") @DefaultValue("false") boolean showDeletedKeys) {
-        List<GcsHmacKey> items = service.list(project(), serviceAccountEmail, showDeletedKeys);
+        String baseUrl = requestBaseUrl();
+        List<ObjectNode> items = service.list(project(), serviceAccountEmail, showDeletedKeys).stream()
+                .map(key -> metadata(key, baseUrl))
+                .toList();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "storage#hmacKeysMetadata");
         response.put("items", items);
@@ -76,7 +95,7 @@ public class GcsHmacKeyController {
     @GET
     @Path("/{accessId}")
     public Response get(@PathParam("accessId") String accessId) {
-        return Response.ok(service.get(project(), accessId)).build();
+        return Response.ok(metadata(service.get(project(), accessId), requestBaseUrl())).build();
     }
 
     @PUT
@@ -85,7 +104,7 @@ public class GcsHmacKeyController {
     public Response update(@PathParam("accessId") String accessId,
             Map<String, Object> body) {
         Object state = body != null ? body.get("state") : null;
-        return Response.ok(service.updateState(project(), accessId, state)).build();
+        return Response.ok(metadata(service.updateState(project(), accessId, state), requestBaseUrl())).build();
     }
 
     @DELETE
@@ -93,6 +112,18 @@ public class GcsHmacKeyController {
     public Response delete(@PathParam("accessId") String accessId) {
         service.delete(project(), accessId);
         return Response.noContent().build();
+    }
+
+    private String requestBaseUrl() {
+        return RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
+    }
+
+    private ObjectNode metadata(GcsHmacKey key, String baseUrl) {
+        ObjectNode response = objectMapper.valueToTree(key);
+        response.put("selfLink", UriBuilder.fromUri(baseUrl)
+                .path("storage/v1/projects/{project}/hmacKeys/{accessId}")
+                .build(key.getProjectId(), key.getAccessId()).toASCIIString());
+        return response;
     }
 
     /**

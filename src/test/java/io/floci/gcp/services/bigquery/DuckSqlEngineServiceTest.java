@@ -1,10 +1,10 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
-import io.floci.gcp.core.common.docker.ContainerDetector;
-import io.floci.gcp.core.common.docker.DockerHostResolver;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import io.floci.gcp.services.bigquery.model.TableSchema;
@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -167,8 +168,8 @@ class DuckSqlEngineServiceTest {
         when(services.bigquery()).thenReturn(bigquery);
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.services()).thenReturn(services);
-        return new DuckSqlEngine(client, new DockerHostResolver(mock(ContainerDetector.class)), config,
-                JacksonConfig.jsonMapper());
+        return new DuckSqlEngine(client, new DockerHostResolver(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class)), config,
+                CoreJackson.jsonMapper());
     }
 
     @Test

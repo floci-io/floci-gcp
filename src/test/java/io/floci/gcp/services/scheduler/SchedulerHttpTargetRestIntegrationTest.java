@@ -2,7 +2,7 @@ package io.floci.gcp.services.scheduler;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
@@ -107,7 +107,7 @@ class SchedulerHttpTargetRestIntegrationTest {
         assertTrue(authorization.startsWith("Bearer "), authorization);
         String jwt = authorization.substring("Bearer ".length());
         return new Received(captured.uri(), authorization,
-                JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1])));
+                CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1])));
     }
 
     private Captured runAgainstServer(Map<String, Object> target) throws Exception {

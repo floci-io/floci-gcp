@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
@@ -61,7 +61,7 @@ class ComputeImageCatalogTest {
     @Test
     void aCatalogEntryWithAnUnknownCloudInitModeIsRejected() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ComputeImageCatalog.parse(
-                JacksonConfig.jsonMapper().readTree("""
+                CoreJackson.jsonMapper().readTree("""
                         {"images": [{"family": "golden", "dockerImage": "golden:1", "cloudInit": "sometimes"}]}
                         """)));
 

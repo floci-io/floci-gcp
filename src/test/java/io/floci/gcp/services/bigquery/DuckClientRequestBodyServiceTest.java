@@ -1,8 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -63,7 +63,7 @@ class DuckClientRequestBodyServiceTest {
                 BigQueryDuckManager manager = mock(BigQueryDuckManager.class);
                 when(manager.ensureReady()).thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
                 when(manager.token()).thenReturn(Optional.of("wrong-token-marker"));
-                DuckClient client = new DuckClient(manager, JacksonConfig.jsonMapper());
+                DuckClient client = new DuckClient(manager, CoreJackson.jsonMapper());
 
                 GcpException error = assertThrows(GcpException.class,
                         () -> client.query("SELECT 1", "", "http://host:4588"));

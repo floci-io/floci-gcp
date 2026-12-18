@@ -98,6 +98,81 @@ class CloudLoggingListEntriesIamIntegrationTest {
     }
 
     @Test
+    void dataAccessEntriesAreRecognizedByTheirDecodedLogId() {
+        String project = project();
+        String reader = "decoder@" + project + ".iam.gserviceaccount.com";
+        String token = token(reader);
+        String lowerCase = "projects/" + project + "/logs/cloudaudit.googleapis.com%2fdata_access";
+        write(project, "cloudaudit.googleapis.com%2fdata_access", "written by a client");
+        write(project, "app", "started");
+
+        bind(project, "roles/logging.viewer", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)),
+                "the log ID decodes to cloudaudit.googleapis.com/data_access");
+
+        bind(project, "roles/logging.privateLogViewer", reader);
+        assertEquals(List.of(lowerCase, "projects/" + project + "/logs/app"),
+                logNames(token, List.of("projects/" + project)));
+    }
+
+    /**
+     * Google's basic roles: Viewer "includes all permissions granted by the Logs Viewer (roles/logging.viewer) role";
+     * Editor "doesn't let users [...] read Data Access audit logs that are in the _Default bucket"; Owner gives "full
+     * access to most Google Cloud services" (https://docs.cloud.google.com/logging/docs/access-control).
+     */
+    @Test
+    void basicRolesListEntriesAndOnlyOwnerSeesDataAccessEntries() {
+        String project = project();
+        String reader = "basic@" + project + ".iam.gserviceaccount.com";
+        String token = token(reader);
+        String dataAccess = "projects/" + project + "/logs/" + DATA_ACCESS;
+        write(project, DATA_ACCESS, "read a secret");
+        write(project, "app", "started");
+
+        bind(project, "roles/viewer", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)));
+
+        bind(project, "roles/editor", reader);
+        assertEquals(List.of("projects/" + project + "/logs/app"), logNames(token, List.of("projects/" + project)));
+
+        bind(project, "roles/owner", reader);
+        assertEquals(List.of(dataAccess, "projects/" + project + "/logs/app"),
+                logNames(token, List.of("projects/" + project)));
+    }
+
+    /**
+     * entries.list accepts "resource containers or specific LogViews"
+     * (https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list), and a view shows only the
+     * entries its filter selects from its bucket (https://docs.cloud.google.com/logging/docs/logs-views). The emulator
+     * has no log buckets or views: it refuses a view name rather than answer an empty page.
+     */
+    @Test
+    void logViewNamesAreRefusedAsUnsupported() throws Exception {
+        String project = project();
+        String reader = "views@" + project + ".iam.gserviceaccount.com";
+        String token = token(reader);
+        String view = "projects/" + project + "/locations/global/buckets/_Default/views/_AllLogs";
+        write(project, "app", "started");
+        bind(project, "roles/logging.viewer", reader);
+
+        given().urlEncodingEnabled(false).header("Authorization", token).contentType("application/json")
+                .body(Map.of("resourceNames", List.of(view)))
+                .when().post("/v2/entries:list")
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
+        assertEquals(Status.Code.UNIMPLEMENTED, assertThrows(StatusRuntimeException.class,
+                () -> grpcList(token, view)).getStatus().getCode());
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("resourceNames", List.of(view)))
+                .when().post("/v2/entries:list")
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
+
+        given().urlEncodingEnabled(false).header("Authorization", token).contentType("application/json")
+                .body(Map.of("resourceNames", List.of("projects/" + project + "/logs")))
+                .when().post("/v2/entries:list")
+                .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
     void callersOutsideEnforcementStillListEverything() {
         String project = project();
         write(project, "app", "anonymous");

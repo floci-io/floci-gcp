@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -430,6 +431,7 @@ class CloudLoggingSinkServiceTest {
         when(config.storage().mode()).thenReturn(mode);
         when(config.storage().persistentPath()).thenReturn(tempDir.resolve(mode).toString());
         when(config.storage().wal().compactionIntervalMs()).thenReturn(60_000L);
+        when(config.storage().hybrid().flushInterval()).thenReturn(Duration.ofSeconds(5));
         return StorageFactoryProducer.newStorageFactory(config, null);
     }
 

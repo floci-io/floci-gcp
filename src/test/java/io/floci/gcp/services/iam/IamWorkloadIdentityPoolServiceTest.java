@@ -1,7 +1,7 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.testing.ThreadStates;
@@ -38,7 +38,7 @@ class IamWorkloadIdentityPoolServiceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> creation = executor.submit(() -> service.createPool("p", "global", poolId,
-                    JacksonConfig.jsonMapper().createObjectNode()));
+                    CoreJackson.jsonMapper().createObjectNode()));
             assertTrue(poolStore.putStarted.await(5, TimeUnit.SECONDS));
 
             AtomicReference<Thread> writer = new AtomicReference<>();
@@ -69,7 +69,7 @@ class IamWorkloadIdentityPoolServiceTest {
         Instance<IamService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(iam);
         return new IamWorkloadIdentityPoolService(pools, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                JacksonConfig.jsonMapper(), instance, null, LocationCatalog.lenient());
+                CoreJackson.jsonMapper(), instance, null, LocationCatalog.lenient());
     }
 
     private static final class BlockingPoolStore extends InMemoryStorage<String, String> {

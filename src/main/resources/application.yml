@@ -27,7 +27,7 @@ quarkus:
 
   jackson:
     # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
-    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in floci-core's QuarkusJacksonCustomizers.MapperCustomizer.
     fail-on-null-for-primitives: false
     fail-on-trailing-tokens: false
     default-view-inclusion: true
@@ -94,7 +94,7 @@ floci-gcp:
       mock: true                          # FLOCI_GCP_SERVICES_COMPUTE_MOCK; false runs each instance as a Docker container
       default-image: debian:12            # Docker image for boot images the catalog does not map
       # image-catalog-path:               # JSON file replacing the bundled compute/image-catalog.json
-      # docker-network:                   # falls back to floci-gcp.services.docker-network
+      # docker-network:                   # falls back to floci-gcp.docker.network
       instance-resource-limits: true      # bound containers by the machine type's vCPUs and memory
       allow-privileged-containers: false  # honour securityContext.privileged in gce-container-declaration (privileged on the Docker host)
       reconcile-containers-on-startup: true

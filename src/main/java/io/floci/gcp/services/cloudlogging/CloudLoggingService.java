@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -41,7 +42,11 @@ public class CloudLoggingService {
     private static final String PRIVATE_LOG_ENTRIES_LIST = "logging.privateLogEntries.list";
     private static final List<String> LIST_PERMISSIONS = List.of("logging.logEntries.list",
             PRIVATE_LOG_ENTRIES_LIST, "logging.views.access");
-    private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com%2Fdata_access";
+    private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com/data_access";
+    private static final Pattern CONTAINER =
+            Pattern.compile("(?:projects|organizations|folders|billingAccounts)/[^/]+");
+    private static final Pattern VIEW = Pattern.compile(CONTAINER.pattern()
+            + "/locations/[^/]+/buckets/[^/]+/views/[^/]+");
 
     private final StorageBackend<String, StoredLogEntry> entryStore;
     private final AtomicLong sequence = new AtomicLong(0);
@@ -199,6 +204,7 @@ public class CloudLoggingService {
         if (resourceNames == null || resourceNames.isEmpty()) {
             throw GcpException.invalidArgument("ListLogEntries requires at least one resource name");
         }
+        resourceNames.forEach(CloudLoggingService::requireContainer);
         Predicate<StoredLogEntry> readable = authorizeList(resourceNames);
         Predicate<StoredLogEntry> filterPredicate = SinkLogEntryFilter.parse(filter);
         List<String> prefixes = resourceNames.stream().map(r -> canonical(r) + "/logs/").collect(Collectors.toList());
@@ -218,6 +224,23 @@ public class CloudLoggingService {
                 .collect(Collectors.toList());
 
         return PageToken.paginate(matched, pageSize, pageToken);
+    }
+
+    /**
+     * entries.list reads from "resource containers or specific LogViews"
+     * (https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list). A view shows the entries its
+     * filter selects from its log bucket (https://docs.cloud.google.com/logging/docs/logs-views), and the emulator has
+     * no log buckets: a view name is refused rather than answered with an empty page.
+     */
+    private static void requireContainer(String resourceName) {
+        if (resourceName != null && CONTAINER.matcher(resourceName).matches()) {
+            return;
+        }
+        if (resourceName != null && VIEW.matcher(resourceName).matches()) {
+            throw GcpException.unimplemented("Listing log entries through a log view is not supported: "
+                    + resourceName);
+        }
+        throw GcpException.invalidArgument("Invalid resource name: " + resourceName);
     }
 
     /**
@@ -245,14 +268,8 @@ public class CloudLoggingService {
                 privateParents.add(target.name() + "/logs/");
             }
         }
-        return entry -> !DATA_ACCESS_LOG_ID.equals(logId(entry.getLogName()))
+        return entry -> !DATA_ACCESS_LOG_ID.equals(SinkLogEntryFilter.decodedLogId(entry.getLogName()))
                 || privateParents.stream().anyMatch(parent -> entry.getLogName().startsWith(parent));
-    }
-
-    /** The log ID of a log name, URL-encoded as stored, such as {@code cloudaudit.googleapis.com%2Fdata_access}. */
-    private static String logId(String logName) {
-        int marker = logName.indexOf("/logs/");
-        return marker < 0 ? "" : logName.substring(marker + "/logs/".length());
     }
 
     public List<String> listLogs(String parent) {

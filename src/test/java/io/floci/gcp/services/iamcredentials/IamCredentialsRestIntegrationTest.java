@@ -1,6 +1,6 @@
 package io.floci.gcp.services.iamcredentials;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.common.mapper.TypeRef;
 import io.restassured.response.ValidatableResponse;
@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class IamCredentialsRestIntegrationTest {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final String PATH =
             "/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com:generateAccessToken";
     private static final Map<String, Object> VALID_BODY = Map.of(
@@ -108,6 +108,21 @@ class IamCredentialsRestIntegrationTest {
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .body(Map.of("scope", List.of(IamCredentialsService.CLOUD_PLATFORM_SCOPE)))
+                .when().post(PATH)
+                .then()
+                .statusCode(200)
+                .body("accessToken", startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            IamCredentialsService.DEVSTORAGE_FULL_CONTROL_SCOPE,
+            IamCredentialsService.DEVSTORAGE_READ_ONLY_SCOPE})
+    void storageScopesReturnAnAccessToken(String scope) {
+        given()
+                .urlEncodingEnabled(false)
+                .contentType("application/json")
+                .body(Map.of("scope", List.of(scope)))
                 .when().post(PATH)
                 .then()
                 .statusCode(200)

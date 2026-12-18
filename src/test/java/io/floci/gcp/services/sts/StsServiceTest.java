@@ -1,7 +1,7 @@
 package io.floci.gcp.services.sts;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.credentials.CredentialAccessBoundaryParser;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
@@ -24,7 +24,7 @@ class StsServiceTest {
 	private final CredentialTokenService tokenService =
 			new CredentialTokenService(store, Clock.fixed(Instant.parse("2026-07-15T12:00:00Z"), ZoneOffset.UTC));
 	private final StsService service = new StsService(
-			new CredentialAccessBoundaryParser(JacksonConfig.jsonMapper()),
+			new CredentialAccessBoundaryParser(CoreJackson.jsonMapper()),
 			tokenService);
 
 	@Test

@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32C;
 
 @ApplicationScoped
 public class SecretManagerService {
@@ -46,6 +47,7 @@ public class SecretManagerService {
     private static final Pattern LABEL_VALUE = Pattern.compile("[\\p{Ll}\\p{Lo}\\p{N}_-]{0,63}");
     private static final int MAX_LABELS = 64;
     private static final int MAX_LABEL_BYTES = 128;
+    private static final int MAX_PAYLOAD_BYTES = 65_536;
     /**
      * Google's annotation key pattern, {@code [a-z0-9A-Z]+([_.-]*[a-z0-9A-Z]+)*}, written so that a separator run is
      * required between alphanumeric runs. It accepts the same keys without the nested repetition that backtracks.
@@ -397,11 +399,20 @@ public class SecretManagerService {
 
     // ── Versions ───────────────────────────────────────────────────────────────
 
+    /**
+     * Adds a version. {@code payload} is null when the request has none, and {@code dataCrc32c} is the CRC32C the
+     * client sent for the payload, or null.
+     */
     public StoredSecretVersion addSecretVersion(String secretName, byte[] payload, Long dataCrc32c) {
         LOG.infof("addSecretVersion secret=%s", secretName);
+        requirePayload(payload);
         synchronized (secretLock(secretName)) {
             return authorized("AddSecretVersion", secretName, () -> {
                 requireSecretExists(secretName);
+                if (dataCrc32c != null && dataCrc32c != crc32c(payload)) {
+                    throw GcpException.invalidArgument(
+                            "Provided SecretPayload.data crc32c does not match calculated crc32c.");
+                }
                 int versionNumber = nextVersionNumber(secretName);
                 String versionName = secretName + "/versions/" + versionNumber;
                 StoredSecretVersion version = new StoredSecretVersion(versionName, versionNumber,
@@ -483,6 +494,25 @@ public class SecretManagerService {
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    private static void requirePayload(byte[] payload) {
+        if (payload == null) {
+            throw GcpException.invalidArgument("Field [payload] is required.");
+        }
+        if (payload.length == 0) {
+            throw GcpException.invalidArgument("Secret Payload cannot be empty.");
+        }
+        if (payload.length > MAX_PAYLOAD_BYTES) {
+            throw GcpException.invalidArgument(
+                    "Secret payload data length must be at most [" + MAX_PAYLOAD_BYTES + "] bytes.");
+        }
+    }
+
+    static long crc32c(byte[] payload) {
+        CRC32C crc = new CRC32C();
+        crc.update(payload);
+        return crc.getValue();
+    }
 
     private int nextVersionNumber(String secretName) {
         String prefix = secretName + "/versions/";

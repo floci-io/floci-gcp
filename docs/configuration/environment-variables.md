@@ -12,7 +12,7 @@ See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases an
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_GCP_JACKSON_MAX_STRING_LENGTH` | `100000000` | Jackson JSON string-length limit; separate from the HTTP request-body limit. See [Shared Core Settings](shared-core.md#jackson-string-length) |
+| `FLOCI_GCP_JACKSON_MAX_STRING_LENGTH` | `100000000` | JSON string-length limit for core-configured request mappers; ordinary standalone mappers keep their own limits. Separate from HTTP request-body limits. See [Shared Core Settings](shared-core.md#jackson-string-length) |
 | `FLOCI_GCP_PORT` | `4588` | Shared API port for gRPC and HTTP endpoints |
 | `FLOCI_GCP_BASE_URL` | `http://localhost:4588` | Base URL embedded in service responses (GCS object URLs, pre-signed URLs, etc.) |
 | `FLOCI_GCP_HOSTNAME` | _(none)_ | Overrides only the hostname part of `FLOCI_GCP_BASE_URL`. Set to the Compose/container service name so other containers can reach floci-gcp by DNS |

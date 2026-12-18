@@ -40,7 +40,8 @@ public class BigtableController extends BigtableGrpc.BigtableImplBase {
 
     @Override
     public void mutateRows(MutateRowsRequest request, StreamObserver<MutateRowsResponse> responseObserver) {
-        GcpGrpcController.respondBlocking(responseObserver, () -> data.mutateRows(request));
+        GcpGrpcController.respondBlocking(new EachResponse<>(responseObserver),
+                () -> BigtableDataService.responses(data.mutateRows(request)));
     }
 
     /**
@@ -105,5 +106,24 @@ public class BigtableController extends BigtableGrpc.BigtableImplBase {
     @Override
     public void pingAndWarm(PingAndWarmRequest request, StreamObserver<PingAndWarmResponse> responseObserver) {
         GcpGrpcController.respondBlocking(responseObserver, () -> data.pingAndWarm(request));
+    }
+
+    /** Sends each response of a list as a message of its own. */
+    private record EachResponse<T>(StreamObserver<T> observer) implements StreamObserver<List<T>> {
+
+        @Override
+        public void onNext(List<T> responses) {
+            responses.forEach(observer::onNext);
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            observer.onError(t);
+        }
+
+        @Override
+        public void onCompleted() {
+            observer.onCompleted();
+        }
     }
 }

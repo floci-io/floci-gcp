@@ -15,6 +15,7 @@ import com.google.bigtable.v2.RowFilter;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
 import io.floci.gcp.core.common.GcpException;
@@ -48,6 +49,7 @@ public class BigtableDataService {
     static final int MAX_MUTATIONS = 100_000;
     static final int MAX_ROW_KEY_BYTES = 4096;
     static final int MAX_READ_ROWS_REQUEST_BYTES = 512 << 10;
+    static final int MAX_MUTATE_ROWS_RESPONSE_BYTES = 1 << 20;
     /** Roughly how many bytes of rows SampleRowKeys puts between two samples. */
     static final long SAMPLE_INTERVAL_BYTES = 64L << 20;
 
@@ -126,6 +128,28 @@ public class BigtableDataService {
             lock.unlock();
         }
         return response.build();
+    }
+
+    /**
+     * The entries of {@code response} in messages of up to about {@link #MAX_MUTATE_ROWS_RESPONSE_BYTES} each, so a
+     * large batch of failed entries, each status naming its row key, stays within what a client takes in one message.
+     */
+    static List<MutateRowsResponse> responses(MutateRowsResponse response) {
+        List<MutateRowsResponse> responses = new ArrayList<>();
+        MutateRowsResponse.Builder next = MutateRowsResponse.newBuilder();
+        int size = 0;
+        for (MutateRowsResponse.Entry entry : response.getEntriesList()) {
+            int entrySize = CodedOutputStream.computeMessageSize(MutateRowsResponse.ENTRIES_FIELD_NUMBER, entry);
+            if (next.getEntriesCount() > 0 && size + entrySize > MAX_MUTATE_ROWS_RESPONSE_BYTES) {
+                responses.add(next.build());
+                next = MutateRowsResponse.newBuilder();
+                size = 0;
+            }
+            next.addEntries(entry);
+            size += entrySize;
+        }
+        responses.add(next.build());
+        return responses;
     }
 
     /** The stream that sends the rows; the caller runs it and registers it as the ready handler. */

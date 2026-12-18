@@ -45,6 +45,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -203,6 +204,25 @@ class BigtableDataServiceTest {
         assertEquals(List.of("r1", "r2"), keys(readAll()));
         assertCode(Status.Code.INVALID_ARGUMENT, () -> data.mutateRows(MutateRowsRequest.newBuilder()
                 .setTableName(TABLE).build()));
+    }
+
+    @Test
+    void largeMutateRowsAnswersAreSplitIntoMessagesOfAboutOneMiB() {
+        MutateRowsRequest.Builder request = MutateRowsRequest.newBuilder().setTableName(TABLE);
+        for (int i = 0; i < 1000; i++) {
+            request.addEntries(entry(String.format("%04d", i) + "k".repeat(4092), set("zz", "q", 1000, "v")));
+        }
+
+        List<MutateRowsResponse> responses = BigtableDataService.responses(data.mutateRows(request.build()));
+
+        assertTrue(responses.size() > 1);
+        for (MutateRowsResponse response : responses) {
+            assertTrue(response.getSerializedSize() <= BigtableDataService.MAX_MUTATE_ROWS_RESPONSE_BYTES);
+        }
+        assertEquals(LongStream.range(0, 1000).boxed().toList(), responses.stream()
+                .flatMap(response -> response.getEntriesList().stream()).map(MutateRowsResponse.Entry::getIndex)
+                .toList());
+        assertEquals(1, BigtableDataService.responses(MutateRowsResponse.getDefaultInstance()).size());
     }
 
     @Test

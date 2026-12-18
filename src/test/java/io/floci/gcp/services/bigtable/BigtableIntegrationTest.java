@@ -108,6 +108,26 @@ class BigtableIntegrationTest {
     }
 
     @Test
+    void mutateRowsAnswersAboveTheClientMessageLimitArriveInSeveralMessages() {
+        BigtableGrpc.BigtableBlockingStub data = BigtableGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(30, TimeUnit.SECONDS);
+        String table = createTable("big-batch");
+        // Each status names its 4 KiB row key: about 4.2 MiB in all, over the channel's default 4 MiB limit.
+        MutateRowsRequest.Builder request = MutateRowsRequest.newBuilder().setTableName(table);
+        for (int i = 0; i < 1000; i++) {
+            request.addEntries(MutateRowsRequest.Entry.newBuilder()
+                    .setRowKey(ByteString.copyFromUtf8(String.format("%04d", i) + "k".repeat(4092)))
+                    .addMutations(Mutation.newBuilder().setDeleteFromFamily(Mutation.DeleteFromFamily.newBuilder()
+                            .setFamilyName("zz"))));
+        }
+
+        List<MutateRowsResponse> responses = readAll(data.mutateRows(request.build()));
+
+        assertTrue(responses.size() > 1);
+        assertEquals(1000, responses.stream().mapToInt(MutateRowsResponse::getEntriesCount).sum());
+    }
+
+    @Test
     void reverseScansNeedTheClientFeatureFlag() {
         String table = createTable("reversed");
         BigtableGrpc.BigtableBlockingStub data = BigtableGrpc.newBlockingStub(channel)

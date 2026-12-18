@@ -210,7 +210,7 @@ final class SinkLogEntryFilter {
      * URL-encoded within logName" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), and URL
      * encoding keeps a literal plus sign, which {@link URLDecoder} would read as a space.
      */
-    private static String decodedLogId(String name) {
+    static String decodedLogId(String name) {
         int marker = name == null ? -1 : name.indexOf("/logs/");
         if (marker < 0) {
             return null;

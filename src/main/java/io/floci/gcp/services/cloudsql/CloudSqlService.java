@@ -297,10 +297,20 @@ public class CloudSqlService {
                 .orElseThrow(() -> GcpException.notFound("Cloud SQL operation not found: " + operation));
     }
 
-    public Map<String, Object> listOperations(int maxResults, String pageToken) {
+    /**
+     * "Lists all instance operations that have been performed on the given Cloud SQL instance in the reverse
+     * chronological order of the start time"
+     * (https://docs.cloud.google.com/sql/docs/mysql/admin-api/rest/v1/operations/list). Without
+     * {@code instance}, the project's operations, in the same order.
+     */
+    public Map<String, Object> listOperations(String instance, int maxResults, String pageToken) {
+        boolean all = instance == null || instance.isEmpty();
         List<Map<String, Object>> operations = operationStore.scan(k -> k.startsWith("operations/")).stream()
+                .filter(m -> all || instance.equals(stringValue(m.get("targetId"))))
                 .map(this::copy)
-                .sorted(Comparator.comparing(m -> stringValue(m.get("name"))))
+                .sorted(Comparator.comparing((Map<String, Object> m) -> Instant.parse(stringValue(m.get("startTime"))))
+                        .reversed()
+                        .thenComparing(m -> stringValue(m.get("name"))))
                 .toList();
         PageToken.Page<Map<String, Object>> page = PageToken.paginate(operations, normalizedPageSize(maxResults), pageToken);
         Map<String, Object> response = new LinkedHashMap<>();

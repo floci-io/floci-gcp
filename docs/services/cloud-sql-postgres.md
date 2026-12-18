@@ -30,7 +30,7 @@ is chosen per instance from `databaseVersion`; one emulator serves both.
 | List flags | `GET /v1/flags` |
 | Get connect settings | `GET /v1/projects/{project}/instances/{instance}/connectSettings` |
 | Get operation | `GET /v1/projects/{project}/operations/{operation}` |
-| List operations | `GET /v1/projects/{project}/operations` |
+| List operations | `GET /v1/projects/{project}/operations?instance={instance}` |
 | Create database | `POST /v1/projects/{project}/instances/{instance}/databases` |
 | List databases | `GET /v1/projects/{project}/instances/{instance}/databases` |
 | Get database | `GET /v1/projects/{project}/instances/{instance}/databases/{database}` |
@@ -123,6 +123,8 @@ default. When `floci-gcp.storage.host-persistent-path` is absolute, instance dat
 - User passwords are accepted for Admin API compatibility but are not persisted or returned.
 - Instance `etag` values are generated but not enforced for optimistic concurrency on updates.
 - Operations are retained as metadata after target resources are deleted.
+- `operations.list` without `instance` lists every operation of the project, newest first, as it does for one
+  instance.
 - Host-qualified Cloud SQL users are rejected on PostgreSQL because role sync is name-based.
 - `instances.insert` is synchronous, so a slow engine start surfaces as request latency rather than
   as a `PENDING_CREATE` instance with a `RUNNING` operation.

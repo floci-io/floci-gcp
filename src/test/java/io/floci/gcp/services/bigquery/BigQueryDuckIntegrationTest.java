@@ -4071,6 +4071,33 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aLaterSetOperationBranchReadingAnArrayOfStructsMatchesItsElementsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT [STRUCT(1 AS q)] AS a UNION ALL SELECT t.a FROM (SELECT [STRUCT(2 AS w)] AS a) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        query(Map.of("query", "SELECT [STRUCT(1 AS q, 'x' AS r)] AS a UNION ALL SELECT t.a FROM"
+                + " (SELECT [STRUCT(2 AS w, 'y' AS z), STRUCT(3, 'u')] AS a) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q", "r")))
+                .body("rows.collect { it.f[0].v.collect { e -> e.v.f[0].v } }",
+                        containsInAnyOrder(List.of("1"), List.of("2", "3")));
+        query(Map.of("query", "SELECT STRUCT([STRUCT(1 AS q)] AS arr) AS s UNION ALL SELECT t.s FROM"
+                + " (SELECT STRUCT([STRUCT(2 AS w)] AS arr) AS s) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        // A source named by its alias among several (the qualified filter of derivedColumnShape).
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(2 AS w) AS s) t,"
+                + " (SELECT STRUCT(3 AS a, 4 AS b) AS s) u", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

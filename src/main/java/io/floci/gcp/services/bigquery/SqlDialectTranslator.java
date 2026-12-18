@@ -14566,12 +14566,13 @@ final class SqlDialectTranslator {
                 // A parenthesized branch is wrapped, which rebuilds every STRUCT column it knows, so each is checked.
                 ValueShape shape = parenthesized || isPath(significant(item[0], end))
                         ? valueShape(item[0], end, sources) : null;
-                if (shape == null || shape.fields() == null) {
+                if (shape == null || !shape.rebuilt()) {
                     continue;
                 }
                 int[] head = firstItems.get(k);
                 ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), firstSources);
-                if (firstShape == null || firstShape.fields() == null) {
+                if (firstShape == null || !firstShape.rebuilt()
+                        || (firstShape.element() == null) != (shape.element() == null)) {
                     safe = false;
                     break;
                 }
@@ -14782,7 +14783,7 @@ final class SqlDialectTranslator {
                 int open = head < 0 ? -1 : nextSignificant(head + 1, end);
                 boolean constructor = open >= 0 && tokens.get(head).isKeyword("STRUCT")
                         && tokens.get(open).isPunct("(");
-                if (shape == null ? !isScalarLiteralItem(item[0], end) : shape.fields() != null && !constructor) {
+                if (shape == null ? !isScalarLiteralItem(item[0], end) : shape.rebuilt() && !constructor) {
                     return false;
                 }
             }
@@ -14867,7 +14868,7 @@ final class SqlDialectTranslator {
             ValueShape derived = valueShape(item[0], expressionEnd(item[0], item[1]), List.of());
             int[] head = firstItems.get(k);
             ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), List.of());
-            if (derived != null && derived.fields() != null && (firstShape == null || firstShape.fields() == null)) {
+            if (derived != null && derived.rebuilt() && (firstShape == null || !firstShape.rebuilt())) {
                 return false;
             }
         }
@@ -14977,7 +14978,7 @@ final class SqlDialectTranslator {
                 return null;
             }
             String column = DuckTypes.quoteIdentifier(name);
-            if (shape.fields() == null) {
+            if (!shape.rebuilt()) {
                 columns.add(column);
                 continue;
             }
@@ -14989,9 +14990,19 @@ final class SqlDialectTranslator {
 
     /**
      * The shape of a value as {@link #branchRowProjection} rebuilds it: {@code fields} lists a STRUCT's fields' shapes,
-     * and is null for a value that is not a STRUCT ({@link #SCALAR_SHAPE}).
+     * {@code element} is an ARRAY of STRUCTs' element shape, and both are null for any other value
+     * ({@link #SCALAR_SHAPE}).
      */
-    private record ValueShape(List<ValueShape> fields) {}
+    private record ValueShape(List<ValueShape> fields, ValueShape element) {
+        ValueShape(List<ValueShape> fields) {
+            this(fields, null);
+        }
+
+        /** Whether the value is rebuilt by position: a STRUCT, or an ARRAY of STRUCTs. */
+        boolean rebuilt() {
+            return fields != null || element != null;
+        }
+    }
 
     private static final ValueShape SCALAR_SHAPE = new ValueShape(null);
 
@@ -15046,6 +15057,24 @@ final class SqlDialectTranslator {
         }
         if (head.isPunct("{")) {
             return matchingBrace(first) == last ? typedLiteralShape(first, last) : null;
+        }
+        if (head.isPunct("[")) {
+            // An array of STRUCTs of one shape; DuckDB unions its elements by name too.
+            if (matchingBracket(first) != last) {
+                return null;
+            }
+            ValueShape element = null;
+            int argument = nextSignificant(first + 1, last);
+            while (argument >= 0 && argument < last) {
+                int argumentEnd = structArgumentEnd(argument, last);
+                ValueShape shape = valueShape(argument, argumentEnd, sources);
+                if (shape == null || shape.fields() == null || element != null && !element.equals(shape)) {
+                    return null;
+                }
+                element = shape;
+                argument = nextSignificant(argumentEnd + 1, last);
+            }
+            return element == null ? null : new ValueShape(null, element);
         }
         if (first == last && (head.kind == Kind.NUMBER || head.kind == Kind.STRING || head.isKeyword("NULL")
                 || head.isKeyword("TRUE") || head.isKeyword("FALSE"))) {
@@ -15111,7 +15140,7 @@ final class SqlDialectTranslator {
         return fields.isEmpty() ? null : new ValueShape(fields);
     }
 
-    /** The shape of a column's schema; an ARRAY of STRUCTs is not known. */
+    /** The shape of a column's schema, a repeated RECORD as an ARRAY of STRUCTs. */
     private static ValueShape schemaShape(TableFieldSchema field) {
         if (field == null) {
             return null;
@@ -15120,7 +15149,7 @@ final class SqlDialectTranslator {
         if (!record) {
             return SCALAR_SHAPE;
         }
-        if ("REPEATED".equals(field.getMode()) || field.getFields() == null || field.getFields().isEmpty()) {
+        if (field.getFields() == null || field.getFields().isEmpty()) {
             return null;
         }
         List<ValueShape> fields = new ArrayList<>();
@@ -15131,11 +15160,19 @@ final class SqlDialectTranslator {
             }
             fields.add(shape);
         }
-        return new ValueShape(fields);
+        ValueShape struct = new ValueShape(fields);
+        return "REPEATED".equals(field.getMode()) ? new ValueShape(null, struct) : struct;
     }
 
-    /** {@code value} rebuilt as an unnamed {@code ROW} at every STRUCT level of {@code shape}; NULL stays NULL. */
+    /**
+     * {@code value} rebuilt as an unnamed {@code ROW} at every STRUCT level of {@code shape}, an ARRAY's elements each
+     * on their own; NULL stays NULL.
+     */
     private static String rowExpression(String value, ValueShape shape) {
+        if (shape.element() != null) {
+            return "list_transform(" + value + ", _floci_element -> " + rowExpression("_floci_element", shape.element())
+                    + ")";
+        }
         if (shape.fields() == null) {
             return value;
         }

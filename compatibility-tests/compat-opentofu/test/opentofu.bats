@@ -507,6 +507,14 @@ setup() {
     assert_output --partial 'floci-compat-sub-tofu'
 }
 
+@test "OpenTofu: Pub/Sub schema created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema-tofu"
+    assert_success
+    assert_output --partial 'floci-compat-schema-tofu'
+    assert_output --partial '"type":"AVRO"'
+    assert_output --partial 'post_abbr'
+}
+
 # Both google_pubsub_topic_iam_member grants must survive the provider's
 # read-modify-write; a frozen etag would let the second write clobber the first.
 @test "OpenTofu: Pub/Sub topic IAM policy holds both member grants" {

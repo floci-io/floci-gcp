@@ -4071,6 +4071,29 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aParameterizedTypeInATypedLiteralIsRefusedLikeBigQuery() {
+        String refused = "Parameterized types are not supported in literal value construction";
+        for (String sql : new String[] {
+                "SELECT ARRAY<STRUCT<a STRING(10)>>[STRUCT('x')] AS v",
+                "SELECT ARRAY<STRING(10)>['a'] AS v",
+                "SELECT STRUCT<a STRING(10)>('x') AS v",
+                "SELECT ARRAY<STRING(10)>[1] AS v",
+                "SELECT STRUCT<a STRING(10)>('x', 'y') AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(refused));
+        }
+        query(Map.of("query", "CREATE TEMP FUNCTION f(x STRING) AS (ARRAY<STRING(10)>[x]); SELECT f('a') AS v",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo(refused + "; failed to parse CREATE [TEMP] FUNCTION statement"));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a STRING>>[STRUCT('x')] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("x"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

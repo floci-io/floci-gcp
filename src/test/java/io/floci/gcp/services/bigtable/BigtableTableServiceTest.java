@@ -138,6 +138,35 @@ class BigtableTableServiceTest {
         assertEquals(schema, get("t1", Table.View.FULL));
     }
 
+    /** As live Bigtable answers them, apart from the cluster_states floci does not have. */
+    @Test
+    void tableViewsMatchLiveBigtable() {
+        Table protectedWithStream = Table.newBuilder()
+                .putColumnFamilies("cf", ColumnFamily.newBuilder().setGcRule(GcRule.newBuilder()
+                        .setMaxNumVersions(2)).build())
+                .setDeletionProtection(true)
+                .setChangeStreamConfig(ChangeStreamConfig.newBuilder().setRetentionPeriod(Durations.fromDays(1)))
+                .build();
+        create("t1", protectedWithStream);
+        Table schema = get("t1", Table.View.SCHEMA_VIEW);
+        Table nameOnly = Table.newBuilder().setName(name("t1")).build();
+        Table nameAndProtection = nameOnly.toBuilder().setDeletionProtection(true).build();
+        Table withStream = nameAndProtection.toBuilder()
+                .setChangeStreamConfig(protectedWithStream.getChangeStreamConfig()).build();
+
+        assertEquals(nameAndProtection, get("t1", Table.View.REPLICATION_VIEW));
+        assertEquals(nameAndProtection, get("t1", Table.View.ENCRYPTION_VIEW));
+
+        assertEquals(List.of(nameAndProtection), list(Table.View.VIEW_UNSPECIFIED));
+        assertEquals(List.of(nameOnly), list(Table.View.NAME_ONLY));
+        assertEquals(List.of(schema), list(Table.View.SCHEMA_VIEW));
+        assertEquals(List.of(withStream), list(Table.View.REPLICATION_VIEW));
+        assertEquals(List.of(withStream), list(Table.View.ENCRYPTION_VIEW));
+        GcpException full = assertThrows(GcpException.class, () -> list(Table.View.FULL));
+        assertEquals(Status.Code.UNIMPLEMENTED, full.getGrpcCode());
+        assertEquals("Operation is not implemented, or supported, or enabled.", full.getMessage());
+    }
+
     @Test
     void getTableMissingIsNotFoundAndMalformedIsInvalid() {
         assertCode(Status.Code.NOT_FOUND, () -> get("nope", Table.View.VIEW_UNSPECIFIED));
@@ -696,6 +725,11 @@ class BigtableTableServiceTest {
 
     private Table get(String tableId, Table.View view) {
         return service.getTable(GetTableRequest.newBuilder().setName(name(tableId)).setView(view).build());
+    }
+
+    private List<Table> list(Table.View view) {
+        return service.listTables(ListTablesRequest.newBuilder().setParent(INSTANCE).setView(view).build())
+                .getTablesList();
     }
 
     private static String invalidMessage(Executable call) {

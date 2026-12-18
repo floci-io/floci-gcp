@@ -143,7 +143,10 @@ public class BigtableTableService {
         if (request.getPageSize() < 0) {
             throw BigtableErrors.invalidArgument("page_size must not be negative");
         }
-        Table.View view = requireView(request.getView(), Table.View.NAME_ONLY);
+        Table.View view = requireView(request.getView(), Table.View.VIEW_UNSPECIFIED);
+        if (view == Table.View.FULL) {
+            throw BigtableErrors.unimplemented("Operation is not implemented, or supported, or enabled.");
+        }
         int pageSize = request.getPageSize();
         String prefix = parent + "/tables/";
         String after = null;
@@ -163,7 +166,7 @@ public class BigtableTableService {
         ListTablesResponse.Builder response = ListTablesResponse.newBuilder();
         int count = pageSize == 0 ? tables.size() : Math.min(pageSize, tables.size());
         for (int i = 0; i < count; i++) {
-            response.addTables(render(tables.get(i), view));
+            response.addTables(renderListed(tables.get(i), view));
         }
         if (count < tables.size()) {
             response.setNextPageToken(new PageCursor(tables.get(count - 1).name(), pageSize).encode());
@@ -446,10 +449,31 @@ public class BigtableTableService {
 
     static Table render(StoredTable stored, Table.View view) {
         return switch (view) {
-            // floci reports no clusters, so the replication and encryption views carry only the name.
-            case NAME_ONLY, REPLICATION_VIEW, ENCRYPTION_VIEW -> Table.newBuilder().setName(stored.name()).build();
+            case NAME_ONLY -> Table.newBuilder().setName(stored.name()).build();
+            // floci reports no clusters, so the replication and encryption views carry no cluster_states.
+            case REPLICATION_VIEW, ENCRYPTION_VIEW -> Table.newBuilder().setName(stored.name())
+                    .setDeletionProtection(schemaOf(stored).getDeletionProtection()).build();
             case SCHEMA_VIEW, FULL -> schemaOf(stored).toBuilder().setName(stored.name()).build();
             case VIEW_UNSPECIFIED, UNRECOGNIZED -> throw BigtableErrors.invalidArgument("Unsupported view " + view);
+        };
+    }
+
+    /**
+     * ListTables answers some views unlike GetTable, as live Bigtable does: no view gives the name and deletion
+     * protection, and the replication and encryption views add the change stream config.
+     */
+    private static Table renderListed(StoredTable stored, Table.View view) {
+        return switch (view) {
+            case VIEW_UNSPECIFIED, REPLICATION_VIEW, ENCRYPTION_VIEW -> {
+                Table schema = schemaOf(stored);
+                Table.Builder listed = Table.newBuilder().setName(stored.name())
+                        .setDeletionProtection(schema.getDeletionProtection());
+                if (view != Table.View.VIEW_UNSPECIFIED && schema.hasChangeStreamConfig()) {
+                    listed.setChangeStreamConfig(schema.getChangeStreamConfig());
+                }
+                yield listed.build();
+            }
+            default -> render(stored, view);
         };
     }
 

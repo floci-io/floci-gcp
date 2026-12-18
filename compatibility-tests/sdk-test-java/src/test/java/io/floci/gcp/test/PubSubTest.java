@@ -1550,8 +1550,8 @@ class PubSubTest {
         String refusal = "A subscription cannot have push config set with exactly once delivery configured.";
         Subscription.Builder subscription = Subscription.newBuilder()
                 .setName(subName.toString()).setTopic(topicName.toString()).setEnableExactlyOnceDelivery(true);
-        topicAdminClient.createTopic(topicName);
         try {
+            topicAdminClient.createTopic(topicName);
             assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
                     subscription.clone().setPushConfig(push).build()))
                     .isInstanceOf(InvalidArgumentException.class)

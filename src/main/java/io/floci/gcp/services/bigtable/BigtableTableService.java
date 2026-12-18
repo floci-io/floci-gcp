@@ -463,13 +463,12 @@ public class BigtableTableService {
      * protection, and the replication and encryption views add the change stream config.
      */
     private static Table renderListed(StoredTable stored, Table.View view) {
-        Table schema = schemaOf(stored);
-        Table.Builder listed = Table.newBuilder().setName(stored.name())
-                .setDeletionProtection(schema.getDeletionProtection());
         return switch (view) {
-            case VIEW_UNSPECIFIED -> listed.build();
-            case REPLICATION_VIEW, ENCRYPTION_VIEW -> {
-                if (schema.hasChangeStreamConfig()) {
+            case VIEW_UNSPECIFIED, REPLICATION_VIEW, ENCRYPTION_VIEW -> {
+                Table schema = schemaOf(stored);
+                Table.Builder listed = Table.newBuilder().setName(stored.name())
+                        .setDeletionProtection(schema.getDeletionProtection());
+                if (view != Table.View.VIEW_UNSPECIFIED && schema.hasChangeStreamConfig()) {
                     listed.setChangeStreamConfig(schema.getChangeStreamConfig());
                 }
                 yield listed.build();

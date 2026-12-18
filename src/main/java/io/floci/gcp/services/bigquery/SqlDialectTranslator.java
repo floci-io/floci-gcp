@@ -4610,7 +4610,15 @@ final class SqlDialectTranslator {
             }
             Token only = item.getFirst();
             if (item.size() == 1 && only.kind == Kind.NUMBER && only.text.matches("\\d{1,9}")) {
-                items.add(new OrderByItem(Integer.parseInt(only.text), null, null));
+                int position = Integer.parseInt(only.text);
+                // A position counts output columns; a star up to it expands to an unknown number, so its select item
+                // is not known and the names are left out.
+                boolean mapped = position >= 1 && position <= selectList.size()
+                        && selectList.subList(0, position).stream().noneMatch(this::expandsStar);
+                Map<String, List<Token>> fields = !mapped ? null
+                        : selectItemStructFields(selectList.get(position - 1), structAliases, select, depth);
+                items.add(new OrderByItem(position, null, null,
+                        fields == null ? null : declaredNamesBelow(fields, List.of())));
                 continue;
             }
             String column = "_floci_order_" + (items.size() + 1);
@@ -4635,20 +4643,18 @@ final class SqlDialectTranslator {
                 fields = inlined.fields();
                 prefix = inlined.path();
             }
-            Map<List<String>, String> declared = null;
-            if (fields != null) {
-                // Paths below the item's value, as the engine walks its type.
-                declared = new HashMap<>();
-                for (Map.Entry<List<String>, String> entry
-                        : structDeclaredNames.getOrDefault(fields, Map.of()).entrySet()) {
-                    List<String> declaredPath = entry.getKey();
-                    if (declaredPath.size() > prefix.size() && declaredPath.subList(0, prefix.size()).equals(prefix)) {
-                        declared.put(List.copyOf(declaredPath.subList(prefix.size(), declaredPath.size())),
-                                entry.getValue());
+            if (fields == null && path != null) {
+                // An alias over a column, SELECT t.s AS s ... ORDER BY s, is named from the constructor it reads.
+                for (int[] selectItem : selectList) {
+                    if (path.getFirst().equalsIgnoreCase(selectItemAlias(selectItem))) {
+                        fields = selectItemStructFields(selectItem, structAliases, select, depth);
+                        prefix = path.subList(1, path.size()).stream()
+                                .map(segment -> segment.toLowerCase(Locale.ROOT)).toList();
+                        break;
                     }
                 }
             }
-            items.add(new OrderByItem(0, path, column, declared == null ? null : Map.copyOf(declared)));
+            items.add(new OrderByItem(0, path, column, fields == null ? null : declaredNamesBelow(fields, prefix)));
         }
         if (items.isEmpty()) {
             return null;
@@ -4661,6 +4667,61 @@ final class SqlDialectTranslator {
             typingSql = "SELECT *" + replacementStarExclusion + " FROM (" + typingSql + ") AS \"_floci_star_replace\"";
         }
         return new OrderByTypes(List.copyOf(items), typingSql);
+    }
+
+    /**
+     * The declared names of the fields of {@code fields} stored as {@code _field_N}, by path below {@code prefix}, as
+     * the engine walks the type of the value {@code prefix} reads; null when no field there is renamed.
+     */
+    private Map<List<String>, String> declaredNamesBelow(Map<String, List<Token>> fields, List<String> prefix) {
+        Map<List<String>, String> declared = new HashMap<>();
+        for (Map.Entry<List<String>, String> entry : structDeclaredNames.getOrDefault(fields, Map.of()).entrySet()) {
+            List<String> declaredPath = entry.getKey();
+            if (declaredPath.size() > prefix.size() && declaredPath.subList(0, prefix.size()).equals(prefix)) {
+                declared.put(List.copyOf(declaredPath.subList(prefix.size(), declaredPath.size())), entry.getValue());
+            }
+        }
+        return declared.isEmpty() ? null : Map.copyOf(declared);
+    }
+
+    /** The output name of a select item: its alias, or the last part of the path it is; null for any other. */
+    private String selectItemAlias(int[] item) {
+        int as = topLevelAs(item[0], item[1]);
+        int name = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
+        if (name >= 0 && isName(tokens.get(name))) {
+            return tokens.get(name).identifierText();
+        }
+        List<String> path = as >= 0 ? null : identifierPath(significant(item[0], item[1]));
+        return path == null ? null : path.getLast();
+    }
+
+    /**
+     * The fields of the STRUCT a select item returns: its own constructor (a STRUCT select alias), or the STRUCT
+     * column of a source it reads, {@code t.s} or {@code s}; null when neither is known.
+     */
+    private Map<String, List<Token>> selectItemStructFields(int[] item,
+                                                            Map<String, Map<String, List<Token>>> structAliases,
+                                                            int select, int depth) {
+        String alias = selectItemAlias(item);
+        Map<String, List<Token>> own = alias == null ? null : structAliases.get(alias.toLowerCase(Locale.ROOT));
+        if (own != null) {
+            return own;
+        }
+        int as = topLevelAs(item[0], item[1]);
+        List<String> path = identifierPath(significant(item[0], as >= 0 ? as : item[1]));
+        if (path == null || path.size() > 2) {
+            return null;
+        }
+        String column = path.getLast().toLowerCase(Locale.ROOT);
+        for (SourceStructColumns source : sourceStructColumns(select, depth)) {
+            if (path.size() == 1 || source.alias() != null && source.alias().equalsIgnoreCase(path.getFirst())) {
+                Map<String, List<Token>> fields = source.columns().get(column);
+                if (fields != null) {
+                    return fields;
+                }
+            }
+        }
+        return null;
     }
 
     /** The comma separated items of an ORDER BY clause, splitting only outside parentheses, brackets and braces. */
@@ -10113,7 +10174,8 @@ final class SqlDialectTranslator {
                 int head = expressionEnd < 0 ? -1 : nextSignificant(item[0], expressionEnd);
                 if (name < 0 || head < 0 || !isName(tokens.get(name))
                         || !(tokens.get(head).isKeyword("STRUCT") || tokens.get(head).isKeyword("CAST")
-                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("("))) {
+                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("(")
+                        || tokens.get(head).isPunct("{"))) {
                     continue;
                 }
                 Map<String, List<Token>> fields = nestedStructFields(significant(item[0], expressionEnd));
@@ -15865,6 +15927,15 @@ final class SqlDialectTranslator {
                 Map<String, List<Token>> stored = new HashMap<>(fields);
                 remap.forEach((path, key) -> fields.put(path, stored.get(key)));
                 declaredFieldRenames.put(fields, remap);
+            }
+            Set<List<String>> typedAnonymous = typedConstructorAnonymousFields.get(tokens.get(start));
+            if (typedAnonymous != null && !fields.isEmpty()) {
+                // A typed constructor's literal, read by a later pass: its _field_N keys and their declared names.
+                anonymousStructFields.put(fields, typedAnonymous);
+                Map<List<String>, String> typedDeclared = typedConstructorDeclaredNames.get(tokens.get(start));
+                if (typedDeclared != null) {
+                    structDeclaredNames.put(fields, typedDeclared);
+                }
             }
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);

@@ -3902,6 +3902,16 @@ class BigQueryDuckIntegrationTest {
                 {"SELECT STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m).m AS s" + unnest + "s", "STRUCT<INT64, INT64>"},
                 {"SELECT STRUCT([STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m)] AS arr) AS s" + unnest
                         + "s.arr[OFFSET(0)].m", "STRUCT<INT64, INT64>"},
+                {"SELECT STRUCT(x, x) AS s" + unnest + "1", "STRUCT<x INT64, x INT64>"},
+                {"SELECT t.*, STRUCT(1 AS a, 2 AS a) AS s FROM (SELECT 0 AS z, STRUCT(3, 4) AS q) t ORDER BY 2",
+                        "STRUCT<INT64, INT64>"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s, t.* FROM (SELECT 0 AS z) t ORDER BY 1",
+                        "STRUCT<a INT64, a INT64>"},
+                {"SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s" + unnest + "1", "STRUCT<a INT64, a STRING>"},
+                {"SELECT t.s AS s FROM (SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x) t ORDER BY s",
+                        "STRUCT<x INT64, x INT64>"},
+                {"SELECT t.s AS s FROM (SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s FROM UNNEST([1, 2]) x) t"
+                        + " ORDER BY s", "STRUCT<a INT64, a STRING>"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)

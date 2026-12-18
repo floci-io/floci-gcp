@@ -22,10 +22,14 @@ import io.floci.gcp.services.iamcredentials.IamCredentialsServices;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 import io.floci.gcp.services.pubsub.model.StoredTopic;
+import io.floci.gcp.testing.ThreadStates;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -52,6 +57,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -337,6 +345,74 @@ class PubSubServiceTest {
         service.updateSubscription(Subscription.newBuilder().setName(name).putLabels("env", "ci").build(),
                 FieldMask.newBuilder().addPaths("labels").build());
         assertEquals(Map.of("env", "ci"), service.getSubscription(name).getLabels());
+    }
+
+    static Stream<Arguments> exactlyOnceDeliveryAgainstPushOrBigQuery() {
+        List<SubscriptionChange> exactlyOnce = List.of(
+                new SubscriptionChange("exactly-once by gRPC update", true, false, s -> s.updateSubscription(
+                        Subscription.newBuilder().setName(RACED_SUB).setEnableExactlyOnceDelivery(true).build(),
+                        FieldMask.newBuilder().addPaths("enable_exactly_once_delivery").build())),
+                new SubscriptionChange("exactly-once by REST update", true, false, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, null, null, null, null, null, null, null, true,
+                        List.of("enableExactlyOnceDelivery"))));
+        List<SubscriptionChange> delivery = List.of(
+                new SubscriptionChange("push by gRPC update", false, false, s -> s.updateSubscription(
+                        Subscription.newBuilder().setName(RACED_SUB)
+                                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(),
+                        FieldMask.newBuilder().addPaths("push_config").build())),
+                new SubscriptionChange("push by REST update", false, false, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null, null,
+                        List.of("pushConfig"))),
+                new SubscriptionChange("push by ModifyPushConfig", false, false,
+                        s -> s.modifyPushConfig(RACED_SUB, RACED_HOOK, null)),
+                new SubscriptionChange("BigQuery by REST update", false, true, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null,
+                        null, null, null, List.of("bigqueryConfig"))));
+        return exactlyOnce.stream().flatMap(on -> delivery.stream().flatMap(
+                to -> Stream.of(Arguments.of(on, to), Arguments.of(to, on))));
+    }
+
+    @ParameterizedTest(name = "{0}, then {1}")
+    @MethodSource("exactlyOnceDeliveryAgainstPushOrBigQuery")
+    void changeThatWouldPairExactlyOnceDeliveryWithPushOrBigQueryWaitsForTheOtherAndIsRefused(
+            SubscriptionChange first, SubscriptionChange second) throws Exception {
+        PausableSubscriptionStore store = new PausableSubscriptionStore();
+        service.shutdownExecutors();
+        subStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(RACED_SUB, "projects/p1/topics/t1", 10);
+        store.armPause();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            // The first call has passed the check and has not stored its change yet.
+            Future<?> firstCall = executor.submit(() -> first.call().accept(service));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> secondCall;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), first + " never reached its put");
+                secondCall = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    second.call().accept(service);
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, secondCall);
+                assertFalse(secondCall.isDone(), second + " ran while " + first + " held the subscription");
+            } finally {
+                store.release.countDown();
+            }
+            firstCall.get(5, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> secondCall.get(5, TimeUnit.SECONDS));
+            GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+            assertEquals("INVALID_ARGUMENT", cause.getGcpStatus());
+            assertEquals("A subscription cannot have " + (first.bigQuery() || second.bigQuery() ? "bigquery" : "push")
+                    + " config set with exactly once delivery configured.", cause.getMessage());
+        }
+
+        StoredSubscription stored = service.getSubscription(RACED_SUB);
+        assertEquals(first.exactlyOnce(), stored.isEnableExactlyOnceDelivery());
+        assertEquals(!first.exactlyOnce() && !first.bigQuery(), stored.hasPushEndpoint());
+        assertEquals(first.bigQuery(), stored.getBigQueryConfig() != null);
     }
 
     @Test
@@ -2994,6 +3070,63 @@ class PubSubServiceTest {
         return stack.length > 0
                 && stack[0].getClassName().equals(PubSubService.class.getName())
                 && stack[0].getMethodName().equals("seek");
+    }
+
+    private static final String RACED_SUB = "projects/p1/subscriptions/raced";
+    private static final String RACED_HOOK = "http://127.0.0.1:1/hook";
+
+    /** A call that turns exactly-once delivery on, or one that sets a push endpoint or a BigQuery config. */
+    private record SubscriptionChange(String name, boolean exactlyOnce, boolean bigQuery,
+            Consumer<PubSubService> call) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    /**
+     * Subscription store that behaves like a persistent backend: reads and writes hand out deep copies, so a
+     * stale copy held by a paused writer stays stale. The first put after {@link #armPause()} signals
+     * {@link #entered} and waits for {@link #release} before storing.
+     */
+    private static final class PausableSubscriptionStore extends InMemoryStorage<String, StoredSubscription> {
+        private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean armed = new AtomicBoolean();
+
+        void armPause() {
+            armed.set(true);
+        }
+
+        @Override
+        public void put(String key, StoredSubscription value) {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS), "paused put was never released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            super.put(key, copy(value));
+        }
+
+        @Override
+        public Optional<StoredSubscription> get(String key) {
+            return super.get(key).map(PausableSubscriptionStore::copy);
+        }
+
+        @Override
+        public List<StoredSubscription> scan(Predicate<String> keyFilter) {
+            return super.scan(keyFilter).stream().map(PausableSubscriptionStore::copy).toList();
+        }
+
+        private static StoredSubscription copy(StoredSubscription subscription) {
+            return MAPPER.readValue(MAPPER.writeValueAsString(subscription), StoredSubscription.class);
+        }
     }
 
     private static void await(CountDownLatch latch) {

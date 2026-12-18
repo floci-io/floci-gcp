@@ -47,6 +47,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -84,6 +85,7 @@ public class PubSubService {
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
     private static final int DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
+    private static final int SUBSCRIPTION_LOCK_STRIPES = 256;
 
     private static final Duration SNAPSHOT_LIFETIME = Duration.ofDays(7);
 
@@ -121,6 +123,10 @@ public class PubSubService {
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
     // It is taken before a subscription's lease lock, never inside it.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
+    // Striped by subscription name. Both updates and ModifyPushConfig read, check and write a subscription under
+    // its lock, so no two of them can pair exactly-once delivery with a push endpoint or a BigQuery config.
+    // Nothing else is locked inside it, and it is never taken inside the topic lock or a lease lock.
+    private final Object[] subscriptionLocks = subscriptionLockStripes();
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
     private final ServiceRegistry serviceRegistry;
@@ -516,82 +522,85 @@ public class PubSubService {
         if (subProto.hasRetryPolicy()) {
             SubscriptionRetryPolicy.requireValid(subProto.getRetryPolicy());
         }
-        StoredSubscription stored = getSubscription(subProto.getName());
-        if (updateMask.getPathsList().contains("filter")) {
-            throw filterNotMutable(stored.getName());
-        }
-        SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
-        boolean policyMasked = policyMask.namesPolicy();
-        boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
-        Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
-                subProto.hasExpirationPolicy() ? subProto.getExpirationPolicy() : null, stored.getExpirationPolicy());
-        // Outside the mask the retention may be no valid duration.
-        String requestedRetention = null;
-        if (retentionMasked && subProto.hasMessageRetentionDuration()) {
-            MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
-            requestedRetention = Durations.toString(subProto.getMessageRetentionDuration());
-        }
-        if (policyMasked || retentionMasked) {
-            SubscriptionExpiration.requireRetentionWithinTtl(
-                    retentionAfterUpdate(stored, retentionMasked, requestedRetention), expirationPolicy);
-        }
-        String requestedEndpoint = subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null;
-        boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
-        boolean bigQueryMasked = masked(updateMask.getPathsList(), "bigquery_config");
-        if (exactlyOnceMasked || bigQueryMasked || masked(updateMask.getPathsList(), PushConfigChange.ROOT)) {
-            // This update stores no BigQuery config, so the one the subscription has stays.
-            requirePullWithExactlyOnce(
-                    exactlyOnceMasked
-                            ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
-                    PushConfigChange.endpointAfter(updateMask.getPathsList(), false, stored, requestedEndpoint),
-                    stored.getBigQueryConfig() != null
-                            || bigQueryMasked && !subProto.getBigqueryConfig().getTable().isEmpty());
-        }
-        PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
-                requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
-                subProto.getPushConfig().getAttributesMap());
-        if (pushConfigChange != null) {
-            stored.setPushEndpoint(pushConfigChange.endpoint());
-            setPushOidcToken(stored, pushConfigChange.token());
-            setPushEndpointVersion(stored, pushConfigChange.version());
-        }
-        if (policyMasked) {
-            keepDefaultRetention(stored);
-            stored.setExpirationPolicy(expirationPolicy);
-        }
-        for (String path : updateMask.getPathsList()) {
-            switch (path) {
-                case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(subProto.getAckDeadlineSeconds());
-                case "labels" -> stored.setLabels(subProto.getLabelsMap().isEmpty() ? null
-                        : new java.util.HashMap<>(subProto.getLabelsMap()));
-                case "retain_acked_messages" -> stored.setRetainAckedMessages(subProto.getRetainAckedMessages());
-                case "message_retention_duration" -> {
-                    if (subProto.hasMessageRetentionDuration()) {
-                        stored.setMessageRetentionDuration(
-                                Durations.toString(subProto.getMessageRetentionDuration()));
+        synchronized (subscriptionLock(subProto.getName())) {
+            StoredSubscription stored = getSubscription(subProto.getName());
+            if (updateMask.getPathsList().contains("filter")) {
+                throw filterNotMutable(stored.getName());
+            }
+            SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
+            boolean policyMasked = policyMask.namesPolicy();
+            boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
+            Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
+                    subProto.hasExpirationPolicy() ? subProto.getExpirationPolicy() : null,
+                    stored.getExpirationPolicy());
+            // Outside the mask the retention may be no valid duration.
+            String requestedRetention = null;
+            if (retentionMasked && subProto.hasMessageRetentionDuration()) {
+                MessageRetention.requireInRange(subProto.getMessageRetentionDuration());
+                requestedRetention = Durations.toString(subProto.getMessageRetentionDuration());
+            }
+            if (policyMasked || retentionMasked) {
+                SubscriptionExpiration.requireRetentionWithinTtl(
+                        retentionAfterUpdate(stored, retentionMasked, requestedRetention), expirationPolicy);
+            }
+            String requestedEndpoint = subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null;
+            boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
+            boolean bigQueryMasked = masked(updateMask.getPathsList(), "bigquery_config");
+            if (exactlyOnceMasked || bigQueryMasked || masked(updateMask.getPathsList(), PushConfigChange.ROOT)) {
+                // This update stores no BigQuery config, so the one the subscription has stays.
+                requirePullWithExactlyOnce(
+                        exactlyOnceMasked
+                                ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
+                        PushConfigChange.endpointAfter(updateMask.getPathsList(), false, stored, requestedEndpoint),
+                        stored.getBigQueryConfig() != null
+                                || bigQueryMasked && !subProto.getBigqueryConfig().getTable().isEmpty());
+            }
+            PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
+                    requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
+                    subProto.getPushConfig().getAttributesMap());
+            if (pushConfigChange != null) {
+                stored.setPushEndpoint(pushConfigChange.endpoint());
+                setPushOidcToken(stored, pushConfigChange.token());
+                setPushEndpointVersion(stored, pushConfigChange.version());
+            }
+            if (policyMasked) {
+                keepDefaultRetention(stored);
+                stored.setExpirationPolicy(expirationPolicy);
+            }
+            for (String path : updateMask.getPathsList()) {
+                switch (path) {
+                    case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(subProto.getAckDeadlineSeconds());
+                    case "labels" -> stored.setLabels(subProto.getLabelsMap().isEmpty() ? null
+                            : new java.util.HashMap<>(subProto.getLabelsMap()));
+                    case "retain_acked_messages" -> stored.setRetainAckedMessages(subProto.getRetainAckedMessages());
+                    case "message_retention_duration" -> {
+                        if (subProto.hasMessageRetentionDuration()) {
+                            stored.setMessageRetentionDuration(
+                                    Durations.toString(subProto.getMessageRetentionDuration()));
+                        }
+                    }
+                    case "enable_message_ordering" -> stored.setEnableMessageOrdering(
+                            subProto.getEnableMessageOrdering());
+                    case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
+                            subProto.getEnableExactlyOnceDelivery());
+                    case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
+                            subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
+                    case "dead_letter_policy" -> {
+                        DeadLetterPolicy policy = subProto.getDeadLetterPolicy();
+                        stored.setDeadLetterTopic(blankToNull(policy.getDeadLetterTopic()));
+                        stored.setMaxDeliveryAttempts(
+                                maxDeliveryAttempts(stored.getDeadLetterTopic(), policy.getMaxDeliveryAttempts()));
                     }
                 }
-                case "enable_message_ordering" -> stored.setEnableMessageOrdering(
-                        subProto.getEnableMessageOrdering());
-                case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
-                        subProto.getEnableExactlyOnceDelivery());
-                case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
-                        subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
-                case "dead_letter_policy" -> {
-                    DeadLetterPolicy policy = subProto.getDeadLetterPolicy();
-                    stored.setDeadLetterTopic(blankToNull(policy.getDeadLetterTopic()));
-                    stored.setMaxDeliveryAttempts(
-                            maxDeliveryAttempts(stored.getDeadLetterTopic(), policy.getMaxDeliveryAttempts()));
-                }
             }
+            // After the loop, so that the default follows an expiration policy from the same request.
+            if (updateMask.getPathsList().contains("message_retention_duration")
+                    && !subProto.hasMessageRetentionDuration()) {
+                stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+            }
+            subStore.put(subProto.getName(), stored);
+            return stored;
         }
-        // After the loop, so that the default follows an expiration policy from the same request.
-        if (updateMask.getPathsList().contains("message_retention_duration")
-                && !subProto.hasMessageRetentionDuration()) {
-            stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
-        }
-        subStore.put(subProto.getName(), stored);
-        return stored;
     }
 
     // The retention an update leaves, to check against the TTL. An update that unsets it gives the default,
@@ -670,91 +679,93 @@ public class PubSubService {
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
-        StoredSubscription stored = getSubscription(name);
-        boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
+        synchronized (subscriptionLock(name)) {
+            StoredSubscription stored = getSubscription(name);
+            boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
 
-        if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
-            throw filterNotMutable(stored.getName());
-        }
-        SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
-                : SubscriptionExpiration.Mask.of(updateMaskPaths.stream()
-                        .map(PubSubService::jsonMaskToProtoMask).toList());
-        boolean policyMasked = policyMask.namesPolicy();
-        boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
-        Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
-                SubscriptionExpiration.toProto(expirationPolicy), stored.getExpirationPolicy());
-        if (retentionMasked) {
-            MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
-        }
-        if (policyMasked || retentionMasked) {
-            SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
-                    blankToNull(messageRetentionDuration)), newExpirationPolicy);
-        }
-        boolean exactlyOnceMasked = replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery");
-        boolean bigQueryMasked = replaceAll || masked(updateMaskPaths, "bigquery_config");
-        if (exactlyOnceMasked || bigQueryMasked || masked(updateMaskPaths, PushConfigChange.ROOT)) {
-            requirePullWithExactlyOnce(
-                    exactlyOnceMasked && enableExactlyOnceDelivery != null
-                            ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
-                    PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint),
-                    bigQueryMasked
-                            ? bigQueryConfig != null && !bigQueryConfig.isEmpty() : stored.getBigQueryConfig() != null);
-        }
-        PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
-                blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
+            if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
+                throw filterNotMutable(stored.getName());
+            }
+            SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
+                    : SubscriptionExpiration.Mask.of(updateMaskPaths.stream()
+                            .map(PubSubService::jsonMaskToProtoMask).toList());
+            boolean policyMasked = policyMask.namesPolicy();
+            boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+            Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
+                    SubscriptionExpiration.toProto(expirationPolicy), stored.getExpirationPolicy());
+            if (retentionMasked) {
+                MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
+            }
+            if (policyMasked || retentionMasked) {
+                SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
+                        blankToNull(messageRetentionDuration)), newExpirationPolicy);
+            }
+            boolean exactlyOnceMasked = replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery");
+            boolean bigQueryMasked = replaceAll || masked(updateMaskPaths, "bigquery_config");
+            if (exactlyOnceMasked || bigQueryMasked || masked(updateMaskPaths, PushConfigChange.ROOT)) {
+                requirePullWithExactlyOnce(
+                        exactlyOnceMasked && enableExactlyOnceDelivery != null
+                                ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
+                        PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint),
+                        bigQueryMasked ? bigQueryConfig != null && !bigQueryConfig.isEmpty()
+                                : stored.getBigQueryConfig() != null);
+            }
+            PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
+                    blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
-        if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
-            if (ackDeadlineSeconds > 0) {
-                stored.setAckDeadlineSeconds(ackDeadlineSeconds);
+            if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
+                if (ackDeadlineSeconds > 0) {
+                    stored.setAckDeadlineSeconds(ackDeadlineSeconds);
+                }
             }
-        }
-        if (replaceAll || masked(updateMaskPaths, "labels")) {
-            stored.setLabels(emptyToNull(labels));
-        }
-        if (replaceAll || masked(updateMaskPaths, "retain_acked_messages")) {
-            if (retainAckedMessages != null) {
-                stored.setRetainAckedMessages(retainAckedMessages);
+            if (replaceAll || masked(updateMaskPaths, "labels")) {
+                stored.setLabels(emptyToNull(labels));
             }
-        }
-        if (pushConfigChange != null) {
-            stored.setPushEndpoint(pushConfigChange.endpoint());
-            setPushOidcToken(stored, pushConfigChange.token());
-            setPushEndpointVersion(stored, pushConfigChange.version());
-        }
-        if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
-            stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
-        }
-        if (policyMasked) {
-            keepDefaultRetention(stored);
-            stored.setExpirationPolicy(newExpirationPolicy);
-        }
-        // After the expiration policy, so that the default follows a policy from the same request.
-        if (retentionMasked) {
-            String retention = blankToNull(messageRetentionDuration);
-            stored.setMessageRetentionDuration(retention != null
-                    ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
-        }
-        if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
-            stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
-        }
-        if (replaceAll || masked(updateMaskPaths, "dead_letter_policy")) {
-            stored.setDeadLetterTopic(blankToNull(deadLetterTopic));
-            stored.setMaxDeliveryAttempts(maxDeliveryAttempts(stored.getDeadLetterTopic(),
-                    maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
-        }
-        if (replaceAll || masked(updateMaskPaths, "enable_message_ordering")) {
-            if (enableMessageOrdering != null) {
-                stored.setEnableMessageOrdering(enableMessageOrdering);
+            if (replaceAll || masked(updateMaskPaths, "retain_acked_messages")) {
+                if (retainAckedMessages != null) {
+                    stored.setRetainAckedMessages(retainAckedMessages);
+                }
             }
-        }
-        if (replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery")) {
-            if (enableExactlyOnceDelivery != null) {
-                stored.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
+            if (pushConfigChange != null) {
+                stored.setPushEndpoint(pushConfigChange.endpoint());
+                setPushOidcToken(stored, pushConfigChange.token());
+                setPushEndpointVersion(stored, pushConfigChange.version());
             }
-        }
+            if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
+                stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
+            }
+            if (policyMasked) {
+                keepDefaultRetention(stored);
+                stored.setExpirationPolicy(newExpirationPolicy);
+            }
+            // After the expiration policy, so that the default follows a policy from the same request.
+            if (retentionMasked) {
+                String retention = blankToNull(messageRetentionDuration);
+                stored.setMessageRetentionDuration(retention != null
+                        ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
+            }
+            if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
+                stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
+            }
+            if (replaceAll || masked(updateMaskPaths, "dead_letter_policy")) {
+                stored.setDeadLetterTopic(blankToNull(deadLetterTopic));
+                stored.setMaxDeliveryAttempts(maxDeliveryAttempts(stored.getDeadLetterTopic(),
+                        maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
+            }
+            if (replaceAll || masked(updateMaskPaths, "enable_message_ordering")) {
+                if (enableMessageOrdering != null) {
+                    stored.setEnableMessageOrdering(enableMessageOrdering);
+                }
+            }
+            if (replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery")) {
+                if (enableExactlyOnceDelivery != null) {
+                    stored.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
+                }
+            }
 
-        subStore.put(name, stored);
-        return stored;
+            subStore.put(name, stored);
+            return stored;
+        }
     }
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
@@ -770,14 +781,16 @@ public class PubSubService {
     public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token,
             Map<String, String> attributes) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
-        StoredSubscription stored = getSubscription(subName);
-        requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
-        requireServiceAccountEmail(token);
-        String version = PushAttributes.version(attributes);
-        stored.setPushEndpoint(pushEndpoint);
-        setPushOidcToken(stored, token);
-        setPushEndpointVersion(stored, version);
-        subStore.put(subName, stored);
+        synchronized (subscriptionLock(subName)) {
+            StoredSubscription stored = getSubscription(subName);
+            requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
+            requireServiceAccountEmail(token);
+            String version = PushAttributes.version(attributes);
+            stored.setPushEndpoint(pushEndpoint);
+            setPushOidcToken(stored, token);
+            setPushEndpointVersion(stored, version);
+            subStore.put(subName, stored);
+        }
     }
 
     /** The {@code oidc_token} of a push config: GCP signs a token for the account and sends it as a bearer. */
@@ -1949,6 +1962,16 @@ public class PubSubService {
 
     Object topicLock(String topicName) {
         return topicLocks.computeIfAbsent(topicName, key -> new Object());
+    }
+
+    private Object subscriptionLock(String subscriptionName) {
+        return subscriptionLocks[Math.floorMod(subscriptionName.hashCode(), subscriptionLocks.length)];
+    }
+
+    private static Object[] subscriptionLockStripes() {
+        Object[] stripes = new Object[SUBSCRIPTION_LOCK_STRIPES];
+        Arrays.setAll(stripes, ignored -> new Object());
+        return stripes;
     }
 
     private static Instant expiryOf(StoredSnapshot snapshot) {

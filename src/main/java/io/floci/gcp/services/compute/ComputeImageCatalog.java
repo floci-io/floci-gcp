@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -87,11 +87,11 @@ public class ComputeImageCatalog {
             JsonNode root;
             Optional<String> custom = config.services().compute().imageCatalogPath().filter(p -> !p.isBlank());
             if (custom.isPresent()) {
-                root = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(Path.of(custom.get())));
+                root = CoreJackson.jsonMapper().readTree(Files.readAllBytes(Path.of(custom.get())));
             } else {
                 try (InputStream in = Thread.currentThread().getContextClassLoader().getResourceAsStream(BUNDLED)) {
                     if (in == null) { throw new IOException(BUNDLED + " is missing"); }
-                    root = JacksonConfig.jsonMapper().readTree(in);
+                    root = CoreJackson.jsonMapper().readTree(in);
                 }
             }
             return parse(root);

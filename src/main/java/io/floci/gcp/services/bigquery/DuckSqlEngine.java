@@ -1,8 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.docker.DockerHostResolver;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import io.floci.gcp.services.bigquery.model.TableSchema;

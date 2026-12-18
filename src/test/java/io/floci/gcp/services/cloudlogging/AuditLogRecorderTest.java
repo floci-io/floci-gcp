@@ -1,6 +1,6 @@
 package io.floci.gcp.services.cloudlogging;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.iam.authorization.AuditRequest;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -57,7 +57,7 @@ class AuditLogRecorderTest {
     private Optional<AuditLogRecorder.Call> begin(String project, String method, String authorization) {
         return recorder.begin(secretManager,
                 new IamOperation(method, "projects/" + project + "/secrets/db-password/versions/1"),
-                new AuditRequest("GET", JacksonConfig.jsonMapper().createObjectNode(), Map.of(), false),
+                new AuditRequest("GET", CoreJackson.jsonMapper().createObjectNode(), Map.of(), false),
                 authorization, "127.0.0.1", "test");
     }
 

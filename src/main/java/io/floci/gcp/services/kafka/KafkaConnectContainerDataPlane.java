@@ -1,11 +1,11 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;

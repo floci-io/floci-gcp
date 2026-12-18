@@ -146,7 +146,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_GCP_SERVICES_DOCKER_NETWORK` | _(none)_ | Shared Docker network attached to spawned sidecar containers so floci-gcp and your SDKs can reach them by name. Set this to your Compose/CI network |
+| `FLOCI_GCP_DOCKER_NETWORK` | _(none)_ | Shared Docker network attached to spawned sidecar containers so floci-gcp and your SDKs can reach them by name. Set this to your Compose/CI network |
 | `FLOCI_GCP_DOCKER_RESOURCE_NAMESPACE` | – | Namespace inserted into sidecar container/volume names (`floci-gcp-<ns>-…`) so parallel emulator instances on one Docker host don't collide |
 
 ### Managed Kafka
@@ -155,7 +155,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 |---|---|---|
 | `FLOCI_GCP_SERVICES_KAFKA_MOCK` | `false` | When `true`, emulate the Kafka control plane only: no Redpanda broker container is started |
 | `FLOCI_GCP_SERVICES_KAFKA_DEFAULT_IMAGE` | `redpandadata/redpanda:v26.3.1` | Broker image used for spawned Kafka clusters |
-| `FLOCI_GCP_SERVICES_KAFKA_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_SERVICES_DOCKER_NETWORK` for Kafka sidecars only |
+| `FLOCI_GCP_SERVICES_KAFKA_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for Kafka sidecars only |
 
 ### Cloud SQL for PostgreSQL
 
@@ -192,11 +192,11 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_MAX_PORT` | `6599` | Highest host port assigned to a cluster's Kubernetes API server |
 | `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | When `true`, leave spawned k3s containers running after floci-gcp shuts down |
 | `FLOCI_GCP_SERVICES_GKE_ENDPOINT_MODE` | `host` | How the cluster endpoint is advertised to `kubectl`: `host` (a reachable `host:port`) or `network` (the container's network address, for emulator-in-Docker setups) |
-| `FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_SERVICES_DOCKER_NETWORK` for GKE/k3s sidecars only |
+| `FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for GKE/k3s sidecars only |
 | `FLOCI_GCP_SERVICES_COMPUTE_MOCK` | `true` | When `false`, run each Compute Engine instance as a Docker container (see [Compute Engine](../services/compute.md#instance-containers)) |
 | `FLOCI_GCP_SERVICES_COMPUTE_DEFAULT_IMAGE` | `debian:12` | Docker image for boot images the Compute image catalog does not map |
 | `FLOCI_GCP_SERVICES_COMPUTE_IMAGE_CATALOG_PATH` | _(none)_ | JSON file that replaces the bundled Compute image catalog |
-| `FLOCI_GCP_SERVICES_COMPUTE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_SERVICES_DOCKER_NETWORK` for Compute instance containers only |
+| `FLOCI_GCP_SERVICES_COMPUTE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for Compute instance containers only |
 | `FLOCI_GCP_SERVICES_COMPUTE_INSTANCE_RESOURCE_LIMITS` | `true` | Bound each instance container by its machine type's vCPUs and memory |
 | `FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Honour `securityContext.privileged` in a `gce-container-declaration`; the container is then privileged on the Docker host |
 | `FLOCI_GCP_SERVICES_COMPUTE_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | At startup, restart the containers of RUNNING instances, stop the running containers of TERMINATED instances and remove those of deleted instances |
@@ -252,3 +252,5 @@ QUARKUS_LOG_CATEGORY__IO_FLOCI_GCP_SERVICES_FIRESTORE__LEVEL=TRACE
 ```
 
 Set the global level with `QUARKUS_LOG_LEVEL` (e.g. `QUARKUS_LOG_LEVEL=DEBUG`).
+
+The shared Docker network uses `FLOCI_GCP_DOCKER_NETWORK`. The former `FLOCI_GCP_SERVICES_DOCKER_NETWORK` remains a deprecated alias; the canonical key wins when both are explicitly set at the same configuration priority.

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.JsonNodes;
 import tools.jackson.databind.ObjectMapper;
 
@@ -23,7 +23,7 @@ import java.util.Set;
  * legacy {@code sshKeys} key, and none at all while OS Login is enabled.
  */
 final class ComputeSshKeys {
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final Set<String> KEY_TYPES = Set.of("ssh-rsa", "ssh-dss", "ssh-ed25519", "ecdsa-sha2-nistp256",
             "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com",
             "sk-ecdsa-sha2-nistp256@openssh.com");

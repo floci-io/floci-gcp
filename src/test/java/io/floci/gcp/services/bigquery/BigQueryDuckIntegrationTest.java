@@ -1,7 +1,7 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -5548,7 +5548,7 @@ class BigQueryDuckIntegrationTest {
                 """, "useLegacySql", false));
         response.then().statusCode(200).body("schema.fields[0].type", equalTo("STRING"));
 
-        JsonNode json = JacksonConfig.jsonMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
+        JsonNode json = CoreJackson.jsonMapper().readTree(response.jsonPath().getString("rows[0].f[0].v"));
         assertEquals(Instant.parse("2021-07-09T00:00:00Z"), Instant.parse(json.path("occurred_at").asString()));
         assertEquals("2021-07-10", json.path("event_date").asString());
         assertEquals("03:04:05.123400", json.path("event_time").asString());

@@ -1,6 +1,6 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -57,7 +57,7 @@ public class ComputeController {
     private static ObjectNode body(byte[] bytes) {
         if (bytes == null || bytes.length == 0) { return ComputeService.object(); }
         try {
-            var node = JacksonConfig.jsonMapper().readTree(bytes);
+            var node = CoreJackson.jsonMapper().readTree(bytes);
             if (node instanceof ObjectNode object) { return object; }
         } catch (JacksonException ignored) {}
         throw io.floci.gcp.core.common.GcpException.invalidArgument("Request body must be a JSON object");

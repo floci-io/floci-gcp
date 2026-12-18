@@ -1,8 +1,8 @@
 package io.floci.gcp.services.iamcredentials;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.iam.IamService;
@@ -78,7 +78,7 @@ class IamCredentialsServiceTest {
 
         String[] parts = response.get("signedJwt").split("\\.");
         assertEquals(3, parts.length);
-        JsonNode header = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[0]));
+        JsonNode header = CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[0]));
         assertEquals("RS256", header.get("alg").asString());
         assertEquals("JWT", header.get("typ").asString());
         assertEquals(response.get("keyId"), header.get("kid").asString());
@@ -122,7 +122,7 @@ class IamCredentialsServiceTest {
         String[] parts = response.get("token").split("\\.");
         assertEquals(3, parts.length);
         StoredSigningKey key = signingKeys.scan(k -> true).get(0);
-        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectMapper json = CoreJackson.jsonMapper();
         assertEquals(key.getKeyId(), json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asString());
         assertTrue(SigningKeyFixtures.verifies(SigningKeyFixtures.publicKey(key),
                 (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
@@ -143,7 +143,7 @@ class IamCredentialsServiceTest {
         String token = signingService.mintIdToken("taltap@appspot.gserviceaccount.com", "https://supply-api.taltap.run");
 
         String[] parts = token.split("\\.");
-        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
+        JsonNode claims = CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(parts[1]));
         assertEquals("https://accounts.google.com", claims.get("iss").asString());
         assertEquals("https://supply-api.taltap.run", claims.get("aud").asString());
         assertEquals("taltap@appspot.gserviceaccount.com", claims.get("email").asString());
@@ -192,7 +192,7 @@ class IamCredentialsServiceTest {
 
     private JsonNode mintedClaims(String serviceAccountEmail) throws Exception {
         String token = signingService.mintIdToken(serviceAccountEmail, "https://aud.test");
-        return JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        return CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
     }
 
     @Test
@@ -201,7 +201,7 @@ class IamCredentialsServiceTest {
 
         String token = signingService.generateIdToken(SIGNER, "https://foo.bar", true).get("token");
 
-        JsonNode claims = JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        JsonNode claims = CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
         assertEquals(SIGNER, claims.get("email").asString());
         assertTrue(claims.get("email_verified").asBoolean());
     }
@@ -244,7 +244,7 @@ class IamCredentialsServiceTest {
         String[] parts = credentials.generateIdToken(SIGNER, "https://foo.bar", false).get("token").split("\\.");
         replacing.join(5000);
 
-        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectMapper json = CoreJackson.jsonMapper();
         String kid = json.readTree(Base64.getUrlDecoder().decode(parts[0])).get("kid").asString();
         String sub = json.readTree(Base64.getUrlDecoder().decode(parts[1])).get("sub").asString();
         String secondId = racing.getServiceAccount("p1", SIGNER).getUniqueId();

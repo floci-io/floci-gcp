@@ -1,7 +1,7 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.services.kafka.SchemaRegistryService.Target;
@@ -45,7 +45,7 @@ public class SchemaRegistryController {
     /** An optional {@code /contexts/{context}} segment after the registry id. */
     private static final String CONTEXT = "{ctx: (/contexts/[^/]+)?}";
     private static final String CONTEXT_PREFIX = "/contexts/";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final SchemaRegistryService service;
 

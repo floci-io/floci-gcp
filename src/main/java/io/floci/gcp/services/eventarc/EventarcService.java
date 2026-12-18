@@ -15,12 +15,12 @@ import com.google.longrunning.Operation;
 import com.google.protobuf.Timestamp;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoJson;
@@ -57,7 +57,7 @@ import java.util.UUID;
 public class EventarcService {
 
     private static final Logger LOG = Logger.getLogger(EventarcService.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     private final StorageBackend<String, String> triggerStore;
     private final LongRunningOperationsService operations;

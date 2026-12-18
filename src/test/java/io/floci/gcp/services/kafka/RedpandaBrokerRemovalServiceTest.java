@@ -1,9 +1,9 @@
 package io.floci.gcp.services.kafka;
 
 import com.github.dockerjava.api.exception.NotFoundException;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.kafka.model.StoredCluster;
 import org.junit.jupiter.api.BeforeEach;

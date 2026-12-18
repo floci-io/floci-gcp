@@ -9,9 +9,9 @@ import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.iam.model.StoredPolicy;
@@ -1635,7 +1635,7 @@ class PubSubServiceTest {
                     "Timed out waiting for push delivery");
 
             JsonNode root =
-                    JacksonConfig.jsonMapper()
+                    CoreJackson.jsonMapper()
                             .readTree(requestBody.get());
             JsonNode pushedMessage =
                     root.get("message");
@@ -1861,7 +1861,7 @@ class PubSubServiceTest {
         assertNotNull(authorization, "push request carried no Authorization header");
         assertTrue(authorization.startsWith("Bearer "), authorization);
         String jwt = authorization.substring("Bearer ".length());
-        return JacksonConfig.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]));
+        return CoreJackson.jsonMapper().readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]));
     }
 
     private IamCredentialsService credentials() {
@@ -1899,7 +1899,7 @@ class PubSubServiceTest {
 
         assertNull(pushed.headers().getFirst("Upgrade"));
         assertNull(pushed.headers().getFirst("HTTP2-Settings"));
-        String data = JacksonConfig.jsonMapper().readTree(pushed.body()).path("message").path("data").asString();
+        String data = CoreJackson.jsonMapper().readTree(pushed.body()).path("message").path("data").asString();
         assertEquals("body", new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8));
     }
 
@@ -2239,7 +2239,7 @@ class PubSubServiceTest {
 
             List<Integer> attempts = new ArrayList<>();
             for (String body : List.copyOf(pushBodies)) {
-                attempts.add(JacksonConfig.jsonMapper().readTree(body).get("deliveryAttempt").asInt());
+                attempts.add(CoreJackson.jsonMapper().readTree(body).get("deliveryAttempt").asInt());
             }
             assertEquals(List.of(1, 2, 3), attempts);
         } finally {
@@ -2257,7 +2257,7 @@ class PubSubServiceTest {
             publishAndGetId("m");
 
             assertTrue(firstPushArrived.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
-            JsonNode root = JacksonConfig.jsonMapper().readTree(pushBodies.get(0));
+            JsonNode root = CoreJackson.jsonMapper().readTree(pushBodies.get(0));
             assertTrue(root.has("message"));
             assertFalse(root.has("deliveryAttempt"));
         } finally {
@@ -2341,7 +2341,7 @@ class PubSubServiceTest {
                     "Timed out waiting for push delivery");
             assertNotNull(body.get());
 
-            JsonNode envelope = JacksonConfig.jsonMapper().readTree(body.get());
+            JsonNode envelope = CoreJackson.jsonMapper().readTree(body.get());
 
             assertEquals(
                     "Ym9keQ==",
@@ -2789,7 +2789,7 @@ class PubSubServiceTest {
         CountDownLatch replayed = new CountDownLatch(2);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
-            JsonNode envelope = JacksonConfig.jsonMapper().readTree(exchange.getRequestBody());
+            JsonNode envelope = CoreJackson.jsonMapper().readTree(exchange.getRequestBody());
             String data = new String(Base64.getDecoder().decode(
                     envelope.path("message").path("data").asString()), StandardCharsets.UTF_8);
             if (accept.get()) {
@@ -2928,7 +2928,7 @@ class PubSubServiceTest {
         CountDownLatch twice = new CountDownLatch(2);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
-            JsonNode envelope = JacksonConfig.jsonMapper().readTree(exchange.getRequestBody());
+            JsonNode envelope = CoreJackson.jsonMapper().readTree(exchange.getRequestBody());
             pushed.add(new String(Base64.getDecoder().decode(
                     envelope.path("message").path("data").asString()), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);

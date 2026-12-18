@@ -5,12 +5,12 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Ports;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpResourceNames;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -47,7 +47,7 @@ public class RedpandaManager {
      */
     static final int SIDECAR_KAFKA_PORT = 29092;
     static final String BROKER_ALIAS = "floci-kafka-broker";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
 
     /**
      * Volume-name prefix used before names were persisted. Pinned for backfill only —
@@ -238,7 +238,7 @@ public class RedpandaManager {
                 () -> lifecycleManager.getDockerClient().inspectContainerCmd(cluster.getContainerId()).exec());
         Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
         Optional<String> preferred = config.services().kafka().dockerNetwork()
-                .or(() -> config.services().dockerNetwork())
+                .or(() -> config.docker().network())
                 .filter(n -> networks != null && networks.containsKey(n))
                 .map(n -> networks.get(n).getIpAddress());
         if (preferred.isPresent() && !preferred.get().isBlank()) {

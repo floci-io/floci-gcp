@@ -16,9 +16,9 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
 import com.google.protobuf.Timestamp;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.datastore.model.StoredEntity;
 import io.floci.gcp.services.datastore.model.StoredProperty;
 import org.junit.jupiter.api.BeforeEach;
@@ -149,7 +149,7 @@ class DatastoreServiceTest {
         upsertProperty("Person", "bob", "address", value);
         StoredEntity stored = service.lookupEntity(PROJECT, namedKey("Person", "bob")).orElseThrow();
 
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         StoredEntity reloaded = mapper.readValue(mapper.writeValueAsString(stored), StoredEntity.class);
 
         assertEquals(value, service.toProto(reloaded).getPropertiesOrThrow("address"));
@@ -201,7 +201,7 @@ class DatastoreServiceTest {
         upsertProperty("Person", "dave", "bio", value);
         StoredEntity stored = service.lookupEntity(PROJECT, namedKey("Person", "dave")).orElseThrow();
 
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectMapper mapper = CoreJackson.jsonMapper();
         StoredEntity reloaded = mapper.readValue(mapper.writeValueAsString(stored), StoredEntity.class);
 
         assertEquals(value, service.toProto(reloaded).getPropertiesOrThrow("bio"));
@@ -210,7 +210,7 @@ class DatastoreServiceTest {
     @Test
     void aPropertyStoredWithoutMeaningOrExcludeFromIndexesStillLoads() throws Exception {
         // The JSON shape entities were persisted in before these two fields existed.
-        StoredProperty legacy = JacksonConfig.jsonMapper().readValue(
+        StoredProperty legacy = CoreJackson.jsonMapper().readValue(
                 "{\"type\":\"string\",\"stringValue\":\"hello\"}", StoredProperty.class);
 
         assertEquals(Value.newBuilder().setStringValue("hello").build(), legacy.toProto());

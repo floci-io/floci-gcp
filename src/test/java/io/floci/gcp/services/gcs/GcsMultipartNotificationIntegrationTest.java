@@ -2,7 +2,7 @@ package io.floci.gcp.services.gcs;
 
 import com.google.pubsub.v1.PubsubMessage;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.eventarc.EventarcService;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.quarkus.test.InjectMock;
@@ -27,7 +27,7 @@ class GcsMultipartNotificationIntegrationTest {
     @Inject GcsService gcs;
     @Inject EventarcService eventarc;
     @InjectMock PubSubService pubsub;
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     @Test void serializedNotificationsMatchThePublishedGeneration() throws Exception {
         String bucket = "events-" + UUID.randomUUID(), topic = "projects/test-project/topics/" + bucket;

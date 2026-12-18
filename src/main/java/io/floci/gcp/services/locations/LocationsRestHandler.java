@@ -1,7 +1,7 @@
 package io.floci.gcp.services.locations;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProtoJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,7 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 @ApplicationScoped
 public class LocationsRestHandler {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private final LocationsService service;
 

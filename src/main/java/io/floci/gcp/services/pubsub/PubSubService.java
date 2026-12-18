@@ -9,12 +9,12 @@ import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -141,7 +141,7 @@ public class PubSubService {
     private final Clock clock;
     // Null outside tests: a push then waits the subscription's ack deadline.
     private final Duration pushRequestTimeoutOverride;
-    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = CoreJackson.jsonMapper();
 
     @Inject
     jakarta.enterprise.inject.Instance<io.floci.gcp.services.eventarc.EventarcService> eventarcServiceInstance;

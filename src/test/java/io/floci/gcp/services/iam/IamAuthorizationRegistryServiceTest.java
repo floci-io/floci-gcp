@@ -1,8 +1,8 @@
 package io.floci.gcp.services.iam;
 
 import com.google.iam.v1.GetIamPolicyRequest;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudbilling.CloudBillingIamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
@@ -25,7 +25,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IamAuthorizationRegistryServiceTest {
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final ObjectMapper mapper = CoreJackson.jsonMapper();
     private final List<IamAuthorizationAdapter> adapters = List.of(new ResourceManagerIamAuthorizationAdapter(),
             new CloudBillingIamAuthorizationAdapter());
 

@@ -1,11 +1,11 @@
 package io.floci.gcp.services.iam;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectRecord;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.ProtoJsonBytes;
@@ -727,7 +727,7 @@ public class IamService {
 
         String jsonKeyStr;
         try {
-            jsonKeyStr = JacksonConfig.jsonMapper().writeValueAsString(jsonKey);
+            jsonKeyStr = CoreJackson.jsonMapper().writeValueAsString(jsonKey);
         } catch (Exception e) {
             throw GcpException.internal("JSON serialization failed: " + e.getMessage());
         }

@@ -1,10 +1,10 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.ContainerTeardown;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
-import io.floci.gcp.core.common.docker.ContainerDetector;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerSpec;
@@ -84,7 +84,7 @@ public class BigQueryDuckManager implements ContainerTeardown {
         ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("bigquery", null, null, null))
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withHostDockerInternalOnLinux()
                 .withLogRotation();
         token().ifPresent(token -> builder.withEnv(TOKEN_ENV, token));

@@ -1,6 +1,7 @@
 package io.floci.gcp.services.gcs;
 
 import com.google.storage.v2.Bucket;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -9,7 +10,6 @@ import io.floci.core.storage.StorageException;
 import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.eventarc.EventarcService;
 import io.floci.gcp.services.gcs.model.GcsBucket;
@@ -1038,7 +1038,7 @@ class GcsServiceTest {
 
             GcsBucket bucket = restarted.getBucket("project-x-bucket");
             assertEquals("project-x", bucket.getProjectId());
-            JsonMapper.Builder apiMapperBuilder = JacksonConfig.jsonMapperBuilder();
+            JsonMapper.Builder apiMapperBuilder = CoreJackson.jsonMapperBuilder();
             new GcsJacksonCustomizer().customize(apiMapperBuilder);
             ObjectMapper apiMapper = apiMapperBuilder.build();
             JsonNode rendered = apiMapper.valueToTree(bucket);

@@ -1,9 +1,9 @@
 package io.floci.gcp.services.compute;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.ProjectNumbers;
@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class ComputeService {
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final Logger LOG = Logger.getLogger(ComputeService.class);
     private static final Pattern NAME = Pattern.compile("[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?");
     private static final Pattern METADATA_KEY = Pattern.compile("[a-zA-Z0-9-_]{1,128}");

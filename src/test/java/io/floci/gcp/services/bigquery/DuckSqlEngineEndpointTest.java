@@ -1,13 +1,14 @@
 package io.floci.gcp.services.bigquery;
 
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.docker.ContainerDetector;
-import io.floci.gcp.core.common.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -29,13 +30,13 @@ class DuckSqlEngineEndpointTest {
         when(config.services()).thenReturn(services);
         when(config.port()).thenReturn(4588);
 
-        DockerHostResolver resolver = new DockerHostResolver(mock(ContainerDetector.class));
+        DockerHostResolver resolver = new DockerHostResolver(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class));
         return new DuckSqlEngine(mock(DuckClient.class), resolver, config, null);
     }
 
     @Test
     void withoutACallbackUrlTheResolvedDockerHostIsUsed() {
-        assertEquals("http://" + new DockerHostResolver(mock(ContainerDetector.class)).resolve() + ":4588",
+        assertEquals("http://" + new DockerHostResolver(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class)).resolve() + ":4588",
                 engine(null).flociEndpoint());
     }
 
@@ -51,7 +52,7 @@ class DuckSqlEngineEndpointTest {
 
     @Test
     void aBlankCallbackUrlFallsBackRatherThanProducingAnEmptyHost() {
-        assertEquals("http://" + new DockerHostResolver(mock(ContainerDetector.class)).resolve() + ":4588",
+        assertEquals("http://" + new DockerHostResolver(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class)).resolve() + ":4588",
                 engine("   ").flociEndpoint());
     }
 }

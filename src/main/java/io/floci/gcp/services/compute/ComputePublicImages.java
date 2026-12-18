@@ -1,6 +1,6 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -76,7 +76,7 @@ final class ComputePublicImages {
     }
 
     private static Map<String, List<ObjectNode>> load() {
-        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectMapper json = CoreJackson.jsonMapper();
         try (InputStream in = ComputePublicImages.class.getClassLoader().getResourceAsStream(RESOURCE)) {
             if (in == null) { throw new IllegalStateException(RESOURCE + " is missing"); }
             Map<String, List<ObjectNode>> projects = new LinkedHashMap<>();

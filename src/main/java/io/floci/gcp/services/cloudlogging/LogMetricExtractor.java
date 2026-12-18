@@ -1,8 +1,8 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.BoundedRegex;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -30,7 +30,7 @@ final class LogMetricExtractor {
     private static final Pattern EXTRACT = Pattern.compile("(?s)\\s*EXTRACT\\s*\\((.+)\\)\\s*");
     private static final Pattern REGEXP_EXTRACT = Pattern.compile(
             "(?s)\\s*REGEXP_EXTRACT\\s*\\((.+?),\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*\\)\\s*");
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
     private static final Logger LOG = Logger.getLogger(LogMetricExtractor.class);
     private static final double LONG_RANGE = 0x1p63;
 

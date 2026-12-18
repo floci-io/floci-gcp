@@ -1,9 +1,9 @@
 package io.floci.gcp.lifecycle;
 
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.MediaTypes;
-import io.floci.gcp.core.common.Resettable;
 import io.floci.gcp.core.common.ServiceRegistry;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;

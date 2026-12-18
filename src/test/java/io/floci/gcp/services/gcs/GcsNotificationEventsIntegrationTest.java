@@ -4,7 +4,7 @@ import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.storage.v2.StorageGrpc;
 import com.google.storage.v2.UpdateObjectRequest;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -41,7 +41,7 @@ import static org.mockito.Mockito.doAnswer;
 @QuarkusTest
 class GcsNotificationEventsIntegrationTest {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     @InjectMock
     PubSubService pubsub;

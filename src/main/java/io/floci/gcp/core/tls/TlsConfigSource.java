@@ -1,6 +1,8 @@
 package io.floci.gcp.core.tls;
 
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.config.PreCdiConfig;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.tls.CertificateMetadata;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
@@ -50,7 +52,7 @@ public class TlsConfigSource implements ConfigSource {
     private static final String SELF_SIGNED_METADATA_NAME = "floci-gcp-selfsigned.metadata.json";
     private static final String TLS_DIR = "tls";
 
-    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper OBJECT_MAPPER = CoreJackson.jsonMapper();
 
     // Internal ports used when TLS proxy is active
     public static final int HTTP_INTERNAL_PORT  = 4580;
@@ -170,21 +172,12 @@ public class TlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Resolves a property from system properties or environment variables.
-     * Environment variable names follow the MicroProfile convention:
-     * {@code floci-gcp.tls.enabled} → {@code FLOCI_GCP_TLS_ENABLED}.
+     * Resolves a {@code floci-gcp.*} key before CDI starts: system property, then environment variable, then a legacy
+     * key floci-gcp still accepts for it ({@link PreCdiConfig}). A blank value counts as unset.
      */
     static String resolveProperty(String key, String defaultValue) {
-        String value = System.getProperty(key);
-        if (value != null && !value.isBlank()) {
-            return value;
-        }
-        String envKey = key.replace('.', '_').replace('-', '_').toUpperCase();
-        value = System.getenv(envKey);
-        if (value != null && !value.isBlank()) {
-            return value;
-        }
-        return defaultValue;
+        PreCdiConfig config = PreCdiConfig.current();
+        return config.get(key.substring(config.name("").length()), defaultValue);
     }
 
     private static List<String> buildSanList(List<String> customHostnames) {
@@ -267,7 +260,7 @@ public class TlsConfigSource implements ConfigSource {
             if (version == null || version.isBlank()) {
                 version = "dev";
             }
-            CertificateMetadata metadata = new CertificateMetadata(hostnames, version);
+            CertificateMetadata metadata = CertificateMetadata.create(hostnames, version);
             String json = OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(metadata);
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);

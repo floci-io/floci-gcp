@@ -1,9 +1,9 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.kafka.SchemaRegistryDataPlane.Scope;
 import io.floci.gcp.services.kafka.model.StoredSchemaRegistry;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.mock;
 
 class SchemaRegistryServiceTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
     private static final String P = "proj";
     private static final String L = "us-central1";
     private static final SchemaRegistryService.Target REG = new SchemaRegistryService.Target(P, L, "reg", null);

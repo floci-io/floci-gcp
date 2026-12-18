@@ -1,5 +1,6 @@
 package io.floci.gcp.core.storage;
 
+import io.floci.core.config.ConfigStorageSettings;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StoreScoping;
@@ -41,7 +42,7 @@ public class StorageFactoryProducer {
     public static StorageFactory newStorageFactory(EmulatorConfig config, Instance<RequestContext> requestContext) {
         String defaultProject = config.defaultProjectId();
         StoreScoping projectScoped = (backend, file) -> projectAware(backend, requestContext, defaultProject);
-        return new StorageFactory(new EmulatorStorageSettings(config), projectScoped, StoreScoping.unscoped());
+        return new StorageFactory(new ConfigStorageSettings(config), projectScoped, StoreScoping.unscoped());
     }
 
     @SuppressWarnings("unchecked")

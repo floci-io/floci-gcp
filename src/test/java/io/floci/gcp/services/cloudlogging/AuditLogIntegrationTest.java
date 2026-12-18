@@ -10,7 +10,7 @@ import com.google.logging.v2.DeleteSinkRequest;
 import com.google.logging.v2.LogSink;
 import com.google.logging.v2.UpdateSinkRequest;
 import com.google.protobuf.FieldMask;
-import io.floci.gcp.core.common.JacksonConfig;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.grpc.ManagedChannel;
@@ -334,6 +334,6 @@ class AuditLogIntegrationTest {
     }
 
     static String toJson(Object value) {
-        return JacksonConfig.jsonMapper().writeValueAsString(value);
+        return CoreJackson.jsonMapper().writeValueAsString(value);
     }
 }

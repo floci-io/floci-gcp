@@ -1,14 +1,16 @@
 package io.floci.gcp.core.common.docker;
 
-import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.dns.EmbeddedDnsServer;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
-import com.github.dockerjava.api.model.VolumeOptions;
 import com.github.dockerjava.api.model.Volume;
+import com.github.dockerjava.api.model.VolumeOptions;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -208,7 +210,7 @@ public class ContainerBuilder {
 
         public Builder withDockerNetwork(Optional<String> serviceNetwork) {
             Optional<String> configuredNetwork = serviceNetwork
-                    .or(() -> config.services().dockerNetwork())
+                    .or(() -> config.docker().network())
                     .filter(n -> !n.isBlank())
                     .or(() -> currentContainerNetworkResolver != null
                             ? currentContainerNetworkResolver.resolveNetworkName()

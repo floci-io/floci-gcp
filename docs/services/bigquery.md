@@ -20,7 +20,7 @@ the Discovery document define): datasets, tables with schemas, `tabledata.insert
 
 The SQL engine is the [floci-duck](https://github.com/floci-io/floci-duck) sidecar, the same one
 floci (AWS) uses for Athena. floci-gcp starts it through the host Docker daemon on the first
-query and stops it on shutdown. It joins `FLOCI_GCP_SERVICES_DOCKER_NETWORK` when that is set,
+query and stops it on shutdown. It joins `FLOCI_GCP_DOCKER_NETWORK` when that is set,
 and it reads table rows back from floci-gcp over HTTP, so the sidecar must be able to reach the
 emulator (the same requirement as the Cloud Run, Cloud SQL and GKE sidecars).
 

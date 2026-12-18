@@ -66,7 +66,7 @@ services:
     environment:
       FLOCI_GCP_HOSTNAME: floci-gcp       # (1)
       FLOCI_GCP_BASE_URL: http://floci-gcp:4588
-      FLOCI_GCP_SERVICES_DOCKER_NETWORK: my_project_default   # (2)
+      FLOCI_GCP_DOCKER_NETWORK: my_project_default   # (2)
     networks:
       my_project_default:
         aliases:

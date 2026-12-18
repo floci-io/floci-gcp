@@ -1,9 +1,9 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.gke.model.StoredCluster;
 import io.floci.gcp.services.gke.model.StoredNodePool;
 import io.floci.gcp.services.gke.operations.GkeOperationService;
@@ -113,7 +113,7 @@ class GkeServiceTest {
 
         assertEquals("RUNNING", op.getStatus());
         assertNull(op.getEndTime());
-        assertFalse(JacksonConfig.jsonMapper().writeValueAsString(op).contains("endTime"));
+        assertFalse(CoreJackson.jsonMapper().writeValueAsString(op).contains("endTime"));
         assertEquals("PROVISIONING", service.getCluster(PROJECT, LOCATION, "real-cluster").getStatus());
 
         service.pollReadiness();

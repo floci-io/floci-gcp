@@ -30,7 +30,8 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
     @Override
     public Set<Class<?>> restControllers() {
         return Set.of(ResourceManagerController.class, ResourceManagerProjectsController.class,
-                ResourceManagerIamController.class, ResourceManagerOperationsController.class);
+                ResourceManagerIamController.class, ResourceManagerOrgPolicyController.class,
+                ResourceManagerOperationsController.class);
     }
 
     @Override
@@ -101,6 +102,8 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             case "ListProjects" -> null;
             case "GetIamPolicy" -> "resourcemanager.projects.getIamPolicy";
             case "SetIamPolicy" -> "resourcemanager.projects.setIamPolicy";
+            case "GetOrgPolicy", "ListOrgPolicies" -> "orgpolicy.policy.get";
+            case "SetOrgPolicy", "ClearOrgPolicy" -> "orgpolicy.policy.set";
             // Permission queries are evaluated separately; the GET variants return 405.
             case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet" -> null;
             default -> throw unsupported("operation " + operation.name());
@@ -132,7 +135,9 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
                         "resourcemanager.projects.getIamPolicy", "resourcemanager.projects.setIamPolicy"),
                 "roles/resourcemanager.projectDeleter", Set.of("resourcemanager.projects.delete"),
                 "roles/resourcemanager.projectMover", Set.of("resourcemanager.projects.get",
-                        "resourcemanager.projects.update"));
+                        "resourcemanager.projects.update"),
+                "roles/orgpolicy.policyViewer", Set.of("orgpolicy.policy.get"),
+                "roles/orgpolicy.policyAdmin", Set.of("orgpolicy.policy.get", "orgpolicy.policy.set"));
     }
     @Override
     public Map<String, Set<String>> basicRoles() {

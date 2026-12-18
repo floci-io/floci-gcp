@@ -579,6 +579,22 @@ class BigtableTableServiceTest {
     }
 
     @Test
+    void aFamilyCannotTakeTheNameOfARowKeySchemaFieldInEitherOrder() {
+        Type.Struct schema = Type.Struct.newBuilder().addFields(Type.Struct.Field.newBuilder().setFieldName("id")
+                .setType(Type.newBuilder().setBytesType(Type.Bytes.getDefaultInstance()))).build();
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance())
+                .setRowKeySchema(schema).build());
+
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> modify("t1",
+                Modification.newBuilder().setId("other").setCreate(ColumnFamily.getDefaultInstance()).build(),
+                Modification.newBuilder().setId("id").setCreate(ColumnFamily.getDefaultInstance()).build()));
+
+        assertEquals(Set.of("cf"), get("t1", Table.View.FULL).getColumnFamiliesMap().keySet());
+        assertDoesNotThrow(() -> modify("t1",
+                Modification.newBuilder().setId("other").setCreate(ColumnFamily.getDefaultInstance()).build()));
+    }
+
+    @Test
     void updateTableAndModifyColumnFamiliesKeepEachOthersChanges() throws Exception {
         for (boolean updateFirst : new boolean[] {true, false}) {
             String tableId = updateFirst ? "update-first" : "modify-first";

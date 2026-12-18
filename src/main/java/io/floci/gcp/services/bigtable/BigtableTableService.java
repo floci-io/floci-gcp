@@ -376,6 +376,9 @@ public class BigtableTableService {
                             "Modification of family \"" + id + "\" sets none of create, update or drop");
                 }
             }
+            if (current.hasRowKeySchema()) {
+                checkRowKeySchema(current.getRowKeySchema(), families.keySet());
+            }
             Table next = current.toBuilder().clearColumnFamilies().putAllColumnFamilies(families).build();
             StoredTable updated = new StoredTable(name, stored.incarnation(), next.toByteArray(),
                     stored.initialSplits());

@@ -283,6 +283,8 @@ final class SqlDialectTranslator {
 
     /** Decimal literals BigQuery types FLOAT64 here, rendered as DOUBLE; see {@link #typeDecimalLiterals}. */
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Integer literals in arithmetic, rendered as BIGINT so DuckDB does not evaluate them in 32 bits. */
+    private final Set<Token> bigintLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean queryResult;
     private boolean scalarUdfBody;
     private boolean scalarUdfNamedTableSource;
@@ -1639,6 +1641,7 @@ final class SqlDialectTranslator {
         rejectScripts();
         collectCteNames();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
         rewriteTypedArrayLiterals();
         refuseParameterizedCasts();
@@ -3300,6 +3303,7 @@ final class SqlDialectTranslator {
         collectCteNames();
         coerceLowercaseTemporalParameters();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
@@ -4339,6 +4343,7 @@ final class SqlDialectTranslator {
         collectCteNames();
         coerceLowercaseTemporalParameters();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
         topLevelOutputNames = topLevelOutputNames();
         duplicateOutputNames = duplicateNames(topLevelOutputNames);
@@ -11833,6 +11838,44 @@ final class SqlDialectTranslator {
         }
     }
 
+    /**
+     * DuckDB types a bare integer literal that fits in 32 bits as INTEGER, so arithmetic such as
+     * {@code 2147483647 + 1} overflows unless the operands are BIGINT.
+     */
+    private void typeIntegerLiterals() {
+        Set<Integer> processed = new HashSet<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.kind != Kind.NUMBER || floatLiterals.contains(token) || processed.contains(i)) {
+                continue;
+            }
+            String text = token.text.toLowerCase(Locale.ROOT);
+            if (text.contains(".") || text.contains("e")) {
+                continue;
+            }
+            int[] group = literalGroup(i);
+            List<int[]> operands = new ArrayList<>();
+            List<String> operators = new ArrayList<>();
+            operandChain(group[0], group[1], operands, operators);
+            if (operators.isEmpty()) {
+                continue;
+            }
+            for (int[] operand : operands) {
+                for (int position = operand[0]; position <= operand[1]; position++) {
+                    processed.add(position);
+                    Token literal = tokens.get(position);
+                    if (literal.kind != Kind.NUMBER || floatLiterals.contains(literal)) {
+                        continue;
+                    }
+                    String literalText = literal.text.toLowerCase(Locale.ROOT);
+                    if (!literalText.contains(".") && !literalText.contains("e")) {
+                        bigintLiterals.add(literal);
+                    }
+                }
+            }
+        }
+    }
+
     private boolean keepsDecimal(int literal) {
         int next = nextSignificant(literal + 1, tokens.size());
         if (next >= 0 && tokens.get(next).isKeyword("PERCENT") || assignedValue(signedStart(literal), literal)) {
@@ -17246,7 +17289,13 @@ final class SqlDialectTranslator {
             }
 
             if (t.kind == Kind.NUMBER) {
-                out.append(floatLiterals.contains(t) ? "CAST(" + t.text + " AS DOUBLE)" : t.text);
+                if (floatLiterals.contains(t)) {
+                    out.append("CAST(").append(t.text).append(" AS DOUBLE)");
+                } else if (bigintLiterals.contains(t)) {
+                    out.append("CAST(").append(t.text).append(" AS BIGINT)");
+                } else {
+                    out.append(t.text);
+                }
                 i++;
                 continue;
             }

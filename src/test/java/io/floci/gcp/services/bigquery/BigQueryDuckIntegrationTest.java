@@ -3846,6 +3846,18 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void integerLiteralArithmeticDoesNotOverflowAtThirtyTwoBits() {
+        query(Map.of("query", "SELECT 2147483647 + 1 AS v, 65536 * 65536 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("2147483648", "4294967296")));
+        query(Map.of("query", "SELECT 0x7FFFFFFF + 0x1 AS v, 0x10000 * 0x10000 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("2147483648", "4294967296")));
+    }
+
+    @Test
+    @Order(5)
     void aHexadecimalIntegerLiteralIsAnInt64LikeBigQuery() {
         query(Map.of("query", "SELECT 0x1E AS v, 0x1e + 1 AS w", "useLegacySql", false))
                 .then().statusCode(200)

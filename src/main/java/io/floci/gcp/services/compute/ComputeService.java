@@ -41,6 +41,8 @@ public class ComputeService {
     private static final int METADATA_VALUE_MAX_BYTES = 262144;
     private static final Set<String> LABELLED = Set.of("instances", "disks", "images", "snapshots", "addresses", "forwardingRules");
     private static final Set<String> IAM_POLICY_COLLECTIONS = Set.of("instances", "disks", "images", "snapshots", "subnetworks", "resourcePolicies");
+    private static final Set<String> GLOBAL_AGGREGATED_COLLECTIONS = Set.of(
+            "backendServices", "forwardingRules", "healthChecks", "urlMaps");
     private final ProjectAwareStorageBackend<ComputeProject> store;
     private final EmulatorConfig config;
     private final ServiceRegistry registry;
@@ -326,7 +328,7 @@ public class ComputeService {
         if (c.action != null) { throw GcpException.unimplemented("Unsupported read action: " + c.action); }
         if (c.name() != null) { return c.require(c.key()).deepCopy(); }
         List<ObjectNode> resources = c.state.resources.entrySet().stream()
-                .filter(e -> c.scope().equals("aggregated") ? e.getKey().matches("(?:zones|regions)/[^/]+/" + c.collection() + "/[^/]+")
+                .filter(e -> c.scope().equals("aggregated") ? isAggregatedResource(e.getKey(), c.collection())
                         : e.getKey().startsWith(c.scope() + "/" + c.collection() + "/"))
                 .map(Map.Entry::getValue).toList();
         ObjectNode result = page(c, resources, query);
@@ -334,7 +336,8 @@ public class ComputeService {
             var grouped = object();
             for (JsonNode resource : result.path("items")) {
                 String key = localPath(project, JsonNodes.text(resource.path("selfLink")));
-                String group = key.substring(0, key.indexOf('/', key.indexOf('/') + 1));
+                String group = key.startsWith("global/") ? "global"
+                        : key.substring(0, key.indexOf('/', key.indexOf('/') + 1));
                 ObjectNode entry = (ObjectNode) grouped.get(group);
                 if (entry == null) { entry = grouped.putObject(group); entry.putArray(c.collection()); }
                 entry.withArray(c.collection()).add(resource);
@@ -344,6 +347,12 @@ public class ComputeService {
         }
         return result;
     }
+    private static boolean isAggregatedResource(String key, String collection) {
+        String resource = "/" + collection + "/[^/]+";
+        return key.matches("(?:zones|regions)/[^/]+" + resource)
+                || (GLOBAL_AGGREGATED_COLLECTIONS.contains(collection) && key.matches("global" + resource));
+    }
+
     public synchronized ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query) {
         if (ComputePublicImages.isPublicProject(project)) {
             throw GcpException.permissionDenied("Required 'compute.images.create' permission for 'projects/" + project + "'");

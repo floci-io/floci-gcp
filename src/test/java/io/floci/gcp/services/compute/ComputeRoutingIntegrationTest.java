@@ -1,6 +1,7 @@
 package io.floci.gcp.services.compute;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
 import java.util.Map;
 import java.util.List;
@@ -27,6 +28,10 @@ class ComputeRoutingIntegrationTest extends ComputeTestSupport {
         done(root, post(root + "/global/targetHttpProxies", Map.of("name", "proxy", "urlMap", "global/urlMaps/routes")));
         done(root, post(root + "/global/addresses", Map.of("name", "frontend")));
         done(root, post(root + "/global/forwardingRules", Map.of("name", "frontend", "target", "global/targetHttpProxies/proxy", "IPAddress", "global/addresses/frontend", "IPProtocol", "TCP", "portRange", "80", "loadBalancingScheme", "EXTERNAL_MANAGED")));
+        assertEquals(List.of("frontend"), given().get(root + "/aggregated/forwardingRules").then().statusCode(200)
+                .extract().jsonPath().getList("items.global.forwardingRules.name", String.class));
+        assertEquals(List.of("vm"), given().get(root + "/aggregated/instances").then().statusCode(200)
+                .extract().jsonPath().getList("items['zones/us-central1-a'].instances.name", String.class));
         given().delete(root + "/global/backendServices/backend").then().statusCode(400);
         given().delete(root + zone + "/instances/vm").then().statusCode(400);
         assertEquals(1, given().get(root + zone + "/disks/vm").jsonPath().getList("users").size());
@@ -44,5 +49,64 @@ class ComputeRoutingIntegrationTest extends ComputeTestSupport {
         done(root, given().delete(root + zone + "/networkEndpointGroups/neg"));
         done(root, given().delete(root + zone + "/instances/vm"));
         given().get(root + zone + "/disks/vm").then().statusCode(404);
+    }
+
+    @Test
+    void aggregatedListIncludesGlobalRoutingResources() throws Exception {
+        String root = root();
+        done(root, post(root + "/global/healthChecks", Map.of(
+                "name", "health", "type", "HTTP", "httpHealthCheck", Map.of("port", 80))));
+        done(root, post(root + "/global/backendServices", Map.of(
+                "name", "backend", "loadBalancingScheme", "EXTERNAL_MANAGED",
+                "healthChecks", List.of("global/healthChecks/health"))));
+        done(root, post(root + "/global/urlMaps", Map.of(
+                "name", "routes", "defaultService", "global/backendServices/backend")));
+
+        for (Map.Entry<String, String> resource : Map.of(
+                "healthChecks", "health", "backendServices", "backend", "urlMaps", "routes").entrySet()) {
+            String collection = resource.getKey();
+            assertEquals(List.of(resource.getValue()), given().get(root + "/global/" + collection)
+                    .then().statusCode(200).extract().jsonPath().getList("items.name", String.class));
+            assertEquals(List.of(resource.getValue()), given().get(root + "/aggregated/" + collection)
+                    .then().statusCode(200).extract().jsonPath()
+                    .getList("items.global." + collection + ".name", String.class));
+        }
+    }
+
+    @Test
+    void aggregatedGlobalUrlMapsKeepPageTokens() throws Exception {
+        String root = root();
+        done(root, post(root + "/global/healthChecks",
+                Map.of("name", "health", "type", "HTTP", "httpHealthCheck", Map.of("port", 80))));
+        done(root, post(root + "/global/backendServices", Map.of("name", "backend",
+                "loadBalancingScheme", "EXTERNAL_MANAGED", "healthChecks", List.of("global/healthChecks/health"))));
+        for (String name : List.of("alpha", "beta")) {
+            done(root, post(root + "/global/urlMaps",
+                    Map.of("name", name, "defaultService", "global/backendServices/backend")));
+        }
+        String path = root + "/aggregated/urlMaps";
+        JsonPath first = given().queryParam("maxResults", 1).get(path).then().statusCode(200).extract().jsonPath();
+        assertEquals(List.of("alpha"), first.getList("items.global.urlMaps.name", String.class));
+        String token = first.getString("nextPageToken");
+        assertNotNull(token);
+
+        JsonPath second = given().queryParam("maxResults", 1).queryParam("pageToken", token).get(path)
+                .then().statusCode(200).extract().jsonPath();
+        assertEquals(List.of("beta"), second.getList("items.global.urlMaps.name", String.class));
+        assertNull(second.getString("nextPageToken"));
+    }
+
+    @Test
+    void aggregateKeepsNetworksAndFirewallsOutOfTheGlobalGroup() throws Exception {
+        String root = root();
+        done(root, post(root + "/global/networks", Map.of("name", "net", "autoCreateSubnetworks", false)));
+        done(root, post(root + "/global/firewalls", Map.of("name", "web", "network", "global/networks/net",
+                "allowed", List.of(Map.of("IPProtocol", "tcp", "ports", List.of("8080"))))));
+        for (Map.Entry<String, String> resource : Map.of("networks", "net", "firewalls", "web").entrySet()) {
+            assertEquals(List.of(resource.getValue()), given().get(root + "/global/" + resource.getKey())
+                    .then().statusCode(200).extract().jsonPath().getList("items.name", String.class));
+            assertTrue(given().get(root + "/aggregated/" + resource.getKey()).then().statusCode(200)
+                    .extract().jsonPath().getMap("items").isEmpty());
+        }
     }
 }

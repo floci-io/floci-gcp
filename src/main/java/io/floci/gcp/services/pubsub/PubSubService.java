@@ -457,6 +457,8 @@ public class PubSubService {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
         String retention = blankToNull(messageRetentionDuration);
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
+        requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint,
+                bigQueryConfig != null && !bigQueryConfig.isEmpty());
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -533,9 +535,20 @@ public class PubSubService {
             SubscriptionExpiration.requireRetentionWithinTtl(
                     retentionAfterUpdate(stored, retentionMasked, requestedRetention), expirationPolicy);
         }
+        String requestedEndpoint = subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null;
+        boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
+        boolean bigQueryMasked = masked(updateMask.getPathsList(), "bigquery_config");
+        if (exactlyOnceMasked || bigQueryMasked || masked(updateMask.getPathsList(), PushConfigChange.ROOT)) {
+            requirePullWithExactlyOnce(
+                    exactlyOnceMasked
+                            ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
+                    PushConfigChange.endpointAfter(updateMask.getPathsList(), false, stored, requestedEndpoint),
+                    bigQueryMasked
+                            ? !subProto.getBigqueryConfig().getTable().isEmpty() : stored.getBigQueryConfig() != null);
+        }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
-                subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
-                PushOidcToken.of(subProto.getPushConfig()), subProto.getPushConfig().getAttributesMap());
+                requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
+                subProto.getPushConfig().getAttributesMap());
         if (pushConfigChange != null) {
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
@@ -676,6 +689,16 @@ public class PubSubService {
             SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
                     blankToNull(messageRetentionDuration)), newExpirationPolicy);
         }
+        boolean exactlyOnceMasked = replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery");
+        boolean bigQueryMasked = replaceAll || masked(updateMaskPaths, "bigquery_config");
+        if (exactlyOnceMasked || bigQueryMasked || masked(updateMaskPaths, PushConfigChange.ROOT)) {
+            requirePullWithExactlyOnce(
+                    exactlyOnceMasked && enableExactlyOnceDelivery != null
+                            ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
+                    PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint),
+                    bigQueryMasked
+                            ? bigQueryConfig != null && !bigQueryConfig.isEmpty() : stored.getBigQueryConfig() != null);
+        }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                 blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
@@ -747,6 +770,7 @@ public class PubSubService {
             Map<String, String> attributes) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
+        requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
         requireServiceAccountEmail(token);
         String version = PushAttributes.version(attributes);
         stored.setPushEndpoint(pushEndpoint);
@@ -763,6 +787,21 @@ public class PubSubService {
             }
             return new PushOidcToken(pushConfig.getOidcToken().getServiceAccountEmail(),
                     pushConfig.getOidcToken().getAudience());
+        }
+    }
+
+    // Pub/Sub delivers exactly once to pull subscribers only, and names the push config first.
+    private static void requirePullWithExactlyOnce(boolean exactlyOnce, String pushEndpoint, boolean bigQuery) {
+        if (!exactlyOnce) {
+            return;
+        }
+        if (pushEndpoint != null && !pushEndpoint.isEmpty()) {
+            throw GcpException.invalidArgument(
+                    "A subscription cannot have push config set with exactly once delivery configured.");
+        }
+        if (bigQuery) {
+            throw GcpException.invalidArgument(
+                    "A subscription cannot have bigquery config set with exactly once delivery configured.");
         }
     }
 
@@ -787,6 +826,15 @@ public class PubSubService {
         private static final String TOKEN = ROOT + ".oidc_token";
         private static final String TOKEN_EMAIL = TOKEN + ".service_account_email";
         private static final String TOKEN_AUDIENCE = TOKEN + ".audience";
+
+        /** The endpoint an update leaves, for a check that Pub/Sub runs before those of {@link #of}. */
+        static String endpointAfter(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
+                String endpoint) {
+            boolean named = replaceAll || updateMaskPaths.stream()
+                    .map(PubSubService::jsonMaskToProtoMask)
+                    .anyMatch(path -> path.equals(ROOT) || path.equals(ENDPOINT));
+            return named ? endpoint : stored.getPushEndpoint();
+        }
 
         /** Null when the mask leaves the push config alone. */
         static PushConfigChange of(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,

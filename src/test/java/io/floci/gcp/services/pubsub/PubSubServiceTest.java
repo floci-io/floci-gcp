@@ -1,12 +1,14 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsResponse;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.Subscription;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.core.json.CoreJackson;
@@ -316,6 +318,25 @@ class PubSubServiceTest {
                 Map.of(), null, null, null, null, null, List.of("expiration_policy"));
 
         assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+    }
+
+    @Test
+    void subscriptionStoredWithAPushEndpointAndExactlyOnceDeliveryCanStillChangeOtherFields() {
+        String name = "projects/p1/subscriptions/s1";
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(name, "projects/p1/topics/t1", 10);
+        // A version without the check could store this.
+        StoredSubscription saved = subStore.get(name).orElseThrow();
+        saved.setPushEndpoint("http://127.0.0.1:1/hook");
+        saved.setEnableExactlyOnceDelivery(true);
+        subStore.put(name, saved);
+
+        service.updateSubscription(name, 0, Map.of("env", "local"), null, null, null, null, null, null, null, null,
+                null, null, null, List.of("labels"));
+        assertEquals(Map.of("env", "local"), service.getSubscription(name).getLabels());
+        service.updateSubscription(Subscription.newBuilder().setName(name).putLabels("env", "ci").build(),
+                FieldMask.newBuilder().addPaths("labels").build());
+        assertEquals(Map.of("env", "ci"), service.getSubscription(name).getLabels());
     }
 
     @Test

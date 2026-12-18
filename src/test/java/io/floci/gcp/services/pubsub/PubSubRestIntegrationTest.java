@@ -1399,6 +1399,134 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOverRest() {
+        String project = "pubsub-rest-exactly-once";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String push = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}";
+        String badPush = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"oidcToken\": {},"
+                + " \"attributes\": {\"x-goog-version\": \"v9\"}}";
+        String bigQuery = "\"bigqueryConfig\": {\"table\": \"" + project + ".dataset.table\"}";
+        String once = "\"enableExactlyOnceDelivery\": true";
+        String withPush = "A subscription cannot have push config set with exactly once delivery configured.";
+        String withBigQuery = "A subscription cannot have bigquery config set with exactly once delivery configured.";
+        String backoff = "The value for minimum_backoff is out of bounds. You passed 11m40s in the request, but the"
+                + " value must be between 0 and 10m.";
+        String retention = "The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        String refused = base + "/subscriptions/refused";
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once + "}", withPush);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + bigQuery + ", " + once + "}", withBigQuery);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + bigQuery + ", " + once + "}",
+                withPush);
+        // Before the filter, the OIDC account, the endpoint version and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{\"topic\": \"projects/" + project + "/topics/none\", " + badPush
+                + ", \"filter\": \"bogus ::\", " + once + "}", withPush);
+        // After the retention and the retry policy.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once
+                + ", \"messageRetentionDuration\": \"1s\"}", retention);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once
+                + ", \"retryPolicy\": {\"minimumBackoff\": \"700s\"}}", backoff);
+        given().when().get(refused).then().statusCode(404);
+
+        // An empty endpoint makes no push subscription.
+        String pulling = base + "/subscriptions/pulling";
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"\"}, " + once + "}")
+                .when().put(pulling).then().statusCode(200).body("enableExactlyOnceDelivery", equalTo(true));
+        // Before the lookup of the name.
+        refusedSubscription("PUT", pulling, "{" + topic + ", " + push + ", " + once + "}", withPush);
+
+        for (String pushConfig : List.of(push, badPush)) {
+            given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                    .when().post(pulling + ":modifyPushConfig")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(withPush));
+        }
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"pushConfig\": {}}")
+                .when().post(pulling + ":modifyPushConfig").then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json").body("{" + push + "}")
+                .when().post(base + "/subscriptions/none:modifyPushConfig").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + "}, \"updateMask\": \"pushConfig\"}", withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + "}, \"updateMask\": \"pushConfig.pushEndpoint\"}", withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + bigQuery + "}, \"updateMask\": \"bigqueryConfig\"}", withBigQuery);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + ", " + bigQuery + "}, \"updateMask\": \"pushConfig,bigqueryConfig\"}",
+                withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + badPush + "}, \"updateMask\": \"pushConfig\"}", withPush);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + push
+                + ", \"retryPolicy\": {\"minimumBackoff\": \"700s\"}}, \"updateMask\": \"pushConfig,retryPolicy\"}",
+                backoff);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + push
+                + ", \"messageRetentionDuration\": \"1s\"}, \"updateMask\": \"pushConfig,messageRetentionDuration\"}",
+                retention);
+        // A push config outside the mask is not read.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}, " + push + "}, \"updateMask\": \"labels\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+
+        // One request can turn exactly-once delivery off and set an endpoint, and the other way round.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"enableExactlyOnceDelivery\": false, " + push + "},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
+                .body("enableExactlyOnceDelivery", equalTo(false));
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + once + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}", withPush);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + once + ", " + push + "},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}", withPush);
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"enableExactlyOnceDelivery\": false},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery\"}")
+                .when().patch(pulling).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", \"pushConfig\": {}},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+
+        String plain = base + "/subscriptions/plain";
+        given().contentType("application/json").body("{" + topic + "}").when().put(plain).then().statusCode(200);
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + once + ", " + bigQuery + "},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery,bigqueryConfig\"}", withBigQuery);
+        // An endpoint outside the mask does not count.
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", " + push + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}")
+                .when().patch(plain).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+        // Exactly-once delivery outside the mask does not count either.
+        String pushing = base + "/subscriptions/pushing";
+        given().contentType("application/json").body("{" + topic + "}").when().put(pushing).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", " + push + "}, \"updateMask\": \"pushConfig\"}")
+                .when().patch(pushing).then().statusCode(200)
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
+                .body("enableExactlyOnceDelivery", equalTo(false));
+
+        // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
+        String exporting = base + "/subscriptions/exporting";
+        given().contentType("application/json").body("{" + topic + ", " + bigQuery + "}")
+                .when().put(exporting).then().statusCode(200);
+        refusedSubscription("PATCH", exporting,
+                "{\"subscription\": {" + once + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}", withBigQuery);
+    }
+
+    @Test
     void expirationTtlUnderADayAndARetentionAboveTheTtlAreRefusedOverRest() {
         String base = "/v1/projects/pubsub-rest-expiration-checks";
         String topic = "\"topic\": \"projects/pubsub-rest-expiration-checks/topics/events\"";

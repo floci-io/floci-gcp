@@ -1541,6 +1541,52 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(37)
+    void pushConfigWithExactlyOnceDeliveryIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("once-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("once-sub"));
+        PushConfig push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
+        String refusal = "A subscription cannot have push config set with exactly once delivery configured.";
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString()).setEnableExactlyOnceDelivery(true);
+        topicAdminClient.createTopic(topicName);
+        try {
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setPushConfig(push).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+
+            subscriptionAdminClient.createSubscription(subscription.build());
+            assertThatThrownBy(() -> subscriptionAdminClient.modifyPushConfig(subName, push))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setPushConfig(push))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("push_config"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+            assertThat(subscriptionAdminClient.getSubscription(subName).getPushConfig().getPushEndpoint()).isEmpty();
+
+            Subscription pushing = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setEnableExactlyOnceDelivery(false).setPushConfig(push))
+                    .setUpdateMask(FieldMask.newBuilder()
+                            .addPaths("enable_exactly_once_delivery").addPaths("push_config"))
+                    .build());
+            assertThat(pushing.getEnableExactlyOnceDelivery()).isFalse();
+            assertThat(pushing.getPushConfig().getPushEndpoint()).isEqualTo(push.getPushEndpoint());
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone())
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("enable_exactly_once_delivery"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

@@ -148,6 +148,10 @@ public class BigtableTableService {
             }
             StoredTable stored = new StoredTable(name, UUID.randomUUID().toString(), schema.toByteArray(), splits);
             tableStore.put(name, stored);
+            // A new table goes before its rows: the startup sweep deletes rows of a table missing from its file.
+            if (writeBehind) {
+                tableStore.checkpoint();
+            }
             LOG.infof("createTable name=%s families=%s", name, schema.getColumnFamiliesMap().keySet());
             Table.Builder created = render(stored, Table.View.FULL).toBuilder();
             request.getTable().getColumnFamiliesMap().forEach((id, family) -> {

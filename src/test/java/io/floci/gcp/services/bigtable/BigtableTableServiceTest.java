@@ -686,6 +686,21 @@ class BigtableTableServiceTest {
     }
 
     @Test
+    void inHybridModeANewTableReachesItsFileBeforeItsRows(@TempDir Path dataDir) throws Exception {
+        StorageFactory factory = storageFactory("hybrid", dataDir,
+                Optional.of(StorageSettings.DEFAULT_FLUSH_INTERVAL.multipliedBy(720)));
+        BigtableTableService tables = tableService(factory);
+
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+
+        // Rows of the new table may reach the rows file at once; the table must already be in the tables file.
+        Map<String, StoredTable> storedTables = new ObjectMapper().readValue(
+                dataDir.resolve("bigtable-tables.json").toFile(), new TypeReference<Map<String, StoredTable>>() {});
+        assertEquals(tables.requireTable(name("t1")).incarnation(), storedTables.get(name("t1")).incarnation());
+        factory.shutdownAll();
+    }
+
+    @Test
     void inHybridModeDroppedCellsAndADeletedTableReachTheirFilesBeforeTheOtherStoreChanges(@TempDir Path dataDir)
             throws Exception {
         StorageFactory factory = storageFactory("hybrid", dataDir,

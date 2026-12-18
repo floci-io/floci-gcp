@@ -14782,12 +14782,18 @@ final class SqlDialectTranslator {
                 // A parenthesized branch is wrapped, which rebuilds every STRUCT column it knows, so each is checked.
                 ValueShape shape = parenthesized || isPath(significant(item[0], end))
                         ? valueShape(item[0], end, sources) : null;
-                if (shape == null || shape.fields() == null) {
+                if (shape == null || !shape.rebuilt()) {
                     continue;
                 }
                 int[] head = firstItems.get(k);
                 ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), firstSources);
-                if (firstShape == null || firstShape.fields() == null) {
+                if (firstShape == null || !firstShape.rebuilt()
+                        || (firstShape.element() == null) != (shape.element() == null)) {
+                    if (!parenthesized) {
+                        // A bare branch rebuilds only its own columns, so this one keeps its names and the rest go on.
+                        continue;
+                    }
+                    // A parenthesized branch is wrapped, which rebuilds every STRUCT column it knows.
                     safe = false;
                     break;
                 }
@@ -14998,7 +15004,7 @@ final class SqlDialectTranslator {
                 int open = head < 0 ? -1 : nextSignificant(head + 1, end);
                 boolean constructor = open >= 0 && tokens.get(head).isKeyword("STRUCT")
                         && tokens.get(open).isPunct("(");
-                if (shape == null ? !isScalarLiteralItem(item[0], end) : shape.fields() != null && !constructor) {
+                if (shape == null ? !isScalarLiteralItem(item[0], end) : shape.rebuilt() && !constructor) {
                     return false;
                 }
             }
@@ -15083,7 +15089,7 @@ final class SqlDialectTranslator {
             ValueShape derived = valueShape(item[0], expressionEnd(item[0], item[1]), List.of());
             int[] head = firstItems.get(k);
             ValueShape firstShape = valueShape(head[0], expressionEnd(head[0], head[1]), List.of());
-            if (derived != null && derived.fields() != null && (firstShape == null || firstShape.fields() == null)) {
+            if (derived != null && derived.rebuilt() && (firstShape == null || !firstShape.rebuilt())) {
                 return false;
             }
         }
@@ -15193,7 +15199,7 @@ final class SqlDialectTranslator {
                 return null;
             }
             String column = DuckTypes.quoteIdentifier(name);
-            if (shape.fields() == null) {
+            if (!shape.rebuilt()) {
                 columns.add(column);
                 continue;
             }
@@ -15205,9 +15211,19 @@ final class SqlDialectTranslator {
 
     /**
      * The shape of a value as {@link #branchRowProjection} rebuilds it: {@code fields} lists a STRUCT's fields' shapes,
-     * and is null for a value that is not a STRUCT ({@link #SCALAR_SHAPE}).
+     * {@code element} is an ARRAY of STRUCTs' element shape, and both are null for any other value
+     * ({@link #SCALAR_SHAPE}).
      */
-    private record ValueShape(List<ValueShape> fields) {}
+    private record ValueShape(List<ValueShape> fields, ValueShape element) {
+        ValueShape(List<ValueShape> fields) {
+            this(fields, null);
+        }
+
+        /** Whether the value is rebuilt by position: a STRUCT, or an ARRAY of STRUCTs. */
+        boolean rebuilt() {
+            return fields != null || element != null;
+        }
+    }
 
     private static final ValueShape SCALAR_SHAPE = new ValueShape(null);
 
@@ -15262,6 +15278,50 @@ final class SqlDialectTranslator {
         }
         if (head.isPunct("{")) {
             return matchingBrace(first) == last ? typedLiteralShape(first, last) : null;
+        }
+        if ((head.isKeyword("CAST") || head.isKeyword("SAFE_CAST"))
+                && nextSignificant(first + 1, last) >= 0 && tokens.get(nextSignificant(first + 1, last)).isPunct("(")
+                && matchingParen(nextSignificant(first + 1, last)) == last) {
+            // A typed array, ARRAY<STRUCT<w INT64>>[...], is a CAST by now; its declared type gives the shape.
+            int as = -1;
+            int nesting = 0;
+            for (int i = nextSignificant(first + 1, last) + 1; i < last; i++) {
+                Token token = tokens.get(i);
+                if (token.isPunct("(") || token.isPunct("[") || token.isPunct("{")) {
+                    nesting++;
+                } else if (token.isPunct(")") || token.isPunct("]") || token.isPunct("}")) {
+                    nesting--;
+                } else if (nesting == 0 && token.isKeyword("AS")) {
+                    as = i;
+                }
+            }
+            List<Token> type = as < 0 ? List.of() : splitClosingAngles(significant(as + 1, last));
+            if (!type.isEmpty() && type.getFirst().isKeyword("ARRAY")) {
+                return declaredShape(type);
+            }
+        }
+        if (head.isPunct("[")) {
+            // An array of STRUCTs of one shape; DuckDB unions its elements by name too.
+            if (matchingBracket(first) != last) {
+                return null;
+            }
+            ValueShape element = null;
+            int argument = nextSignificant(first + 1, last);
+            while (argument >= 0 && argument < last) {
+                int argumentEnd = structArgumentEnd(argument, last);
+                if (tokens.get(argument).isKeyword("NULL") && nextSignificant(argument + 1, argumentEnd) < 0) {
+                    // A NULL element has no shape of its own; the STRUCT elements give the array's.
+                    argument = nextSignificant(argumentEnd + 1, last);
+                    continue;
+                }
+                ValueShape shape = valueShape(argument, argumentEnd, sources);
+                if (shape == null || shape.fields() == null || element != null && !element.equals(shape)) {
+                    return null;
+                }
+                element = shape;
+                argument = nextSignificant(argumentEnd + 1, last);
+            }
+            return element == null ? null : new ValueShape(null, element);
         }
         if (first == last && (head.kind == Kind.NUMBER || head.kind == Kind.STRING || head.isKeyword("NULL")
                 || head.isKeyword("TRUE") || head.isKeyword("FALSE"))) {
@@ -15327,7 +15387,52 @@ final class SqlDialectTranslator {
         return fields.isEmpty() ? null : new ValueShape(fields);
     }
 
-    /** The shape of a column's schema; an ARRAY of STRUCTs is not known. */
+    /**
+     * The shape of a declared type's tokens, each {@code >>} split: an ARRAY of STRUCTs, a STRUCT whose fields are
+     * read the same way, or a scalar; null for any other ARRAY, as {@link #valueShape} leaves it, or a type it cannot
+     * read.
+     */
+    private static ValueShape declaredShape(List<Token> type) {
+        if (type.isEmpty()) {
+            return null;
+        }
+        boolean array = type.getFirst().isKeyword("ARRAY");
+        if (!array && !type.getFirst().isKeyword("STRUCT")) {
+            return SCALAR_SHAPE;
+        }
+        if (type.size() < 3 || !type.get(1).isPunct("<") || !type.getLast().isPunct(">")) {
+            return null;
+        }
+        List<Token> inner = type.subList(2, type.size() - 1);
+        if (array) {
+            ValueShape element = declaredShape(inner);
+            return element != null && element.fields() != null ? new ValueShape(null, element) : null;
+        }
+        List<ValueShape> fields = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int k = 0; k <= inner.size(); k++) {
+            Token token = k < inner.size() ? inner.get(k) : null;
+            if (token != null && (token.isPunct("<") || token.isPunct("("))) {
+                depth++;
+            } else if (token != null && (token.isPunct(">") || token.isPunct(")"))) {
+                depth--;
+            } else if (token == null || depth == 0 && token.isPunct(",")) {
+                List<Token> field = inner.subList(start, k);
+                // A named field, w INT64, leaves its name out; an unnamed one is its type alone.
+                boolean named = field.size() > 1 && !field.get(1).isPunct("<") && !field.get(1).isPunct("(");
+                ValueShape shape = declaredShape(named ? field.subList(1, field.size()) : field);
+                if (shape == null) {
+                    return null;
+                }
+                fields.add(shape);
+                start = k + 1;
+            }
+        }
+        return fields.isEmpty() ? null : new ValueShape(fields);
+    }
+
+    /** The shape of a column's schema, a repeated RECORD as an ARRAY of STRUCTs. */
     private static ValueShape schemaShape(TableFieldSchema field) {
         if (field == null) {
             return null;
@@ -15336,7 +15441,7 @@ final class SqlDialectTranslator {
         if (!record) {
             return SCALAR_SHAPE;
         }
-        if ("REPEATED".equals(field.getMode()) || field.getFields() == null || field.getFields().isEmpty()) {
+        if (field.getFields() == null || field.getFields().isEmpty()) {
             return null;
         }
         List<ValueShape> fields = new ArrayList<>();
@@ -15347,11 +15452,19 @@ final class SqlDialectTranslator {
             }
             fields.add(shape);
         }
-        return new ValueShape(fields);
+        ValueShape struct = new ValueShape(fields);
+        return "REPEATED".equals(field.getMode()) ? new ValueShape(null, struct) : struct;
     }
 
-    /** {@code value} rebuilt as an unnamed {@code ROW} at every STRUCT level of {@code shape}; NULL stays NULL. */
+    /**
+     * {@code value} rebuilt as an unnamed {@code ROW} at every STRUCT level of {@code shape}, an ARRAY's elements each
+     * on their own; NULL stays NULL.
+     */
     private static String rowExpression(String value, ValueShape shape) {
+        if (shape.element() != null) {
+            return "list_transform(" + value + ", _floci_element -> " + rowExpression("_floci_element", shape.element())
+                    + ")";
+        }
         if (shape.fields() == null) {
             return value;
         }

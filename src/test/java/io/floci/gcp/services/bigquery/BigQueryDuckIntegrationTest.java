@@ -4265,6 +4265,45 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void anOuterQueryReadsADeclaredFieldNMovedByARepeatLikeBigQuery() {
+        String[][] rows = {
+                {"WITH q AS (SELECT STRUCT<a INT64, a STRING, _field_2 BOOL>(1, 'q', TRUE) AS s)"
+                        + " SELECT q.s._field_2 AS v FROM q", "true"},
+                {"SELECT t.s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s) t", "1"},
+                {"SELECT t.s._field_5 AS v FROM (SELECT STRUCT(1 AS _field_5, 2 AS a, 3 AS a) AS s) t", "1"},
+                {"SELECT t.s.m._field_3 AS v FROM (SELECT STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS m) AS s) t",
+                        "1"},
+                {"SELECT s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)", "1"},
+                {"SELECT 'hit' AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s UNION ALL"
+                        + " SELECT STRUCT(4, 5, 6)) t WHERE t.s._field_3 = 1", "hit"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows.collect { it.f[0].v }", equalTo(List.of(row[1])));
+        }
+        // A select alias of the same name is what ORDER BY reads; WHERE reads the source column.
+        String source = " FROM (SELECT STRUCT(1 AS _field_2, 2 AS a, 3 AS a) AS s) t";
+        for (String clause : new String[] {" ORDER BY s._field_2", " WHERE s._field_2 = 1"}) {
+            query(Map.of("query", "SELECT STRUCT(4 AS _field_2) AS s" + source + clause, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("4")));
+        }
+        // A FROM inside ORDER BY (IS DISTINCT FROM) leaves the alias visible.
+        query(Map.of("query", "SELECT STRUCT(4 AS _field_2) AS s"
+                + " FROM (SELECT STRUCT(1 AS _field_2, 2 AS a, 3 AS a) AS s, 1 AS n) t"
+                + " ORDER BY n IS DISTINCT FROM 1, s._field_2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v.f[0].v }", equalTo(List.of("4")));
+        // An UNNEST alias is read before another source's column of the same name.
+        query(Map.of("query", "SELECT s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s) t,"
+                + " UNNEST([STRUCT(50 AS _field_3, 51 AS b)]) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("50"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

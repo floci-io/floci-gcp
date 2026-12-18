@@ -42,12 +42,12 @@ This setting applies to those configured mappers. Ordinary standalone mapper bui
 
 ## Legacy aliases
 
-Existing names below remain accepted. Prefer the canonical names for new deployments. At equal configuration-source priority, the canonical value wins. A higher-priority legacy value, such as an environment variable, can override a lower-priority bundled canonical default. Expressions are expanded before numeric conversion.
+Existing names below remain accepted. Prefer the canonical names for new deployments. At equal configuration-source priority, the canonical value wins. A higher-priority legacy value, such as an environment variable, can override a lower-priority bundled canonical default.
 
 | Legacy property | Legacy environment variable | Canonical property | Canonical environment variable | Conversion |
 |---|---|---|---|---|
 | `floci-gcp.services.docker-network` | `FLOCI_GCP_SERVICES_DOCKER_NETWORK` | `floci-gcp.docker.network` | `FLOCI_GCP_DOCKER_NETWORK` | Value unchanged |
 
-A `*` marks a service map entry, not a literal environment-variable name. For map entries with ambiguous names, declare the matching property name in another configuration source so SmallRye can resolve its environment variable. Canonical durations accept values such as `5s` or `PT5S`; legacy numeric millisecond/second aliases retain their original units.
+Canonical durations accept values such as `5s` or `PT5S`.
 
 The shared settings include storage, Docker, TLS, Jackson and lifecycle groups. Emulator-specific settings remain in this emulator's configuration reference. For every mapped key, declared and bundled defaults, and source locations, see the [shared configuration inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/config-keys.md) and [accepted alias inventory](https://github.com/floci-io/floci-core/blob/main/contract/config-keys/legacy-keys.md).

@@ -25,9 +25,11 @@ import com.google.protobuf.FieldMask;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.FieldMaskUtil;
+import io.floci.core.config.CoreStorageConfig;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
+import io.floci.core.storage.StorageSettings;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.storage.StorageFactoryProducer;
@@ -646,11 +648,14 @@ class BigtableTableServiceTest {
     private static StorageFactory storageFactory(String mode, Path dataDir) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
-        EmulatorConfig.WalConfig wal = mock(EmulatorConfig.WalConfig.class);
+        CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
+        CoreStorageConfig.Hybrid hybrid = mock(CoreStorageConfig.Hybrid.class);
         when(config.storage()).thenReturn(storage);
         when(storage.mode()).thenReturn(mode);
         when(storage.wal()).thenReturn(wal);
         when(wal.compactionIntervalMs()).thenReturn(30_000L);
+        when(storage.hybrid()).thenReturn(hybrid);
+        when(hybrid.flushInterval()).thenReturn(StorageSettings.DEFAULT_FLUSH_INTERVAL);
         when(storage.persistentPath()).thenReturn(dataDir.toString());
         return StorageFactoryProducer.newStorageFactory(config, null);
     }

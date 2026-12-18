@@ -127,7 +127,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String defaultImage();
         /** JSON file that replaces the bundled image catalog. Env: FLOCI_GCP_SERVICES_COMPUTE_IMAGE_CATALOG_PATH */
         Optional<String> imageCatalogPath();
-        /** Docker network for instance containers; falls back to floci-gcp.services.docker-network. */
+        /** Docker network for instance containers; falls back to floci-gcp.docker.network. */
         Optional<String> dockerNetwork();
         /** Bounds each instance container by its machine type's vCPUs and memory. */
         @WithDefault("true")

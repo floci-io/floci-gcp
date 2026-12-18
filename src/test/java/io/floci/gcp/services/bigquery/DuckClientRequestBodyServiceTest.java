@@ -1,8 +1,8 @@
 package io.floci.gcp.services.bigquery;
 
 import com.sun.net.httpserver.HttpServer;
-import io.floci.gcp.core.common.GcpException;
 import io.floci.core.json.CoreJackson;
+import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;

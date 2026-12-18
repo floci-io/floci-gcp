@@ -1,11 +1,11 @@
 package io.floci.gcp.core.common.docker;
 
-import io.floci.gcp.config.EmulatorConfig;
-import io.floci.core.docker.DockerClients;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import com.github.dockerjava.httpclient5.ApacheDockerHttpClient;
+import io.floci.core.docker.DockerClients;
+import io.floci.gcp.config.EmulatorConfig;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;

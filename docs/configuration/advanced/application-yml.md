@@ -158,7 +158,7 @@ floci-gcp:
       enabled: true
     firebaseauth:
       enabled: true
-    # docker-network:                 # shared Docker network for all spawned sidecars (FLOCI_GCP_SERVICES_DOCKER_NETWORK)
+    # docker-network:                 # shared Docker network for all spawned sidecars (FLOCI_GCP_DOCKER_NETWORK)
 
   dns:
     extra-suffixes:

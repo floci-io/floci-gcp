@@ -6,6 +6,7 @@ import org.apache.avro.AvroRuntimeException;
 import org.apache.avro.Schema;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
@@ -26,11 +27,13 @@ final class AvroDefinition {
             throw GcpException.invalidArgument(
                     "Invalid schema definition: Avro schema did not specify a text definition: .");
         }
+        JsonNode json;
         try {
-            if (STRICT_JSON.readTree(definition).isMissingNode()) {
-                throw refused(INVALID_JSON);
-            }
+            json = STRICT_JSON.readTree(definition);
         } catch (JacksonException e) {
+            throw refused(INVALID_JSON);
+        }
+        if (json.isMissingNode() || hasNumberOutOfRange(json)) {
             throw refused(INVALID_JSON);
         }
         Schema schema;
@@ -47,6 +50,22 @@ final class AvroDefinition {
             throw refused("Union cannot be empty: []");
         }
         return schema;
+    }
+
+    /** Pub/Sub refuses the whole text as invalid JSON when a number, integer or not, does not fit a double. */
+    static boolean hasNumberOutOfRange(JsonNode node) {
+        if (node.isIntegralNumber()) {
+            return Double.isInfinite(node.bigIntegerValue().doubleValue());
+        }
+        if (node.isFloatingPointNumber()) {
+            return Double.isInfinite(node.doubleValue());
+        }
+        for (JsonNode child : node) {
+            if (hasNumberOutOfRange(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasEmptyUnion(Schema schema, Set<String> seen) {

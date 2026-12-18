@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -224,6 +225,24 @@ class AvroJsonMessageTest {
     }
 
     @Test
+    void numberThatFitsNoDoubleMakesTheMessageInvalidJsonWhateverTheSchemaExpects() {
+        String huge = "1" + "0".repeat(400);
+        String largestPowerOfTen = "1" + "0".repeat(308);
+
+        for (String type : List.of("double", "float", "int", "long", "string", "boolean")) {
+            assertAnswer(INVALID_JSON, recordOf(type), "{\"v\": " + huge + "}");
+        }
+        assertAnswer(INVALID_JSON, recordOf("double"), "{\"v\": -" + huge + "}");
+        assertAnswer(INVALID_JSON, recordOf("double"), "{\"v\": " + huge + ".0}");
+        assertAnswer(INVALID_JSON, recordOf("double"), "{\"v\": 2" + "0".repeat(308) + "}");
+        assertAnswer(ACCEPTED, recordOf("double"), "{\"v\": " + largestPowerOfTen + "}");
+        assertAnswer(ACCEPTED, recordOf("double"), "{\"v\": 18446744073709551616}");
+        assertAnswer(INVALID_JSON, recordOf("string"), "{\"v\": \"x\", \"extra\": " + huge + "}");
+        assertAnswer(INVALID_JSON, recordOf("string"), "{\"v\": \"x\", \"extra\": {\"a\": [" + huge + "]}}");
+        assertAnswer(ACCEPTED, recordOf("string"), "{\"v\": \"x\", \"extra\": " + largestPowerOfTen + "}");
+    }
+
+    @Test
     void negativeIntegerIsNamedNumberInteger() {
         assertAnswer(mismatch("number_integer", "boolean"), schema("\"boolean\""), "-1");
         assertAnswer(mismatch("number_integer", "string"), schema("\"string\""), "-5");
@@ -246,6 +265,11 @@ class AvroJsonMessageTest {
 
     private static Schema schema(String definition) {
         return AvroDefinition.parse(definition);
+    }
+
+    private static Schema recordOf(String type) {
+        return schema("{\"type\": \"record\", \"name\": \"R\", \"fields\": [{\"name\": \"v\", \"type\": \""
+                + type + "\"}]}");
     }
 
     /** A message that fits {@link #ALL_TYPES}, with the given fields replaced by the given JSON text. */

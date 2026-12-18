@@ -32,7 +32,7 @@ final class AvroJsonMessage {
         } catch (JacksonException e) {
             throw AvroMessages.refused(AvroDefinition.INVALID_JSON);
         }
-        if (message == null || message.isMissingNode() || hasNumberOutOfRange(message)) {
+        if (message == null || message.isMissingNode() || AvroDefinition.hasNumberOutOfRange(message)) {
             throw AvroMessages.refused(AvroDefinition.INVALID_JSON);
         }
         check(schema, message);
@@ -154,18 +154,5 @@ final class AvroJsonMessage {
             return "number_float";
         }
         return value.signum() < 0 ? "number_integer" : "number_unsigned";
-    }
-
-    /** Pub/Sub refuses the whole message as invalid JSON when a number does not fit a double. */
-    private static boolean hasNumberOutOfRange(JsonNode node) {
-        if (node.isFloatingPointNumber()) {
-            return Double.isInfinite(node.doubleValue());
-        }
-        for (JsonNode child : node) {
-            if (hasNumberOutOfRange(child)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

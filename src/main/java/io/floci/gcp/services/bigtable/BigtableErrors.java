@@ -36,6 +36,11 @@ final class BigtableErrors {
         return GcpException.alreadyExists("family \"" + family + "\" already exists");
     }
 
+    /** A mutation's family is not in the table. NOT_FOUND per AIP-193; the emulator answers UNKNOWN. */
+    static GcpException unknownFamily(String family) {
+        return GcpException.notFound("unknown family \"" + family + "\"");
+    }
+
     static GcpException invalidArgument(String message) {
         return GcpException.invalidArgument(message);
     }

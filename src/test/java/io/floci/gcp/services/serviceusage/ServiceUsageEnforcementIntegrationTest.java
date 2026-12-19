@@ -263,7 +263,7 @@ class ServiceUsageEnforcementIntegrationTest {
     }
 
     @Test
-    void bigtableDataCallsAreGatedOnTheProjectTheirTableNames() {
+    void bigtableDataCallsAreGatedOnTheProjectTheirTableOrViewNames() {
         String project = "su-enforce-bigtable";
         String table = "projects/" + project + "/instances/i1/tables/t1";
         BigtableGrpc.BigtableBlockingStub bigtable = BigtableGrpc.newBlockingStub(channel)
@@ -272,17 +272,24 @@ class ServiceUsageEnforcementIntegrationTest {
                 .build();
         MutateRowRequest byTable = MutateRowRequest.newBuilder().setTableName(table)
                 .setRowKey(ByteString.copyFromUtf8("r1")).addMutations(mutation).build();
+        MutateRowRequest byView = byTable.toBuilder().clearTableName()
+                .setAuthorizedViewName(table + "/authorizedViews/v1").build();
 
-        StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> bigtable.mutateRow(byTable));
-        assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
-        ErrorInfo info = errorInfo(error);
-        assertEquals("bigtable.googleapis.com", info.getMetadataOrThrow("service"));
-        assertEquals("projects/" + project, info.getMetadataOrThrow("consumer"));
+        for (MutateRowRequest request : List.of(byTable, byView)) {
+            StatusRuntimeException error = assertThrows(StatusRuntimeException.class,
+                    () -> bigtable.mutateRow(request));
+            assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
+            ErrorInfo info = errorInfo(error);
+            assertEquals("bigtable.googleapis.com", info.getMetadataOrThrow("service"));
+            assertEquals("projects/" + project, info.getMetadataOrThrow("consumer"));
+        }
 
         enable(project, "bigtable.googleapis.com");
-        StatusRuntimeException unimplemented = assertThrows(StatusRuntimeException.class,
-                () -> bigtable.mutateRow(byTable));
-        assertEquals(Status.Code.UNIMPLEMENTED, unimplemented.getStatus().getCode());
+        for (MutateRowRequest request : List.of(byTable, byView)) {
+            StatusRuntimeException error = assertThrows(StatusRuntimeException.class,
+                    () -> bigtable.mutateRow(request));
+            assertEquals(Status.Code.NOT_FOUND, error.getStatus().getCode());
+        }
     }
 
     @Test

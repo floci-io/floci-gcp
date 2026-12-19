@@ -564,6 +564,15 @@ public class IamService {
         return authorization == null ? permissions : authorization.get().testPermissions(resource, permissions);
     }
 
+    /**
+     * Like {@link #testPermissions}, for a service whose TestIamPermissions does not check that the resource
+     * exists: a missing resource has no policy of its own, and its parents' bindings apply.
+     */
+    public List<String> testPermissionsWithoutExistence(String resource, List<String> permissions) {
+        String canonical = canonicalProjectName(resource);
+        return authorization == null ? permissions : authorization.get().testPermissions(canonical, permissions);
+    }
+
     /** Reads an allow policy without authorizing the policy read itself or requiring resource existence. */
     public StoredPolicy policyForEvaluation(String resource) {
         if (resource.matches("projects/[^/:]+/serviceAccounts/[^/:]+@[^/:]+")) {

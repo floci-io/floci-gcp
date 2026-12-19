@@ -86,6 +86,10 @@ floci-gcp:
     prune-volumes-on-delete: false
     wal:
       compaction-interval-ms: 30000
+    services:
+      bigtable:
+        # mode: wal                       # FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE; unset follows storage.mode
+        # flush-interval: PT5S            # FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL; hybrid only
   services:
     compute:
       enabled: true
@@ -118,6 +122,7 @@ floci-gcp:
       enabled: true
     bigtable:
       enabled: true
+      gc-sweep-interval-seconds: 60       # FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS; 0 disables the GC sweep
     iam:
       enabled: true
       authorization-mode: disabled

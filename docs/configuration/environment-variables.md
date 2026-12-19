@@ -52,6 +52,8 @@ Fetch the active certificate (over plain HTTP) with `GET /_floci/tls-cert`.
 | `FLOCI_GCP_STORAGE_HOST_PERSISTENT_PATH` | `./data` | Host-side path that maps to the persistent directory. Used when floci-gcp spawns sidecar containers (Docker-in-Docker) that need to bind-mount the same data |
 | `FLOCI_GCP_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove the backing volume/data when a resource is deleted |
 | `FLOCI_GCP_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | How often (ms) WAL compaction runs. Only applies when `FLOCI_GCP_STORAGE_MODE=wal` |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE` | unset | Storage mode of Cloud Bigtable's stores; unset follows `FLOCI_GCP_STORAGE_MODE` |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL` | unset | Flush interval of Cloud Bigtable's hybrid stores, as a duration (`PT5S`, `5s`, `500ms`); unset uses `FLOCI_GCP_STORAGE_HYBRID_FLUSH_INTERVAL` (5 seconds) |
 
 See [Storage Modes](./storage.md) for a full explanation of each mode.
 
@@ -99,6 +101,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_FIRESTORE_ENABLED` | `true` | Firestore |
 | `FLOCI_GCP_SERVICES_DATASTORE_ENABLED` | `true` | Datastore |
 | `FLOCI_GCP_SERVICES_BIGTABLE_ENABLED` | `true` | Cloud Bigtable |
+| `FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS` | `60` | How often Bigtable column-family GC rules are applied to rows nobody writes; `0` disables the sweep |
 | `FLOCI_GCP_SERVICES_SECRETMANAGER_ENABLED` | `true` | Secret Manager |
 | `FLOCI_GCP_SERVICES_IAM_ENABLED` | `true` | IAM |
 | `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE` | `disabled` | `enforce` evaluates stored policies for supported Resource Manager and GCS bucket/object operations. Default `disabled` keeps permissive behavior. [Coverage and limits](../services/iam.md#opt-in-enforcement) |

@@ -19,21 +19,26 @@ import jakarta.inject.Inject;
 @ApplicationScoped
 public class BigtableService {
 
-    /** The service name of Bigtable's stores. */
+    /** The service name of Bigtable's stores, which {@code floci-gcp.storage.services.bigtable} configures. */
     static final String STORAGE_SERVICE = "bigtable";
 
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final GrpcServerManager grpcServerManager;
     private final BigtableTableService tableService;
+    private final BigtableDataService dataService;
+    private final BigtableAuthorizedViewService authorizedViewService;
 
     @Inject
     public BigtableService(ServiceRegistry serviceRegistry, EmulatorConfig config,
-            GrpcServerManager grpcServerManager, BigtableTableService tableService) {
+            GrpcServerManager grpcServerManager, BigtableTableService tableService,
+            BigtableDataService dataService, BigtableAuthorizedViewService authorizedViewService) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.tableService = tableService;
+        this.dataService = dataService;
+        this.authorizedViewService = authorizedViewService;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -47,8 +52,8 @@ public class BigtableService {
                 .usageAdapter(new BigtableServiceUsageAdapter())
                 .build());
         if (enabled) {
-            grpcServerManager.bind(new BigtableController());
-            grpcServerManager.bindForApi(new BigtableTableAdminController(tableService),
+            grpcServerManager.bind(new BigtableController(dataService), new BigtableFeatureFlags());
+            grpcServerManager.bindForApi(new BigtableTableAdminController(tableService, authorizedViewService),
                     "bigtableadmin.googleapis.com", "Cloud Bigtable Admin API", ServiceUsageAdapter.GENERIC);
         }
     }

@@ -36,6 +36,37 @@ final class BigtableErrors {
         return GcpException.alreadyExists("family \"" + family + "\" already exists");
     }
 
+    /** A mutation's family is not in the table. NOT_FOUND per AIP-193; the emulator answers UNKNOWN. */
+    static GcpException unknownFamily(String family) {
+        return GcpException.notFound("unknown family \"" + family + "\"");
+    }
+
+    static GcpException authorizedViewNotFound(String name) {
+        return GcpException.notFound("authorized view \"" + name + "\" not found");
+    }
+
+    static GcpException authorizedViewAlreadyExists(String name) {
+        return GcpException.alreadyExists("authorized view \"" + name + "\" already exists");
+    }
+
+    static GcpException authorizedViewProtected(String name) {
+        return GcpException.failedPrecondition("authorized view \"" + name + "\" is protected from deletion");
+    }
+
+    /** "The parent Table ... cannot be deleted if an AuthorizedView has this bit set" (table.proto). */
+    static GcpException tableHasProtectedView(String name, String view) {
+        return GcpException.failedPrecondition("table \"" + name + "\" cannot be deleted: authorized view \""
+                + view + "\" is protected from deletion");
+    }
+
+    static GcpException etagMismatch(String name) {
+        return GcpException.aborted("etag does not match the current etag of authorized view \"" + name + "\"");
+    }
+
+    static GcpException permissionDenied(String message) {
+        return GcpException.permissionDenied(message);
+    }
+
     static GcpException invalidArgument(String message) {
         return GcpException.invalidArgument(message);
     }

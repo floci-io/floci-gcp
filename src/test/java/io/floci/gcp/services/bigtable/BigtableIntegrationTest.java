@@ -19,6 +19,7 @@ import com.google.bigtable.v2.MutateRowsResponse;
 import com.google.bigtable.v2.Mutation;
 import com.google.bigtable.v2.PingAndWarmRequest;
 import com.google.bigtable.v2.ReadRowsRequest;
+import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.Row;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
@@ -125,6 +126,31 @@ class BigtableIntegrationTest {
 
         assertTrue(responses.size() > 1);
         assertEquals(1000, responses.stream().mapToInt(MutateRowsResponse::getEntriesCount).sum());
+    }
+
+    @Test
+    void aRowLargerThanTheDefaultClientMessageLimitArrivesInOneResponse() throws InterruptedException {
+        String table = createTable("big-row");
+        ByteString large = ByteString.copyFrom(new byte[5 << 20]);
+        BigtableGrpc.newBlockingStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS).mutateRow(MutateRowRequest
+                .newBuilder().setTableName(table).setRowKey(ByteString.copyFromUtf8("k1")).addMutations(set(large))
+                .build());
+        // Bigtable answers a row in one response, so the official clients raise gRPC's 4 MiB default: Go and Java to
+        // 256 MiB, Python to unlimited.
+        ManagedChannel bigtableClientChannel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().maxInboundMessageSize(256 << 20).build();
+        try {
+            List<ReadRowsResponse> responses = readAll(BigtableGrpc.newBlockingStub(bigtableClientChannel)
+                    .withDeadlineAfter(30, TimeUnit.SECONDS)
+                    .readRows(ReadRowsRequest.newBuilder().setTableName(table).build()));
+
+            assertEquals(1, responses.size());
+            assertTrue(responses.getFirst().getSerializedSize() > 4 << 20);
+            List<Row> rows = ReadRowsAssembler.rows(responses, false);
+            assertEquals(large, rows.getFirst().getFamilies(0).getColumns(0).getCells(0).getValue());
+        } finally {
+            bigtableClientChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test

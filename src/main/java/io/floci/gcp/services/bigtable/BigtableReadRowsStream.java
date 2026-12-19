@@ -100,11 +100,14 @@ final class BigtableReadRowsStream implements Runnable {
         observer.onCompleted();
     }
 
-    /** The next response of up to about {@link #MAX_RESPONSE_BYTES}, or null when every row is sent. */
+    /**
+     * The next response, or null when every row is sent. It holds whole rows up to about {@link #MAX_RESPONSE_BYTES},
+     * and a larger row alone: the Python client takes the first chunk of every response as the start of a row.
+     */
     private ReadRowsResponse nextResponse() {
         ReadRowsResponse.Builder response = ReadRowsResponse.newBuilder();
         int size = 0;
-        while (size < MAX_RESPONSE_BYTES) {
+        while (size < MAX_RESPONSE_BYTES || !pending.isEmpty()) {
             if (pending.isEmpty() && !queueNextRow()) {
                 break;
             }

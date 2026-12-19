@@ -323,6 +323,30 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void readRowsResponsesEndOnlyAtRowEnds() {
+        for (int i = 0; i < 3000; i++) {
+            mutate(String.format("k%04d", i), set("a", "x", 1000, "v".repeat(1000)),
+                    set("a", "y", 1000, "v".repeat(1000)), set("a", "z", 1000, "v".repeat(1000)));
+        }
+        mutate("m1", set("a", "x", 1000, "v"));
+        mutate("m2", Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName("a")
+                .setColumnQualifier(bytes("q")).setTimestampMicros(1000)
+                .setValue(ByteString.copyFrom(new byte[BigtableReadRowsStream.MAX_CHUNK_VALUE_BYTES * 2 + 7])))
+                .build());
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(request().build(), FeatureFlags.getDefaultInstance(), observer).run();
+
+        // The Python client takes the first chunk of every response as the start of a row.
+        assertTrue(observer.messages.size() > 2);
+        for (ReadRowsResponse response : observer.messages) {
+            assertFalse(response.getChunks(0).getRowKey().isEmpty());
+            assertTrue(response.getChunks(response.getChunksCount() - 1).getCommitRow());
+        }
+        assertEquals(3002, ReadRowsAssembler.rows(observer.messages, false).size());
+    }
+
+    @Test
     void readRowsSplitsLargeValuesAndWaitsForTheClient() {
         ByteString large = ByteString.copyFrom(new byte[BigtableReadRowsStream.MAX_CHUNK_VALUE_BYTES * 2 + 7]);
         mutate("k1", Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName("a")

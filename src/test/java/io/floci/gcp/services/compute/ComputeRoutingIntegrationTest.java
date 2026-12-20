@@ -62,8 +62,12 @@ class ComputeRoutingIntegrationTest extends ComputeTestSupport {
         done(root, post(root + "/global/urlMaps", Map.of(
                 "name", "routes", "defaultService", "global/backendServices/backend")));
 
+        done(root, post(root + "/global/targetHttpProxies",
+                Map.of("name", "proxy", "urlMap", "global/urlMaps/routes")));
+
         for (Map.Entry<String, String> resource : Map.of(
-                "healthChecks", "health", "backendServices", "backend", "urlMaps", "routes").entrySet()) {
+                "healthChecks", "health", "backendServices", "backend", "urlMaps", "routes",
+                "targetHttpProxies", "proxy").entrySet()) {
             String collection = resource.getKey();
             assertEquals(List.of(resource.getValue()), given().get(root + "/global/" + collection)
                     .then().statusCode(200).extract().jsonPath().getList("items.name", String.class));

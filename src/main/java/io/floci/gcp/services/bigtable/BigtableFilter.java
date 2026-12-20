@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
  * any row is read; applying it maps one row's cells to the cells a read returns.
  *
  * <p>Cells flow in wire order: family by name, qualifier by unsigned bytes, newest first. Interleave and sink
- * outputs are merged back into that order; copies of one cell keep the order of the branches that made them.
+ * outputs are merged back into that order. Copies of one cell from an Interleave keep the order of its branches, and
+ * copies from sinks follow the others; the proto leaves the order of copies unspecified.
  */
 final class BigtableFilter {
 

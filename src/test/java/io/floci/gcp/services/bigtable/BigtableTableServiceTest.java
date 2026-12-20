@@ -18,6 +18,14 @@ import com.google.bigtable.admin.v2.TieredStorageRule;
 import com.google.bigtable.admin.v2.Type;
 import com.google.bigtable.admin.v2.UpdateTableMetadata;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
+import com.google.bigtable.v2.Family;
+import com.google.bigtable.v2.FeatureFlags;
+import com.google.bigtable.v2.MutateRowRequest;
+import com.google.bigtable.v2.MutateRowsRequest;
+import com.google.bigtable.v2.Mutation;
+import com.google.bigtable.v2.ReadRowsRequest;
+import com.google.bigtable.v2.ReadRowsResponse;
+import com.google.bigtable.v2.Row;
 import com.google.longrunning.Operation;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
@@ -40,11 +48,15 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -52,6 +64,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -63,7 +76,8 @@ class BigtableTableServiceTest {
 
     private static final String INSTANCE = "projects/p1/instances/i1";
 
-    private final BigtableTableService service = new BigtableTableService(new InMemoryStorage<>());
+    private final BigtableTableService service = new BigtableTableService(new InMemoryStorage<>(),
+            new BigtableRowStore(new InMemoryStorage<>()), new BigtableLocks());
 
     @Test
     void createTableDefaultsToMillisSortsFamiliesAndTruncatesMaxAge() {
@@ -635,7 +649,8 @@ class BigtableTableServiceTest {
                     .setName(name(tableId)).addModifications(Modification.newBuilder().setId("cf2")
                             .setCreate(ColumnFamily.getDefaultInstance())).build());
 
-            List<GcpException> errors = updateFirst ? interleave(protect, addFamily) : interleave(addFamily, protect);
+            List<GcpException> errors = updateFirst ? interleave(tableId, protect, addFamily)
+                    : interleave(tableId, addFamily, protect);
 
             assertEquals(Arrays.asList(null, null), errors, tableId);
             Table stored = hookedService.getTable(GetTableRequest.newBuilder().setName(name(tableId)).build());
@@ -647,7 +662,7 @@ class BigtableTableServiceTest {
     @Test
     void deleteTableAndUpdateTableSeeEachOthersResult() throws Exception {
         createHooked("delete-first");
-        List<GcpException> deleteFirst = interleave(() -> deleteHooked("delete-first"),
+        List<GcpException> deleteFirst = interleave("delete-first", () -> deleteHooked("delete-first"),
                 () -> protectHooked("delete-first"));
 
         assertNull(deleteFirst.get(0));
@@ -655,7 +670,7 @@ class BigtableTableServiceTest {
         assertTrue(hookedStore.get(name("delete-first")).isEmpty());
 
         createHooked("update-first");
-        List<GcpException> updateFirst = interleave(() -> protectHooked("update-first"),
+        List<GcpException> updateFirst = interleave("update-first", () -> protectHooked("update-first"),
                 () -> deleteHooked("update-first"));
 
         assertNull(updateFirst.get(0));
@@ -666,20 +681,28 @@ class BigtableTableServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"hybrid", "wal"})
-    void tablesSurviveARestart(String mode, @TempDir Path dataDir) {
+    void tablesAndRowsSurviveARestart(String mode, @TempDir Path dataDir) {
         StorageFactory before = storageFactory(mode, dataDir);
-        Table created = new BigtableTableService(before).createTable(CreateTableRequest.newBuilder()
+        BigtableTableService tables = tableService(before);
+        Table created = tables.createTable(CreateTableRequest.newBuilder()
                 .setParent(INSTANCE).setTableId("t1")
                 .setTable(Table.newBuilder().putColumnFamilies("cf", family(GcRule.newBuilder()
                         .setMaxNumVersions(3).build())).setDeletionProtection(true))
                 .addInitialSplits(CreateTableRequest.Split.newBuilder().setKey(ByteString.copyFromUtf8("m")))
                 .build());
-        String token = token(new BigtableTableService(before), "t1");
+        String token = token(tables, "t1");
+        BigtableDataService data = new BigtableDataService(tables, new BigtableRowStore(before), new BigtableLocks());
+        data.mutateRows(MutateRowsRequest.newBuilder().setTableName(name("t1"))
+                .addEntries(row("r1", "v1")).addEntries(row("r2", "v2")).build());
+        data.mutateRow(MutateRowRequest.newBuilder().setTableName(name("t1")).setRowKey(ByteString.copyFromUtf8("r2"))
+                .addMutations(Mutation.newBuilder().setDeleteFromRow(Mutation.DeleteFromRow.getDefaultInstance()))
+                .build());
         before.shutdownAll();
         before.releaseDataDirectory();
 
         StorageFactory after = storageFactory(mode, dataDir);
-        BigtableTableService reloaded = new BigtableTableService(after);
+        BigtableRowStore rows = new BigtableRowStore(after);
+        BigtableTableService reloaded = new BigtableTableService(after, rows, new BigtableLocks());
         after.loadAll();
 
         assertEquals(created, reloaded.getTable(GetTableRequest.newBuilder().setName(name("t1"))
@@ -687,21 +710,145 @@ class BigtableTableServiceTest {
         assertEquals(List.of("m"), reloaded.requireTable(name("t1")).initialSplits().stream()
                 .map(key -> new String(key, StandardCharsets.UTF_8)).toList());
         assertEquals(token, token(reloaded, "t1"));
+        assertEquals(List.of("r1"), readKeys(new BigtableDataService(reloaded, rows, new BigtableLocks()), "t1"));
         after.shutdownAll();
     }
 
+    @Test
+    void inHybridModeANewTableReachesItsFileBeforeItsRows(@TempDir Path dataDir) throws Exception {
+        StorageFactory factory = storageFactory("hybrid", dataDir,
+                Optional.of(StorageSettings.DEFAULT_FLUSH_INTERVAL.multipliedBy(720)));
+        BigtableTableService tables = tableService(factory);
+
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+
+        // Rows of the new table may reach the rows file at once; the table must already be in the tables file.
+        Map<String, StoredTable> storedTables = new ObjectMapper().readValue(
+                dataDir.resolve("bigtable-tables.json").toFile(), new TypeReference<Map<String, StoredTable>>() {});
+        assertEquals(tables.requireTable(name("t1")).incarnation(), storedTables.get(name("t1")).incarnation());
+        factory.shutdownAll();
+    }
+
+    @Test
+    void inHybridModeDroppedCellsAndADeletedTableReachTheirFilesBeforeTheOtherStoreChanges(@TempDir Path dataDir)
+            throws Exception {
+        StorageFactory factory = storageFactory("hybrid", dataDir,
+                Optional.of(StorageSettings.DEFAULT_FLUSH_INTERVAL.multipliedBy(720)));
+        BigtableRowStore rows = new BigtableRowStore(factory);
+        BigtableTableService tables = new BigtableTableService(factory, rows, new BigtableLocks());
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+        tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(name("t1"))
+                .addModifications(Modification.newBuilder().setId("gone").setCreate(ColumnFamily.getDefaultInstance()))
+                .build());
+        // Cells of the new family may reach the rows file at once; the family must already be in the tables file.
+        Map<String, StoredTable> storedTables = new ObjectMapper().readValue(
+                dataDir.resolve("bigtable-tables.json").toFile(), new TypeReference<Map<String, StoredTable>>() {});
+        assertEquals(Set.of("cf", "gone"),
+                Table.parseFrom(storedTables.get(name("t1")).table()).getColumnFamiliesMap().keySet());
+        new BigtableDataService(tables, rows, new BigtableLocks()).mutateRow(MutateRowRequest.newBuilder()
+                .setTableName(name("t1")).setRowKey(ByteString.copyFromUtf8("r1"))
+                .addMutations(setCell(1000, "kept"))
+                .addMutations(Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName("gone")
+                        .setTimestampMicros(1000).setValue(ByteString.copyFromUtf8("dropped"))))
+                .build());
+
+        tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(name("t1"))
+                .addModifications(Modification.newBuilder().setId("gone").setDrop(true)).build());
+
+        // The schema write may still be pending; the rows file must already be without the dropped cells.
+        Map<String, byte[]> storedRows = new ObjectMapper().readValue(dataDir.resolve("bigtable-rows.json").toFile(),
+                new TypeReference<Map<String, byte[]>>() {});
+        assertEquals(1, storedRows.size());
+        assertEquals(List.of("cf"), Row.parseFrom(storedRows.values().iterator().next()).getFamiliesList().stream()
+                .map(Family::getName).toList());
+
+        tables.deleteTable(DeleteTableRequest.newBuilder().setName(name("t1")).build());
+
+        assertFalse(Files.readString(dataDir.resolve("bigtable-tables.json")).contains(name("t1")));
+        factory.shutdownAll();
+    }
+
+    @Test
+    void rebuildDeletesRowsOfDeletedOrRecreatedTables() {
+        InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
+        BigtableRowStore rows = new BigtableRowStore(rowBackend);
+        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rows, new BigtableLocks());
+        BigtableDataService data = new BigtableDataService(tables, rows, new BigtableLocks());
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+        data.mutateRows(MutateRowsRequest.newBuilder().setTableName(name("t1")).addEntries(row("r1", "v")).build());
+        rowBackend.put(name("t1") + "#an-older-incarnation/7231", new byte[] {1});
+        rowBackend.put(name("gone") + "#x/7231", new byte[] {1});
+
+        tables.rebuildRowIndexes();
+
+        assertEquals(1, rowBackend.keys().size());
+        assertEquals(List.of("r1"), readKeys(data, "t1"));
+    }
+
+    @Test
+    void rebuildKeepsRowsOfATableWhoseProjectIdContainsAHash() {
+        InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
+        BigtableRowStore rows = new BigtableRowStore(rowBackend);
+        BigtableTableService tables = new BigtableTableService(new InMemoryStorage<>(), rows, new BigtableLocks());
+        BigtableDataService data = new BigtableDataService(tables, rows, new BigtableLocks());
+        String instance = "projects/a#b/instances/i#j";
+        tables.createTable(CreateTableRequest.newBuilder().setParent(instance).setTableId("t1")
+                .setTable(Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance())).build());
+        data.mutateRows(MutateRowsRequest.newBuilder().setTableName(instance + "/tables/t1")
+                .addEntries(row("r1", "v")).build());
+
+        tables.rebuildRowIndexes();
+
+        assertEquals(1, rowBackend.keys().size());
+        assertEquals(1, rows.rows(tables.requireTable(instance + "/tables/t1")).size());
+    }
+
+    private static BigtableTableService tableService(StorageFactory factory) {
+        return new BigtableTableService(factory, new BigtableRowStore(factory), new BigtableLocks());
+    }
+
+    private static MutateRowsRequest.Entry row(String key, String value) {
+        return MutateRowsRequest.Entry.newBuilder().setRowKey(ByteString.copyFromUtf8(key))
+                .addMutations(setCell(1000, value)).build();
+    }
+
+    private static Mutation setCell(long timestamp, String value) {
+        return Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName("cf")
+                .setColumnQualifier(ByteString.copyFromUtf8("q")).setTimestampMicros(timestamp)
+                .setValue(ByteString.copyFromUtf8(value))).build();
+    }
+
+    private static List<String> readKeys(BigtableDataService data, String tableId) {
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        data.readRows(ReadRowsRequest.newBuilder().setTableName(name(tableId)).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+        return ReadRowsAssembler.rows(observer.messages, false).stream().map(r -> r.getKey().toStringUtf8()).toList();
+    }
+
     private static StorageFactory storageFactory(String mode, Path dataDir) {
+        return storageFactory(mode, dataDir, Optional.empty());
+    }
+
+    // java.time.Duration is qualified because this file imports com.google.protobuf.Duration.
+    private static StorageFactory storageFactory(String mode, Path dataDir,
+            Optional<java.time.Duration> flushInterval) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        EmulatorConfig.StorageServicesConfig services = mock(EmulatorConfig.StorageServicesConfig.class);
+        EmulatorConfig.ServiceStorageConfig bigtable = mock(EmulatorConfig.ServiceStorageConfig.class);
         CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
         CoreStorageConfig.Hybrid hybrid = mock(CoreStorageConfig.Hybrid.class);
         when(config.storage()).thenReturn(storage);
-        when(storage.mode()).thenReturn(mode);
+        when(storage.mode()).thenReturn("memory");
         when(storage.wal()).thenReturn(wal);
         when(wal.compactionIntervalMs()).thenReturn(30_000L);
         when(storage.hybrid()).thenReturn(hybrid);
         when(hybrid.flushInterval()).thenReturn(StorageSettings.DEFAULT_FLUSH_INTERVAL);
         when(storage.persistentPath()).thenReturn(dataDir.toString());
+        when(storage.services()).thenReturn(services);
+        when(services.bigtable()).thenReturn(bigtable);
+        when(bigtable.mode()).thenReturn(Optional.of(mode));
+        when(bigtable.flushInterval()).thenReturn(flushInterval);
         return StorageFactoryProducer.newStorageFactory(config, null);
     }
 
@@ -719,6 +866,10 @@ class BigtableTableServiceTest {
     }
 
     private Table create(String tableId, Table table) {
+        return create(tableId, table, service);
+    }
+
+    private static Table create(String tableId, Table table, BigtableTableService service) {
         return service.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId(tableId)
                 .setTable(table).build());
     }
@@ -778,7 +929,9 @@ class BigtableTableServiceTest {
     }
 
     private final HookedStorage hookedStore = new HookedStorage();
-    private final BigtableTableService hookedService = new BigtableTableService(hookedStore);
+    private final BigtableLocks hookedLocks = new BigtableLocks();
+    private final BigtableTableService hookedService = new BigtableTableService(hookedStore,
+            new BigtableRowStore(new InMemoryStorage<>()), hookedLocks);
 
     private void createHooked(String tableId) {
         hookedService.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId(tableId)
@@ -797,10 +950,11 @@ class BigtableTableServiceTest {
 
     /**
      * Runs {@code first} on one thread and holds it right after it has read the stored table. Runs {@code second}
-     * on another thread, requires that thread to block on the table's lock while {@code first} is held, then lets
+     * on another thread, requires that thread to queue for the table's lock while {@code first} is held, then lets
      * both finish. Returns the error each call ended with, or null.
      */
-    private List<GcpException> interleave(Runnable first, Runnable second) throws Exception {
+    private List<GcpException> interleave(String tableId, Runnable first, Runnable second) throws Exception {
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) hookedLocks.table(name(tableId));
         CountDownLatch firstReadTheTable = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicBoolean held = new AtomicBoolean();
@@ -825,11 +979,11 @@ class BigtableTableServiceTest {
             secondThread.start();
             try {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (secondThread.getState() != Thread.State.BLOCKED && !secondCall.isDone()
+                while (!tableLock.hasQueuedThread(secondThread) && !secondCall.isDone()
                         && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                assertEquals(Thread.State.BLOCKED, secondThread.getState(),
+                assertTrue(tableLock.hasQueuedThread(secondThread),
                         "the second call must wait for the first to release the table");
             } finally {
                 releaseFirst.countDown();

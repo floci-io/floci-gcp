@@ -131,7 +131,7 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800   # resumable load-job uploads, seven-day window
       upload-session-sweep-interval-seconds: 3600   # 0 disables the sweeper
       duck:
-        default-image: "floci/floci-duck:1.1.0"
+        default-image: "floci/floci-duck:1.2.0"
         url:                          # point at an already running floci-duck
         callback-url:                 # only when that sidecar cannot reach the docker host
         token:                        # bearer token for floci-duck's SQL endpoints (FLOCI_DUCK_TOKEN); sent over plain HTTP

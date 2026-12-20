@@ -295,7 +295,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         Optional<String> token();
 
-        @WithDefault("floci/floci-duck:1.1.0")
+        @WithDefault("floci/floci-duck:1.2.0")
         String defaultImage();
     }
 

@@ -121,17 +121,22 @@ final class BigtableReadRowsStream implements Runnable {
     /**
      * The next response, or null when every row is sent or the call was cancelled during a run of filtered-out rows.
      * It holds whole rows up to about {@link #MAX_RESPONSE_BYTES}, a larger row alone, or only a last scanned row key.
+     * Rows found before a run of {@link #SCANNED_ROWS_PER_REPORT} filtered-out rows go out without waiting for its end.
      * A row never spans two responses: the Python client takes the first chunk of every response as the start of a row.
      */
     private ReadRowsResponse nextResponse() {
         ReadRowsResponse.Builder response = ReadRowsResponse.newBuilder();
         int size = 0;
         while (size < MAX_RESPONSE_BYTES || !pending.isEmpty()) {
-            if (pending.isEmpty()) {
-                if (response.getChunksCount() == 0 && reportLastScanned && lastScanned != null
-                        && scannedSinceReport >= SCANNED_ROWS_PER_REPORT) {
+            if (pending.isEmpty() && scannedSinceReport >= SCANNED_ROWS_PER_REPORT) {
+                if (response.getChunksCount() > 0) {
+                    break;
+                }
+                if (reportLastScanned && lastScanned != null) {
                     return lastScannedResponse();
                 }
+            }
+            if (pending.isEmpty()) {
                 if (!queueNextRow()) {
                     break;
                 }

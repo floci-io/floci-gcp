@@ -379,6 +379,28 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void rowsFoundBeforeALongRunOfFilteredOutRowsDoNotWaitForItsEnd() {
+        mutate("k", set("a", "x", 1000, "keep"));
+        for (int i = 0; i < 1500; i++) {
+            mutate("r%05d".formatted(i), set("a", "x", 1000, "drop"));
+        }
+        mutate("z", set("a", "x", 1000, "keep"));
+        ReadRowsRequest keepOnly = request().setFilter(RowFilter.newBuilder()
+                .setValueRegexFilter(bytes("keep"))).build();
+        RecordingStreamObserver<ReadRowsResponse> withFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        RecordingStreamObserver<ReadRowsResponse> withoutFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(keepOnly, FeatureFlags.newBuilder().setLastScannedRowResponses(true).build(), withFlag).run();
+        data.readRows(keepOnly, FeatureFlags.getDefaultInstance(), withoutFlag).run();
+
+        assertEquals(List.of(List.of("k"), List.of(), List.of("z")), withFlag.messages.stream()
+                .map(response -> keys(ReadRowsAssembler.rows(List.of(response), false))).toList());
+        assertEquals("r00999", withFlag.messages.get(1).getLastScannedRowKey().toStringUtf8());
+        assertEquals(List.of(List.of("k"), List.of("z")), withoutFlag.messages.stream()
+                .map(response -> keys(ReadRowsAssembler.rows(List.of(response), false))).toList());
+    }
+
+    @Test
     void aCancelledReadStopsDuringARunOfFilteredOutRows() {
         for (int i = 0; i < 2 * BigtableReadRowsStream.SCANNED_ROWS_PER_REPORT; i++) {
             mutate("drop%05d".formatted(i), set("a", "x", 1000, "drop"));

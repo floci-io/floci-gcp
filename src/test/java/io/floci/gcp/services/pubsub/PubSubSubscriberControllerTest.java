@@ -2253,6 +2253,168 @@ class PubSubSubscriberControllerTest {
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
     }
 
+    private static final String ONCE_SUB = "projects/p1/subscriptions/once";
+    private static final String PUSH_WITH_EXACTLY_ONCE =
+            "A subscription cannot have push config set with exactly once delivery configured.";
+    private static final String BIGQUERY_WITH_EXACTLY_ONCE =
+            "A subscription cannot have bigquery config set with exactly once delivery configured.";
+    private static final String BACKOFF_OUT_OF_BOUNDS = "The value for minimum_backoff is out of bounds. You passed"
+            + " 11m40s in the request, but the value must be between 0 and 10m.";
+    private static final String RETENTION_OUT_OF_BOUNDS = "The value for message retention duration is out of"
+            + " bounds. You passed 1s in the request, but the value must be between 10m and 744h.";
+
+    private static Subscription.Builder exactlyOnce() {
+        return Subscription.newBuilder().setEnableExactlyOnceDelivery(true);
+    }
+
+    private static PushConfig.Builder pushed() {
+        return PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook");
+    }
+
+    private static PushConfig.Builder pushedWithoutAccountAndWithAnUnknownVersion() {
+        return pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()).putAttributes(VERSION, "v9");
+    }
+
+    private static BigQueryConfig.Builder table() {
+        return BigQueryConfig.newBuilder().setTable("p1.dataset.table");
+    }
+
+    private static RetryPolicy.Builder backoffOfSevenHundredSeconds() {
+        return RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromSeconds(700));
+    }
+
+    private RecordingObserver<Subscription> createOnce(Subscription.Builder subscription) {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        if (subscription.getTopic().isEmpty()) {
+            subscription.setTopic("projects/p1/topics/t1");
+        }
+        controller.createSubscription(subscription.setName(ONCE_SUB).build(), created);
+        return created;
+    }
+
+    private RecordingObserver<Subscription> updateOnce(Subscription.Builder subscription, String... paths) {
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription.setName(ONCE_SUB))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
+    }
+
+    private RecordingObserver<Empty> modifyPushConfig(String subscription, PushConfig.Builder pushConfig) {
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription(subscription).setPushConfig(pushConfig).build(), modified);
+        return modified;
+    }
+
+    @Test
+    void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOnCreate() {
+        service.createTopic("projects/p1/topics/t1");
+
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(createOnce(exactlyOnce().setBigqueryConfig(table())), BIGQUERY_WITH_EXACTLY_ONCE);
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed()).setBigqueryConfig(table())),
+                PUSH_WITH_EXACTLY_ONCE);
+        // Before the filter, the OIDC account, the endpoint version and the lookup of the topic.
+        assertRefused(createOnce(exactlyOnce().setTopic("projects/p1/topics/none").setFilter("bogus ::")
+                .setPushConfig(pushedWithoutAccountAndWithAnUnknownVersion())), PUSH_WITH_EXACTLY_ONCE);
+        // After the retention, the expiration policy and the retry policy.
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())
+                .setMessageRetentionDuration(Durations.fromSeconds(1))), RETENTION_OUT_OF_BOUNDS);
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed()).setExpirationPolicy(ttlSeconds(3600))),
+                "The value for expiration duration is too small. You passed 1h in the request, but the minimum"
+                        + " value is 24h.");
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())
+                .setRetryPolicy(backoffOfSevenHundredSeconds())), BACKOFF_OUT_OF_BOUNDS);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        // Attributes alone make no push subscription.
+        Subscription created = createOnce(exactlyOnce()
+                .setPushConfig(PushConfig.newBuilder().putAttributes(VERSION, "v1"))).values.get(0);
+        assertTrue(created.getEnableExactlyOnceDelivery());
+        // Before the lookup of the name.
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+    }
+
+    @Test
+    void modifyPushConfigRefusesAnEndpointOnASubscriptionWithExactlyOnceDelivery() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(exactlyOnce());
+
+        assertRefused(modifyPushConfig(ONCE_SUB, pushed()), PUSH_WITH_EXACTLY_ONCE);
+        // Before the OIDC account and the endpoint version.
+        assertRefused(modifyPushConfig(ONCE_SUB, pushedWithoutAccountAndWithAnUnknownVersion()),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        assertNull(modifyPushConfig(ONCE_SUB, PushConfig.newBuilder()).error.get());
+        assertNull(modifyPushConfig(ONCE_SUB, PushConfig.newBuilder().putAttributes(VERSION, "v1")).error.get());
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(
+                modifyPushConfig("projects/p1/subscriptions/none", pushed()).error.get()).getCode());
+    }
+
+    @Test
+    void updateThatLeavesPushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefused() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(exactlyOnce());
+        Subscription.Builder push = Subscription.newBuilder().setPushConfig(pushed());
+
+        assertRefused(updateOnce(push.clone(), "push_config"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(push.clone(), "push_config.push_endpoint"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(Subscription.newBuilder().setBigqueryConfig(table()), "bigquery_config"),
+                BIGQUERY_WITH_EXACTLY_ONCE);
+        // Before the OIDC account and the endpoint version.
+        assertRefused(updateOnce(Subscription.newBuilder()
+                .setPushConfig(pushedWithoutAccountAndWithAnUnknownVersion()), "push_config"), PUSH_WITH_EXACTLY_ONCE);
+        // After the retry policy and the retention.
+        assertRefused(updateOnce(push.clone().setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "push_config", "retry_policy"), BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(updateOnce(push.clone().setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "push_config", "message_retention_duration"), RETENTION_OUT_OF_BOUNDS);
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        // A push config outside the mask is not read.
+        assertNull(updateOnce(push.clone().putLabels("a", "b"), "labels").error.get());
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        // One request can turn exactly-once delivery off and set an endpoint, and the other way round.
+        Subscription pushing = updateOnce(push.clone(), "enable_exactly_once_delivery", "push_config").values.get(0);
+        assertFalse(pushing.getEnableExactlyOnceDelivery());
+        assertEquals("http://127.0.0.1:1/hook", pushing.getPushConfig().getPushEndpoint());
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(exactlyOnce().setPushConfig(pushed()), "enable_exactly_once_delivery", "push_config"),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertNull(updateOnce(Subscription.newBuilder(), "enable_exactly_once_delivery").error.get());
+        Subscription pulling = updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "push_config").values.get(0);
+        assertTrue(pulling.getEnableExactlyOnceDelivery());
+        assertTrue(pulling.getPushConfig().getPushEndpoint().isEmpty());
+    }
+
+    @Test
+    void exactlyOnceDeliveryOutsideTheMaskIsNotReadWhenAnUpdateSetsAnEndpoint() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+
+        Subscription pushing = updateOnce(exactlyOnce().setPushConfig(pushed()), "push_config").values.get(0);
+
+        assertFalse(pushing.getEnableExactlyOnceDelivery());
+        assertEquals("http://127.0.0.1:1/hook", pushing.getPushConfig().getPushEndpoint());
+    }
+
+    @Test
+    void exactlyOnceDeliveryIsRefusedOnASubscriptionThatDeliversToBigQuery() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder().setBigqueryConfig(table()));
+
+        // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), BIGQUERY_WITH_EXACTLY_ONCE);
+        // An update over gRPC does not clear the BigQuery config that its mask names.
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config"),
+                BIGQUERY_WITH_EXACTLY_ONCE);
+        assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
+    }
+
     private static final class RecordingObserver<T> implements StreamObserver<T> {
         private final List<T> values = new CopyOnWriteArrayList<>();
         private final AtomicReference<Throwable> error = new AtomicReference<>();

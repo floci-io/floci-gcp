@@ -350,6 +350,11 @@ request and answers with the one the subscription has. As in Pub/Sub, a push sub
 leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
 the request, for a pull subscription too. floci-gcp sends the same request body for every version.
 
+A subscription with exactly-once delivery can only be pulled. A push endpoint or a BigQuery config together
+with `enable_exactly_once_delivery` is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on
+an `UpdateSubscription` whose mask names one of them. One update can turn exactly-once delivery off and set a
+push endpoint.
+
 ## Subscription Expiration Policy
 
 A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.

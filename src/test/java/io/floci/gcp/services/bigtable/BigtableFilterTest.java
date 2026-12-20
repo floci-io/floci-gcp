@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -272,6 +273,25 @@ class BigtableFilterTest {
         assertEquals(2, BigtableFilter.compile(doubling).apply(KEY, big).size());
     }
 
+    @Test
+    void theReadLimitAppliesToTheCellsAFilterReturnsNotToThoseItCopiesOnTheWay() {
+        RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
+        RowFilter doubling = interleave(passAll, passAll);
+        List<FilterCell> twoHundredMiB = mebibyteCells(200);
+        List<FilterCell> overTheLimit = mebibyteCells(257);
+
+        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
+                () -> BigtableFilter.compile(passAll).apply(KEY, overTheLimit)).getGrpcCode());
+        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class, () -> BigtableFilter.compile(
+                RowFilter.newBuilder().setColumnQualifierRegexFilter(bytes("q")).build()).apply(KEY, overTheLimit))
+                .getGrpcCode());
+        assertTrue(BigtableFilter.compile(passAll).matches(KEY, overTheLimit));
+        assertEquals(1, BigtableFilter.compile(chain(doubling,
+                RowFilter.newBuilder().setCellsPerRowLimitFilter(1).build())).apply(KEY, twoHundredMiB).size());
+        assertEquals(400, BigtableFilter.compile(chain(doubling,
+                RowFilter.newBuilder().setStripValueTransformer(true).build())).apply(KEY, twoHundredMiB).size());
+    }
+
     private static List<FilterCell> apply(RowFilter filter) {
         return BigtableFilter.compile(filter).apply(KEY, ROW);
     }
@@ -283,6 +303,13 @@ class BigtableFilterTest {
     private static RowFilter interleave(RowFilter... filters) {
         return RowFilter.newBuilder().setInterleave(RowFilter.Interleave.newBuilder()
                 .addAllFilters(List.of(filters))).build();
+    }
+
+    /** {@code count} cells of one column, in wire order, sharing one 1 MiB value. */
+    private static List<FilterCell> mebibyteCells(int count) {
+        ByteString value = ByteString.copyFrom(new byte[1 << 20]);
+        return IntStream.range(0, count)
+                .mapToObj(i -> new FilterCell("a", bytes("q"), count - i, value, List.of())).toList();
     }
 
     private static FilterCell cell(String family, String qualifier, long timestamp, String value) {

@@ -267,7 +267,7 @@ public class BigtableDataService {
                 byte[] stored = rows.get(table, key);
                 List<FilterCell> cells = stored == null ? List.of() : BigtableFilter.cells(BigtableRow.parse(stored));
                 boolean matched = predicate == null
-                        ? !cells.isEmpty() : !predicate.apply(request.getRowKey(), cells).isEmpty();
+                        ? !cells.isEmpty() : predicate.matches(request.getRowKey(), cells);
                 List<Mutation> mutations = matched ? request.getTrueMutationsList() : request.getFalseMutationsList();
                 if (!mutations.isEmpty()) {
                     writeRow(table, schema, key, stored, mutations, serverTimestamp(schema.getGranularity()));

@@ -52,6 +52,11 @@ final class BigtableFilter {
     static final long MAX_ROW_OUTPUT_BYTES = 256L << 20;
     /** What a cell costs beyond its family, qualifier and value, so copies of empty cells add up too. */
     private static final int CELL_OVERHEAD_BYTES = 64;
+    /**
+     * The most cells Interleaves and sinks hold for one row while the filter runs: as many as fit in the read limit at
+     * {@link #CELL_OVERHEAD_BYTES} each. Copies of a cell share its value, so a copy costs only that overhead.
+     */
+    private static final long MAX_CELL_COPIES = MAX_ROW_OUTPUT_BYTES / CELL_OVERHEAD_BYTES;
 
     private final Node root;
 
@@ -99,35 +104,50 @@ final class BigtableFilter {
         return cells;
     }
 
-    /** The cells the filter outputs for a row, in wire order, including what sinks send straight to the output. */
+    /**
+     * The cells a read returns for a row, in wire order, including what sinks send straight to the output. Fails when
+     * they pass {@link #MAX_ROW_OUTPUT_BYTES}, counting a family, qualifier and value plus
+     * {@link #CELL_OVERHEAD_BYTES} for each.
+     */
     List<FilterCell> apply(ByteString rowKey, List<FilterCell> cells) {
         Sunk sunk = new Sunk();
         List<FilterCell> out = root.apply(rowKey, cells, sunk);
-        if (sunk.cells.isEmpty()) {
-            return out;
+        if (!sunk.cells.isEmpty()) {
+            List<FilterCell> merged = new ArrayList<>(out);
+            merged.addAll(sunk.cells);
+            merged.sort(WIRE_ORDER);
+            out = merged;
         }
-        checkOutputSize(rowKey, sunk.bytes, out);
-        List<FilterCell> merged = new ArrayList<>(out);
-        merged.addAll(sunk.cells);
-        merged.sort(WIRE_ORDER);
-        return merged;
+        long bytes = 0;
+        for (FilterCell cell : out) {
+            bytes += CELL_OVERHEAD_BYTES + cell.family().length() + cell.qualifier().size() + cell.value().size();
+        }
+        if (bytes > MAX_ROW_OUTPUT_BYTES) {
+            throw tooLarge(rowKey);
+        }
+        return out;
+    }
+
+    /** Whether the filter outputs any cell for a row, sinks included, as a CheckAndMutateRow predicate. */
+    boolean matches(ByteString rowKey, List<FilterCell> cells) {
+        Sunk sunk = new Sunk();
+        return !root.apply(rowKey, cells, sunk).isEmpty() || !sunk.cells.isEmpty();
     }
 
     /**
-     * Adds the size of {@code cells} to {@code bytes} and fails once the total passes
-     * {@link #MAX_ROW_OUTPUT_BYTES}. Interleaves and sinks copy cells, so a small filter could otherwise multiply a
-     * row past what the heap holds.
+     * Fails when {@code held} cells plus {@code cells} pass {@link #MAX_CELL_COPIES}. Interleaves and sinks copy
+     * cells, so a small filter could otherwise multiply a row past what the heap holds. A later filter may still
+     * narrow the row, so what is held on the way is not checked against the read limit.
      */
-    private static long checkOutputSize(ByteString rowKey, long bytes, List<FilterCell> cells) {
-        long total = bytes;
-        for (FilterCell cell : cells) {
-            total += CELL_OVERHEAD_BYTES + cell.family().length() + cell.qualifier().size() + cell.value().size();
+    private static void checkCopies(ByteString rowKey, long held, List<FilterCell> cells) {
+        if (held + cells.size() > MAX_CELL_COPIES) {
+            throw tooLarge(rowKey);
         }
-        if (total > MAX_ROW_OUTPUT_BYTES) {
-            throw GcpException.failedPrecondition("The row filter output for row '" + rowKey.toStringUtf8()
-                    + "' exceeds the limit of 256 MB per row");
-        }
-        return total;
+    }
+
+    private static GcpException tooLarge(ByteString rowKey) {
+        return GcpException.failedPrecondition("The row filter output for row '" + rowKey.toStringUtf8()
+                + "' exceeds the limit of 256 MB per row");
     }
 
     @FunctionalInterface
@@ -135,10 +155,9 @@ final class BigtableFilter {
         List<FilterCell> apply(ByteString rowKey, List<FilterCell> in, Sunk sunk);
     }
 
-    /** The cells sinks send straight to the output, and their size so far. */
+    /** The cells sinks send straight to the output. */
     private static final class Sunk {
         private final List<FilterCell> cells = new ArrayList<>();
-        private long bytes;
     }
 
     /** {@code depth} counts the Chains, Interleaves and Conditions around the filter. */
@@ -157,7 +176,7 @@ final class BigtableFilter {
                     throw BigtableErrors.invalidArgument("sink cannot be used within a Condition");
                 }
                 yield (key, in, sunk) -> {
-                    sunk.bytes = checkOutputSize(key, sunk.bytes, in);
+                    checkCopies(key, sunk.cells.size(), in);
                     sunk.cells.addAll(in);
                     return List.of();
                 };
@@ -273,10 +292,9 @@ final class BigtableFilter {
         }
         return (key, in, sunk) -> {
             List<FilterCell> out = new ArrayList<>();
-            long bytes = 0;
             for (Node node : nodes) {
                 List<FilterCell> branch = node.apply(key, in, sunk);
-                bytes = checkOutputSize(key, bytes, branch);
+                checkCopies(key, out.size(), branch);
                 out.addAll(branch);
             }
             out.sort(WIRE_ORDER);

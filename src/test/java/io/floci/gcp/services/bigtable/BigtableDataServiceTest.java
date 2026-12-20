@@ -417,6 +417,21 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void aCancelledReadStopsWithinAThousandScannedRowsWhateverTheFilterKeeps() {
+        for (int i = 0; i < 3 * BigtableReadRowsStream.SCANNED_ROWS_PER_REPORT; i++) {
+            mutate("r%05d".formatted(i), set("a", "x", 1000, i % 500 == 0 ? "keep" : "drop"));
+        }
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        observer.cancelAfterChecks(1);
+
+        data.readRows(request().setFilter(RowFilter.newBuilder().setValueRegexFilter(bytes("keep"))).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+
+        assertTrue(observer.messages.isEmpty());
+        assertFalse(observer.completed);
+    }
+
+    @Test
     void checkAndMutateRowAppliesTheBranchThePredicateSelects() {
         mutate("r1", set("a", "x", 1000, "v"));
         RowFilter valueIsV = RowFilter.newBuilder().setValueRegexFilter(bytes("v")).build();

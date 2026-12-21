@@ -2415,6 +2415,101 @@ class PubSubSubscriberControllerTest {
         assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
     }
 
+    private static String badAckDeadline(int seconds) {
+        return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
+                + " 600 seconds.";
+    }
+
+    private static Subscription.Builder ackDeadline(int seconds) {
+        return Subscription.newBuilder().setAckDeadlineSeconds(seconds);
+    }
+
+    @Test
+    void createRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        for (int seconds : List.of(-1, 1, 9, 601, Integer.MAX_VALUE)) {
+            assertRefused(createOnce(ackDeadline(seconds)), badAckDeadline(seconds));
+        }
+        // Before the filter.
+        assertRefused(createOnce(ackDeadline(700).setFilter("bogus ::")), badAckDeadline(700));
+        // After the dead letter policy and the lookup of the topic.
+        assertRefused(createOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3))),
+                tooFewAttempts(3));
+        assertNotFound(createOnce(ackDeadline(700).setTopic("projects/p1/topics/none")),
+                "Topic not found: projects/p1/topics/none");
+        // After the retry policy and the check of exactly-once delivery.
+        assertRefused(createOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds())),
+                BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(createOnce(ackDeadline(5).setEnableExactlyOnceDelivery(true).setPushConfig(pushed())),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        assertEquals(600, createOnce(ackDeadline(600)).values.get(0).getAckDeadlineSeconds());
+        // After the lookup of the name.
+        assertEquals(Status.Code.ALREADY_EXISTS,
+                Status.fromThrowable(createOnce(ackDeadline(700)).error.get()).getCode());
+        service.deleteSubscription(ONCE_SUB);
+        assertEquals(10, createOnce(ackDeadline(10)).values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void createStoresTenSecondsForASubscriptionThatNamesNoAckDeadline() {
+        service.createTopic("projects/p1/topics/t1");
+
+        assertEquals(10, createOnce(Subscription.newBuilder()).values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(ackDeadline(45));
+
+        for (int seconds : List.of(-1, 9, 601)) {
+            assertRefused(updateOnce(ackDeadline(seconds), "ack_deadline_seconds"), badAckDeadline(seconds));
+        }
+        // Before the retention and the dead letter policy.
+        assertRefused(updateOnce(ackDeadline(5).setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "ack_deadline_seconds", "message_retention_duration"), badAckDeadline(5));
+        assertRefused(updateOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3)),
+                "ack_deadline_seconds", "dead_letter_policy"), badAckDeadline(5));
+        // After the retry policy, the lookup of the subscription and the paths of the mask.
+        assertRefused(updateOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "ack_deadline_seconds"), BACKOFF_OUT_OF_BOUNDS);
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(ackDeadline(5).setName("projects/p1/subscriptions/none"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertRefused(updateOnce(ackDeadline(5), "ack_deadline_seconds", "dead_letter_policy.bogus"),
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        assertRefused(updateOnce(ackDeadline(5).setFilter("attributes:x"), "ack_deadline_seconds", "filter"),
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: the 'filter' field in the"
+                        + " Subscription is not mutable.");
+        assertEquals(45, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+
+        // A deadline outside the mask is not read.
+        Subscription labelled = updateOnce(ackDeadline(700).putLabels("team", "a"), "labels").values.get(0);
+        assertEquals(Map.of("team", "a"), labelled.getLabelsMap());
+        assertEquals(45, labelled.getAckDeadlineSeconds());
+        assertEquals(600, updateOnce(ackDeadline(600), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, updateOnce(ackDeadline(10), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateStoresTenSecondsForAnAckDeadlineThatTheMaskNamesAndTheRequestDoesNot() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(ackDeadline(45));
+
+        Subscription updated = updateOnce(Subscription.newBuilder(), "ack_deadline_seconds").values.get(0);
+
+        assertEquals(10, updated.getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
     private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";
     private static final String ATTEMPTS_PATH = "dead_letter_policy.max_delivery_attempts";
     private static final String DEAD_LETTER_TOPIC_PATH = "dead_letter_policy.dead_letter_topic";

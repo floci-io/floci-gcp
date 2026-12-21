@@ -474,10 +474,10 @@ public class PubSubService {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
+        int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
-        int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : MIN_ACK_DEADLINE_SECONDS;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
@@ -529,6 +529,8 @@ public class PubSubService {
             }
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
             SubscriptionDeadLetterPolicy.requireKnownPaths(updateMask.getPathsList());
+            int ackDeadline = updateMask.getPathsList().contains("ack_deadline_seconds")
+                    ? subscriptionAckDeadline(subProto.getAckDeadlineSeconds()) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
             Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -578,7 +580,7 @@ public class PubSubService {
             }
             for (String path : updateMask.getPathsList()) {
                 switch (path) {
-                    case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(subProto.getAckDeadlineSeconds());
+                    case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(ackDeadline);
                     case "labels" -> stored.setLabels(subProto.getLabelsMap().isEmpty() ? null
                             : new java.util.HashMap<>(subProto.getLabelsMap()));
                     case "retain_acked_messages" -> stored.setRetainAckedMessages(subProto.getRetainAckedMessages());
@@ -697,6 +699,11 @@ public class PubSubService {
             SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
                     : SubscriptionExpiration.Mask.of(protoMaskPaths);
             SubscriptionDeadLetterPolicy.requireKnownPaths(protoMaskPaths);
+            // A PATCH without a mask keeps the deadline when it names none.
+            boolean ackDeadlineMasked = replaceAll ? ackDeadlineSeconds != 0
+                    : masked(updateMaskPaths, "ack_deadline_seconds");
+            int ackDeadline = ackDeadlineMasked
+                    ? subscriptionAckDeadline(ackDeadlineSeconds) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
             Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -728,11 +735,7 @@ public class PubSubService {
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                     blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
-            if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
-                if (ackDeadlineSeconds > 0) {
-                    stored.setAckDeadlineSeconds(ackDeadlineSeconds);
-                }
-            }
+            stored.setAckDeadlineSeconds(ackDeadline);
             if (replaceAll || masked(updateMaskPaths, "labels")) {
                 stored.setLabels(emptyToNull(labels));
             }
@@ -1054,6 +1057,11 @@ public class PubSubService {
                     + " and " + MAX_ACK_DEADLINE_SECONDS + " seconds.");
         }
         return (int) ackDeadlineSeconds;
+    }
+
+    // Pub/Sub stores its shortest deadline for a request that names none.
+    private static int subscriptionAckDeadline(int requested) {
+        return requested == 0 ? MIN_ACK_DEADLINE_SECONDS : validateSubscriptionAckDeadlineSeconds(requested);
     }
 
     // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push

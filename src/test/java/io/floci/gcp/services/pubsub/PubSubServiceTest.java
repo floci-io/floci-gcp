@@ -2292,10 +2292,12 @@ class PubSubServiceTest {
         service.shutdownExecutors();
         service = newService(null);
         service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 3600, null, false,
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 600, null, false,
                 null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
 
+        // No request stores this deadline. A subscription saved before the range was checked can have it.
         StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
+        subscription.setAckDeadlineSeconds(3600);
 
         assertEquals(Duration.ofSeconds(600), service.pushRequestTimeout(subscription));
     }

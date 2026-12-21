@@ -306,6 +306,30 @@ class BigtableFilterTest {
                 RowFilter.newBuilder().setStripValueTransformer(true).build())).apply(KEY, twoHundredMiB).size());
     }
 
+    @Test
+    void interleavesAndSinksFailOnceTheyHoldTooManyCopiesWhateverTheFilterReturns() {
+        RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
+        RowFilter doubling = interleave(passAll, passAll);
+        // Twenty doublings of the four cells of ROW hold 4194304 copies, as many as a filter may hold.
+        RowFilter.Chain.Builder twentyDoublings = RowFilter.Chain.newBuilder();
+        for (int i = 0; i < 20; i++) {
+            twentyDoublings.addFilters(doubling);
+        }
+        RowFilter atTheBound = RowFilter.newBuilder().setChain(twentyDoublings).build();
+        RowFilter sink = RowFilter.newBuilder().setSink(true).build();
+        BigtableFilter doublingPastTheBound = BigtableFilter.compile(chain(atTheBound, doubling,
+                RowFilter.newBuilder().setCellsPerRowLimitFilter(1).build()));
+        BigtableFilter sinkingPastTheBound = BigtableFilter.compile(
+                interleave(chain(atTheBound, sink), chain(atTheBound, sink)));
+
+        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
+                () -> doublingPastTheBound.apply(KEY, ROW)).getGrpcCode());
+        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
+                () -> doublingPastTheBound.matches(KEY, ROW)).getGrpcCode());
+        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
+                () -> sinkingPastTheBound.matches(KEY, ROW)).getGrpcCode());
+    }
+
     private static List<FilterCell> apply(RowFilter filter) {
         return BigtableFilter.compile(filter).apply(KEY, ROW);
     }

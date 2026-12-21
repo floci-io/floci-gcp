@@ -365,6 +365,21 @@ request it leaves a policy that never expires.
 
 floci does not delete a subscription when its TTL passes.
 
+## Subscription Dead-Letter Policy
+
+A `deadLetterPolicy` names a `deadLetterTopic` of the form `projects/{project}/topics/{topic}` that exists.
+`maxDeliveryAttempts` is 5 to 100, and 0 or unset stores 5. `CreateSubscription`, and an `UpdateSubscription`
+whose mask names the policy, answer `INVALID_ARGUMENT` for a policy without a topic, another form of name or a
+value out of range, and `NOT_FOUND` for a topic that does not exist. Pub/Sub's rules for the topic ID itself
+are not checked.
+
+The mask `dead_letter_policy.dead_letter_topic` or `dead_letter_policy.max_delivery_attempts` changes that
+field of the policy the subscription has. The mask `dead_letter_policy` without a policy in the request
+removes the policy.
+
+A dead-letter topic that is deleted later stays in the policy. A message that reaches `maxDeliveryAttempts`
+is then redelivered and not forwarded.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message

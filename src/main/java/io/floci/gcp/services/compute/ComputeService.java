@@ -42,7 +42,7 @@ public class ComputeService {
     private static final Set<String> LABELLED = Set.of("instances", "disks", "images", "snapshots", "addresses", "forwardingRules");
     private static final Set<String> IAM_POLICY_COLLECTIONS = Set.of("instances", "disks", "images", "snapshots", "subnetworks", "resourcePolicies");
     private static final Set<String> GLOBAL_AGGREGATED_COLLECTIONS = Set.of(
-            "backendServices", "forwardingRules", "healthChecks", "targetHttpProxies", "urlMaps");
+            "addresses", "backendServices", "forwardingRules", "healthChecks", "targetHttpProxies", "urlMaps");
     private final ProjectAwareStorageBackend<ComputeProject> store;
     private final EmulatorConfig config;
     private final ServiceRegistry registry;

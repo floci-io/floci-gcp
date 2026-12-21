@@ -1537,6 +1537,24 @@ class PubSubRestIntegrationTest {
                 .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
     }
 
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationHasNoTopicRetentionOverRest() {
+        String project = "pubsub-rest-subscription-state-old";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        // Releases before the REST duration check stored the text of the request.
+        service.createTopic(topic, null, "soon");
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0]", not(hasKey("topicMessageRetentionDuration")));
+    }
+
     private static String deadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return "\"deadLetterPolicy\": {\"deadLetterTopic\": \"" + topic + "\", \"maxDeliveryAttempts\": "
                 + maxDeliveryAttempts + "}";

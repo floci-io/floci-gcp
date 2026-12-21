@@ -2555,6 +2555,17 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1", null, "soon");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
     void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
         String topic = "projects/p1/topics/t1";
         service.createTopic(topic, null, "600s");

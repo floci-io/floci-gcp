@@ -7,8 +7,10 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.GetSnapshotRequest;
 import com.google.pubsub.v1.GetSubscriptionRequest;
 import com.google.pubsub.v1.ListSubscriptionsRequest;
 import com.google.pubsub.v1.ListSubscriptionsResponse;
@@ -22,6 +24,7 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.SeekResponse;
+import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
@@ -2577,6 +2580,29 @@ class PubSubSubscriberControllerTest {
         service.deleteTopic(topic);
         assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
         assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void createSnapshotOverGrpcWithoutANameAnswersTheNameItGave() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+
+        RecordingObserver<Snapshot> created = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription(ONCE_SUB).putLabels("team", "a").build(), created);
+
+        Snapshot snapshot = created.values.get(0);
+        assertTrue(snapshot.getName().matches("projects/p1/snapshots/once-[0-9a-f]{16}"), snapshot.getName());
+        assertEquals("projects/p1/topics/t1", snapshot.getTopic());
+        assertEquals(Map.of("team", "a"), snapshot.getLabelsMap());
+        RecordingObserver<Snapshot> read = new RecordingObserver<>();
+        controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot.getName()).build(), read);
+        assertEquals(snapshot, read.values.get(0));
+
+        RecordingObserver<Snapshot> missing = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/none").build(), missing);
+        assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
     }
 
     private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";

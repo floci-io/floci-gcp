@@ -469,6 +469,19 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void checkAndMutateRowLimitsEachBranchToMaxMutationsOnItsOwn() {
+        Mutation delete = Mutation.newBuilder().setDeleteFromColumn(Mutation.DeleteFromColumn.newBuilder()
+                .setFamilyName("a").setColumnQualifier(bytes("q"))).build();
+        List<Mutation> limit = Collections.nCopies(BigtableDataService.MAX_MUTATIONS, delete);
+
+        assertDoesNotThrow(() -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addAllTrueMutations(limit).addAllFalseMutations(limit).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).addAllTrueMutations(limit).addTrueMutations(delete)
+                .build()));
+    }
+
+    @Test
     void readModifyWriteRowAppendsAndIncrementsInOrder() {
         mutate("r1", set("a", "s", 5000, "ab"), Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder()
                 .setFamilyName("a").setColumnQualifier(bytes("n")).setTimestampMicros(1000)
@@ -625,6 +638,25 @@ class BigtableDataServiceTest {
         assertEquals(3, stats.getCellsReturnedCount());
         assertEquals(2, stats.getRowsSeenCount());
         assertEquals(3, stats.getCellsSeenCount());
+        assertTrue(observer.completed);
+    }
+
+    @Test
+    void readRowsCountsRowsTheFilterDropsAsSeen() {
+        mutate("k1", set("a", "x", 1000, "v"));
+        mutate("k2", set("b", "x", 1000, "v"));
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(request().setRequestStatsView(ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL)
+                .setFilter(RowFilter.newBuilder().setFamilyNameRegexFilter("a")).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+
+        ReadIterationStats stats = observer.messages.getLast().getRequestStats().getFullReadStatsView()
+                .getReadIterationStats();
+        assertEquals(1, stats.getRowsReturnedCount());
+        assertEquals(1, stats.getCellsReturnedCount());
+        assertEquals(2, stats.getRowsSeenCount());
+        assertEquals(2, stats.getCellsSeenCount());
         assertTrue(observer.completed);
     }
 

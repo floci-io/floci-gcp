@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -1259,5 +1260,121 @@ class BigQueryRestIntegrationTest {
                 .then().statusCode(200)
                 .body("location", equalTo("US"))
                 .body("$", not(hasKey("defaultTableExpirationMs")));
+    }
+
+    private static final String CONSTRAINED_TABLE = """
+            {"tableReference": {"tableId": "%s"}, "schema": {"fields": [
+              {"name": "label", "type": "STRING", "maxLength": "10"},
+              {"name": "amount", "type": "NUMERIC", "precision": "5", "scale": "2"},
+              {"name": "blob", "type": "BYTES", "maxLength": 4}]}}
+            """;
+
+    @Test
+    @Order(26)
+    void columnConstraintsRoundTripOverTheWire() {
+        given().contentType("application/json").body("{\"datasetReference\": {\"datasetId\": \"constraints\"}}")
+                .when().post(BASE + "/datasets").then().statusCode(200);
+        given().contentType("application/json").body(CONSTRAINED_TABLE.formatted("rt"))
+                .when().post(BASE + "/datasets/constraints/tables")
+                .then().statusCode(200)
+                .body("schema.fields[0].maxLength", equalTo("10"))
+                .body("schema.fields[1].precision", equalTo("5"))
+                .body("schema.fields[1].scale", equalTo("2"))
+                .body("schema.fields[2].maxLength", equalTo("4"));
+        given().when().get(BASE + "/datasets/constraints/tables/rt")
+                .then().statusCode(200)
+                .body("schema.fields[0].maxLength", equalTo("10"))
+                .body("schema.fields[1].precision", equalTo("5"));
+        // The provider PATCHes the schema back unchanged on every update.
+        given().contentType("application/json")
+                .body("{\"schema\": {\"fields\": [{\"name\": \"label\", \"type\": \"STRING\", \"maxLength\": \"12\"}]}}")
+                .when().patch(BASE + "/datasets/constraints/tables/rt")
+                .then().statusCode(200)
+                .body("schema.fields[0].maxLength", equalTo("12"));
+    }
+
+    @Test
+    @Order(27)
+    void invalidColumnConstraintsAreRejected() {
+        given().contentType("application/json")
+                .body("""
+                        {"tableReference": {"tableId": "bad"}, "schema": {"fields": [
+                          {"name": "n", "type": "INT64", "maxLength": "5"}]}}
+                        """)
+                .when().post(BASE + "/datasets/constraints/tables")
+                .then().statusCode(400)
+                .body("error.errors[0].reason", equalTo("invalid"))
+                .body("error.message", containsString("maxLength is only allowed for STRING and BYTES"));
+    }
+
+    @Test
+    @Order(28)
+    void insertAllRejectsValuesThatBreakAColumnConstraint() {
+        given().contentType("application/json").body(CONSTRAINED_TABLE.formatted("ins"))
+                .when().post(BASE + "/datasets/constraints/tables").then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("""
+                        {"rows": [{"json": {"label": "this is too long", "amount": "1"}}]}
+                        """)
+                .when().post(BASE + "/datasets/constraints/tables/ins/insertAll")
+                .then().statusCode(200)
+                .body("insertErrors", hasSize(1))
+                .body("insertErrors[0].index", equalTo(0))
+                .body("insertErrors[0].errors[0].reason", equalTo("invalid"))
+                .body("insertErrors[0].errors[0].location", equalTo("label"));
+
+        given().contentType("application/json")
+                .body("""
+                        {"skipInvalidRows": true, "rows": [
+                          {"json": {"label": "fine", "amount": "1.125", "blob": "AAAA"}},
+                          {"json": {"label": "this is too long"}},
+                          {"json": {"label": "big", "amount": "1000"}},
+                          {"json": {"label": "bytes", "blob": "AAAAAAA="}}]}
+                        """)
+                .when().post(BASE + "/datasets/constraints/tables/ins/insertAll")
+                .then().statusCode(200)
+                .body("insertErrors", hasSize(3))
+                .body("insertErrors.index", equalTo(List.of(1, 2, 3)))
+                .body("insertErrors[1].errors[0].location", equalTo("amount"))
+                .body("insertErrors[2].errors[0].location", equalTo("blob"));
+
+        given().when().get(BASE + "/datasets/constraints/tables/ins/data")
+                .then().statusCode(200)
+                .body("totalRows", equalTo("1"))
+                .body("rows[0].f.v", equalTo(Arrays.asList("fine", "1.13", "AAAA")));
+    }
+
+    @Test
+    @Order(29)
+    void jsonLinesLoadCountsConstraintViolationsAsBadRecords() {
+        given().contentType("application/json").body(CONSTRAINED_TABLE.formatted("loaded"))
+                .when().post(BASE + "/datasets/constraints/tables").then().statusCode(200);
+        String job = """
+                {"configuration": {"load": {"sourceFormat": "NEWLINE_DELIMITED_JSON", "maxBadRecords": %d,
+                  "destinationTable": {"datasetId": "constraints", "tableId": "loaded"}}}}
+                """;
+        byte[] data = "{\"label\": \"ok\"}\n{\"label\": \"this is too long\"}\n".getBytes();
+
+        String strict = given().contentType("application/json").body(job.formatted(0))
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs?uploadType=resumable")
+                .then().statusCode(200).extract().header("Location");
+        given().header("Content-Range", "bytes 0-" + (data.length - 1) + "/" + data.length)
+                .contentType("application/octet-stream").body(data)
+                .when().put(strict.substring(strict.indexOf("/upload/")))
+                .then().statusCode(200)
+                .body("status.errorResult.reason", equalTo("invalid"))
+                .body("status.errorResult.message", containsString("errors: 1"));
+
+        String lenient = given().contentType("application/json").body(job.formatted(1))
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs?uploadType=resumable")
+                .then().statusCode(200).extract().header("Location");
+        given().header("Content-Range", "bytes 0-" + (data.length - 1) + "/" + data.length)
+                .contentType("application/octet-stream").body(data)
+                .when().put(lenient.substring(lenient.indexOf("/upload/")))
+                .then().statusCode(200)
+                .body("status.errorResult", nullValue())
+                .body("statistics.load.badRecords", equalTo("1"))
+                .body("statistics.load.outputRows", equalTo("1"));
     }
 }

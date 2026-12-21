@@ -1653,6 +1653,50 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(39)
+    void ackDeadlineOutsideTenToSixHundredSecondsIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-sub"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try {
+            topicAdminClient.createTopic(topicName);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                        subscription.clone().setAckDeadlineSeconds(seconds).build()))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThatThrownBy(() -> subscriptionAdminClient.getSubscription(subName))
+                    .isInstanceOf(NotFoundException.class);
+
+            assertThat(subscriptionAdminClient.createSubscription(
+                    subscription.clone().setAckDeadlineSeconds(600).build()).getAckDeadlineSeconds()).isEqualTo(600);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> updateAckDeadline(subscription.clone().setAckDeadlineSeconds(seconds)))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(600);
+            assertThat(updateAckDeadline(subscription.clone().setAckDeadlineSeconds(45)).getAckDeadlineSeconds())
+                    .isEqualTo(45);
+            // The mask without a deadline stores ten seconds.
+            assertThat(updateAckDeadline(subscription.clone()).getAckDeadlineSeconds()).isEqualTo(10);
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(10);
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    private static Subscription updateAckDeadline(Subscription.Builder subscription) {
+        return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build());
+    }
+
     private static DeadLetterPolicy deadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return DeadLetterPolicy.newBuilder()
                 .setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts).build();

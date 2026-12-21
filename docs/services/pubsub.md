@@ -380,6 +380,12 @@ removes the policy. Over gRPC a path in JSON spelling, such as `deadLetterPolicy
 A dead-letter topic that is deleted later stays in the policy. A message that reaches `maxDeliveryAttempts`
 is then redelivered and not forwarded.
 
+## Subscription Ack Deadline
+
+`ackDeadlineSeconds` is 10 to 600, and 0 or unset stores 10. `CreateSubscription`, and an `UpdateSubscription`
+whose mask names it, answer `INVALID_ARGUMENT` for a value out of range. An update whose mask names it
+stores 10 when the request has no value.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message

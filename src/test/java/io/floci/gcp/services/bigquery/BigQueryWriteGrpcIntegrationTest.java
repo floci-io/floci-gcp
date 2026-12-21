@@ -498,6 +498,33 @@ class BigQueryWriteGrpcIntegrationTest {
                 .then().statusCode(200).body("totalRows", equalTo("1"));
     }
 
+    @Test
+    @Order(18)
+    void writeStreamSchemaCarriesColumnConstraints() {
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "constrained_schema"},
+                 "schema": {"fields": [
+                   {"name": "label", "type": "STRING", "maxLength": "5"},
+                   {"name": "amount", "type": "NUMERIC", "precision": "5", "scale": "2"},
+                   {"name": "nested", "type": "RECORD", "fields": [
+                     {"name": "code", "type": "BYTES", "maxLength": "8"},
+                     {"name": "big", "type": "BIGNUMERIC", "precision": "40", "scale": "38"}]}]}}
+                """).when().post(BASE + "/datasets/writes/tables").then().statusCode(200);
+        String table = "projects/" + PROJECT + "/datasets/writes/tables/constrained_schema";
+
+        WriteStream full = write.getWriteStream(GetWriteStreamRequest.newBuilder()
+                .setName(table + "/streams/_default").setView(WriteStreamView.FULL).build());
+        TableFieldSchema label = full.getTableSchema().getFields(0);
+        assertEquals(5, label.getMaxLength());
+        TableFieldSchema amount = full.getTableSchema().getFields(1);
+        assertEquals(5, amount.getPrecision());
+        assertEquals(2, amount.getScale());
+        TableFieldSchema nested = full.getTableSchema().getFields(2);
+        assertEquals(8, nested.getFields(0).getMaxLength());
+        assertEquals(40, nested.getFields(1).getPrecision());
+        assertEquals(38, nested.getFields(1).getScale());
+    }
+
     private static ByteString arrowFixture(String name) throws Exception {
         try (java.io.InputStream in = BigQueryWriteGrpcIntegrationTest.class
                 .getResourceAsStream("/bigquery/arrow/" + name)) {

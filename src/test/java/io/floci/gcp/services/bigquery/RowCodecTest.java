@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RowCodecTest {
@@ -399,7 +401,7 @@ class RowCodecTest {
 
     @Test
     void numericPrecisionAndScaleBoundsAreChecked() {
-        // NUMERIC: 1 <= P-S <= 29 and 0 <= S <= 9
+        // NUMERIC: 0 <= S <= 9 and max(1, S) <= P <= S + 29
         assertEquals("10", normalizedField(constrained("NUMERIC", null, "10", null, null)).getPrecision());
         assertEquals("29", normalizedField(constrained("NUMERIC", null, "29", "0", null)).getPrecision());
         assertEquals("38", normalizedField(constrained("NUMERIC", null, "38", "9", null)).getPrecision());
@@ -407,12 +409,40 @@ class RowCodecTest {
                 invalidSchemaMessage(constrained("NUMERIC", null, "20", "10", null)));
         assertEquals("Field c: scale for NUMERIC must be between 0 and 9, got -1",
                 invalidSchemaMessage(constrained("NUMERIC", null, "20", "-1", null)));
-        assertEquals("Field c: precision - scale for NUMERIC must be between 1 and 29, got 30",
+        assertEquals("Field c: precision for NUMERIC with scale 0 must be between 1 and 29, got 30",
                 invalidSchemaMessage(constrained("NUMERIC", null, "30", "0", null)));
-        assertEquals("Field c: precision - scale for NUMERIC must be between 1 and 29, got 0",
-                invalidSchemaMessage(constrained("NUMERIC", null, "5", "5", null)));
-        assertEquals("Field c: precision - scale for NUMERIC must be between 1 and 29, got 0",
+        assertEquals("Field c: precision for NUMERIC with scale 0 must be between 1 and 29, got 0",
                 invalidSchemaMessage(constrained("NUMERIC", null, "0", null, null)));
+        assertEquals("Field c: precision for NUMERIC with scale 5 must be between 5 and 34, got 4",
+                invalidSchemaMessage(constrained("NUMERIC", null, "4", "5", null)));
+        assertEquals("Field c: precision for NUMERIC with scale 9 must be between 9 and 38, got 39",
+                invalidSchemaMessage(constrained("NUMERIC", null, "39", "9", null)));
+    }
+
+    @Test
+    void precisionEqualToScaleIsValid() {
+        assertEquals("2", normalizedField(constrained("NUMERIC", null, "2", "2", null)).getPrecision());
+        assertEquals("9", normalizedField(constrained("NUMERIC", null, "9", "9", null)).getPrecision());
+        assertEquals("38", normalizedField(constrained("BIGNUMERIC", null, "38", "38", null)).getPrecision());
+        assertEquals("38", normalizedField(constrained("BIGNUMERIC", null, "38", "38", null)).getScale());
+    }
+
+    @Test
+    void numericWithPrecisionEqualToScaleAcceptsOnlyFractions() {
+        TableFieldSchema field = constrained("NUMERIC", null, "2", "2", null);
+        assertEquals("0.99", write(field, "0.99"));
+        assertEquals("-0.99", write(field, "-0.99"));
+        assertTrue(((String) write(field, "1")).startsWith("ERROR: Value out of range for field c"));
+        // 0.995 rounds up to 1.00, which is out of range
+        assertTrue(((String) write(field, "0.995")).startsWith("ERROR: Value out of range for field c"));
+        assertEquals("0.98", write(constrained("NUMERIC", null, "2", "2", "ROUND_HALF_EVEN"), "0.985"));
+    }
+
+    @Test
+    void bigNumericWithPrecisionEqualToScaleAcceptsOnlyFractions() {
+        TableFieldSchema field = constrained("BIGNUMERIC", null, "38", "38", null);
+        assertEquals("0." + "9".repeat(38), write(field, "0." + "9".repeat(38)));
+        assertTrue(((String) write(field, "1")).startsWith("ERROR: Value out of range for field c"));
     }
 
     @Test
@@ -422,10 +452,10 @@ class RowCodecTest {
         assertEquals("38", normalizedField(constrained("BIGNUMERIC", null, "38", "0", null)).getPrecision());
         assertEquals("Field c: scale for BIGNUMERIC must be between 0 and 38, got 39",
                 invalidSchemaMessage(constrained("BIGNUMERIC", null, "77", "39", null)));
-        assertEquals("Field c: precision - scale for BIGNUMERIC must be between 1 and 38, got 39",
+        assertEquals("Field c: precision for BIGNUMERIC with scale 0 must be between 1 and 38, got 39",
                 invalidSchemaMessage(constrained("BIGNUMERIC", null, "39", "0", null)));
-        assertEquals("Field c: precision - scale for BIGNUMERIC must be between 1 and 38, got 0",
-                invalidSchemaMessage(constrained("BIGNUMERIC", null, "38", "38", null)));
+        assertEquals("Field c: precision for BIGNUMERIC with scale 38 must be between 38 and 76, got 77",
+                invalidSchemaMessage(constrained("BIGNUMERIC", null, "77", "38", null)));
     }
 
     @Test
@@ -553,6 +583,65 @@ class RowCodecTest {
     void numericRejectsUnparseableTextWhenPrecisionIsDeclared() {
         assertEquals("ERROR: Cannot convert value to NUMERIC (bad value): abc",
                 write(constrained("NUMERIC", null, "5", "2", null), "abc"));
+    }
+
+    @Test
+    void roundingModeWithoutPrecisionRoundsToTheTypesOwnScale() {
+        TableFieldSchema halfEven = constrained("NUMERIC", null, null, null, "ROUND_HALF_EVEN");
+        assertEquals("1", write(halfEven, "1.0000000005"));
+        assertEquals("1.000000002", write(halfEven, "1.0000000015"));
+        TableFieldSchema halfAway = constrained("NUMERIC", null, null, null, "ROUND_HALF_AWAY_FROM_ZERO");
+        assertEquals("1.000000001", write(halfAway, "1.0000000005"));
+        assertEquals("1.000000002", write(halfAway, "1.0000000015"));
+        assertEquals("-1.000000001", write(halfAway, "-1.0000000005"));
+        // an integer part beyond the type's own 29 digits is out of range
+        assertTrue(((String) write(halfAway, "1" + "0".repeat(29))).startsWith("ERROR: Value out of range"));
+    }
+
+    @Test
+    void bigNumericRoundingModeWithoutPrecisionRoundsToScale38() {
+        String half = "0." + "0".repeat(38) + "5";
+        assertEquals("0", write(constrained("BIGNUMERIC", null, null, null, "ROUND_HALF_EVEN"), half));
+        assertEquals("0." + "0".repeat(37) + "1",
+                write(constrained("BIGNUMERIC", null, null, null, "ROUND_HALF_AWAY_FROM_ZERO"), half));
+    }
+
+    @Test
+    void bigNumericRoundingModeWithoutPrecisionUsesTheFullBigNumericRange() {
+        TableFieldSchema field = constrained("BIGNUMERIC", null, null, null, "ROUND_HALF_EVEN");
+        assertEquals("4" + "0".repeat(38), write(field, "4E+38"));
+        assertEquals("-4" + "0".repeat(38), write(field, "-4E+38"));
+        String outside = "ERROR: Value out of range for field c: ";
+        assertEquals(outside + "6E+38 is outside the BIGNUMERIC range", write(field, "6E+38"));
+        assertEquals(outside + "-6E+38 is outside the BIGNUMERIC range", write(field, "-6E+38"));
+        // 40 integer digits fail the digit pre-check
+        assertTrue(((String) write(field, "1E+39")).startsWith(outside));
+    }
+
+    @Test
+    void unspecifiedRoundingModeCountsAsAbsent() {
+        assertNull(normalizedField(constrained("STRING", null, null, null, "ROUNDING_MODE_UNSPECIFIED"))
+                .getRoundingMode());
+        TableFieldSchema numeric = normalizedField(constrained("NUMERIC", null, null, null, "ROUNDING_MODE_UNSPECIFIED"));
+        assertNull(numeric.getRoundingMode());
+        // no rounding and no check, like a field that declares nothing
+        assertEquals("1.123456789123", write(constrained("NUMERIC", null, null, null, "ROUNDING_MODE_UNSPECIFIED"),
+                "1.123456789123"));
+        assertEquals("abc", write(constrained("NUMERIC", null, null, null, "ROUNDING_MODE_UNSPECIFIED"), "abc"));
+    }
+
+    @Test
+    void craftedExponentsDoNotHangDecimalCoercion() {
+        TableFieldSchema field = constrained("NUMERIC", null, "5", "2", null);
+        TableFieldSchema roundingOnly = constrained("NUMERIC", null, null, null, "ROUND_HALF_EVEN");
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertTrue(((String) write(field, "1E+999999999")).startsWith("ERROR: Value out of range for field c"));
+            assertEquals("0", write(field, "1E-999999999"));
+            assertTrue(((String) write(roundingOnly, "1E+999999999")).startsWith("ERROR: Value out of range"));
+            assertEquals("0", write(roundingOnly, "1E-999999999"));
+            assertEquals("0", write(field, "0E+999999999"));
+            assertTrue(((String) write(field, "-1E+999999999")).startsWith("ERROR: Value out of range"));
+        });
     }
 
     @Test

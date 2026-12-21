@@ -11,6 +11,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -89,6 +90,7 @@ final class RowCodec {
         Long precision = constraintNumber(field.getPrecision(), "precision", name);
         Long scale = constraintNumber(field.getScale(), "scale", name);
         String roundingMode = field.getRoundingMode() == null || field.getRoundingMode().isBlank()
+                || "ROUNDING_MODE_UNSPECIFIED".equals(field.getRoundingMode())
                 ? null : field.getRoundingMode();
         boolean decimal = "NUMERIC".equals(type) || "BIGNUMERIC".equals(type);
         if (maxLength != null) {
@@ -112,17 +114,18 @@ final class RowCodec {
         }
         if (precision != null) {
             boolean big = "BIGNUMERIC".equals(type);
-            long maxIntegerDigits = big ? 38 : 29;
+            long maxExtraDigits = big ? 38 : 29;
             long maxScale = big ? 38 : 9;
             long effectiveScale = scale == null ? 0 : scale;
             if (scale != null && (scale < 0 || scale > maxScale)) {
                 throw invalidSchema("Field " + name + ": scale for " + type + " must be between 0 and " + maxScale
                         + ", got " + scale);
             }
-            long integerDigits = precision - effectiveScale;
-            if (integerDigits < 1 || integerDigits > maxIntegerDigits) {
-                throw invalidSchema("Field " + name + ": precision - scale for " + type + " must be between 1 and "
-                        + maxIntegerDigits + ", got " + integerDigits);
+            long minPrecision = Math.max(1, effectiveScale);
+            long maxPrecision = effectiveScale + maxExtraDigits;
+            if (precision < minPrecision || precision > maxPrecision) {
+                throw invalidSchema("Field " + name + ": precision for " + type + " with scale " + effectiveScale
+                        + " must be between " + minPrecision + " and " + maxPrecision + ", got " + precision);
             }
             copy.setPrecision(Long.toString(precision));
             if (scale != null) {
@@ -379,7 +382,7 @@ final class RowCodec {
             }
             case "NUMERIC", "BIGNUMERIC" -> {
                 String text = (String) storedAsText(type, raw);
-                if (field.getPrecision() == null) {
+                if (field.getPrecision() == null && field.getRoundingMode() == null) {
                     return text;
                 }
                 return constrainedDecimal(field, text);
@@ -390,10 +393,29 @@ final class RowCodec {
         }
     }
 
-    /** Rounds to the declared scale and rejects a value with too many integer digits. */
+    /** BIGNUMERIC's range: 2^255 - 1 and -2^255, both with scale 38. */
+    private static final BigDecimal BIGNUMERIC_MAX = new BigDecimal(BigInteger.TWO.pow(255).subtract(BigInteger.ONE), 38);
+    private static final BigDecimal BIGNUMERIC_MIN = new BigDecimal(BigInteger.TWO.pow(255).negate(), 38);
+
+    /**
+     * Rounds to the declared scale and rejects a value with too many integer digits. Without a
+     * precision (only a roundingMode) the type's own scale (9 or 38) and integer-digit limit apply.
+     */
     private static String constrainedDecimal(TableFieldSchema field, String text) {
-        long precision = Long.parseLong(field.getPrecision());
-        long scale = field.getScale() == null ? 0 : Long.parseLong(field.getScale());
+        boolean big = "BIGNUMERIC".equals(field.getType());
+        long scale;
+        long integerDigits;
+        if (field.getPrecision() == null) {
+            scale = big ? 38 : 9;
+            // BIGNUMERIC reaches 39 integer digits (5.78E+38); the exact bounds are checked after rounding.
+            integerDigits = big ? 39 : 29;
+        } else {
+            long precision = Long.parseLong(field.getPrecision());
+            scale = field.getScale() == null ? 0 : Long.parseLong(field.getScale());
+            integerDigits = precision - scale;
+        }
+        String declared = field.getPrecision() == null ? field.getType()
+                : field.getType() + "(" + field.getPrecision() + ", " + scale + ")";
         BigDecimal value;
         try {
             value = new BigDecimal(text.trim());
@@ -401,16 +423,37 @@ final class RowCodec {
             throw new IllegalArgumentException("Cannot convert value to " + field.getType()
                     + " (bad value): " + text, e);
         }
-        RoundingMode mode = "ROUND_HALF_EVEN".equals(field.getRoundingMode())
-                ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP;
-        BigDecimal rounded = value.setScale((int) scale, mode);
-        BigDecimal limit = BigDecimal.TEN.pow((int) (precision - scale));
-        if (rounded.abs().compareTo(limit) >= 0) {
-            throw new IllegalArgumentException("Value out of range for field " + field.getName() + ": "
-                    + field.getType() + "(" + precision + ", " + scale + ") allows at most "
-                    + (precision - scale) + " integer digits, got " + text);
+        boolean ownRange = big && field.getPrecision() == null;
+        IllegalArgumentException outOfRange = new IllegalArgumentException(ownRange
+                ? "Value out of range for field " + field.getName() + ": " + text + " is outside the BIGNUMERIC range"
+                : "Value out of range for field " + field.getName() + ": " + declared + " allows at most "
+                + integerDigits + " integer digits, got " + text);
+        try {
+            if (value.signum() == 0) {
+                return "0";
+            }
+            // Decided from precision and scale alone, so a crafted exponent never reaches setScale.
+            long valueIntegerDigits = (long) value.precision() - value.scale();
+            if (valueIntegerDigits > integerDigits) {
+                throw outOfRange;
+            }
+            if (valueIntegerDigits <= -(scale + 1)) {
+                return "0";
+            }
+            RoundingMode mode = "ROUND_HALF_EVEN".equals(field.getRoundingMode())
+                    ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP;
+            BigDecimal rounded = value.setScale((int) scale, mode);
+            boolean tooLarge = ownRange
+                    ? rounded.compareTo(BIGNUMERIC_MAX) > 0 || rounded.compareTo(BIGNUMERIC_MIN) < 0
+                    : rounded.abs().compareTo(BigDecimal.TEN.pow((int) integerDigits)) >= 0;
+            if (tooLarge) {
+                throw outOfRange;
+            }
+            return rounded.stripTrailingZeros().toPlainString();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("Cannot convert value to " + field.getType()
+                    + " (bad value): " + text, e);
         }
-        return rounded.stripTrailingZeros().toPlainString();
     }
 
     private static Object storedAsText(String type, Object raw) {

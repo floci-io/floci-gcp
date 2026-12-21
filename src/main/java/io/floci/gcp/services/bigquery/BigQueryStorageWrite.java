@@ -845,6 +845,15 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
         if (field.getDescription() != null) {
             proto.setDescription(field.getDescription());
         }
+        if (field.getMaxLength() != null) {
+            proto.setMaxLength(Long.parseLong(field.getMaxLength()));
+        }
+        if (field.getPrecision() != null) {
+            proto.setPrecision(Long.parseLong(field.getPrecision()));
+        }
+        if (field.getScale() != null) {
+            proto.setScale(Long.parseLong(field.getScale()));
+        }
         if (field.getFields() != null) {
             field.getFields().forEach(child -> proto.addFields(field(child)));
         }

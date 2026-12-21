@@ -360,6 +360,61 @@ class BigQueryServiceTest {
     }
 
     @Test
+    void createTableAcceptsPrecisionEqualToScale() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(
+                constrainedField("n", "NUMERIC", null, "2", "2"),
+                constrainedField("b", "BIGNUMERIC", null, "38", "38"))));
+        Table created = service.createTable(PROJECT, DATASET, table);
+        assertEquals("2", created.getSchema().getFields().get(0).getScale());
+        assertEquals("38", created.getSchema().getFields().get(1).getScale());
+    }
+
+    @Test
+    void insertAllEnforcesPrecisionEqualToScale() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(constrainedField("n", "NUMERIC", null, "2", "2"))));
+        service.createTable(PROJECT, DATASET, table);
+
+        List<Map<String, Object>> errors = service.insertAll(PROJECT, DATASET, TABLE, List.of(
+                new BigQueryService.InsertRow(0, Map.of("n", "0.99")),
+                new BigQueryService.InsertRow(1, Map.of("n", "1")),
+                new BigQueryService.InsertRow(2, Map.of("n", "0.995"))), true, false);
+
+        assertEquals(2, errors.size());
+        assertEquals(1, errors.get(0).get("index"));
+        assertEquals(2, errors.get(1).get("index"));
+        List<TableRow> rows = service.listTableData(PROJECT, DATASET, TABLE).rows();
+        assertEquals(1, rows.size());
+        assertEquals("0.99", rows.get(0).getF().get(0).getV());
+    }
+
+    @Test
+    void insertAllRoundsToTheTypeScaleWhenOnlyARoundingModeIsDeclared() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        TableFieldSchema halfEven = constrainedField("even", "NUMERIC", null, null, null);
+        halfEven.setRoundingMode("ROUND_HALF_EVEN");
+        TableFieldSchema halfAway = constrainedField("away", "NUMERIC", null, null, null);
+        halfAway.setRoundingMode("ROUND_HALF_AWAY_FROM_ZERO");
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(halfEven, halfAway)));
+        service.createTable(PROJECT, DATASET, table);
+
+        List<Map<String, Object>> errors = service.insertAll(PROJECT, DATASET, TABLE, List.of(
+                new BigQueryService.InsertRow(0, Map.of("even", "1.0000000005", "away", "1.0000000005"))), false, false);
+
+        assertEquals(List.of(), errors);
+        List<TableRow> rows = service.listTableData(PROJECT, DATASET, TABLE).rows();
+        assertEquals("1", rows.get(0).getF().get(0).getV());
+        assertEquals("1.000000001", rows.get(0).getF().get(1).getV());
+    }
+
+    @Test
     void insertAllEnforcesRequiredFields() {
         service.createDataset(PROJECT, newDataset(DATASET));
         Table table = new Table();

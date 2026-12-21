@@ -1,6 +1,6 @@
 # Shared Core Settings
 
-This emulator uses floci-core 0.3.0. Shared settings live under `floci-gcp.*` and use the same environment-variable prefix as the emulator's other settings.
+This emulator uses floci-core 0.4.0. Shared settings live under `floci-gcp.*` and use the same environment-variable prefix as the emulator's other settings.
 
 ## Canonical settings
 
@@ -10,6 +10,7 @@ Use these names for new configuration. Defaults below include bundled `applicati
 |---|---|---|---|
 | `floci-gcp.storage.mode` | `FLOCI_GCP_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
 | `floci-gcp.storage.persistent-path` | `FLOCI_GCP_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
+| `floci-gcp.storage.memory.load-on-start` | `FLOCI_GCP_STORAGE_MEMORY_LOAD_ON_START` | `false` | Load existing JSON seed files when memory stores open; memory writes remain in memory. |
 | `floci-gcp.storage.prune-volumes-on-delete` | `FLOCI_GCP_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove named Docker volumes on resource deletion in persistent modes. Memory mode always removes them, regardless of this flag. |
 | `floci-gcp.storage.wal.compaction-interval-ms` | `FLOCI_GCP_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
 | `floci-gcp.storage.hybrid.flush-interval` | `FLOCI_GCP_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Fallback hybrid flush interval for stores without a per-service interval, as a duration. |
@@ -19,6 +20,10 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci-gcp.tls.enabled` | `FLOCI_GCP_TLS_ENABLED` | `false` | Enable TLS. |
 | `floci-gcp.tls.https-port` | `FLOCI_GCP_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |
 | `floci-gcp.jackson.max-string-length` | `FLOCI_GCP_JACKSON_MAX_STRING_LENGTH` | `100000000` | JSON string-length limit for core-configured request mappers; see scope below. |
+
+## Memory seed files
+
+With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an existing `<name>.json` file once when a store opens. Missing files start empty; unreadable or invalid seeds fail store initialization. Memory changes are not written back, and reset preserves the seed for a fresh process or factory to load again. WAL snapshots and journals are not seed inputs.
 
 ## Jackson string length
 

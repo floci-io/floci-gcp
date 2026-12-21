@@ -211,6 +211,7 @@ class StorageFactoryLockTest {
         CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
         CoreStorageConfig.Hybrid hybrid = mock(CoreStorageConfig.Hybrid.class);
         when(config.storage()).thenReturn(storage);
+        lenient().when(storage.memory()).thenReturn(() -> false);
         lenient().when(storage.hybrid()).thenReturn(hybrid);
         lenient().when(hybrid.flushInterval()).thenReturn(Duration.ofSeconds(5));
         when(storage.mode()).thenReturn(mode);

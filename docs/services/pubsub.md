@@ -366,22 +366,41 @@ What is checked, in this order:
 1. Exactly-once delivery next to a BigQuery config is `INVALID_ARGUMENT` (see above).
 2. `use_topic_schema` and `use_table_schema` together, or a `table` that is not `{project}.{dataset}.{table}`
    (also read: `{project}:{dataset}.{table}`, and a domain-scoped project such as `example.com:p.d.t`), are
-   `INVALID_ARGUMENT`.
+   `INVALID_ARGUMENT`. A project has a dot only in the domain-scoped form `{domain}:{project}`, so `p.d.t.extra`
+   or `a.b.d.t` is malformed, not read as project `p.d`, and is refused before BigQuery is asked.
 3. A push endpoint together with a BigQuery config is `INVALID_ARGUMENT`. On an update, the config and the endpoint
    the update leaves are checked, so one update can switch a push subscription to BigQuery by clearing the
    endpoint. `ModifyPushConfig` with an endpoint on a BigQuery subscription is `INVALID_ARGUMENT`.
 4. The table has to exist, in the project of the table string (which can be another project than the
    subscription's): a missing table or dataset is `NOT_FOUND` ("The BigQuery table or dataset specified cannot be
    found.").
-5. The schema has to fit, otherwise `INVALID_ARGUMENT`. Without a table schema (`use_topic_schema` is the same,
+5. The table has to be a table: a view, materialized view, external table or snapshot is `INVALID_ARGUMENT`
+   ("The BigQuery table {table} is a VIEW, not a table.").
+6. The schema has to fit, otherwise `INVALID_ARGUMENT`. Without a table schema (`use_topic_schema` is the same,
    as floci-gcp has no topic schemas) the table needs a `data` column of type `BYTES`, `STRING` or `JSON` that is
    not `REPEATED`, and no other `REQUIRED` column. With `write_metadata`, a `subscription_name`, `message_id`,
    `publish_time` (`TIMESTAMP`) or `attributes` (`STRING` or `JSON`) column the table has must have that type and
    not be `REPEATED`; a metadata column the table lacks is not an error. With `use_table_schema`, column names can
    only use letters, numbers and underscores. Names are matched without regard to case.
 
-`UpdateSubscription` stores a `bigquery_config` its mask names, and a masked config that is not sent removes it,
-as `PATCH` over REST does. The table is looked up again only when the mask names `bigquery_config`.
+`UpdateSubscription` stores a `bigquery_config` its mask names, over gRPC and over REST (where the mask paths are
+read in camelCase or snake_case):
+
+- The root mask `bigquery_config` replaces the whole config, and a root mask without a config in the request
+  removes it, as `PATCH` over REST does.
+- A mask that names children (`bigquery_config.write_metadata`) changes only the named fields among `table`,
+  `use_topic_schema`, `use_table_schema`, `write_metadata`, `drop_unknown_fields` and `service_account_email`, and
+  keeps the rest of the stored config. The merged config is checked as a whole, so one that has no valid table is
+  `INVALID_ARGUMENT`; on a subscription without a config the children merge onto an empty one.
+- A mask that names only `bigquery_config.state` (output only) changes nothing.
+
+The table is looked up again only when the mask names `bigquery_config` or one of its writable children.
+
+Over REST a request body is read strictly: a `bigqueryConfig` flag has to be a JSON boolean (the strings `"true"`
+and `"false"` also pass), and `table` and `serviceAccountEmail` have to be strings. Anything else is
+`INVALID_ARGUMENT` with the text of Pub/Sub, for example
+`Invalid value at 'bigquery_config.write_metadata' (TYPE_BOOL), "yes"` (`subscription.bigquery_config...` on an
+update). The config of a subscription that is already stored is read as it is.
 
 `state` is output only: a value a client sends is dropped. It is `ACTIVE` once the checks pass, and
 `PERMISSION_DENIED` when the BigQuery service is disabled (`floci-gcp.services.bigquery.enabled=false`), in which

@@ -137,6 +137,27 @@ class PubSubBigQueryConfigIntegrationTest {
                 .setSubscription(subscriptionName("updated")).build()).getBigqueryConfig().getTable());
     }
 
+    @Test
+    void childMasksMergeOntoTheStoredConfigAndTheOutputOnlyStateNamesNothing() {
+        subscriber.createSubscription(subscription("merged", PROJECT + ".ds.events").toBuilder()
+                .setBigqueryConfig(BigQueryConfig.newBuilder().setTable(PROJECT + ".ds.events")
+                        .setDropUnknownFields(true)).build());
+        Subscription metadata = Subscription.newBuilder().setName(subscriptionName("merged"))
+                .setBigqueryConfig(BigQueryConfig.newBuilder().setWriteMetadata(true)).build();
+
+        Subscription updated = subscriber.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(metadata).setUpdateMask(FieldMask.newBuilder()
+                        .addPaths("bigquery_config.write_metadata")).build());
+        Subscription unchanged = subscriber.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName(subscriptionName("merged")))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("bigquery_config.state")).build());
+
+        assertEquals(PROJECT + ".ds.events", updated.getBigqueryConfig().getTable());
+        assertEquals(true, updated.getBigqueryConfig().getWriteMetadata());
+        assertEquals(true, updated.getBigqueryConfig().getDropUnknownFields());
+        assertEquals(updated, unchanged);
+    }
+
     private static Subscription subscription(String id, String table) {
         return Subscription.newBuilder().setName(subscriptionName(id)).setTopic(TOPIC)
                 .setBigqueryConfig(BigQueryConfig.newBuilder().setTable(table)).build();

@@ -45,6 +45,10 @@ public class PubSubBigQueryWriter implements BigQueryExportWriter {
             }
             throw e;
         }
+        if (table.getType() != null && !"TABLE".equals(table.getType())) {
+            throw GcpException.invalidArgument("The BigQuery table " + exportConfig.table() + " is a "
+                    + table.getType() + ", not a table.");
+        }
         Optional<String> mismatch = BigQueryMessageRows.incompatibility(table.getSchema(), exportConfig);
         if (mismatch.isPresent()) {
             throw GcpException.invalidArgument("The schema of BigQuery table " + exportConfig.table()

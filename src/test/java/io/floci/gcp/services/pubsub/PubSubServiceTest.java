@@ -3344,6 +3344,220 @@ class PubSubServiceTest {
         assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
     }
 
+    private Map<String, Object> richBigQueryConfig() {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("table", "p1.d1.t1");
+        config.put("useTableSchema", true);
+        config.put("dropUnknownFields", true);
+        config.put("serviceAccountEmail", "sa@x");
+        return config;
+    }
+
+    @Test
+    void grpcChildMaskChangesOnlyTheNamedFieldAndKeepsTheTableAndTheOtherFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        // The request carries another table, which the mask does not name.
+        grpcUpdate(grpcBigQuery("p1.d1.other"), "bigquery_config.write_metadata");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("writeMetadata", true);
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1"), writer.validated);
+    }
+
+    @Test
+    void grpcChildMaskOnTheTableAloneKeepsTheStoredFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        grpcUpdate(grpcBigQuery("p1.d1.t2"), "bigquery_config.table");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("table", "p1.d1.t2");
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t2"), writer.validated);
+    }
+
+    @Test
+    void grpcMaskOfTheOutputOnlyStateChangesNothingAndNeverClearsTheConfig() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+        writer.state = BigQueryConfig.State.ACTIVE;
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).build(), "bigquery_config.state");
+
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertEquals(richBigQueryConfig(), stored.getBigQueryConfig());
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(stored));
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void grpcChildMaskOnASubscriptionWithoutAConfigMergesOntoAnEmptyOne() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        GcpException noTable = refused(() -> grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config.write_metadata"));
+        assertEquals("INVALID_ARGUMENT", noTable.getGcpStatus());
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+
+        grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config.table");
+
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void grpcChildMaskThatLeavesNoValidTableIsRefusedAndChangesNothing() {
+        useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+
+        GcpException e = refused(() -> grpcUpdate(
+                Subscription.newBuilder().setName(BQ_SUB).setBigqueryConfig(BigQueryConfig.getDefaultInstance()).build(),
+                "bigquery_config.table"));
+
+        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void restChildMaskChangesOnlyTheNamedFieldAndKeepsTheTableAndTheOtherFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        // The body carries another table, which the mask does not name; both spellings of the mask are read.
+        restUpdate(null, Map.of("table", "p1.d1.other", "writeMetadata", true), "bigqueryConfig.writeMetadata");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("writeMetadata", true);
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        restUpdate(null, Map.of("writeMetadata", false), "bigquery_config.write_metadata");
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1", "p1.d1.t1"), writer.validated);
+    }
+
+    @Test
+    void restChildMaskOnTheTableAloneKeepsTheStoredFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        restUpdate(null, Map.of("table", "p1.d1.t2", "writeMetadata", true), "bigqueryConfig.table");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("table", "p1.d1.t2");
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t2"), writer.validated);
+    }
+
+    @Test
+    void restMaskOfTheOutputOnlyStateChangesNothingAndNeverClearsTheConfig() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        restUpdate(null, Map.of("state", "ACTIVE"), "bigqueryConfig.state");
+        restUpdate(null, null, "bigqueryConfig.state");
+
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void restChildMaskOnASubscriptionWithoutAConfigMergesOntoAnEmptyOne() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        GcpException noTable = refused(() -> restUpdate(null, Map.of("writeMetadata", true),
+                "bigqueryConfig.writeMetadata"));
+        assertEquals("INVALID_ARGUMENT", noTable.getGcpStatus());
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+
+        restUpdate(null, Map.of("table", "p1.d1.t1"), "bigqueryConfig.table");
+
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void aRootMaskStillReplacesTheWholeConfigAndAnUnsentRootClearsIt() {
+        useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+
+        restUpdate(null, Map.of("table", "p1.d1.t2"), "bigqueryConfig");
+        assertEquals(Map.of("table", "p1.d1.t2"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).build(), "bigquery_config");
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void aStoredConfigOfAnOlderVersionWithNoKnownKeyStillCountsAsBigQueryForAPushUpdate() {
+        useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        // A version that kept the state in the map.
+        StoredSubscription legacy = subStore.get(BQ_SUB).orElseThrow();
+        legacy.setBigQueryConfig(new LinkedHashMap<>(Map.of("state", "ACTIVE")));
+        subStore.put(BQ_SUB, legacy);
+
+        GcpException grpc = refused(() -> grpcUpdate(Subscription.newBuilder().setName(BQ_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(), "push_config"));
+        GcpException rest = refused(() -> restUpdate(RACED_HOOK, null, "pushConfig"));
+        GcpException modify = refused(() -> service.modifyPushConfig(BQ_SUB, RACED_HOOK, null));
+
+        assertEquals("INVALID_ARGUMENT", grpc.getGcpStatus());
+        assertEquals(PUSH_WITH_BIGQUERY, grpc.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, rest.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, modify.getMessage());
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("endsOfASubscription")
+    void aDeleteOrDetachThatRacesARecreateLeavesTheStateOfTheNewSubscription(
+            String name, Consumer<PubSubService> end) throws Exception {
+        PausableSubscriptionStore store = new PausableSubscriptionStore();
+        RecordingExportWriter writer = useExportWriter();
+        service.shutdownExecutors();
+        subStore = store;
+        service = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(), iamService, clock,
+                new RecordingRetryExecutor(), PUSH_TIMEOUT, null, Duration.ZERO, writer);
+        service.createTopic(BQ_TOPIC);
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        store.armEndPause();
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            // The end has removed the subscription from the store and not its state yet.
+            Future<?> endCall = executor.submit(() -> end.accept(service));
+            try {
+                assertTrue(store.endEntered.await(5, TimeUnit.SECONDS), name + " never reached the store");
+                if (name.equals("detach")) {
+                    service.deleteSubscription(BQ_SUB);
+                }
+                writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+                createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+            } finally {
+                store.endRelease.countDown();
+            }
+            endCall.get(5, TimeUnit.SECONDS);
+        }
+
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(service.getSubscription(BQ_SUB)));
+    }
+
+    static Stream<Arguments> endsOfASubscription() {
+        return Stream.of(
+                Arguments.of("delete", (Consumer<PubSubService>) s -> s.deleteSubscription(BQ_SUB)),
+                Arguments.of("detach", (Consumer<PubSubService>) s -> s.detachSubscription(BQ_SUB)));
+    }
+
     @Test
     void updateThatSetsBigQueryOnAPushSubscriptionIsRefusedUnlessItClearsThePushEndpoint() {
         RecordingExportWriter writer = useExportWriter();
@@ -3522,10 +3736,36 @@ class PubSubServiceTest {
 
         final CountDownLatch entered = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
+        final CountDownLatch endEntered = new CountDownLatch(1);
+        final CountDownLatch endRelease = new CountDownLatch(1);
         private final AtomicBoolean armed = new AtomicBoolean();
+        private final AtomicBoolean endArmed = new AtomicBoolean();
 
         void armPause() {
             armed.set(true);
+        }
+
+        /** Pauses the first delete after it has removed the entry, or the first detaching put after it stored it. */
+        void armEndPause() {
+            endArmed.set(true);
+        }
+
+        @Override
+        public void delete(String key) {
+            super.delete(key);
+            pauseEnd();
+        }
+
+        private void pauseEnd() {
+            if (endArmed.compareAndSet(true, false)) {
+                endEntered.countDown();
+                try {
+                    assertTrue(endRelease.await(5, TimeUnit.SECONDS), "paused end was never released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
         }
 
         @Override
@@ -3540,6 +3780,9 @@ class PubSubServiceTest {
                 }
             }
             super.put(key, copy(value));
+            if (value.isDetached()) {
+                pauseEnd();
+            }
         }
 
         @Override

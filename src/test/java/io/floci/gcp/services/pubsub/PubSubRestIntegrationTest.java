@@ -14,6 +14,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -1471,6 +1472,131 @@ class PubSubRestIntegrationTest {
                 .when().put(base + "/subscriptions/by-topic-schema").then().statusCode(200)
                 .body("bigqueryConfig.useTopicSchema", equalTo(true))
                 .body("bigqueryConfig.state", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void bigQueryTableNamesWithAnExtraSeparatorAreRefusedBeforeTheLookupOverRest() {
+        String project = "pubsub-rest-bq-names";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+
+        for (String table : List.of(project + ".ds.plain.extra", "a.b.ds.plain")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", containsString("is not valid. Expected the form"));
+        }
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ":ds.plain\"}"))
+                .when().put(base + "/subscriptions/colon-form").then().statusCode(200);
+    }
+
+    @Test
+    void bigQueryViewsAndOtherNonTablesAreRefusedOverRest() {
+        String project = "pubsub-rest-bq-view";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "a_view"},
+                 "view": {"query": "SELECT 'x' AS data", "useLegacySql": false}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200).body("type", equalTo("VIEW"));
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.a_view\"}"),
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.a_view\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+    }
+
+    @Test
+    void bigQueryConfigOfARequestWithWronglyTypedValuesIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-types";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        String table = "\"table\": \"" + project + ".ds.plain\"";
+        String subscription = base + "/subscriptions/exporting";
+        given().contentType("application/json").body(bigQuerySubscription(project, "{" + table + "}"))
+                .when().put(subscription).then().statusCode(200);
+
+        // Create reads the config at 'bigquery_config', an update at 'subscription.bigquery_config'.
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"writeMetadata\": \"yes\"}"),
+                "Invalid value at 'bigquery_config.write_metadata' (TYPE_BOOL), \"yes\"");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": 12}"),
+                "Invalid value at 'bigquery_config.table' (TYPE_STRING), 12");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"serviceAccountEmail\": false}"),
+                "Invalid value at 'bigquery_config.service_account_email' (TYPE_STRING), false");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"dropUnknownFields\": 1}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "Invalid value at 'subscription.bigquery_config.drop_unknown_fields' (TYPE_BOOL), 1");
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": {\"a\": 1}}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}",
+                "Invalid value at 'subscription.bigquery_config.table' (table), Starting an object on a scalar field");
+        // The strings "true" and "false" are booleans, and nothing was changed by the refusals.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"writeMetadata\": \"true\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.writeMetadata", equalTo(true));
+    }
+
+    @Test
+    void childMasksOfTheBigQueryConfigMergeOntoTheStoredConfigOverRest() {
+        String project = "pubsub-rest-bq-merge";
+        String base = "/v1/projects/" + project;
+        String subscription = base + "/subscriptions/exporting";
+        createEventsTopic(project);
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\","
+                        + " \"useTableSchema\": true, \"dropUnknownFields\": true}"))
+                .when().put(subscription).then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.first"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true))
+                .body("bigqueryConfig.dropUnknownFields", equalTo(true));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.second\"}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true));
+        // The output-only state names nothing.
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"bigqueryConfig.state\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"));
+        // No table is left on a subscription that never had a config.
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/pulling").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/pulling",
+                "{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}",
+                "bigquery_config.table \"\" is not valid. Expected the form {projectId}.{datasetId}.{tableId}.");
     }
 
     @Test

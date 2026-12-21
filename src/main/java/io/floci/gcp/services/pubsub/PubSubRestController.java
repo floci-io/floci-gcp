@@ -181,7 +181,7 @@ public class PubSubRestController {
                 pushEndpoint(body),
                 pushOidcToken(body),
                 pushAttributes(body, "push_config"),
-                objectMap(body, "bigqueryConfig"),
+                bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
@@ -238,7 +238,7 @@ public class PubSubRestController {
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
                 pushAttributes,
-                objectMap(subscriptionBody, "bigqueryConfig"),
+                bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
@@ -728,6 +728,15 @@ public class PubSubRestController {
         Map<String, Object> oidcToken = pushConfig == null ? null : objectMap(pushConfig, "oidcToken");
         return oidcToken == null ? null : new PubSubService.PushOidcToken(
                 stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
+    }
+
+    // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.
+    private static Map<String, Object> bigQueryConfig(Map<String, Object> body, String configPath) {
+        Map<String, Object> config = objectMap(body, "bigqueryConfig");
+        if (config != null) {
+            BigQueryExportConfig.requireRestTypes(config, configPath);
+        }
+        return config;
     }
 
     private static Map<String, Object> retryPolicy(Map<String, Object> body) {

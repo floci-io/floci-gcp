@@ -632,30 +632,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     }
 
     private static Map<String, Object> storedBigQueryConfig(Subscription request) {
-        if (!request.hasBigqueryConfig()) {
-            return null;
-        }
-        BigQueryConfig config = request.getBigqueryConfig();
-        Map<String, Object> stored = new LinkedHashMap<>();
-        if (!config.getTable().isEmpty()) {
-            stored.put("table", config.getTable());
-        }
-        if (config.getUseTopicSchema()) {
-            stored.put("useTopicSchema", true);
-        }
-        if (config.getUseTableSchema()) {
-            stored.put("useTableSchema", true);
-        }
-        if (config.getWriteMetadata()) {
-            stored.put("writeMetadata", true);
-        }
-        if (config.getDropUnknownFields()) {
-            stored.put("dropUnknownFields", true);
-        }
-        if (!config.getServiceAccountEmail().isEmpty()) {
-            stored.put("serviceAccountEmail", config.getServiceAccountEmail());
-        }
-        return stored;
+        return request.hasBigqueryConfig() ? BigQueryExportConfig.fromProto(request.getBigqueryConfig()).toStored() : null;
     }
 
     private static Map<String, Object> storedExpirationPolicy(Subscription request) {

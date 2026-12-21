@@ -1587,6 +1587,82 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(38)
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-topic"));
+        String missingTopic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-missing")).toString();
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-sub"));
+        String noTopicName = "Invalid resource name given (dead_letter_topic=).";
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try {
+            topicAdminClient.createTopic(topicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 3)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too small. You passed 3 in the"
+                            + " request, but the minimum value is 5.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 101)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too large. You passed 101 in the"
+                            + " request, but the maximum value is 100.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy("", 7)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(noTopicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(missingTopic, 5)).build()))
+                    .isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> subscriptionAdminClient.getSubscription(subName))
+                    .isInstanceOf(NotFoundException.class);
+
+            subscriptionAdminClient.createSubscription(subscription.build());
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 3)), "dead_letter_policy"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too small.");
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(missingTopic, 5)), "dead_letter_policy"))
+                    .isInstanceOf(NotFoundException.class);
+            // The attempts alone leave a policy without a topic.
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy("", 7)), "dead_letter_policy.max_delivery_attempts"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(noTopicName);
+            assertThat(subscriptionAdminClient.getSubscription(subName).hasDeadLetterPolicy()).isFalse();
+
+            assertThat(updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 100)), "dead_letter_policy")
+                    .getDeadLetterPolicy()).isEqualTo(deadLetterPolicy(topicName.toString(), 100));
+            assertThat(updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy("", 7)), "dead_letter_policy.max_delivery_attempts")
+                    .getDeadLetterPolicy()).isEqualTo(deadLetterPolicy(topicName.toString(), 7));
+            // Over gRPC a path in JSON spelling names no field.
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 50)), "deadLetterPolicy"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("'deadLetterPolicy' is not a known Subscription field.");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getDeadLetterPolicy())
+                    .isEqualTo(deadLetterPolicy(topicName.toString(), 7));
+            assertThat(updateDeadLetterPolicy(subscription.clone(), "dead_letter_policy").hasDeadLetterPolicy())
+                    .isFalse();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    private static DeadLetterPolicy deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return DeadLetterPolicy.newBuilder()
+                .setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts).build();
+    }
+
+    private static Subscription updateDeadLetterPolicy(Subscription.Builder subscription, String path) {
+        return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription).setUpdateMask(FieldMask.newBuilder().addPaths(path)).build());
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

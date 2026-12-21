@@ -2039,9 +2039,16 @@ class PubSubServiceTest {
 
     private void createPushSubscription(HttpServer server, Map<String, Object> retryPolicy,
             String deadLetterTopic, int maxDeliveryAttempts) {
+        boolean belowMinimum = maxDeliveryAttempts > 0 && maxDeliveryAttempts < 5;
         service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 10, null, false,
                 null, null, "http://localhost:" + server.getAddress().getPort() + "/hook", null, null, retryPolicy,
-                deadLetterTopic, maxDeliveryAttempts, false, false);
+                deadLetterTopic, belowMinimum ? 5 : maxDeliveryAttempts, false, false);
+        if (belowMinimum) {
+            // Fewer attempts than a request may ask for keep these tests short.
+            StoredSubscription saved = subStore.get("projects/p1/subscriptions/push").orElseThrow();
+            saved.setMaxDeliveryAttempts(maxDeliveryAttempts);
+            subStore.put("projects/p1/subscriptions/push", saved);
+        }
     }
 
     private void awaitRetries(int count) throws InterruptedException {

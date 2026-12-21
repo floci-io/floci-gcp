@@ -2415,6 +2415,199 @@ class PubSubSubscriberControllerTest {
         assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
     }
 
+    private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";
+    private static final String ATTEMPTS_PATH = "dead_letter_policy.max_delivery_attempts";
+    private static final String DEAD_LETTER_TOPIC_PATH = "dead_letter_policy.dead_letter_topic";
+
+    private static Subscription.Builder deadLettering(String topic, int maxDeliveryAttempts) {
+        return Subscription.newBuilder().setDeadLetterPolicy(deadLetterPolicy(topic, maxDeliveryAttempts));
+    }
+
+    private static DeadLetterPolicy.Builder deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return DeadLetterPolicy.newBuilder().setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts);
+    }
+
+    private static String tooFewAttempts(int attempts) {
+        return "The value for max_delivery_attempts is too small. You passed " + attempts
+                + " in the request, but the minimum value is 5.";
+    }
+
+    private static String tooManyAttempts(int attempts) {
+        return "The value for max_delivery_attempts is too large. You passed " + attempts
+                + " in the request, but the maximum value is 100.";
+    }
+
+    private static String badDeadLetterTopic(String name) {
+        return "Invalid resource name given (dead_letter_topic=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+    }
+
+    private static String unknownSubscriptionField(String path) {
+        return "Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path + "' is not a known"
+                + " Subscription field. Note that field paths must be of the form 'push_config' rather than"
+                + " 'pushConfig'.";
+    }
+
+    private static void assertNotFound(RecordingObserver<?> observer, String description) {
+        Status status = Status.fromThrowable(observer.error.get());
+        assertEquals(Status.Code.NOT_FOUND, status.getCode());
+        assertEquals(description, status.getDescription());
+    }
+
+    @Test
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefusedOnCreate() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        for (int attempts : List.of(-1, 1, 4)) {
+            assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, attempts)), tooFewAttempts(attempts));
+        }
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 101)), tooManyAttempts(101));
+        // A policy without a topic.
+        assertRefused(createOnce(Subscription.newBuilder().setDeadLetterPolicy(DeadLetterPolicy.getDefaultInstance())),
+                badDeadLetterTopic(""));
+        assertRefused(createOnce(deadLettering("", 7)), badDeadLetterTopic(""));
+        // The name before the attempts, and the attempts before the lookup of the dead letter topic.
+        assertRefused(createOnce(deadLettering("bad", 3)), badDeadLetterTopic("bad"));
+        assertRefused(createOnce(deadLettering("projects/p1/topics/none", 3)), tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
+                "Topic not found: projects/p1/topics/none");
+        // Before the filter, the OIDC account and the lookup of the topic.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setTopic("projects/p1/topics/none")
+                .setFilter("bogus ::").setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()))),
+                tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5).setTopic("projects/p1/topics/gone")),
+                "Topic not found: projects/p1/topics/none");
+        // After the retry policy and the check of exactly-once delivery.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds())),
+                BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setEnableExactlyOnceDelivery(true)
+                .setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        Subscription created = createOnce(deadLettering(DEAD_LETTER_TOPIC, 100)).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 100).build(), created.getDeadLetterPolicy());
+        // Before the lookup of the name.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3)), tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
+                "Topic not found: projects/p1/topics/none");
+    }
+
+    @Test
+    void createStoresFiveAttemptsForADeadLetterPolicyThatNamesNone() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        Subscription created = createOnce(deadLettering(DEAD_LETTER_TOPIC, 0)).values.get(0);
+
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), created.getDeadLetterPolicy());
+    }
+
+    @Test
+    void updateRefusesADeadLetterPolicyWithABadTopicOrAttemptsOutOfRange() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(Subscription.newBuilder());
+
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3), "dead_letter_policy"), tooFewAttempts(3));
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 101), "dead_letter_policy"), tooManyAttempts(101));
+        assertRefused(updateOnce(Subscription.newBuilder()
+                .setDeadLetterPolicy(DeadLetterPolicy.getDefaultInstance()), "dead_letter_policy"),
+                badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering("bad", 3), "dead_letter_policy"), badDeadLetterTopic("bad"));
+        assertRefused(updateOnce(deadLettering("projects/p1/topics/none", 3), "dead_letter_policy"),
+                tooFewAttempts(3));
+        assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 5), "dead_letter_policy"),
+                "Topic not found: projects/p1/topics/none");
+        // The attempts alone leave a policy without a topic.
+        assertRefused(updateOnce(deadLettering("", 7), ATTEMPTS_PATH), badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "dead_letter_policy.bogus"),
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        // Over gRPC a path in JSON spelling names no field.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "deadLetterPolicy"),
+                unknownSubscriptionField("deadLetterPolicy"));
+        // Before the OIDC account.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3)
+                .setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance())),
+                "dead_letter_policy", "push_config"), tooFewAttempts(3));
+        // After the retry policy and the lookup of the subscription.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "dead_letter_policy"), BACKOFF_OUT_OF_BOUNDS);
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(deadLettering(DEAD_LETTER_TOPIC, 3).setName("projects/p1/subscriptions/none"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("dead_letter_policy")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertNull(service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        assertNull(service.getSubscription(ONCE_SUB).getPushEndpoint());
+
+        // A policy outside the mask is not read.
+        Subscription labelled = updateOnce(deadLettering("bad", 3).putLabels("team", "a"), "labels").values.get(0);
+        assertEquals(Map.of("team", "a"), labelled.getLabelsMap());
+        assertFalse(labelled.hasDeadLetterPolicy());
+    }
+
+    @Test
+    void updateAfterTheCheckOfExactlyOnceDeliveryChecksTheDeadLetterPolicy() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(exactlyOnce());
+
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setPushConfig(pushed()),
+                "dead_letter_policy", "push_config"), PUSH_WITH_EXACTLY_ONCE);
+    }
+
+    @Test
+    void updateChangesTheFieldOfTheDeadLetterPolicyThatAChildPathNames() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        service.createTopic("projects/p1/topics/other");
+        createOnce(Subscription.newBuilder());
+
+        // The topic alone gives a policy with the default attempts.
+        Subscription updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+
+        assertRefused(updateOnce(deadLettering("", 3), ATTEMPTS_PATH), tooFewAttempts(3));
+        assertRefused(updateOnce(deadLettering("", 101), ATTEMPTS_PATH), tooManyAttempts(101));
+        updated = updateOnce(deadLettering("projects/p1/topics/other", 9), ATTEMPTS_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 9).build(), updated.getDeadLetterPolicy());
+
+        assertRefused(updateOnce(Subscription.newBuilder(), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering("bad", 50), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic("bad"));
+        assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 50), DEAD_LETTER_TOPIC_PATH),
+                "Topic not found: projects/p1/topics/none");
+        updated = updateOnce(deadLettering("projects/p1/topics/other", 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy("projects/p1/topics/other", 9).build(), updated.getDeadLetterPolicy());
+
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 14), ATTEMPTS_PATH, DEAD_LETTER_TOPIC_PATH)
+                .values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 14).build(), updated.getDeadLetterPolicy());
+        // Over gRPC a path in JSON spelling names no field, and the policy stays.
+        for (String path : List.of("deadLetterPolicy", "deadLetterPolicy.maxDeliveryAttempts",
+                "dead_letter_policy.maxDeliveryAttempts", "deadLetterPolicy.bogus")) {
+            assertRefused(updateOnce(deadLettering("projects/p1/topics/other", 30), "labels", path),
+                    unknownSubscriptionField(path));
+        }
+        assertEquals(DEAD_LETTER_TOPIC, service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        assertEquals(14, service.getSubscription(ONCE_SUB).getMaxDeliveryAttempts());
+        // A request without a policy has zero attempts, which stand for the default.
+        updated = updateOnce(Subscription.newBuilder(), ATTEMPTS_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 0), "dead_letter_policy").values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 100), "dead_letter_policy").values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 100).build(), updated.getDeadLetterPolicy());
+        // The whole policy wins over a child path, and without a policy in the request it goes.
+        updated = updateOnce(Subscription.newBuilder(), ATTEMPTS_PATH, "dead_letter_policy").values.get(0);
+        assertFalse(updated.hasDeadLetterPolicy());
+        assertNull(service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        // The attempts went with the policy.
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+    }
+
     private static final class RecordingObserver<T> implements StreamObserver<T> {
         private final List<T> values = new CopyOnWriteArrayList<>();
         private final AtomicReference<Throwable> error = new AtomicReference<>();

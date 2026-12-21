@@ -361,7 +361,7 @@ public class PubSubRestController {
                                   @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredSnapshot> page = PageToken.paginate(service.listSnapshots(project), pageSize, pageToken);
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("snapshots", page.items().stream().map(PubSubRestController::snapshotResponse).toList());
+        response.put("snapshots", page.items().stream().map(this::snapshotResponse).toList());
         if (page.nextPageToken() != null) {
             response.put("nextPageToken", page.nextPageToken());
         }
@@ -525,10 +525,10 @@ public class PubSubRestController {
         return "projects/" + project + "/subscriptions/" + subscriptionId;
     }
 
-    private static Map<String, Object> snapshotResponse(StoredSnapshot snapshot) {
+    private Map<String, Object> snapshotResponse(StoredSnapshot snapshot) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", snapshot.getName());
-        response.put("topic", snapshot.getTopic());
+        response.put("topic", service.servedTopic(snapshot));
         if (snapshot.getExpireTime() != null) {
             response.put("expireTime", snapshot.getExpireTime());
         }
@@ -574,7 +574,7 @@ public class PubSubRestController {
             Map<String, String> pushAttributes) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", subscription.getName());
-        response.put("topic", subscription.getTopic());
+        response.put("topic", service.servedTopic(subscription));
         response.put("ackDeadlineSeconds", subscription.getAckDeadlineSeconds());
         response.put("retainAckedMessages", subscription.isRetainAckedMessages());
         response.put("enableMessageOrdering", subscription.isEnableMessageOrdering());

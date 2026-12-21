@@ -768,6 +768,41 @@ class StartupSeederTest {
     }
 
     @Test
+    void rejectsExistingSubscriptionOfADeletedTopicBeforeAnyMutations() throws IOException {
+        ProjectRegistry projects = projectRegistry("test-project", false);
+        Path file = writeStartup("""
+                gcs:
+                  - project: untouched-project
+                    name: fresh-bucket
+                pubsubTopics:
+                  - project: test-project
+                    name: events
+                    subscriptions:
+                      - name: worker
+                """);
+        GcsService gcsService = mock(GcsService.class);
+        when(gcsService.getBucket("fresh-bucket")).thenThrow(GcpException.notFound("Bucket not found"));
+        PubSubService pubsubService = mock(PubSubService.class);
+        StoredSubscription existingSub = new StoredSubscription(
+                "projects/test-project/subscriptions/worker",
+                "projects/test-project/topics/events", 10);
+        when(pubsubService.getSubscription("projects/test-project/subscriptions/worker")).thenReturn(existingSub);
+        when(pubsubService.servedTopic(existingSub)).thenReturn(PubSubService.DELETED_TOPIC);
+        StartupSeeder seeder = new StartupSeeder(startupConfig(file, "test-project"), projects,
+                serviceRegistry(true, true), mockInstance(gcsService), mockInstance(pubsubService));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, seeder::seed);
+
+        assertTrue(failure.getMessage().contains("projects/test-project/subscriptions/worker"));
+        assertTrue(failure.getMessage().contains("the topic of the existing subscription was deleted"));
+        verify(gcsService, never()).createBucket(anyString(), anyString(), anyString(), any());
+        verify(pubsubService, never()).createTopic(anyString(), any(), any());
+        verify(pubsubService, never()).createSubscription(anyString(), anyString(), anyInt(), any(), anyBoolean(),
+                any(), any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(), anyBoolean());
+        assertTrue(projects.find("untouched-project").isEmpty());
+    }
+
+    @Test
     void rejectsAlreadyExistsRaceForBucketFromAnotherProjectAndAcceptsMatchingProject() throws IOException {
         Path file = writeStartup("""
                 gcs:

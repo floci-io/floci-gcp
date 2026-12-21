@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -68,7 +69,9 @@ class PubSubServiceTest {
 
     private PubSubService service;
     private IamService iamService;
+    private InMemoryStorage<String, StoredTopic> topicStore;
     private InMemoryStorage<String, StoredSubscription> subStore;
+    private InMemoryStorage<String, StoredSnapshot> snapshotStore;
     private MutableClock clock;
     /** Push retries really fire after this, whatever delay the service asked for, so retry tests run fast. */
     private static final Duration PUSH_RETRY_DELAY = Duration.ofMillis(50);
@@ -93,7 +96,9 @@ class PubSubServiceTest {
 
     @BeforeEach
     void setUp() {
+        topicStore = new InMemoryStorage<>();
         subStore = new InMemoryStorage<>();
+        snapshotStore = new InMemoryStorage<>();
         iamService = IamServices.inMemory();
         clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
         service = newService(PUSH_TIMEOUT);
@@ -102,9 +107,9 @@ class PubSubServiceTest {
     private PubSubService newService(Duration pushTimeout) {
         retryExecutor = new RecordingRetryExecutor();
         return new PubSubService(
-                new InMemoryStorage<>(),
+                topicStore,
                 subStore,
-                new InMemoryStorage<>(),
+                snapshotStore,
                 iamService,
                 clock,
                 retryExecutor,
@@ -653,6 +658,7 @@ class PubSubServiceTest {
 
         StoredSubscription corrupted =
                 new StoredSubscription("projects/p1/subscriptions/corrupted", "projects/p1/topics/t1", 10);
+        corrupted.setTopicCreationId(service.getTopic("projects/p1/topics/t1").getCreationId());
         corrupted.setFilter("this is not a filter (((");
         subStore.put(corrupted.getName(), corrupted);
 
@@ -2697,6 +2703,270 @@ class PubSubServiceTest {
         assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
     }
 
+    // ── Deleted topic ──────────────────────────────────────────────────────────
+
+    private static final String NEW_SUB = "projects/p1/subscriptions/s2";
+    private static final String ON_DELETED_TOPIC = "The operation could not be completed because the requested"
+            + " subscription is attached to a deleted topic.";
+
+    private static String anotherTopic(String subscriptionTopic, String snapshotTopic) {
+        return "The subscription's topic (" + subscriptionTopic + ") is different from that of the snapshot ("
+                + snapshotTopic + "); they must match in order for Seek work. Note that if a topic is deleted and"
+                + " then re-created with the same name, it is considered a distinct topic for these purposes.";
+    }
+
+    private String servedTopicOfSubscription(String name) {
+        return service.servedTopic(service.getSubscription(name));
+    }
+
+    private void acknowledgeAll(String subscription) {
+        service.acknowledge(subscription,
+                service.pull(subscription, 10).stream().map(ReceivedMessage::getAckId).toList());
+    }
+
+    @Test
+    void subscriptionOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("before");
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+
+        service.deleteTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        ReceivedMessage kept = pullOne(SUB);
+        assertEquals("before", kept.getMessage().getData().toStringUtf8());
+        service.acknowledge(SUB, List.of(kept.getAckId()));
+
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        publish("after");
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(TOPIC, servedTopicOfSubscription(NEW_SUB));
+        assertEquals(List.of(NEW_SUB), service.listTopicSubscriptions(TOPIC));
+        assertTrue(service.pull(SUB, 10).isEmpty());
+        assertEquals(List.of("after"), dataOf(service.pull(NEW_SUB, 10)));
+    }
+
+    @Test
+    void snapshotOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("kept");
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        assertEquals(TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+
+        service.deleteTopic(TOPIC);
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        publish("later");
+
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+        assertTrue(service.listTopicSnapshots(TOPIC).isEmpty());
+        GcpException e = assertThrows(GcpException.class, () -> service.seek(NEW_SUB, SNAPSHOT, null));
+        assertEquals("FAILED_PRECONDITION", e.getGcpStatus());
+        assertEquals(anotherTopic(TOPIC, TOPIC), e.getMessage());
+        // The old subscription is on the topic of the snapshot, which got nothing published since.
+        acknowledgeAll(SUB);
+        service.seek(SUB, SNAPSHOT, null);
+        assertEquals(List.of("kept"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void snapshotAndDetachOfASubscriptionOnADeletedTopicAreRefused(boolean createdAgain) {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.deleteTopic(TOPIC);
+        if (createdAgain) {
+            service.createTopic(TOPIC);
+        }
+
+        GcpException snapshot = assertThrows(GcpException.class, () -> service.createSnapshot(SNAPSHOT, SUB, null));
+        GcpException detach = assertThrows(GcpException.class, () -> service.detachSubscription(SUB));
+
+        assertEquals("FAILED_PRECONDITION", snapshot.getGcpStatus());
+        assertEquals(ON_DELETED_TOPIC, snapshot.getMessage());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+        assertEquals("NOT_FOUND", detach.getGcpStatus());
+        assertEquals("Topic not found: " + TOPIC, detach.getMessage());
+        assertFalse(service.getSubscription(SUB).isDetached());
+    }
+
+    @Test
+    void detachedSubscriptionNamesTheDeletedTopicAfterItsTopicIsDeleted() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.detachSubscription(SUB);
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+
+        service.deleteTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertTrue(service.getSubscription(SUB).isDetached());
+    }
+
+    @Test
+    void subscriptionStoredByAnOlderReleaseStaysOnItsTopicUntilTheTopicIsDeleted() {
+        String otherTopic = "projects/p1/topics/other";
+        topicStore.put(TOPIC, new StoredTopic(TOPIC));
+        topicStore.put(otherTopic, new StoredTopic(otherTopic));
+        subStore.put(SUB, new StoredSubscription(SUB, TOPIC, 10));
+
+        publish("old");
+        service.publish(otherTopic, List.of(PubsubMessage.newBuilder()
+                .setData(ByteString.copyFromUtf8("elsewhere")).build()));
+
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(List.of(SUB), service.listTopicSubscriptions(TOPIC));
+        assertTrue(service.listTopicSubscriptions(otherTopic).isEmpty());
+        assertEquals(List.of("old"), dataOf(service.pull(SUB, 10)));
+        snapshotStore.put(SNAPSHOT, new StoredSnapshot(SNAPSHOT, otherTopic, clock.instant().plus(
+                Duration.ofDays(7)).toString()));
+        assertEquals("FAILED_PRECONDITION",
+                assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null)).getGcpStatus());
+        assertNull(service.createSubscription(NEW_SUB, TOPIC, 10).getTopicCreationId());
+
+        service.deleteTopic(TOPIC);
+        service.createTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(NEW_SUB));
+    }
+
+    @Test
+    void subscriptionAndSnapshotKeepTheTopicTheyWereCreatedOnThroughStorage() {
+        ObjectMapper mapper = CoreJackson.jsonMapper();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        service.updateTopic(TOPIC, Map.of("team", "a"), null, null, List.of("labels"));
+
+        StoredTopic topic = mapper.readValue(mapper.writeValueAsString(service.getTopic(TOPIC)), StoredTopic.class);
+        StoredSubscription subscription = mapper.readValue(
+                mapper.writeValueAsString(service.getSubscription(SUB)), StoredSubscription.class);
+        StoredSnapshot snapshot = mapper.readValue(
+                mapper.writeValueAsString(service.getSnapshot(SNAPSHOT)), StoredSnapshot.class);
+
+        assertNotNull(topic.getCreationId());
+        assertEquals(topic.getCreationId(), subscription.getTopicCreationId());
+        assertEquals(topic.getCreationId(), snapshot.getTopicCreationId());
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void subscriptionCreatedWhileItsTopicIsDeletedIsOnTheDeletedTopic(boolean createdAgain) {
+        InterleavingStore<StoredSubscription> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        subStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        // The create has found the topic and has not stored the subscription yet.
+        store.beforeNextPut = () -> {
+            service.deleteTopic(TOPIC);
+            if (createdAgain) {
+                service.createTopic(TOPIC);
+            }
+        };
+
+        service.createSubscription(SUB, TOPIC, 10);
+
+        assertNull(store.beforeNextPut);
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        if (createdAgain) {
+            assertTrue(service.listTopicSubscriptions(TOPIC).isEmpty());
+            publish("later");
+            assertTrue(service.pull(SUB, 10).isEmpty());
+        }
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void snapshotCreatedWhileItsTopicIsDeletedIsOnTheDeletedTopic(boolean createdAgain) {
+        InterleavingStore<StoredSnapshot> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        snapshotStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        // The create has found the subscription on its topic and has not stored the snapshot yet.
+        store.beforeNextPut = () -> {
+            service.deleteTopic(TOPIC);
+            if (createdAgain) {
+                service.createTopic(TOPIC);
+            }
+        };
+
+        StoredSnapshot snapshot = service.createSnapshot(SNAPSHOT, SUB, null);
+
+        assertNull(store.beforeNextPut);
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(snapshot));
+        if (createdAgain) {
+            assertTrue(service.listTopicSnapshots(TOPIC).isEmpty());
+            publish("later");
+            service.seek(SUB, SNAPSHOT, null);
+            assertTrue(service.pull(SUB, 10).isEmpty());
+        }
+    }
+
+    @Test
+    void messagePublishedWhileItsTopicIsDeletedAndCreatedAgainGoesToTheDeletedTopic() {
+        InterleavingStore<StoredTopic> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        topicStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        // The publish has found the topic and has not looked for its subscriptions and snapshots yet.
+        store.afterNextGet = () -> {
+            service.deleteTopic(TOPIC);
+            service.createTopic(TOPIC);
+            service.createSubscription(NEW_SUB, TOPIC, 10);
+        };
+
+        publish("raced");
+
+        assertNull(store.afterNextGet);
+        assertTrue(service.pull(NEW_SUB, 10).isEmpty());
+        List<ReceivedMessage> received = service.pull(SUB, 10);
+        assertEquals(List.of("raced"), dataOf(received));
+        // The snapshot of the deleted topic retained it too.
+        service.acknowledge(SUB, received.stream().map(ReceivedMessage::getAckId).toList());
+        service.seek(SUB, SNAPSHOT, null);
+        assertEquals(List.of("raced"), dataOf(service.pull(SUB, 10)));
+    }
+
+    /** Runs a step once on the calling thread, right before the next write or right after the next read. */
+    private static final class InterleavingStore<V> extends InMemoryStorage<String, V> {
+        Runnable beforeNextPut;
+        Runnable afterNextGet;
+
+        @Override
+        public void put(String key, V value) {
+            Runnable step = beforeNextPut;
+            beforeNextPut = null;
+            if (step != null) {
+                step.run();
+            }
+            super.put(key, value);
+        }
+
+        @Override
+        public Optional<V> get(String key) {
+            Optional<V> value = super.get(key);
+            Runnable step = afterNextGet;
+            afterNextGet = null;
+            if (step != null) {
+                step.run();
+            }
+            return value;
+        }
+    }
+
     // ── Seek to a snapshot ─────────────────────────────────────────────────────
 
     private static final String TOPIC = "projects/p1/topics/t1";
@@ -2842,7 +3112,8 @@ class PubSubServiceTest {
 
         GcpException e = assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null));
 
-        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals("FAILED_PRECONDITION", e.getGcpStatus());
+        assertEquals(anotherTopic(TOPIC, "projects/p1/topics/other"), e.getMessage());
         assertEquals(List.of("kept"), dataOf(service.pull(SUB, 10)));
     }
 
@@ -3039,10 +3310,9 @@ class PubSubServiceTest {
     void aSnapshotTakenBeforeAnyPullAfterARestartCapturesTheQueue() {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
-        PubSubService restarted = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(),
+        PubSubService restarted = new PubSubService(topicStore, subStore, new InMemoryStorage<>(),
                 iamService, clock);
         try {
-            restarted.createTopic(TOPIC);
             restarted.publish(TOPIC, List.of(PubsubMessage.newBuilder()
                     .setData(ByteString.copyFromUtf8("queued")).build()));
             restarted.createSnapshot(SNAPSHOT, SUB, null);

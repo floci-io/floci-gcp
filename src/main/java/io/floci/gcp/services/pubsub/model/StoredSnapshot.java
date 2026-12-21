@@ -11,6 +11,8 @@ public class StoredSnapshot {
 
     private String name;
     private String topic;
+    // The creationId of the topic this snapshot was created on.
+    private String topicCreationId;
     private String expireTime;
     private Map<String, String> labels;
 
@@ -27,6 +29,9 @@ public class StoredSnapshot {
 
     public String getTopic() { return topic; }
     public void setTopic(String topic) { this.topic = topic; }
+
+    public String getTopicCreationId() { return topicCreationId; }
+    public void setTopicCreationId(String topicCreationId) { this.topicCreationId = topicCreationId; }
 
     public String getExpireTime() { return expireTime; }
     public void setExpireTime(String expireTime) { this.expireTime = expireTime; }

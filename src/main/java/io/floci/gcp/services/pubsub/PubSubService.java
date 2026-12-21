@@ -58,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -86,6 +87,9 @@ public class PubSubService {
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
     private static final int SUBSCRIPTION_LOCK_STRIPES = 256;
+
+    /** What Pub/Sub shows as the topic of a subscription or snapshot whose topic was deleted. */
+    public static final String DELETED_TOPIC = "_deleted-topic_";
 
     private static final Duration SNAPSHOT_LIFETIME = Duration.ofDays(7);
 
@@ -300,6 +304,7 @@ public class PubSubService {
         }
         TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
         StoredTopic topic = new StoredTopic(name);
+        topic.setCreationId(UUID.randomUUID().toString());
         topic.setLabels(emptyToNull(labels));
         topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
         topic.setMessageStoragePolicy(messageStoragePolicy);
@@ -472,7 +477,8 @@ public class PubSubService {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
         }
-        if (topicStore.get(topicName).isEmpty()) {
+        StoredTopic topic = topicStore.get(topicName).orElse(null);
+        if (topic == null) {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
@@ -481,6 +487,7 @@ public class PubSubService {
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
+        sub.setTopicCreationId(topic.getCreationId());
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
         sub.setMessageRetentionDuration(
@@ -513,8 +520,29 @@ public class PubSubService {
      * a duration, or when the topic is gone.
      */
     String topicMessageRetention(StoredSubscription subscription) {
-        return topicStore.get(subscription.getTopic()).map(StoredTopic::getMessageRetentionDuration)
-                .filter(MessageRetention::isDuration).orElse(null);
+        return existingTopic(subscription.getTopic(), subscription.getTopicCreationId())
+                .map(StoredTopic::getMessageRetentionDuration).filter(MessageRetention::isDuration).orElse(null);
+    }
+
+    /** The topic name that Pub/Sub shows for the subscription. */
+    public String servedTopic(StoredSubscription subscription) {
+        return existingTopic(subscription.getTopic(), subscription.getTopicCreationId()).isPresent()
+                ? subscription.getTopic() : DELETED_TOPIC;
+    }
+
+    /** The topic name that Pub/Sub shows for the snapshot. */
+    String servedTopic(StoredSnapshot snapshot) {
+        return existingTopic(snapshot.getTopic(), snapshot.getTopicCreationId()).isPresent()
+                ? snapshot.getTopic() : DELETED_TOPIC;
+    }
+
+    // A topic created again with the name of a deleted one is another topic.
+    private Optional<StoredTopic> existingTopic(String name, String creationId) {
+        return topicStore.get(name).filter(topic -> Objects.equals(topic.getCreationId(), creationId));
+    }
+
+    private static boolean isOn(StoredTopic topic, String topicName, String topicCreationId) {
+        return topic.getName().equals(topicName) && Objects.equals(topic.getCreationId(), topicCreationId);
     }
 
     public List<StoredSubscription> listSubscriptions(String project) {
@@ -951,6 +979,9 @@ public class PubSubService {
         LOG.infof("detachSubscription name=%s", name);
         StoredSubscription sub = subStore.get(name)
                 .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
+        if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
+            throw GcpException.notFound("Topic not found: " + sub.getTopic());
+        }
         sub.setDetached(true);
         subStore.put(name, sub);
         queues.remove(name);
@@ -961,11 +992,9 @@ public class PubSubService {
 
     public List<String> listTopicSubscriptions(String topicName) {
         LOG.debugf("listTopicSubscriptions topic=%s", topicName);
-        if (topicStore.get(topicName).isEmpty()) {
-            throw GcpException.notFound("Topic not found: " + topicName);
-        }
+        StoredTopic topic = getTopic(topicName);
         return subStore.scan(k -> true).stream()
-                .filter(sub -> topicName.equals(sub.getTopic()) && !sub.isDetached())
+                .filter(sub -> isOn(topic, sub.getTopic(), sub.getTopicCreationId()) && !sub.isDetached())
                 .map(StoredSubscription::getName)
                 .toList();
     }
@@ -982,13 +1011,14 @@ public class PubSubService {
 
     public List<String> publish(String topicName, List<PubsubMessage> messages) {
         LOG.infof("publish topic=%s count=%d", topicName, messages.size());
-        if (topicStore.get(topicName).isEmpty()) {
+        StoredTopic topic = topicStore.get(topicName).orElse(null);
+        if (topic == null) {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
         StreamHold hold = streamDeliveryDelay.isZero() ? null : new StreamHold();
         try {
-            return publish(topicName, messages, hold);
+            return publish(topic, messages, hold);
         } finally {
             if (hold != null) {
                 hold.due = clock.instant().plus(streamDeliveryDelay);
@@ -996,7 +1026,8 @@ public class PubSubService {
         }
     }
 
-    private List<String> publish(String topicName, List<PubsubMessage> messages, StreamHold hold) {
+    private List<String> publish(StoredTopic topic, List<PubsubMessage> messages, StreamHold hold) {
+        String topicName = topic.getName();
         List<String> messageIds = new ArrayList<>();
         Instant publishedAt = clock.instant();
         String now = publishedAt.toString();
@@ -1020,10 +1051,10 @@ public class PubSubService {
             int fanOut = 0;
             List<String> queued = new ArrayList<>();
             synchronized (topicLock(topicName)) {
-                appendToBacklogs(topicName, stored, publishedAt);
+                appendToBacklogs(topic, stored, publishedAt);
                 for (String entry : subStore.keys()) {
                     StoredSubscription sub = subStore.get(entry).orElse(null);
-                    if (sub != null && !sub.isDetached() && topicName.equals(sub.getTopic())
+                    if (sub != null && !sub.isDetached() && isOn(topic, sub.getTopic(), sub.getTopicCreationId())
                             && matchesFilter(sub, attributes)) {
                         if (sub.hasPushEndpoint()) {
                             submitPush(sub, stored);
@@ -1732,11 +1763,13 @@ public class PubSubService {
     // A snapshot's retained messages. Guarded by the topic's lock; the expiry follows UpdateSnapshot.
     private static final class Backlog {
         final String topic;
+        final String topicCreationId;
         final List<StoredMessage> messages;
         volatile Instant expiry;
 
-        Backlog(String topic, List<StoredMessage> messages, Instant expiry) {
-            this.topic = topic;
+        Backlog(StoredSnapshot snapshot, List<StoredMessage> messages, Instant expiry) {
+            this.topic = snapshot.getTopic();
+            this.topicCreationId = snapshot.getTopicCreationId();
             this.messages = messages;
             this.expiry = expiry;
         }
@@ -1811,6 +1844,10 @@ public class PubSubService {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
         }
         StoredSubscription sub = getSubscription(subscriptionName);
+        if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
+            throw GcpException.failedPrecondition("The operation could not be completed because the requested"
+                    + " subscription is attached to a deleted topic.");
+        }
         synchronized (topicLock(sub.getTopic())) {
             String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
@@ -1824,11 +1861,12 @@ public class PubSubService {
                         + " 1 hour: the oldest unacked message in " + subscriptionName + " is too old");
             }
             StoredSnapshot snapshot = new StoredSnapshot(name, sub.getTopic(), expiry.toString());
+            snapshot.setTopicCreationId(sub.getTopicCreationId());
             if (labels != null && !labels.isEmpty()) {
                 snapshot.setLabels(labels);
             }
             snapshotStore.put(name, snapshot);
-            backlogs.put(name, new Backlog(sub.getTopic(), new ArrayList<>(unacked), expiry));
+            backlogs.put(name, new Backlog(snapshot, new ArrayList<>(unacked), expiry));
             return snapshot;
         }
     }
@@ -1854,11 +1892,9 @@ public class PubSubService {
 
     public List<String> listTopicSnapshots(String topicName) {
         LOG.debugf("listTopicSnapshots topic=%s", topicName);
-        if (topicStore.get(topicName).isEmpty()) {
-            throw GcpException.notFound("Topic not found: " + topicName);
-        }
+        StoredTopic topic = getTopic(topicName);
         return snapshotStore.scan(k -> true).stream()
-                .filter(snapshot -> topicName.equals(snapshot.getTopic()))
+                .filter(snapshot -> isOn(topic, snapshot.getTopic(), snapshot.getTopicCreationId()))
                 .map(StoredSnapshot::getName)
                 .toList();
     }
@@ -1914,10 +1950,12 @@ public class PubSubService {
         }
         if (snapshotName != null) {
             StoredSnapshot snapshot = getSnapshot(snapshotName);
-            if (!Objects.equals(snapshot.getTopic(), sub.getTopic())) {
-                throw GcpException.invalidArgument("The snapshot's topic must be the same as that of the subscription:"
-                        + " " + snapshotName + " is on " + snapshot.getTopic() + ", " + subscriptionName
-                        + " on " + sub.getTopic());
+            if (!Objects.equals(snapshot.getTopic(), sub.getTopic())
+                    || !Objects.equals(snapshot.getTopicCreationId(), sub.getTopicCreationId())) {
+                throw GcpException.failedPrecondition("The subscription's topic (" + sub.getTopic()
+                        + ") is different from that of the snapshot (" + snapshot.getTopic() + "); they must match"
+                        + " in order for Seek work. Note that if a topic is deleted and then re-created with the"
+                        + " same name, it is considered a distinct topic for these purposes.");
             }
             if (expiryOf(snapshot).isBefore(clock.instant())) {
                 throw GcpException.notFound("Snapshot not found: " + snapshotName + " has expired");
@@ -2023,10 +2061,10 @@ public class PubSubService {
     }
 
     /** Appends a published message to the live backlog of every snapshot on its topic. Holds the topic lock. */
-    private void appendToBacklogs(String topicName, StoredMessage message, Instant publishedAt) {
+    private void appendToBacklogs(StoredTopic topic, StoredMessage message, Instant publishedAt) {
         dropExpiredBacklogs(publishedAt);
         backlogs.values().stream()
-                .filter(backlog -> backlog.topic.equals(topicName))
+                .filter(backlog -> isOn(topic, backlog.topic, backlog.topicCreationId))
                 .forEach(backlog -> backlog.messages.add(message));
     }
 

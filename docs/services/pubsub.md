@@ -362,6 +362,20 @@ A subscription is served with `state` `ACTIVE`. It is served with `topicMessageR
 topic has a `messageRetentionDuration`, and the value follows the topic. A value for either field in a
 request is not read.
 
+## Deleted Topics
+
+Deleting a topic keeps its subscriptions and snapshots. They are served with the topic `_deleted-topic_`,
+and a subscription keeps the messages it had not acknowledged.
+
+A topic created again with the same name is another topic. The old subscriptions and snapshots stay on
+`_deleted-topic_`, get nothing published to the new topic, and are not in its subscription and snapshot
+lists. Seeking a subscription of the new topic to an old snapshot is `FAILED_PRECONDITION`.
+
+On a subscription of a deleted topic, `CreateSnapshot` is `FAILED_PRECONDITION` and `DetachSubscription` is
+`NOT_FOUND`. Pull, acknowledge, update, seek and delete still work.
+
+A subscription that an older release stored stays on the topic with its name until that topic is deleted.
+
 ## Subscription Expiration Policy
 
 A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.
@@ -404,7 +418,7 @@ redelivery after a seek starts counting its attempts again from one.
 A snapshot expires 7 days after the oldest unacknowledged message it captured (7 days after creation
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
 hour away. Seeking to an expired snapshot returns `NOT_FOUND`, to a snapshot of another topic
-`INVALID_ARGUMENT`, and seeking a detached subscription `FAILED_PRECONDITION`.
+`FAILED_PRECONDITION`, and seeking a detached subscription `FAILED_PRECONDITION`.
 
 `CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
 names it `{subscription ID}-{16 hex digits}`.

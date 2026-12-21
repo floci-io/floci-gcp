@@ -11,6 +11,10 @@ floci-gcp supports four storage backends configurable via `FLOCI_GCP_STORAGE_MOD
 | `hybrid` | Yes | In-memory reads, async flush to disk every 5 seconds | General local development |
 | `wal` | Yes | Append-only write-ahead log with compaction | High-write workloads |
 
+## WAL recovery archives
+
+When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
+
 ## Global Configuration
 
 | Variable | Default | Description |

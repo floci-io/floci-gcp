@@ -197,6 +197,18 @@ resource "google_pubsub_subscription" "compat" {
   ack_deadline_seconds = 20
 }
 
+# Table-schema mode: the events table has a REQUIRED occurred_at column and no data column.
+resource "google_pubsub_subscription" "bigquery" {
+  name  = "floci-compat-bq-sub-tofu"
+  topic = google_pubsub_topic.compat.id
+
+  bigquery_config {
+    table               = "${google_bigquery_table.events.project}.${google_bigquery_table.events.dataset_id}.${google_bigquery_table.events.table_id}"
+    use_table_schema    = true
+    drop_unknown_fields = true
+  }
+}
+
 # Two members on one topic exercise the getIamPolicy → merge → setIamPolicy
 # read-modify-write flow; both grants must survive.
 resource "google_pubsub_topic_iam_member" "publisher" {

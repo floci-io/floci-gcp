@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
@@ -207,7 +208,7 @@ public class PubSubRestController {
                 service.listSubscriptions(project), pageSize, pageToken);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("subscriptions", page.items().stream()
-                .map(PubSubRestController::subscriptionResponse)
+                .map(this::subscriptionResponse)
                 .toList());
         if (page.nextPageToken() != null) {
             response.put("nextPageToken", page.nextPageToken());
@@ -566,11 +567,11 @@ public class PubSubRestController {
         return response;
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
         return subscriptionResponse(subscription, null);
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription,
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription,
             Map<String, String> pushAttributes) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", subscription.getName());
@@ -607,9 +608,13 @@ public class PubSubRestController {
             response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
         }
         if (subscription.getBigQueryConfig() != null) {
-            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(subscription.getBigQueryConfig());
-            bigQueryConfig.putIfAbsent("state", "ACTIVE");
+            // The state is the service's, never one a client sent.
+            BigQueryConfig.State state = service.bigQueryState(subscription);
+            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(
+                    BigQueryExportConfig.fromRest(subscription.getBigQueryConfig()).toStored());
+            bigQueryConfig.put("state", state.name());
             response.put("bigqueryConfig", bigQueryConfig);
+            response.put("state", state == BigQueryConfig.State.ACTIVE ? "ACTIVE" : "RESOURCE_ERROR");
         }
         response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {

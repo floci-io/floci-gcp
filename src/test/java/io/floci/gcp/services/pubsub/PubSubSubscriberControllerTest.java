@@ -10,6 +10,8 @@ import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.GetSubscriptionRequest;
+import com.google.pubsub.v1.ListSubscriptionsRequest;
+import com.google.pubsub.v1.ListSubscriptionsResponse;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PubsubMessage;
@@ -1014,7 +1016,7 @@ class PubSubSubscriberControllerTest {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
                 null, false, null, null, null,
-                Map.of("serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
+                Map.of("table", "p1.dataset.events", "serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
                 null, null, null, 0, false, false);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
@@ -2253,6 +2255,138 @@ class PubSubSubscriberControllerTest {
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
     }
 
+    private static final String BQ_SUB = "projects/p1/subscriptions/bq";
+
+    /** A controller over a service whose BigQuery check answers {@code state}, or throws {@code failure}. */
+    private PubSubSubscriberController controllerWithBigQuery(BigQueryConfig.State state, GcpException failure) {
+        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), Duration.ofSeconds(10), null,
+                Duration.ZERO, (subscription, config) -> {
+                    if (failure != null) {
+                        throw failure;
+                    }
+                    return state;
+                });
+        service.createTopic("projects/p1/topics/t1");
+        return new PubSubSubscriberController(service);
+    }
+
+    private static Subscription bigQuerySubscription(BigQueryConfig.Builder config) {
+        return Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+                .setBigqueryConfig(config).build();
+    }
+
+    @Test
+    void aBigQuerySubscriptionIsReportedActiveOverGrpcOnCreateGetAndList() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()), created);
+        RecordingObserver<Subscription> fetched = new RecordingObserver<>();
+        bigQuery.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(BQ_SUB).build(), fetched);
+
+        assertNull(created.error.get());
+        assertEquals(BigQueryConfig.State.ACTIVE, created.values.get(0).getBigqueryConfig().getState());
+        assertEquals(Subscription.State.ACTIVE, created.values.get(0).getState());
+        assertEquals(created.values.get(0), fetched.values.get(0));
+    }
+
+    @Test
+    void aBigQuerySubscriptionWithoutBigQueryIsPermissionDeniedAndInResourceError() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.PERMISSION_DENIED, null);
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()), created);
+        RecordingObserver<Subscription> fetched = new RecordingObserver<>();
+        bigQuery.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(BQ_SUB).build(), fetched);
+        RecordingObserver<ListSubscriptionsResponse> listed = new RecordingObserver<>();
+        bigQuery.listSubscriptions(ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), listed);
+
+        assertNull(created.error.get());
+        for (Subscription subscription : List.of(created.values.get(0), fetched.values.get(0),
+                listed.values.get(0).getSubscriptions(0))) {
+            assertEquals(BigQueryConfig.State.PERMISSION_DENIED, subscription.getBigqueryConfig().getState());
+            assertEquals(Subscription.State.RESOURCE_ERROR, subscription.getState());
+            assertEquals("p1.dataset.table", subscription.getBigqueryConfig().getTable());
+        }
+    }
+
+    @Test
+    void aSubscriptionWithoutBigQueryReportsNoState() {
+        service.createTopic("projects/p1/topics/t1");
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/pull")
+                .setTopic("projects/p1/topics/t1").build(), created);
+
+        assertNull(created.error.get());
+        assertEquals(Subscription.State.STATE_UNSPECIFIED, created.values.get(0).getState());
+        assertFalse(created.values.get(0).hasBigqueryConfig());
+    }
+
+    @Test
+    void updateOverGrpcStoresTheMaskedBigQueryConfigAndReportsItsState() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+                .build(), created);
+
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        bigQuery.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName(BQ_SUB).setBigqueryConfig(
+                        table().setUseTopicSchema(true).setWriteMetadata(true)))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("bigquery_config")).build(), updated);
+
+        assertNull(updated.error.get());
+        assertEquals(Map.of("table", "p1.dataset.table", "useTopicSchema", true, "writeMetadata", true),
+                service.getSubscription(BQ_SUB).getBigQueryConfig());
+        BigQueryConfig config = updated.values.get(0).getBigqueryConfig();
+        assertEquals("p1.dataset.table", config.getTable());
+        assertTrue(config.getUseTopicSchema());
+        assertEquals(BigQueryConfig.State.ACTIVE, config.getState());
+        assertEquals(Subscription.State.ACTIVE, updated.values.get(0).getState());
+    }
+
+    @Test
+    void checksOfABigQueryConfigAreInvalidArgumentOrNotFoundOverGrpc() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+
+        RecordingObserver<Subscription> both = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table().setUseTopicSchema(true).setUseTableSchema(true)),
+                both);
+        RecordingObserver<Subscription> malformed = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(BigQueryConfig.newBuilder().setTable("dataset.table")),
+                malformed);
+        RecordingObserver<Subscription> withPush = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()).toBuilder().setPushConfig(pushed()).build(),
+                withPush);
+
+        assertInvalidArgument(both);
+        assertInvalidArgument(malformed);
+        assertRefused(withPush, "A subscription cannot have push config set with bigquery config configured.");
+
+        PubSubSubscriberController missing = controllerWithBigQuery(BigQueryConfig.State.ACTIVE,
+                GcpException.notFound("The BigQuery table or dataset specified cannot be found."));
+        RecordingObserver<Subscription> notFound = new RecordingObserver<>();
+        missing.createSubscription(bigQuerySubscription(table()), notFound);
+        Status status = Status.fromThrowable(notFound.error.get());
+        assertEquals(Status.Code.NOT_FOUND, status.getCode());
+        assertEquals("The BigQuery table or dataset specified cannot be found.", status.getDescription());
+    }
+
+    @Test
+    void modifyPushConfigWithAnEndpointOnABigQuerySubscriptionIsInvalidArgumentOverGrpc() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+        bigQuery.createSubscription(bigQuerySubscription(table()), new RecordingObserver<>());
+
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        bigQuery.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(BQ_SUB)
+                .setPushConfig(pushed()).build(), modified);
+
+        assertRefused(modified, "A subscription cannot have push config set with bigquery config configured.");
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+    }
+
     private static final String ONCE_SUB = "projects/p1/subscriptions/once";
     private static final String PUSH_WITH_EXACTLY_ONCE =
             "A subscription cannot have push config set with exactly once delivery configured.";
@@ -2408,11 +2542,15 @@ class PubSubSubscriberControllerTest {
 
         // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
         assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), BIGQUERY_WITH_EXACTLY_ONCE);
-        // An update over gRPC does not clear the BigQuery config that its mask names.
-        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config"),
-                BIGQUERY_WITH_EXACTLY_ONCE);
+        // A masked config that is sent keeps the subscription a BigQuery one.
+        assertRefused(updateOnce(exactlyOnce().setBigqueryConfig(table()), "enable_exactly_once_delivery",
+                "bigquery_config"), BIGQUERY_WITH_EXACTLY_ONCE);
         assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
         assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
+        // One that is masked and not sent clears it, as an update over REST does.
+        assertNull(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config").error.get());
+        assertTrue(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
     }
 
     private static final class RecordingObserver<T> implements StreamObserver<T> {

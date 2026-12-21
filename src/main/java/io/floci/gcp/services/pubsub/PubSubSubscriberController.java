@@ -540,11 +540,11 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         return builder.build();
     }
 
-    private static Subscription buildSubscription(StoredSubscription stored) {
+    private Subscription buildSubscription(StoredSubscription stored) {
         return buildSubscription(stored, null);
     }
 
-    private static Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
+    private Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
         Subscription.Builder builder = Subscription.newBuilder()
                 .setName(stored.getName())
                 .setTopic(stored.getTopic())
@@ -584,7 +584,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         }
         if (stored.getBigQueryConfig() != null) {
             Map<String, Object> config = stored.getBigQueryConfig();
-            BigQueryConfig.Builder bigQuery = BigQueryConfig.newBuilder().setState(BigQueryConfig.State.ACTIVE);
+            BigQueryConfig.State bigQueryState = service.bigQueryState(stored);
+            BigQueryConfig.Builder bigQuery = BigQueryConfig.newBuilder().setState(bigQueryState);
+            builder.setState(bigQueryState == BigQueryConfig.State.ACTIVE
+                    ? Subscription.State.ACTIVE : Subscription.State.RESOURCE_ERROR);
             if (config.containsKey("table")) {
                 bigQuery.setTable(stringValue(config, "table"));
             }

@@ -148,6 +148,33 @@ class CloudLoggingBigQueryExportIntegrationTest {
         }
     }
 
+    @Test
+    void columnConstraintsOfAPrecreatedTableSurviveTheSchemaPatch() {
+        String id = id("constraints");
+        String dataset = dataset("test-project", id);
+        String log = PARENT + "/logs/" + id;
+        String table = id.replace("-", "_") + "_" + DAY;
+        given().contentType("application/json")
+                .body(Map.of("tableReference", Map.of("tableId", table),
+                        "schema", Map.of("fields", List.of(
+                                Map.of("name", "logName", "type", "STRING", "maxLength", "400")))))
+                .post("/bigquery/v2/projects/test-project/datasets/" + dataset + "/tables").then().statusCode(200);
+        sink(id, "bigquery.googleapis.com/projects/test-project/datasets/" + dataset, log, false);
+        try {
+            // textPayload is not in the precreated table, so the exporter patches the schema to add it
+            write(log, Map.of("textPayload", "hello", "timestamp", "2026-11-17T10:00:00Z"));
+
+            JsonPath schema = given().get(tableUrl("test-project", dataset, table)).then().statusCode(200)
+                    .extract().jsonPath();
+            assertTrue(schema.getList("schema.fields.name").contains("textPayload"), schema.getList("schema.fields.name").toString());
+            assertEquals("400", schema.getString("schema.fields.find { it.name == 'logName' }.maxLength"));
+            given().get(tableUrl("test-project", dataset, table) + "/data").then().statusCode(200)
+                    .body("totalRows", equalTo("1"));
+        } finally {
+            deleteSink(id);
+        }
+    }
+
     private static String id(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }

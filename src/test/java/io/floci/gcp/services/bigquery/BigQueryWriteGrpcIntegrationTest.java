@@ -15,6 +15,7 @@ import com.google.cloud.bigquery.storage.v1.FlushRowsRequest;
 import com.google.cloud.bigquery.storage.v1.GetWriteStreamRequest;
 import com.google.cloud.bigquery.storage.v1.ProtoRows;
 import com.google.cloud.bigquery.storage.v1.ProtoSchema;
+import com.google.cloud.bigquery.storage.v1.RowError;
 import com.google.cloud.bigquery.storage.v1.StorageError;
 import com.google.cloud.bigquery.storage.v1.TableFieldSchema;
 import com.google.cloud.bigquery.storage.v1.WriteStream;
@@ -463,6 +464,38 @@ class BigQueryWriteGrpcIntegrationTest {
         }
         given().when().get(BASE + "/datasets/writes/tables/stream_events/data")
                 .then().statusCode(200).body("totalRows", equalTo("0"));
+    }
+
+    @Test
+    @Order(18)
+    void valuesBreakingAColumnConstraintAreFieldsErrors() throws Exception {
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "constrained"},
+                 "schema": {"fields": [{"name": "label", "type": "STRING", "maxLength": "5"}]}}
+                """).when().post(BASE + "/datasets/writes/tables").then().statusCode(200);
+        DescriptorProto labelRow = DescriptorProto.newBuilder().setName("LabelRow")
+                .addField(field("label", 1, FieldDescriptorProto.Type.TYPE_STRING)).build();
+        Descriptor labelDescriptor = descriptor(labelRow);
+        ByteString shortRow = DynamicMessage.newBuilder(labelDescriptor)
+                .setField(labelDescriptor.findFieldByName("label"), "short").build().toByteString();
+        ByteString longRow = DynamicMessage.newBuilder(labelDescriptor)
+                .setField(labelDescriptor.findFieldByName("label"), "much too long").build().toByteString();
+        String table = "projects/" + PROJECT + "/datasets/writes/tables/constrained";
+
+        try (Connection connection = new Connection()) {
+            AppendRowsResponse rejected = connection.send(request(table + "/_default", labelRow, shortRow, longRow));
+            assertEquals(Status.Code.INVALID_ARGUMENT.value(), rejected.getError().getCode());
+            assertEquals(1, rejected.getRowErrorsCount());
+            assertEquals(1, rejected.getRowErrors(0).getIndex());
+            assertEquals(RowError.RowErrorCode.FIELDS_ERROR, rejected.getRowErrors(0).getCode());
+            assertTrue(rejected.getRowErrors(0).getMessage().contains("STRING(5)"),
+                    rejected.getRowErrors(0).getMessage());
+
+            AppendRowsResponse accepted = connection.send(request(table + "/_default", labelRow, shortRow));
+            assertEquals(AppendRowsResponse.ResponseCase.APPEND_RESULT, accepted.getResponseCase());
+        }
+        given().when().get(BASE + "/datasets/writes/tables/constrained/data")
+                .then().statusCode(200).body("totalRows", equalTo("1"));
     }
 
     private static ByteString arrowFixture(String name) throws Exception {

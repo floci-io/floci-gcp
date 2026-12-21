@@ -3,6 +3,8 @@ package io.floci.gcp.services.pubsub;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import io.floci.gcp.services.bigquery.model.TableSchema;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,7 +52,8 @@ class BigQueryMessageRowsTest {
     @Test
     void namesMatchWithoutRegardToCase() {
         assertCompatible(NO_SCHEMA, schema(column("DATA", "STRING")));
-        assertCompatible(METADATA, schema(column("Data", "BYTES"), column("Message_Id", "STRING")));
+        assertCompatible(METADATA, schema(column("Data", "BYTES"), column("Subscription_Name", "STRING"),
+                column("Message_Id", "STRING"), column("PUBLISH_TIME", "TIMESTAMP"), column("Attributes", "JSON")));
     }
 
     @Test
@@ -72,27 +75,48 @@ class BigQueryMessageRowsTest {
 
     @Test
     void metadataColumnsNeedTheirTypesAndMustNotBeRepeated() {
-        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("subscription_name", "INTEGER")),
+        assertIncompatible(METADATA, metadataSchema(column("subscription_name", "INTEGER")),
                 "Column subscription_name must be of type STRING to hold metadata, but it is INTEGER.");
-        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("message_id", "BYTES")),
+        assertIncompatible(METADATA, metadataSchema(column("message_id", "BYTES")),
                 "Column message_id must be of type STRING");
-        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("publish_time", "STRING")),
+        assertIncompatible(METADATA, metadataSchema(column("publish_time", "STRING")),
                 "Column publish_time must be of type TIMESTAMP");
-        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("attributes", "BYTES")),
+        assertIncompatible(METADATA, metadataSchema(column("attributes", "BYTES")),
                 "Column attributes must be of type JSON or STRING");
-        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("message_id", "STRING", "REPEATED")),
+        assertIncompatible(METADATA, metadataSchema(column("message_id", "STRING", "REPEATED")),
                 "Column message_id must not be REPEATED.");
-        assertCompatible(METADATA, schema(column("data", "BYTES"), column("attributes", "STRING")));
+        assertCompatible(METADATA, metadataSchema(column("attributes", "STRING")));
+    }
+
+    @Test
+    void aTableWithAllFourMetadataColumnsFits() {
+        assertCompatible(METADATA, metadataSchema());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"subscription_name", "message_id", "publish_time", "attributes"})
+    void aMetadataColumnTheTableLacksIsAnIncompatibility(String missing) {
+        List<TableFieldSchema> columns = new ArrayList<>(List.of(column("data", "BYTES")));
+        for (TableFieldSchema column : metadataColumns()) {
+            if (!column.getName().equals(missing)) {
+                columns.add(column);
+            }
+        }
+
+        assertEquals(Optional.of("The table has no column " + missing + ", which write_metadata needs."),
+                BigQueryMessageRows.incompatibility(new TableSchema(columns), METADATA));
+    }
+
+    @Test
+    void theFirstMissingMetadataColumnInOrderIsReported() {
+        assertIncompatible(METADATA, schema(column("data", "BYTES")), "no column subscription_name");
+        assertIncompatible(METADATA, schema(column("data", "BYTES"), column("subscription_name", "STRING")),
+                "no column message_id");
     }
 
     @Test
     void metadataColumnsAreIgnoredWhenMetadataIsNotWritten() {
         assertCompatible(NO_SCHEMA, schema(column("data", "BYTES"), column("message_id", "INTEGER")));
-    }
-
-    @Test
-    void aMetadataColumnTheTableLacksIsLeftOut() {
-        assertCompatible(METADATA, schema(column("data", "BYTES")));
     }
 
     @Test
@@ -114,9 +138,10 @@ class BigQueryMessageRowsTest {
     void withTheTableSchemaAndMetadataTheMetadataColumnsAreStillChecked() {
         BigQueryExportConfig config = config(Map.of("table", "p.d.t", "useTableSchema", true, "writeMetadata", true));
 
-        assertCompatible(config, schema(column("order_id", "INTEGER"), column("message_id", "STRING")));
-        assertIncompatible(config, schema(column("order_id", "INTEGER"), column("message_id", "INTEGER")),
+        assertCompatible(config, metadataSchema(column("order_id", "INTEGER")));
+        assertIncompatible(config, metadataSchema(column("order_id", "INTEGER"), column("message_id", "INTEGER")),
                 "Column message_id must be of type STRING");
+        assertIncompatible(config, schema(column("order_id", "INTEGER")), "no column subscription_name");
     }
 
     private static void assertCompatible(BigQueryExportConfig config, TableSchema schema) {
@@ -132,6 +157,22 @@ class BigQueryMessageRowsTest {
 
     private static BigQueryExportConfig config(Map<String, Object> values) {
         return BigQueryExportConfig.fromRest(values);
+    }
+
+    private static List<TableFieldSchema> metadataColumns() {
+        return List.of(column("subscription_name", "STRING"), column("message_id", "STRING"),
+                column("publish_time", "TIMESTAMP"), column("attributes", "JSON"));
+    }
+
+    // A data column and the four metadata columns, where a given column replaces the one of its name.
+    private static TableSchema metadataSchema(TableFieldSchema... overrides) {
+        List<TableFieldSchema> columns = new ArrayList<>(List.of(column("data", "BYTES")));
+        columns.addAll(metadataColumns());
+        for (TableFieldSchema override : overrides) {
+            columns.removeIf(existing -> existing.getName().equals(override.getName()));
+            columns.add(override);
+        }
+        return new TableSchema(columns);
     }
 
     private static TableSchema schema(TableFieldSchema... columns) {

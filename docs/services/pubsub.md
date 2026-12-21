@@ -378,10 +378,10 @@ What is checked, in this order:
    ("The BigQuery table {table} is a VIEW, not a table.").
 6. The schema has to fit, otherwise `INVALID_ARGUMENT`. Without a table schema (`use_topic_schema` is the same,
    as floci-gcp has no topic schemas) the table needs a `data` column of type `BYTES`, `STRING` or `JSON` that is
-   not `REPEATED`, and no other `REQUIRED` column. With `write_metadata`, a `subscription_name`, `message_id`,
-   `publish_time` (`TIMESTAMP`) or `attributes` (`STRING` or `JSON`) column the table has must have that type and
-   not be `REPEATED`; a metadata column the table lacks is not an error. With `use_table_schema`, column names can
-   only use letters, numbers and underscores. Names are matched without regard to case.
+   not `REPEATED`, and no other `REQUIRED` column. With `write_metadata`, the table must have all four metadata
+   columns, each not `REPEATED`: `subscription_name` (`STRING`), `message_id` (`STRING`), `publish_time`
+   (`TIMESTAMP`) and `attributes` (`STRING` or `JSON`); a missing one is an error. With `use_table_schema`, column
+   names can only use letters, numbers and underscores. Names are matched without regard to case.
 
 `UpdateSubscription` stores a `bigquery_config` its mask names, over gRPC and over REST (where the mask paths are
 read in camelCase or snake_case):

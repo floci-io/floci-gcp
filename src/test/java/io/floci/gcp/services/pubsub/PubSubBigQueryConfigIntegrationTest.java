@@ -38,6 +38,12 @@ class PubSubBigQueryConfigIntegrationTest {
     @TestHTTPResource
     URI endpoint;
 
+    /** The columns a table needs next to data when its subscription has write_metadata. */
+    private static final String METADATA_COLUMNS = "{\"name\": \"subscription_name\", \"type\": \"STRING\"},"
+            + " {\"name\": \"message_id\", \"type\": \"STRING\"},"
+            + " {\"name\": \"publish_time\", \"type\": \"TIMESTAMP\"},"
+            + " {\"name\": \"attributes\", \"type\": \"JSON\"}";
+
     private ManagedChannel channel;
     private SubscriberGrpc.SubscriberBlockingStub subscriber;
 
@@ -52,7 +58,7 @@ class PubSubBigQueryConfigIntegrationTest {
             assertEquals(Status.Code.ALREADY_EXISTS, e.getStatus().getCode());
         }
         subscriber = SubscriberGrpc.newBlockingStub(channel).withDeadlineAfter(30, TimeUnit.SECONDS);
-        createTable(PROJECT, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(PROJECT, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
         createTable(PROJECT, "ds", "no_data", "{\"name\": \"payload\", \"type\": \"STRING\"}");
     }
 

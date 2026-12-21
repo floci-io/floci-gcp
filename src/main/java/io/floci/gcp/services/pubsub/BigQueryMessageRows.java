@@ -110,12 +110,12 @@ final class BigQueryMessageRows {
         return problem;
     }
 
-    // A metadata column the table lacks is left out of the row, so only one the table has is checked.
+    // With write_metadata the table must have every metadata column, each of the right type and not REPEATED.
     private static Optional<String> metadataColumnProblem(List<TableFieldSchema> columns, String name,
             Set<String> types) {
         TableFieldSchema column = find(columns, name);
         if (column == null) {
-            return Optional.empty();
+            return Optional.of("The table has no column " + name + ", which write_metadata needs.");
         }
         if (isRepeated(column)) {
             return Optional.of("Column " + name + " must not be REPEATED.");

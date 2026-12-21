@@ -1394,6 +1394,12 @@ class PubSubRestIntegrationTest {
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
     }
 
+    /** The columns a table needs next to data when its subscription has write_metadata. */
+    private static final String METADATA_COLUMNS = "{\"name\": \"subscription_name\", \"type\": \"STRING\"},"
+            + " {\"name\": \"message_id\", \"type\": \"STRING\"},"
+            + " {\"name\": \"publish_time\", \"type\": \"TIMESTAMP\"},"
+            + " {\"name\": \"attributes\", \"type\": \"JSON\"}";
+
     private static final String ORDER_COLUMNS = "{\"name\": \"order_id\", \"type\": \"STRING\"}";
 
     /** A BigQuery subscription needs its table, so a test makes the dataset (if it is not there) and the table. */
@@ -1524,7 +1530,7 @@ class PubSubRestIntegrationTest {
         String project = "pubsub-rest-bq-types";
         String base = "/v1/projects/" + project;
         createEventsTopic(project);
-        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
         String table = "\"table\": \"" + project + ".ds.plain\"";
         String subscription = base + "/subscriptions/exporting";
         given().contentType("application/json").body(bigQuerySubscription(project, "{" + table + "}"))
@@ -1563,8 +1569,8 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/" + project;
         String subscription = base + "/subscriptions/exporting";
         createEventsTopic(project);
-        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}");
-        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
         given().contentType("application/json")
                 .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\","
                         + " \"useTableSchema\": true, \"dropUnknownFields\": true}"))

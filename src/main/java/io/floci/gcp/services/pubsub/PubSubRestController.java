@@ -758,9 +758,13 @@ public class PubSubRestController {
         return projects == null ? resource : projects.canonicalResourceName(resource);
     }
 
+    // Null without a policy. A policy without a topic gives an empty name, which the service refuses.
     private static String deadLetterTopic(Map<String, Object> body) {
-        Map<String, Object> deadLetterPolicy = objectMap(body, "deadLetterPolicy");
-        return deadLetterPolicy == null ? null : stringValue(deadLetterPolicy, "deadLetterTopic");
+        if (!(value(body, "deadLetterPolicy") instanceof Map<?, ?> deadLetterPolicy)) {
+            return null;
+        }
+        String topic = stringValue(deadLetterPolicy, "deadLetterTopic");
+        return topic == null ? "" : topic;
     }
 
     private static Map<String, String> stringMap(Map<?, ?> body, String key) {

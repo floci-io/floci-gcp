@@ -94,7 +94,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     request.getPushConfig().getAttributesMap(),
                     storedBigQueryConfig(request), expirationPolicy,
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
-                    deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
+                    request.hasDeadLetterPolicy() ? deadLetterPolicy.getDeadLetterTopic() : null,
+                    deadLetterPolicy.getMaxDeliveryAttempts(),
                     request.getEnableMessageOrdering(), request.getEnableExactlyOnceDelivery());
             responseObserver.onNext(buildSubscription(stored, PushAttributes.ofCreated(stored)));
             responseObserver.onCompleted();

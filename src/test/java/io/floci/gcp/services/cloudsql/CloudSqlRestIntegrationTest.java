@@ -4,9 +4,11 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
@@ -447,6 +449,50 @@ class CloudSqlRestIntegrationTest {
                 .statusCode(200)
                 .body("project", equalTo("sql-project-b"))
                 .body("databaseVersion", equalTo("POSTGRES_16"));
+    }
+
+    @Test
+    void operationsListReturnsTheGivenInstancesOperationsNewestFirst() {
+        String base = "/v1/projects/sql-it-operations";
+        String createOne = createInstance(base, "pg-ops-one");
+        String createTwo = createInstance(base, "pg-ops-two");
+        String patchOne = given()
+                .contentType("application/json")
+                .body("{\"settings\":{\"userLabels\":{\"env\":\"ops\"}}}")
+                .when().patch(base + "/instances/pg-ops-one")
+                .then()
+                .statusCode(200)
+                .extract().path("name");
+
+        given()
+                .when().get(base + "/operations?instance=pg-ops-one")
+                .then()
+                .statusCode(200)
+                .body("kind", equalTo("sql#operationsList"))
+                .body("items.name", contains(patchOne, createOne));
+
+        given()
+                .when().get(base + "/operations?instance=pg-ops-one&maxResults=1")
+                .then()
+                .statusCode(200)
+                .body("items.name", contains(patchOne))
+                .body("nextPageToken", notNullValue());
+
+        given()
+                .when().get(base + "/operations?instance=pg-ops-two")
+                .then()
+                .statusCode(200)
+                .body("items.name", contains(createTwo));
+    }
+
+    private static String createInstance(String base, String instance) {
+        return given()
+                .contentType("application/json")
+                .body("{\"name\":\"" + instance + "\",\"databaseVersion\":\"POSTGRES_18\"}")
+                .when().post(base + "/instances")
+                .then()
+                .statusCode(200)
+                .extract().path("name");
     }
 
     @Test

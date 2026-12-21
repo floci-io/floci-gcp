@@ -5,7 +5,6 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.BigQueryConfig;
-import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
@@ -88,7 +87,6 @@ public class PubSubService {
 
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
-    private static final int DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
     private static final int SUBSCRIPTION_LOCK_STRIPES = 256;
 
     private static final Duration SNAPSHOT_LIFETIME = Duration.ofDays(7);
@@ -490,6 +488,9 @@ public class PubSubService {
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
         BigQueryExportConfig exportConfig = exportConfigOf(bigQueryConfig);
         requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint, exportConfig != null);
+        SubscriptionDeadLetterPolicy deadLetterPolicy =
+                SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic, maxDeliveryAttempts);
+        requireValidDeadLetterPolicy(deadLetterPolicy);
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
             throw GcpException.alreadyExists("Subscription already exists: " + name);
@@ -516,8 +517,7 @@ public class PubSubService {
         sub.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
-        sub.setDeadLetterTopic(blankToNull(deadLetterTopic));
-        sub.setMaxDeliveryAttempts(maxDeliveryAttempts(sub.getDeadLetterTopic(), maxDeliveryAttempts));
+        setDeadLetterPolicy(sub, deadLetterPolicy);
         sub.setEnableMessageOrdering(enableMessageOrdering);
         sub.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
         markExportState(sub, exportState);
@@ -556,6 +556,7 @@ public class PubSubService {
                 throw filterNotMutable(stored.getName());
             }
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
+            SubscriptionDeadLetterPolicy.requireKnownPaths(updateMask.getPathsList());
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
             Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -592,6 +593,14 @@ public class PubSubService {
                         endpointAfter, bigQueryAfter);
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
+            boolean deadLetterMasked = masked(updateMask.getPathsList(), SubscriptionDeadLetterPolicy.MASK_PATH);
+            SubscriptionDeadLetterPolicy deadLetterPolicy = !deadLetterMasked ? null
+                    : SubscriptionDeadLetterPolicy.updated(updateMask.getPathsList(), false, stored,
+                            SubscriptionDeadLetterPolicy.ofRequest(
+                                    subProto.hasDeadLetterPolicy()
+                                            ? subProto.getDeadLetterPolicy().getDeadLetterTopic() : null,
+                                    subProto.getDeadLetterPolicy().getMaxDeliveryAttempts()));
+            requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
                     subProto.getPushConfig().getAttributesMap());
@@ -626,13 +635,10 @@ public class PubSubService {
                             subProto.getEnableExactlyOnceDelivery());
                     case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
                             subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
-                    case "dead_letter_policy" -> {
-                        DeadLetterPolicy policy = subProto.getDeadLetterPolicy();
-                        stored.setDeadLetterTopic(blankToNull(policy.getDeadLetterTopic()));
-                        stored.setMaxDeliveryAttempts(
-                                maxDeliveryAttempts(stored.getDeadLetterTopic(), policy.getMaxDeliveryAttempts()));
-                    }
                 }
+            }
+            if (deadLetterMasked) {
+                setDeadLetterPolicy(stored, deadLetterPolicy);
             }
             // After the loop, so that the default follows an expiration policy from the same request.
             if (updateMask.getPathsList().contains("message_retention_duration")
@@ -727,9 +733,11 @@ public class PubSubService {
             if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
                 throw filterNotMutable(stored.getName());
             }
+            List<String> protoMaskPaths = replaceAll ? List.of()
+                    : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
             SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
-                    : SubscriptionExpiration.Mask.of(updateMaskPaths.stream()
-                            .map(PubSubService::jsonMaskToProtoMask).toList());
+                    : SubscriptionExpiration.Mask.of(protoMaskPaths);
+            SubscriptionDeadLetterPolicy.requireKnownPaths(protoMaskPaths);
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
             Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -759,6 +767,13 @@ public class PubSubService {
                         endpointAfter, bigQueryAfter);
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
+            boolean deadLetterMasked = replaceAll
+                    || masked(updateMaskPaths, SubscriptionDeadLetterPolicy.MASK_PATH);
+            SubscriptionDeadLetterPolicy deadLetterPolicy = !deadLetterMasked ? null
+                    : SubscriptionDeadLetterPolicy.updated(protoMaskPaths, replaceAll, stored,
+                            SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic,
+                                    maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
+            requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                     blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
@@ -797,10 +812,8 @@ public class PubSubService {
             if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
                 stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
             }
-            if (replaceAll || masked(updateMaskPaths, "dead_letter_policy")) {
-                stored.setDeadLetterTopic(blankToNull(deadLetterTopic));
-                stored.setMaxDeliveryAttempts(maxDeliveryAttempts(stored.getDeadLetterTopic(),
-                        maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
+            if (deadLetterMasked) {
+                setDeadLetterPolicy(stored, deadLetterPolicy);
             }
             if (replaceAll || masked(updateMaskPaths, "enable_message_ordering")) {
                 if (enableMessageOrdering != null) {
@@ -1375,6 +1388,28 @@ public class PubSubService {
                 + "UpdateSubscriptionRequest: the 'filter' field in the Subscription is not mutable.");
     }
 
+    static GcpException unknownSubscriptionField(String path) {
+        return GcpException.invalidArgument("Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path
+                + "' is not a known Subscription field. Note that field paths must be of the form 'push_config'"
+                + " rather than 'pushConfig'.");
+    }
+
+    // The checks of the policy itself come first, as in Pub/Sub. No policy passes.
+    private void requireValidDeadLetterPolicy(SubscriptionDeadLetterPolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        policy.requireValid();
+        if (topicStore.get(policy.topic()).isEmpty()) {
+            throw GcpException.notFound("Topic not found: " + policy.topic());
+        }
+    }
+
+    private static void setDeadLetterPolicy(StoredSubscription subscription, SubscriptionDeadLetterPolicy policy) {
+        subscription.setDeadLetterTopic(policy == null ? null : policy.topic());
+        subscription.setMaxDeliveryAttempts(policy == null ? 0 : policy.storedMaxDeliveryAttempts());
+    }
+
     private boolean matchesFilter(StoredSubscription sub, Map<String, String> attributes) {
         String filter = sub.getFilter();
         if (filter == null || filter.isBlank()) {
@@ -1763,7 +1798,7 @@ public class PubSubService {
         if (deadLetterTopic == null) {
             return 0;
         }
-        return requested == 0 ? DEFAULT_MAX_DELIVERY_ATTEMPTS : requested;
+        return requested == 0 ? SubscriptionDeadLetterPolicy.DEFAULT_MAX_DELIVERY_ATTEMPTS : requested;
     }
 
     private Runnable followUp(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,

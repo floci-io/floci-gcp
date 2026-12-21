@@ -1715,6 +1715,158 @@ class PubSubRestIntegrationTest {
                 .body("error.message", equalTo(message));
     }
 
+    private static String deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return "\"deadLetterPolicy\": {\"deadLetterTopic\": \"" + topic + "\", \"maxDeliveryAttempts\": "
+                + maxDeliveryAttempts + "}";
+    }
+
+    private static String badDeadLetterTopic(String name) {
+        return "Invalid resource name given (dead_letter_topic=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+    }
+
+    @Test
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefusedOverRest() {
+        String project = "pubsub-rest-dead-letter";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String dead = "projects/" + project + "/topics/dead";
+        String other = "projects/" + project + "/topics/other";
+        String none = "projects/" + project + "/topics/none";
+        String tooFew = "The value for max_delivery_attempts is too small. You passed 3 in the request, but the"
+                + " minimum value is 5.";
+        String tooMany = "The value for max_delivery_attempts is too large. You passed 101 in the request, but the"
+                + " maximum value is 100.";
+        String push = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}";
+        String pushWithoutAccount = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\","
+                + " \"oidcToken\": {\"audience\": \"hook\"}}";
+        String once = "\"enableExactlyOnceDelivery\": true";
+        String withPush = "A subscription cannot have push config set with exactly once delivery configured.";
+        for (String name : List.of("events", "dead", "other")) {
+            given().contentType("application/json").body("{}").when().put(base + "/topics/" + name)
+                    .then().statusCode(200);
+        }
+
+        String refused = base + "/subscriptions/refused";
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 3) + "}", tooFew);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 101) + "}", tooMany);
+        refusedSubscription("PUT", refused, "{" + topic + ", \"dead_letter_policy\": {\"dead_letter_topic\": \""
+                + dead + "\", \"max_delivery_attempts\": 3}}", tooFew);
+        // A policy without a topic, an empty one too.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"deadLetterPolicy\": {}}", badDeadLetterTopic(""));
+        refusedSubscription("PUT", refused, "{" + topic + ", \"deadLetterPolicy\": {\"maxDeliveryAttempts\": 7}}",
+                badDeadLetterTopic(""));
+        // The name before the attempts, and the attempts before the lookup of the dead letter topic.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy("bad", 3) + "}",
+                badDeadLetterTopic("bad"));
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(none, 3) + "}", tooFew);
+        // Before the filter and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{\"topic\": \"" + none + "\", \"filter\": \"bogus ::\", "
+                + deadLetterPolicy(dead, 3) + "}", tooFew);
+        // After the check of exactly-once delivery.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 3) + ", " + push + ", "
+                + once + "}", withPush);
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/gone\", "
+                        + deadLetterPolicy(none, 5) + "}")
+                .when().put(refused).then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"))
+                .body("error.message", equalTo("Topic not found: " + none));
+        given().when().get(refused).then().statusCode(404);
+
+        // A null policy is none.
+        String plain = base + "/subscriptions/plain";
+        given().contentType("application/json").body("{" + topic + ", \"deadLetterPolicy\": null}")
+                .when().put(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+        // Before the lookup of the name.
+        refusedSubscription("PUT", plain, "{" + topic + ", " + deadLetterPolicy(dead, 3) + "}", tooFew);
+
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                tooFew);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 101) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                tooMany);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {\"deadLetterPolicy\": {}}, \"updateMask\": \"deadLetterPolicy\"}",
+                badDeadLetterTopic(""));
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy("bad", 3) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                badDeadLetterTopic("bad"));
+        // The attempts alone leave a policy without a topic.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {\"deadLetterPolicy\": {\"maxDeliveryAttempts\": 7}},"
+                + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts\"}", badDeadLetterTopic(""));
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 7) + "}, \"updateMask\": \"deadLetterPolicy.bogus\"}",
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
+                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
+                        + " than 'pushConfig'.");
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + deadLetterPolicy(none, 5) + "}, \"updateMask\": \"deadLetterPolicy\"}")
+                .when().patch(plain).then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"))
+                .body("error.message", equalTo("Topic not found: " + none));
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}")
+                .when().patch(base + "/subscriptions/none").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+        // Before the OIDC account.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + ", "
+                + pushWithoutAccount + "}, \"updateMask\": \"deadLetterPolicy,pushConfig\"}", tooFew);
+        // A policy outside the mask is not read.
+        given().contentType("application/json").body("{\"subscription\": {" + deadLetterPolicy("bad", 3)
+                        + ", \"labels\": {\"team\": \"a\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(plain).then().statusCode(200)
+                .body("labels", equalTo(Map.of("team", "a")))
+                .body("$", not(hasKey("deadLetterPolicy")));
+
+        // The topic alone gives a policy with the default attempts.
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 50), "deadLetterPolicy.deadLetterTopic", dead, 5);
+        refusedSubscription("PATCH", plain, "{\"subscription\": {\"deadLetterPolicy\": {\"maxDeliveryAttempts\": 3}},"
+                + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts\"}", tooFew);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(other, 9), "deadLetterPolicy.maxDeliveryAttempts", dead, 9);
+        patchedDeadLetterPolicy(plain, "\"dead_letter_policy\": {\"max_delivery_attempts\": 16}",
+                "dead_letter_policy.max_delivery_attempts", dead, 16);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {}, \"updateMask\": \"deadLetterPolicy.deadLetterTopic\"}",
+                badDeadLetterTopic(""));
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(other, 50), "deadLetterPolicy.deadLetterTopic", other, 16);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 14),
+                "deadLetterPolicy.maxDeliveryAttempts,deadLetterPolicy.deadLetterTopic", dead, 14);
+        // A request without a policy has zero attempts, which stand for the default.
+        patchedDeadLetterPolicy(plain, "\"labels\": {}", "deadLetterPolicy.maxDeliveryAttempts", dead, 5);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 100), "deadLetterPolicy", dead, 100);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 0), "deadLetterPolicy", dead, 5);
+        // The whole policy wins over a child path, and a null policy is none.
+        given().contentType("application/json").body("{\"subscription\": {\"deadLetterPolicy\": null},"
+                        + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts,deadLetterPolicy\"}")
+                .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+        given().when().get(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+
+        // A request without a mask replaces the whole subscription here.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}}", tooFew);
+        given().contentType("application/json").body("{\"subscription\": {" + deadLetterPolicy(other, 6) + "}}")
+                .when().patch(plain).then().statusCode(200)
+                .body("deadLetterPolicy", equalTo(Map.of("deadLetterTopic", other, "maxDeliveryAttempts", 6)));
+        given().contentType("application/json").body("{\"subscription\": {}}")
+                .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+
+        // After the check of exactly-once delivery.
+        String exactlyOnce = base + "/subscriptions/once";
+        given().contentType("application/json").body("{" + topic + ", " + once + "}")
+                .when().put(exactlyOnce).then().statusCode(200);
+        refusedSubscription("PATCH", exactlyOnce, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + ", " + push
+                + "}, \"updateMask\": \"deadLetterPolicy,pushConfig\"}", withPush);
+    }
+
+    private static void patchedDeadLetterPolicy(String path, String subscriptionFields, String mask, String topic,
+            int maxDeliveryAttempts) {
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + subscriptionFields + "}, \"updateMask\": \"" + mask + "\"}")
+                .when().patch(path).then().statusCode(200)
+                .body("deadLetterPolicy",
+                        equalTo(Map.of("deadLetterTopic", topic, "maxDeliveryAttempts", maxDeliveryAttempts)));
+    }
+
     @Test
     void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOverRest() {
         String project = "pubsub-rest-exactly-once";

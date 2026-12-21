@@ -664,6 +664,34 @@ class CloudSqlServiceTest {
         assertEquals(1, ((List<?>) restarted.listUsers("project-a", "fresh").get("items")).size());
     }
 
+    @Test
+    void listOperationsOrdersByStartTimeNewestFirstNotByName() {
+        withProject("project-a");
+        StorageBackend<String, Map<String, Object>> operations = projectAwareStore();
+        // Name order is the reverse of newest first, so a listing sorted by name fails.
+        operations.put("operations/op-b", operation("op-b", "2026-01-01T10:00:01Z"));
+        operations.put("operations/op-c", operation("op-c", "2026-01-01T10:00:02Z"));
+        operations.put("operations/op-a", operation("op-a", "2026-01-01T10:00:00Z"));
+        CloudSqlService seeded = new CloudSqlService(projectAwareStore(), projectAwareStore(),
+                projectAwareStore(), operations, CoreJackson.jsonMapper(), "http://localhost:4588");
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> listed =
+                (List<Map<String, Object>>) seeded.listOperations("pg-main", 0, null).get("items");
+        assertEquals(List.of("op-c", "op-b", "op-a"), listed.stream().map(o -> o.get("name")).toList());
+    }
+
+    private static Map<String, Object> operation(String name, String startTime) {
+        return Map.of(
+                "kind", "sql#operation",
+                "name", name,
+                "targetId", "pg-main",
+                "targetProject", "project-a",
+                "status", "DONE",
+                "operationType", "UPDATE",
+                "startTime", startTime);
+    }
+
     private static class RecordingDataPlane implements CloudSqlDataPlane {
         private final List<String> events = new java.util.ArrayList<>();
 

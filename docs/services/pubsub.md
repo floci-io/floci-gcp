@@ -375,7 +375,7 @@ are not checked.
 
 The mask `dead_letter_policy.dead_letter_topic` or `dead_letter_policy.max_delivery_attempts` changes that
 field of the policy the subscription has. The mask `dead_letter_policy` without a policy in the request
-removes the policy.
+removes the policy. Over gRPC a path in JSON spelling, such as `deadLetterPolicy`, is `INVALID_ARGUMENT`.
 
 A dead-letter topic that is deleted later stays in the policy. A message that reaches `maxDeliveryAttempts`
 is then redelivered and not forwarded.

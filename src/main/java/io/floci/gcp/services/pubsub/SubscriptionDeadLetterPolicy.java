@@ -26,10 +26,15 @@ record SubscriptionDeadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return topic == null ? null : new SubscriptionDeadLetterPolicy(topic, maxDeliveryAttempts);
     }
 
-    /** Refuses the first proto field path below the policy that names no field. */
-    static void requireKnownPaths(List<String> protoPaths) {
-        for (String path : protoPaths) {
-            if (path.startsWith(MASK_PATH + ".") && !path.equals(TOPIC_PATH) && !path.equals(ATTEMPTS_PATH)) {
+    /**
+     * Refuses the first path that names the policy, or a field below it, and is no proto field path. A path in
+     * JSON spelling is one of these. REST converts its mask before this check.
+     */
+    static void requireKnownPaths(List<String> paths) {
+        for (String path : paths) {
+            String protoPath = PubSubService.jsonMaskToProtoMask(path);
+            boolean namesPolicy = protoPath.equals(MASK_PATH) || protoPath.startsWith(MASK_PATH + ".");
+            if (namesPolicy && !path.equals(MASK_PATH) && !path.equals(TOPIC_PATH) && !path.equals(ATTEMPTS_PATH)) {
                 throw PubSubService.unknownSubscriptionField(path);
             }
         }

@@ -1639,6 +1639,13 @@ class PubSubTest {
             assertThat(updateDeadLetterPolicy(subscription.clone()
                     .setDeadLetterPolicy(deadLetterPolicy("", 7)), "dead_letter_policy.max_delivery_attempts")
                     .getDeadLetterPolicy()).isEqualTo(deadLetterPolicy(topicName.toString(), 7));
+            // Over gRPC a path in JSON spelling names no field.
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 50)), "deadLetterPolicy"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("'deadLetterPolicy' is not a known Subscription field.");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getDeadLetterPolicy())
+                    .isEqualTo(deadLetterPolicy(topicName.toString(), 7));
             assertThat(updateDeadLetterPolicy(subscription.clone(), "dead_letter_policy").hasDeadLetterPolicy())
                     .isFalse();
         } finally {

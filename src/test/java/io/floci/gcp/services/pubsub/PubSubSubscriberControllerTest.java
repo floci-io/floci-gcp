@@ -2442,6 +2442,12 @@ class PubSubSubscriberControllerTest {
                 + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
     }
 
+    private static String unknownSubscriptionField(String path) {
+        return "Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path + "' is not a known"
+                + " Subscription field. Note that field paths must be of the form 'push_config' rather than"
+                + " 'pushConfig'.";
+    }
+
     private static void assertNotFound(RecordingObserver<?> observer, String description) {
         Status status = Status.fromThrowable(observer.error.get());
         assertEquals(Status.Code.NOT_FOUND, status.getCode());
@@ -2516,9 +2522,10 @@ class PubSubSubscriberControllerTest {
         // The attempts alone leave a policy without a topic.
         assertRefused(updateOnce(deadLettering("", 7), ATTEMPTS_PATH), badDeadLetterTopic(""));
         assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "dead_letter_policy.bogus"),
-                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
-                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
-                        + " than 'pushConfig'.");
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        // Over gRPC a path in JSON spelling names no field.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "deadLetterPolicy"),
+                unknownSubscriptionField("deadLetterPolicy"));
         // Before the OIDC account.
         assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3)
                 .setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance())),
@@ -2576,6 +2583,14 @@ class PubSubSubscriberControllerTest {
         updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 14), ATTEMPTS_PATH, DEAD_LETTER_TOPIC_PATH)
                 .values.get(0);
         assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 14).build(), updated.getDeadLetterPolicy());
+        // Over gRPC a path in JSON spelling names no field, and the policy stays.
+        for (String path : List.of("deadLetterPolicy", "deadLetterPolicy.maxDeliveryAttempts",
+                "dead_letter_policy.maxDeliveryAttempts", "deadLetterPolicy.bogus")) {
+            assertRefused(updateOnce(deadLettering("projects/p1/topics/other", 30), "labels", path),
+                    unknownSubscriptionField(path));
+        }
+        assertEquals(DEAD_LETTER_TOPIC, service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        assertEquals(14, service.getSubscription(ONCE_SUB).getMaxDeliveryAttempts());
         // A request without a policy has zero attempts, which stand for the default.
         updated = updateOnce(Subscription.newBuilder(), ATTEMPTS_PATH).values.get(0);
         assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());

@@ -235,12 +235,12 @@ class CloudLoggingHttpRequestIntegrationTest {
         assertEquals(List.of("failed"), matching("sourceLocation:*"));
 
         // Defaulted fields: an entry without httpRequest compares as status 0, latency 0s, method "".
-        assertEquals(List.of("served", "plain"), matching("httpRequest.status<300"));
-        assertEquals(List.of("served", "plain"), matching("httpRequest.latency<\"500ms\""));
-        assertEquals(List.of("served", "plain"), matching("httpRequest.cacheHit=false"));
-        assertEquals(List.of("served", "plain"), matching("NOT httpRequest.requestMethod=\"POST\""));
+        assertEquals(List.of("plain", "served"), matching("httpRequest.status<300"));
+        assertEquals(List.of("plain", "served"), matching("httpRequest.latency<\"500ms\""));
+        assertEquals(List.of("plain", "served"), matching("httpRequest.cacheHit=false"));
+        assertEquals(List.of("plain", "served"), matching("NOT httpRequest.requestMethod=\"POST\""));
         assertEquals(List.of("plain"), matching("httpRequest.requestMethod=\"\""));
-        assertEquals(List.of("served", "plain"), matching("sourceLocation.line=0"));
+        assertEquals(List.of("plain", "served"), matching("sourceLocation.line=0"));
 
         // A failed conversion fails the comparison; the substring operator applies to strings only.
         assertEquals(List.of(), matching("httpRequest.status=\"bad gateway\""));
@@ -357,7 +357,7 @@ class CloudLoggingHttpRequestIntegrationTest {
         return entry;
     }
 
-    /** The insertIds of the entries the filter matches, in write order. */
+    /** The insertIds of the entries the filter matches; writeRest gives them one timestamp, so in insertId order. */
     private List<String> matching(String filter) {
         List<String> ids = listRest(" AND " + filter).getList("entries.insertId", String.class);
         return ids == null ? List.of() : ids;

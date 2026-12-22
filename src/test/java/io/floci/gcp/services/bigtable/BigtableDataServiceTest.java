@@ -654,6 +654,27 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void everyDataRpcAnswersAMissingTableWithBigtablesMessage() {
+        String missing = INSTANCE + "/tables/missing";
+        Mutation cell = set("a", "q", 1000, "v");
+
+        assertEquals("Not found: " + missing, notFound(() -> read(ReadRowsRequest.newBuilder().setTableName(missing)
+                .build(), FeatureFlags.getDefaultInstance())));
+        assertEquals("Not found: " + missing, notFound(() -> samples(SampleRowKeysRequest.newBuilder()
+                .setTableName(missing).build())));
+        assertEquals("Not found: " + missing, notFound(() -> data.mutateRow(MutateRowRequest.newBuilder()
+                .setTableName(missing).setRowKey(bytes("r1")).addMutations(cell).build())));
+        assertEquals("Not found: " + missing, notFound(() -> data.mutateRows(MutateRowsRequest.newBuilder()
+                .setTableName(missing).addEntries(MutateRowsRequest.Entry.newBuilder().setRowKey(bytes("r1"))
+                        .addMutations(cell)).build())));
+        assertEquals("Not found: " + missing, notFound(() -> data.checkAndMutateRow(CheckAndMutateRowRequest
+                .newBuilder().setTableName(missing).setRowKey(bytes("r1")).addTrueMutations(cell).build())));
+        assertEquals("Not found: " + missing, notFound(() -> data.readModifyWriteRow(ReadModifyWriteRowRequest
+                .newBuilder().setTableName(missing).setRowKey(bytes("r1")).addRules(ReadModifyWriteRule.newBuilder()
+                        .setFamilyName("a").setColumnQualifier(bytes("q")).setAppendValue(bytes("v"))).build())));
+    }
+
+    @Test
     void mutateRowChecksCountRowKeyAndCellValuesInBigtablesOrderBeforeTheTable() {
         String missing = INSTANCE + "/tables/missing";
         Mutation overTheLimit = set("a", "q", 1000,
@@ -1376,6 +1397,12 @@ class BigtableDataServiceTest {
     private static String message(Executable call) {
         GcpException e = assertThrows(GcpException.class, call);
         assertEquals(Status.Code.INVALID_ARGUMENT, e.getGrpcCode());
+        return e.getMessage();
+    }
+
+    private static String notFound(Executable call) {
+        GcpException e = assertThrows(GcpException.class, call);
+        assertEquals(Status.Code.NOT_FOUND, e.getGrpcCode());
         return e.getMessage();
     }
 }

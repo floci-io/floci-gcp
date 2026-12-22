@@ -222,7 +222,7 @@ class BigtableIntegrationTest {
         assertTrue(protect.getResponse().unpack(Table.class).getDeletionProtection());
         assertEquals(Status.Code.FAILED_PRECONDITION, protectedDelete.getStatus().getCode());
         assertEquals(Status.Code.NOT_FOUND, missing.getStatus().getCode());
-        assertEquals("table \"" + name + "\" not found", missing.getStatus().getDescription());
+        assertEquals("Not found: " + name, missing.getStatus().getDescription());
     }
 
     @Test

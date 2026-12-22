@@ -590,6 +590,27 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void readModifyWriteRowRefusesAppendsThatTogetherGrowACellPast100MiB() {
+        mutate("r1", set("a", "s", 1000, "ab"));
+        List<Row> before = readAll();
+        ReadModifyWriteRule appendToS = ReadModifyWriteRule.newBuilder().setFamilyName("a")
+                .setColumnQualifier(bytes("s")).setAppendValue(ByteString.copyFrom(new byte[50 << 20])).build();
+        ReadModifyWriteRule appendToT = appendToS.toBuilder().setColumnQualifier(bytes("t")).build();
+
+        GcpException tooLarge = assertThrows(GcpException.class, () -> data.readModifyWriteRow(
+                ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE).setRowKey(bytes("r1")).addRules(appendToS)
+                        .addRules(appendToS).build()));
+        assertEquals(Status.Code.FAILED_PRECONDITION, tooLarge.getGrpcCode());
+        assertEquals("Append produced a cell value above the maximum size of 100MiB (family=a, qualifier=s)",
+                tooLarge.getMessage());
+        assertEquals(before, readAll());
+        Row atTheLimit = data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addRules(appendToT).addRules(appendToT).build()).getRow();
+        assertEquals(BigtableDataService.MAX_CELL_VALUE_BYTES,
+                atTheLimit.getFamilies(0).getColumns(0).getCells(0).getValue().size());
+    }
+
+    @Test
     void readRowsReportsRequestStats() {
         mutate("k1", set("a", "x", 1000, "v"), set("b", "x", 1000, "v"));
         mutate("k2", set("a", "x", 1000, "v"));

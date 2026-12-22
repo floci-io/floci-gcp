@@ -59,6 +59,8 @@ public class BigtableDataService {
 
     static final int MAX_MUTATIONS = 100_000;
     static final int MAX_ROW_KEY_BYTES = 4096;
+    /** Bigtable's hard limit on a cell value, which {@code data.proto} gives as 100MiB. */
+    static final int MAX_CELL_VALUE_BYTES = 100 << 20;
     static final int MAX_READ_ROWS_REQUEST_BYTES = 512 << 10;
     static final int MAX_MUTATE_ROWS_RESPONSE_BYTES = 1 << 20;
     /** Roughly how many bytes of rows SampleRowKeys puts between two samples. */
@@ -314,8 +316,7 @@ public class BigtableDataService {
                     ByteString qualifier = rule.getColumnQualifier();
                     Map.Entry<Long, ByteString> latest = row.latestCell(family, qualifier);
                     ByteString value = switch (rule.getRuleCase()) {
-                        case APPEND_VALUE -> (latest == null ? ByteString.EMPTY : latest.getValue())
-                                .concat(rule.getAppendValue());
+                        case APPEND_VALUE -> append(family, qualifier, latest, rule.getAppendValue());
                         case INCREMENT_AMOUNT -> increment(family, qualifier, latest, rule.getIncrementAmount());
                         case RULE_NOT_SET -> throw new IllegalStateException("Unchecked rule");
                     };
@@ -422,6 +423,17 @@ public class BigtableDataService {
         if (stored != null || encoded != null) {
             rows.write(table, key, encoded);
         }
+    }
+
+    /** Appends to the latest value; earlier rules of the request have already appended to it. */
+    private static ByteString append(String family, ByteString qualifier, Map.Entry<Long, ByteString> latest,
+            ByteString suffix) {
+        ByteString current = latest == null ? ByteString.EMPTY : latest.getValue();
+        if ((long) current.size() + suffix.size() > MAX_CELL_VALUE_BYTES) {
+            throw BigtableErrors.failedPrecondition("Append produced a cell value above the maximum size of 100MiB"
+                    + " (family=" + family + ", qualifier=" + qualifier.toStringUtf8() + ")");
+        }
+        return current.concat(suffix);
     }
 
     /**

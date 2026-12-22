@@ -365,7 +365,7 @@ public class BigtableTableService {
         Lock lock = locks.table(name).writeLock();
         lock.lock();
         try {
-            StoredTable stored = requireTable(name);
+            StoredTable stored = tableStore.get(name).orElseThrow(() -> BigtableErrors.failedToRead(name));
             Table schema = schemaOf(stored);
             if (schema.getDeletionProtection()) {
                 throw BigtableErrors.tableProtected(name);

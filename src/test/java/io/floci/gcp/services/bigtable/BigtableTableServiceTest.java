@@ -5,6 +5,7 @@ import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.ColumnFamily;
 import com.google.bigtable.admin.v2.CreateTableRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
+import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
@@ -179,6 +180,23 @@ class BigtableTableServiceTest {
         GcpException full = assertThrows(GcpException.class, () -> list(Table.View.FULL));
         assertEquals(Status.Code.UNIMPLEMENTED, full.getGrpcCode());
         assertEquals("Operation is not implemented, or supported, or enabled.", full.getMessage());
+    }
+
+    @Test
+    void aMissingTableIsNotFoundWithBigtablesMessages() {
+        String missing = name("nope");
+
+        assertEquals("Not found: " + missing, notFound(() -> get("nope", Table.View.VIEW_UNSPECIFIED)));
+        assertEquals("Not found: " + missing, notFound(() -> update(Table.newBuilder().setName(missing).build(),
+                "deletion_protection")));
+        assertEquals("Not found: " + missing, notFound(() -> modify("nope",
+                Modification.newBuilder().setId("cf").setCreate(ColumnFamily.getDefaultInstance()).build())));
+        assertEquals("Not found: " + missing, notFound(() -> service.dropRowRange(DropRowRangeRequest.newBuilder()
+                .setName(missing).setDeleteAllDataFromTable(true).build())));
+        assertEquals("Not found: " + missing, notFound(() -> service.generateConsistencyToken(
+                GenerateConsistencyTokenRequest.newBuilder().setName(missing).build())));
+        assertEquals("Not found: " + missing, notFound(() -> service.checkConsistency(check("nope", "token"))));
+        assertEquals("Failed to read: " + missing, notFound(() -> delete("nope")));
     }
 
     @Test
@@ -922,6 +940,12 @@ class BigtableTableServiceTest {
 
     private static void assertCode(Status.Code expected, Executable call) {
         assertEquals(expected, assertThrows(GcpException.class, call).getGrpcCode());
+    }
+
+    private static String notFound(Executable call) {
+        GcpException e = assertThrows(GcpException.class, call);
+        assertEquals(Status.Code.NOT_FOUND, e.getGrpcCode());
+        return e.getMessage();
     }
 
     private static void assertCode(Status.Code expected, Executable call, String message) {

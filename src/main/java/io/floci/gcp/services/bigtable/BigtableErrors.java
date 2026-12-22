@@ -13,8 +13,17 @@ final class BigtableErrors {
     private BigtableErrors() {
     }
 
+    /** Bigtable's answer for a missing table on the data RPCs and on most admin RPCs. */
     static GcpException tableNotFound(String name) {
-        return GcpException.notFound("table \"" + name + "\" not found");
+        return GcpException.notFound("Not found: " + name);
+    }
+
+    /**
+     * Bigtable's answer for a missing table on DeleteTable. Bigtable names the project by its number, in braces;
+     * floci-gcp has no project numbers and names the resource as the request did.
+     */
+    static GcpException failedToRead(String name) {
+        return GcpException.notFound("Failed to read: " + name);
     }
 
     static GcpException tableAlreadyExists(String name) {

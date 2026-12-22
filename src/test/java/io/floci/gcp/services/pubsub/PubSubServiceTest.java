@@ -9,6 +9,7 @@ import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.Subscription;
+import com.google.pubsub.v1.Topic;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.core.json.CoreJackson;
@@ -2938,6 +2939,98 @@ class PubSubServiceTest {
         service.acknowledge(SUB, received.stream().map(ReceivedMessage::getAckId).toList());
         service.seek(SUB, SNAPSHOT, null);
         assertEquals(List.of("raced"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
+    void topicCreateWaitsForAnotherCreateOfItsNameAndIsRefused() throws Exception {
+        PausableTopicStore store = pausableTopicStore();
+        store.armPause();
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> secondWaitsForFirst(store,
+                () -> service.createTopic(TOPIC), () -> service.createTopic(TOPIC)));
+
+        GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+        assertEquals("ALREADY_EXISTS", cause.getGcpStatus());
+        service.createSubscription(SUB, TOPIC, 10);
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+    }
+
+    static Stream<Arguments> topicUpdates() {
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Topic.newBuilder().putLabels("team", "a").build(),
+                        FieldMask.newBuilder().addPaths("labels").build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Map.of("team", "a"), null, null, List.of("labels"))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("topicUpdates")
+    void topicDeleteWaitsForAnUpdateSoTheUpdateCannotStoreTheTopicAgain(String name, Consumer<PubSubService> update)
+            throws Exception {
+        PausableTopicStore store = pausableTopicStore();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        store.armPause();
+
+        secondWaitsForFirst(store, () -> update.accept(service), () -> service.deleteTopic(TOPIC));
+
+        assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(TOPIC, servedTopicOfSubscription(NEW_SUB));
+    }
+
+    private PausableTopicStore pausableTopicStore() {
+        PausableTopicStore store = new PausableTopicStore();
+        service.shutdownExecutors();
+        topicStore = store;
+        service = newService(PUSH_TIMEOUT);
+        return store;
+    }
+
+    /** Starts the second call while the first is inside its put, and checks that it waits. */
+    private static void secondWaitsForFirst(PausableTopicStore store, Runnable first, Runnable second)
+            throws Exception {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<?> firstCall = executor.submit(first);
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> secondCall;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), "the first call never reached its put");
+                secondCall = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    second.run();
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, secondCall);
+                assertFalse(secondCall.isDone(), "the second call ran while the first held the topic");
+            } finally {
+                store.release.countDown();
+            }
+            firstCall.get(5, TimeUnit.SECONDS);
+            secondCall.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Holds one put until the test releases it. */
+    private static final class PausableTopicStore extends InMemoryStorage<String, StoredTopic> {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean armed = new AtomicBoolean();
+
+        void armPause() {
+            armed.set(true);
+        }
+
+        @Override
+        public void put(String key, StoredTopic value) {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                await(release);
+            }
+            super.put(key, value);
+        }
     }
 
     /** Runs a step once on the calling thread, right before the next write or right after the next read. */

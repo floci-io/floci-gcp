@@ -87,6 +87,8 @@ floci-gcp:
       enabled: true
     clouddns:
       enabled: true
+    cloudftp:
+      enabled: true
     firebaseauth:
       enabled: true
   docker:

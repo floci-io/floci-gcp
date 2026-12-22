@@ -247,6 +247,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         CloudDnsServiceConfig clouddns();
 
+        CloudFtpServiceConfig cloudftp();
+
         FirebaseAuthServiceConfig firebaseauth();
 
         BigQueryServiceConfig bigquery();
@@ -339,6 +341,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface CloudDnsServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface CloudFtpServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

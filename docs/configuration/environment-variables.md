@@ -81,7 +81,7 @@ See [Locations](../services/locations.md).
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_GCP_LOCATIONS_STRICT` | `false` | Reject unknown locations on regional create and list calls (Cloud Run resources, Cloud Functions, KMS, Cloud Tasks, Cloud Scheduler, Eventarc, Managed Kafka, GKE), and location combinations that cannot exist (such as a Cloud SQL `settings.locationPreference.zone` outside the instance region), with `INVALID_ARGUMENT`. Off by default: such requests are accepted as sent |
+| `FLOCI_GCP_LOCATIONS_STRICT` | `false` | Reject unknown locations on regional create and list calls (Cloud Run resources, Cloud Functions, KMS, Cloud Tasks, Cloud Scheduler, Eventarc, Cloud FTP, Managed Kafka, GKE), and location combinations that cannot exist (such as a Cloud SQL `settings.locationPreference.zone` outside the instance region), with `INVALID_ARGUMENT`. Off by default: such requests are accepted as sent |
 | `FLOCI_GCP_SERVICES_COMPUTE_REGIONS` | _(unset)_ | Optional comma-separated Compute Engine region allow-list. Unset serves every catalog region with its real zones |
 
 ---
@@ -142,6 +142,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_CLOUDBILLING_ENABLED` | `true` | Cloud Billing stub (project billing info) |
 | `FLOCI_GCP_SERVICES_BILLINGBUDGETS_ENABLED` | `true` | Cloud Billing Budget API (budgets under a billing account) |
 | `FLOCI_GCP_SERVICES_CLOUDDNS_ENABLED` | `true` | Cloud DNS API (managed zones, record sets and changes) |
+| `FLOCI_GCP_SERVICES_CLOUDFTP_ENABLED` | `true` | Cloud FTP API (SFTP servers and users, control plane only) |
 | `FLOCI_GCP_SERVICES_FIREBASEAUTH_ENABLED` | `true` | Firebase Auth (Identity Platform) |
 | `FLOCI_GCP_SERVICES_EVENTARC_ENABLED` | `true` | Eventarc |
 

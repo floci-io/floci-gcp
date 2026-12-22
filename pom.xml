@@ -173,6 +173,12 @@
             <artifactId>proto-google-cloud-eventarc-v1</artifactId>
         </dependency>
 
+        <!-- Cloud FTP v1 proto types for REST JSON control-plane emulation -->
+        <dependency>
+            <groupId>com.google.api.grpc</groupId>
+            <artifactId>proto-google-cloud-ftp-v1</artifactId>
+        </dependency>
+
         <!-- Service Usage v1 proto types for REST JSON control-plane emulation -->
         <dependency>
             <groupId>com.google.api.grpc</groupId>

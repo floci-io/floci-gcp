@@ -99,6 +99,7 @@ nav:
     - Cloud Billing: services/cloud-billing.md
     - Cloud Billing Budgets: services/billing-budgets.md
     - Cloud DNS: services/cloud-dns.md
+    - Cloud FTP: services/cloud-ftp.md
     - Firebase Auth: services/firebase-auth.md
     - BigQuery: services/bigquery.md
   - Contributing:

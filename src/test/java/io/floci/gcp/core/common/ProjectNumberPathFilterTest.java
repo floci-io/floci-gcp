@@ -30,6 +30,10 @@ class ProjectNumberPathFilterTest {
                 ProjectNumberPathFilter.canonicalPath("/dns/v1/projects/123456789012/managedZones/z/rrsets", KNOWN));
         assertEquals("/run/v2/projects/my-project/locations/l/services/s",
                 ProjectNumberPathFilter.canonicalPath("/run/v2/projects/123456789012/locations/l/services/s", KNOWN));
+        assertEquals("/v1alpha/projects/my-project/locations/l/servers",
+                ProjectNumberPathFilter.canonicalPath("/v1alpha/projects/123456789012/locations/l/servers", KNOWN));
+        assertEquals("/v1alpha/projects/my-project/locations/l/operations/o",
+                ProjectNumberPathFilter.canonicalPath("/v1alpha/projects/123456789012/locations/l/operations/o", KNOWN));
         assertEquals("/upload/bigquery/v2/projects/my-project/jobs",
                 ProjectNumberPathFilter.canonicalPath("/upload/bigquery/v2/projects/123456789012/jobs", KNOWN));
         assertEquals("/compute/v1/projects/my-project/zones/z/instances",

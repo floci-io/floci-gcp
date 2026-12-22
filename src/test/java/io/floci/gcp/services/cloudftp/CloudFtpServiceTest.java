@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudftp;
 
+import com.google.cloud.ftp.v1.ListServersResponse;
 import com.google.cloud.ftp.v1.ListUsersResponse;
 import com.google.cloud.ftp.v1.Server;
 import com.google.cloud.ftp.v1.StorageDirectoryMapping;
@@ -230,6 +231,18 @@ class CloudFtpServiceTest {
         ListUsersResponse first = service.listUsers(SERVER, 0, null, false);
         assertEquals(50, first.getUsersCount());
         assertEquals(1, service.listUsers(SERVER, 0, first.getNextPageToken(), false).getUsersCount());
+    }
+
+    @Test
+    void theLargestPageSizeReturnsTheRestOfTheList() {
+        service.createServer("p1", "us-west1", "s1", EXTERNAL);
+        service.createServer("p1", "us-west1", "s2", EXTERNAL);
+        String second = service.listServers("p1", "us-west1", 1, null, false).getNextPageToken();
+
+        ListServersResponse rest = service.listServers("p1", "us-west1", Integer.MAX_VALUE, second, false);
+
+        assertEquals(1, rest.getServersCount());
+        assertEquals("", rest.getNextPageToken());
     }
 
     @Test

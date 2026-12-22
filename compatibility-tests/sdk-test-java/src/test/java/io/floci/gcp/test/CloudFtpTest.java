@@ -1,6 +1,5 @@
 package io.floci.gcp.test;
 
-import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
 import com.google.cloud.ftp.v1.CloudFtpClient;
 import com.google.cloud.ftp.v1.ExternalServerConfig;
@@ -116,11 +115,10 @@ class CloudFtpTest {
     @Test
     @Order(5)
     void deleteServerNeedsItsUsersGone() throws Exception {
-        // The REST transport maps every HTTP 400, FAILED_PRECONDITION included, to InvalidArgumentException.
+        // Google documents that this fails, not with which status or message.
         assertThatThrownBy(() -> client.deleteServerAsync(SERVER).get(10, TimeUnit.SECONDS))
-                .isInstanceOf(ExecutionException.class)
-                .hasCauseInstanceOf(InvalidArgumentException.class)
-                .hasMessageContaining("still has users");
+                .isInstanceOf(ExecutionException.class);
+        assertThat(client.getServer(SERVER).getName()).isEqualTo(SERVER);
 
         client.deleteUserAsync(USER).get(10, TimeUnit.SECONDS);
         client.deleteServerAsync(SERVER).get(10, TimeUnit.SECONDS);

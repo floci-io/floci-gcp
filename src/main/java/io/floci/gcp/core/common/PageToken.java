@@ -51,7 +51,7 @@ public final class PageToken {
         if (offset < 0 || offset >= all.size()) {
             return new Page<>(List.of(), null);
         }
-        int end = Math.min(offset + pageSize, all.size());
+        int end = offset + Math.min(pageSize, all.size() - offset);
         List<T> page = List.copyOf(all.subList(offset, end));
         String next = end < all.size() ? encode(end) : null;
         return new Page<>(page, next);

@@ -12,6 +12,8 @@ import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.GetSnapshotRequest;
 import com.google.pubsub.v1.GetSubscriptionRequest;
+import com.google.pubsub.v1.ListSnapshotsRequest;
+import com.google.pubsub.v1.ListSnapshotsResponse;
 import com.google.pubsub.v1.ListSubscriptionsRequest;
 import com.google.pubsub.v1.ListSubscriptionsResponse;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
@@ -2603,6 +2605,42 @@ class PubSubSubscriberControllerTest {
         controller.createSnapshot(CreateSnapshotRequest.newBuilder()
                 .setSubscription("projects/p1/subscriptions/none").build(), missing);
         assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
+    }
+
+    @Test
+    void subscriptionAndSnapshotOfADeletedTopicAreServedWithTheDeletedTopicName() {
+        String topic = "projects/p1/topics/t1";
+        String snapshot = "projects/p1/snapshots/kept";
+        service.createTopic(topic, null, "600s");
+        createOnce(Subscription.newBuilder());
+        service.createSnapshot(snapshot, ONCE_SUB, null);
+
+        service.deleteTopic(topic);
+        // A topic with the same name is another topic.
+        service.createTopic(topic, null, "600s");
+
+        assertEquals("_deleted-topic_", served(ONCE_SUB).getTopic());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+        RecordingObserver<ListSubscriptionsResponse> subscriptions = new RecordingObserver<>();
+        controller.listSubscriptions(
+                ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), subscriptions);
+        assertEquals("_deleted-topic_", subscriptions.values.get(0).getSubscriptions(0).getTopic());
+        assertEquals("_deleted-topic_",
+                updateOnce(Subscription.newBuilder().putLabels("team", "a"), "labels").values.get(0).getTopic());
+        RecordingObserver<Snapshot> read = new RecordingObserver<>();
+        controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot).build(), read);
+        assertEquals("_deleted-topic_", read.values.get(0).getTopic());
+        RecordingObserver<ListSnapshotsResponse> snapshots = new RecordingObserver<>();
+        controller.listSnapshots(ListSnapshotsRequest.newBuilder().setProject("projects/p1").build(), snapshots);
+        assertEquals("_deleted-topic_", snapshots.values.get(0).getSnapshots(0).getTopic());
+
+        RecordingObserver<Snapshot> refused = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setName("projects/p1/snapshots/late").setSubscription(ONCE_SUB).build(), refused);
+        Status status = Status.fromThrowable(refused.error.get());
+        assertEquals(Status.Code.FAILED_PRECONDITION, status.getCode());
+        assertEquals("The operation could not be completed because the requested subscription is attached to a"
+                + " deleted topic.", status.getDescription());
     }
 
     private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";

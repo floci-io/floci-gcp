@@ -1491,6 +1491,56 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void subscriptionAndSnapshotOfADeletedTopicNameTheDeletedTopicOverRest() {
+        String project = "pubsub-rest-deleted-topic";
+        String base = "/v1/projects/" + project;
+        String topic = "{\"topic\": \"projects/" + project + "/topics/events\"}";
+        String worker = base + "/subscriptions/worker";
+        String snapshot = base + "/snapshots/kept";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body(topic).when().put(worker).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(snapshot).then().statusCode(200);
+
+        given().when().delete(base + "/topics/events").then().statusCode(200);
+
+        given().when().get(worker).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().when().get(snapshot).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().urlEncodingEnabled(false).when().post(worker + ":detach").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+
+        // A topic with the same name is another topic.
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body(topic).when().put(base + "/subscriptions/later")
+                .then().statusCode(200).body("topic", equalTo("projects/" + project + "/topics/events"));
+
+        given().when().get(worker).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions.find { it.name.endsWith('/worker') }.topic", equalTo("_deleted-topic_"))
+                .body("subscriptions.find { it.name.endsWith('/later') }.topic",
+                        equalTo("projects/" + project + "/topics/events"));
+        given().when().get(base + "/snapshots").then().statusCode(200)
+                .body("snapshots[0].topic", equalTo("_deleted-topic_"));
+        given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
+                .body("subscriptions", equalTo(List.of("projects/" + project + "/subscriptions/later")));
+        given().when().get(base + "/topics/events/snapshots").then().statusCode(200)
+                .body("snapshots", empty());
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"snapshot\": \"projects/" + project + "/snapshots/kept\"}")
+                .when().post(base + "/subscriptions/later:seek").then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"));
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(base + "/snapshots/late").then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"))
+                .body("error.message", equalTo("The operation could not be completed because the requested"
+                        + " subscription is attached to a deleted topic."));
+    }
+
+    @Test
     void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNowOverRest() {
         String project = "pubsub-rest-subscription-state";
         String base = "/v1/projects/" + project;

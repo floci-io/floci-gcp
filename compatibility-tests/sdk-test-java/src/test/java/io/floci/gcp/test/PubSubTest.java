@@ -1773,6 +1773,45 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(42)
+    void subscriptionOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic"));
+        ProjectSubscriptionName oldSub =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic-old-sub"));
+        ProjectSubscriptionName newSub =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic-new-sub"));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(oldSub, topicName, PushConfig.getDefaultInstance(), 60);
+
+            topicAdminClient.deleteTopic(topicName);
+            assertThat(subscriptionAdminClient.getSubscription(oldSub).getTopic()).isEqualTo("_deleted-topic_");
+
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(newSub, topicName, PushConfig.getDefaultInstance(), 60);
+            publishOne(topicName, "after");
+
+            assertThat(subscriptionAdminClient.getSubscription(oldSub).getTopic()).isEqualTo("_deleted-topic_");
+            assertThat(subscriptionAdminClient.getSubscription(newSub).getTopic()).isEqualTo(topicName.toString());
+            List<String> attached = new ArrayList<>();
+            topicAdminClient.listTopicSubscriptions(topicName).iterateAll().forEach(attached::add);
+            assertThat(attached).containsExactly(newSub.toString());
+            assertThat(subscriptionAdminClient.pull(newSub, 1).getReceivedMessagesList())
+                    .extracting(received -> received.getMessage().getData().toStringUtf8())
+                    .containsExactly("after");
+            assertThat(subscriptionAdminClient.pull(PullRequest.newBuilder().setSubscription(oldSub.toString())
+                    .setMaxMessages(1).setReturnImmediately(true).build()).getReceivedMessagesList()).isEmpty();
+        } finally {
+            try {
+                subscriptionAdminClient.deleteSubscription(newSub);
+            } catch (Exception ignored) {
+                // Cleanup after the assertions; the names are unique per run.
+            }
+            deleteQuietly(oldSub, topicName);
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

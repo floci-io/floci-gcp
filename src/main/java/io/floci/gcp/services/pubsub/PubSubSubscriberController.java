@@ -522,10 +522,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         }
     }
 
-    private static Snapshot buildSnapshot(StoredSnapshot stored) {
+    private Snapshot buildSnapshot(StoredSnapshot stored) {
         Snapshot.Builder builder = Snapshot.newBuilder()
                 .setName(stored.getName())
-                .setTopic(stored.getTopic());
+                .setTopic(service.servedTopic(stored));
         if (stored.getExpireTime() != null) {
             try {
                 Instant expiry = Instant.parse(stored.getExpireTime());
@@ -548,7 +548,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     private Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
         Subscription.Builder builder = Subscription.newBuilder()
                 .setName(stored.getName())
-                .setTopic(stored.getTopic())
+                .setTopic(service.servedTopic(stored))
                 .setAckDeadlineSeconds(stored.getAckDeadlineSeconds())
                 .setRetainAckedMessages(stored.isRetainAckedMessages())
                 .setEnableMessageOrdering(stored.isEnableMessageOrdering())

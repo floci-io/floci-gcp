@@ -223,6 +223,10 @@ public class StartupSeeder {
             throw new IllegalStateException("Startup file " + path + " declares subscription " + subscriptionName
                     + " for topic " + declaredTopic + ", but the existing subscription is detached");
         }
+        if (PubSubService.DELETED_TOPIC.equals(pubsub.get().servedTopic(existing))) {
+            throw new IllegalStateException("Startup file " + path + " declares subscription " + subscriptionName
+                    + " for topic " + declaredTopic + ", but the topic of the existing subscription was deleted");
+        }
         String existingTopic = canonicalPubSubName(existing.getTopic(), implicitNumbers);
         if (!sameTopic(declaredTopic, existingTopic)) {
             throw new IllegalStateException("Startup file " + path + " declares subscription " + subscriptionName

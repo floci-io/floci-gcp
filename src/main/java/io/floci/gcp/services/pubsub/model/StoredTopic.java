@@ -10,6 +10,8 @@ import java.util.Map;
 public class StoredTopic {
 
     private String name;
+    // Tells this topic from a later one with the same name. Null on a topic stored by an older release.
+    private String creationId;
     private Map<String, String> labels;
     private String messageRetentionDuration;
     private Map<String, Object> messageStoragePolicy;
@@ -22,6 +24,9 @@ public class StoredTopic {
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
+
+    public String getCreationId() { return creationId; }
+    public void setCreationId(String creationId) { this.creationId = creationId; }
 
     public Map<String, String> getLabels() { return labels; }
     public void setLabels(Map<String, String> labels) { this.labels = labels; }

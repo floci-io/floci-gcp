@@ -104,7 +104,8 @@ public class CloudFtpService {
                 .enabled(config.services().cloudftp().enabled())
                 .storageKey("cloudftp")
                 .protocol(ServiceProtocol.REST)
-                .resourceClasses(CloudFtpController.class)
+                .resourceClasses(CloudFtpController.class, CloudFtpV1AlphaController.class,
+                        CloudFtpV1AlphaOperationsController.class)
                 .api("ftp.googleapis.com", "Cloud FTP API")
                 .build());
     }

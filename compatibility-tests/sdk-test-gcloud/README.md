@@ -27,6 +27,7 @@ environment only (no `gcloud config` mutation):
 | IAM Workload Identity Pools | `iam workload-identity-pools create/describe/list`, `providers create-oidc/create-aws/describe/list` |
 | Cloud Scheduler | `scheduler jobs create/list/describe/pause/resume/run` |
 | Pub/Sub | `pubsub topics list-subscriptions/detach-subscription`, `pubsub subscriptions modify-push-config` |
+| Cloud FTP | `alpha storage ftp servers create/describe/list/update/start/stop/delete`, `alpha storage ftp users create/describe/delete` |
 
 ## Known limitations (gcloud-surfaced gaps)
 

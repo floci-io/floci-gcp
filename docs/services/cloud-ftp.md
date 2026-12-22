@@ -35,6 +35,20 @@ Under `/v1/projects/{project}/locations/{location}`:
 `serverId`, `userId` and `updateMask` are also read as `server_id`, `user_id` (which Terraform sends)
 and `update_mask`. Every mutation returns a `google.longrunning.Operation` that is already done.
 
+The same server and user methods are served under `/v1alpha`, the version gcloud calls. Of the operations
+methods, `/v1alpha` has only `GET /operations/{operation}`.
+
+## gcloud
+
+```bash
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_FTP=http://localhost:4588/
+export CLOUDSDK_AUTH_ACCESS_TOKEN=fake CLOUDSDK_CORE_PROJECT=my-project
+
+gcloud alpha storage ftp servers create sftp-ext --location=us-west1 \
+    --access-type=EXTERNAL --allowed-cidr-blocks=10.0.0.0/8
+gcloud alpha storage ftp servers list --location=us-west1
+```
+
 ## Terraform and OpenTofu
 
 `google_storage_ftp_server` and `google_storage_ftp_user` need version 8.2.0 or later of the

@@ -30,6 +30,10 @@ public class CloudFtpController {
 
     private final CloudFtpService service;
 
+    CloudFtpController() {
+        this.service = null;
+    }
+
     @Inject
     public CloudFtpController(CloudFtpService service) {
         this.service = service;

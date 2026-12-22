@@ -31,8 +31,9 @@ import java.util.stream.Collectors;
  * internal route, a root whose resource claims everything under its project ({@link #PREFIXED_ROOTS}),
  * or the exact route shape of a root whose resources sit deeper ({@code /storage/v1} hmacKeys and
  * serviceAccount, {@code /dns/v1} managedZones, {@code /run/v2} instances and services,
- * {@code /upload/bigquery/v2} jobs). GCS XML object routes ({@code /{bucket}/{object}}) take any path,
- * and {@code storage}, {@code dns}, {@code run} and {@code upload} are valid bucket names: an XML request
+ * {@code /v1alpha} Cloud FTP servers and operations, {@code /upload/bigquery/v2} jobs). GCS XML object routes
+ * ({@code /{bucket}/{object}}) take any path, and {@code storage}, {@code dns}, {@code run}, {@code v1alpha} and
+ * {@code upload} are valid bucket names: an XML request
  * whose path no JSON resource claims ({@code PUT /run/v2/projects/123/x}) reaches the XML route, so its
  * object name must not be rewritten.
  *
@@ -63,6 +64,7 @@ public class ProjectNumberPathFilter implements ContainerRequestFilter {
             Pattern.compile("^(/storage/v1/projects/)([^/:]+)(?=/(?:hmacKeys|serviceAccount)(?:/|$))"),
             Pattern.compile("^(/dns/v1/projects/)([^/:]+)(?=/managedZones(?:/|$))"),
             Pattern.compile("^(/run/v2/projects/)([^/:]+)(?=/locations/[^/]+/(?:instances|services)/[^/]+)"),
+            Pattern.compile("^(/v1alpha/projects/)([^/:]+)(?=/locations/[^/]+/(?:servers|operations)(?:/|$))"),
             Pattern.compile("^(/upload/bigquery/v2/projects/)([^/:]+)(?=/jobs(?:/|$))"));
     private static final Pattern SERVICE_USAGE = Pattern.compile("^/v1(?:beta1)?/projects/[^/:]+/services(?:[/:]|$)");
 

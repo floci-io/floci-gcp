@@ -148,6 +148,32 @@ class CloudFtpRestIntegrationTest {
                 .body("response.customerServiceAccount", equalTo("sa@p.iam.gserviceaccount.com"));
     }
 
+    /** gcloud calls v1alpha: the same resources, polled under the same prefix, with nested update masks. */
+    @Test
+    void v1AlphaServesTheSameResources() {
+        String parent = parent("ftp-v1alpha");
+        String server = parent + "/servers/s1";
+        String operation = given().contentType("application/json").queryParam("serverId", "s1").body(SERVER)
+                .when().post("/v1alpha/" + parent + "/servers")
+                .then().statusCode(200).body("done", equalTo(true)).extract().path("name");
+        given().when().get("/v1alpha/" + operation)
+                .then().statusCode(200)
+                .body("metadata.'@type'", equalTo(METADATA_TYPE))
+                .body("response.name", equalTo(server));
+        given().when().get("/v1alpha/" + parent + "/operations/missing")
+                .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
+
+        given().contentType("application/json").queryParam("updateMask", "externalConfig.allowedCidrBlocks")
+                .body("{\"externalConfig\":{\"allowedCidrBlocks\":[\"172.16.0.0/12\"]}}")
+                .when().patch("/v1alpha/" + server).then().statusCode(200);
+        given().urlEncodingEnabled(false).when().post("/v1alpha/" + server + ":stop").then().statusCode(200);
+        given().when().get("/v1/" + server)
+                .then().statusCode(200)
+                .body("displayName", equalTo("one"))
+                .body("state", equalTo("STOPPED"))
+                .body("externalConfig.allowedCidrBlocks", contains("172.16.0.0/12"));
+    }
+
     @Test
     void operationsAreListedForTheFtpHostOnly() {
         String parent = parent("ftp-operations");

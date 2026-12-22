@@ -336,9 +336,13 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static IamOperation createSnapshot(String snapshot, String subscription) {
         String source = required(subscription, "subscription");
         String project = GcpResourceNames.parseProject(source);
-        boolean unnamed = snapshot == null || snapshot.isEmpty();
-        return new IamOperation("createSnapshot",
-                unnamed && project != null ? "projects/" + project : required(snapshot, "name"), source);
+        if (snapshot != null && !snapshot.isEmpty()) {
+            return new IamOperation("createSnapshot", required(snapshot, "name"), source);
+        }
+        if (project == null) {
+            throw GcpException.invalidArgument("Subscription " + source + " names no project");
+        }
+        return new IamOperation("createSnapshot", "projects/" + project, source);
     }
 
     private static IamOperation named(String method, JsonNode request, String field) {

@@ -50,8 +50,9 @@ class PubSubIamAuthorizationAdapterServiceTest {
         // A name keeps the snapshot as the resource.
         assertEquals(new IamOperation("createSnapshot", SNAPSHOT, SUBSCRIPTION), adapter.grpcOperation(
                 "CreateSnapshot", json.deepCopy().put("name", SNAPSHOT)));
-        assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
+        GcpException noProject = assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
                 CreateSnapshotRequest.newBuilder().setSubscription("odd").build()));
+        assertEquals("Subscription odd names no project", noProject.getMessage());
         assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
                 CreateSnapshotRequest.newBuilder().setName(" ").setSubscription(SUBSCRIPTION).build()));
         assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",

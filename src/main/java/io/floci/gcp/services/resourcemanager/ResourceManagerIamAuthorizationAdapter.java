@@ -105,7 +105,9 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             case "GetOrgPolicy", "ListOrgPolicies" -> "orgpolicy.policy.get";
             case "SetOrgPolicy", "ClearOrgPolicy" -> "orgpolicy.policy.set";
             // Permission queries are evaluated separately; the GET variants return 405.
-            case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet" -> null;
+            case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet",
+                    "SetOrgPolicyWithGet", "GetOrgPolicyWithGet", "ListOrgPoliciesWithGet",
+                    "ClearOrgPolicyWithGet" -> null;
             default -> throw unsupported("operation " + operation.name());
         };
         return permission == null ? List.of() : List.of(new IamPermissionCheck(permission, requireResource(operation.resource())));

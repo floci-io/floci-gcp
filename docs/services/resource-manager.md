@@ -87,7 +87,9 @@ the emulator writes no Data Access audit logs.
 (`booleanPolicy`, `listPolicy` or `restoreDefault`) and persisted with the configured storage mode.
 
 - `setOrgPolicy` takes `{"policy": {...}}`, needs `policy.constraint`, and returns the policy with a server-set
-  `etag` and `updateTime`. A write replaces the earlier policy for that constraint.
+  `etag` and `updateTime`. A write replaces the earlier policy for that constraint. A supplied
+  `policy.etag` must be the stored policy's, otherwise the call fails with `409 ABORTED`; without one the write is
+  unconditional. `clearOrgPolicy` compares its `etag` the same way.
 - `getOrgPolicy` takes `{"constraint": "..."}`. A constraint with no policy set returns `200` with a policy that
   names only the constraint, which is how the
   [method reference](https://docs.cloud.google.com/resource-manager/reference/rest/v1/projects/getOrgPolicy) describes
@@ -172,8 +174,7 @@ See [IAM enforcement and limitations](iam.md#opt-in-enforcement).
   [Multi-project: known gaps](../configuration/multi-project.md#known-gaps).
 - Deleted projects are never purged, so a deleted project ID cannot be reused, just as in
   GCP.
-- Organization policy writes are unconditional: an `etag` in `setOrgPolicy` or `clearOrgPolicy` is accepted but not
-  compared, so there is no `409` for a stale `etag`. A deleted project keeps its policies.
+- A deleted project keeps its organization policies.
 - `getAncestry` returns the project and its direct parent only. Folders and organizations
   are not modelled, so the chain above the parent is unknown.
 - The creation operation is rebuilt from the current project each time it is read, so it

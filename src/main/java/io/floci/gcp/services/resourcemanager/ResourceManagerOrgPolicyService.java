@@ -48,17 +48,19 @@ public class ResourceManagerOrgPolicyService {
     }
 
     /**
-     * Writes the request's policy for its constraint, replacing any earlier one. The write is
-     * unconditional: a supplied {@code etag} is not compared, and a new one is assigned.
+     * Writes the request's policy for its constraint, replacing any earlier one, and assigns a new
+     * {@code etag}. A supplied {@code etag} must match the stored policy's; without one the write is
+     * unconditional. Synchronized with {@link #clearOrgPolicy} so the comparison and the write are atomic.
      */
     @SuppressWarnings("unchecked")
-    public Map<String, Object> setOrgPolicy(String project, Map<String, Object> body) {
+    public synchronized Map<String, Object> setOrgPolicy(String project, Map<String, Object> body) {
         String projectId = projectIdOf(project);
         if (body == null || !(body.get("policy") instanceof Map<?, ?> policy)) {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
         String constraint = constraintOf((Map<String, Object>) policy);
         Map<String, Object> stored = new LinkedHashMap<>((Map<String, Object>) policy);
+        requireCurrentEtag(key(projectId, constraint), policy.get("etag"));
         stored.put("etag", newEtag());
         stored.put("updateTime", Instant.now().toString());
         policies.put(key(projectId, constraint), stored);
@@ -95,14 +97,26 @@ public class ResourceManagerOrgPolicyService {
     }
 
     /**
-     * Removes the policy for the constraint. Clearing a constraint with no policy succeeds, and a supplied
-     * {@code etag} is not compared.
+     * Removes the policy for the constraint. A supplied {@code etag} must match the stored policy's; without
+     * one the policy is cleared whatever its version, and clearing a constraint with no policy succeeds.
      */
-    public void clearOrgPolicy(String project, Map<String, Object> body) {
+    public synchronized void clearOrgPolicy(String project, Map<String, Object> body) {
         String projectId = projectIdOf(project);
         String constraint = constraintOf(body);
+        requireCurrentEtag(key(projectId, constraint), body.get("etag"));
         policies.delete(key(projectId, constraint));
         LOG.infof("clear org policy project=%s constraint=%s", projectId, constraint);
+    }
+
+    private void requireCurrentEtag(String key, Object supplied) {
+        if (supplied == null || "".equals(supplied)) {
+            return;
+        }
+        Object current = policies.get(key).map(policy -> policy.get("etag")).orElse(null);
+        if (!supplied.equals(current)) {
+            throw GcpException.aborted("There were concurrent policy changes. Please retry the whole "
+                    + "read-modify-write with exponential backoff.");
+        }
     }
 
     private String projectIdOf(String project) {

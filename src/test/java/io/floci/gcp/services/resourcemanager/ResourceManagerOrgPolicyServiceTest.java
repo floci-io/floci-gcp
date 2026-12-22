@@ -109,13 +109,19 @@ class ResourceManagerOrgPolicyServiceTest {
     }
 
     @Test
-    void aSuppliedEtagDoesNotMakeTheWriteConditional() {
-        service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true));
+    void anEtagThatIsNotTheStoredPolicysAbortsTheWrite() {
+        Map<String, Object> first = service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true));
+        Map<String, Object> stale = Map.of("constraint", SKIP_NETWORK, "etag", "c3RhbGU=");
 
-        Map<String, Object> stale = service.setOrgPolicy("proj-a", Map.of("policy",
-                Map.of("constraint", SKIP_NETWORK, "etag", "c3RhbGU=", "booleanPolicy", Map.of("enforced", false))));
+        assertEquals(409, assertThrows(GcpException.class,
+                () -> service.setOrgPolicy("proj-a", Map.of("policy", stale))).getHttpStatus());
+        assertEquals(409, assertThrows(GcpException.class,
+                () -> service.clearOrgPolicy("proj-a", stale)).getHttpStatus());
+        assertEquals(409, assertThrows(GcpException.class,
+                () -> service.clearOrgPolicy("proj-b", stale)).getHttpStatus());
 
-        assertNotEquals("c3RhbGU=", stale.get("etag"));
+        assertEquals(first.get("etag"),
+                service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)).get("etag"));
     }
 
     @Test

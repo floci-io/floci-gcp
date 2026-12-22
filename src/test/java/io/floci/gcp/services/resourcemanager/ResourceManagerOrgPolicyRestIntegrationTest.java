@@ -146,6 +146,37 @@ class ResourceManagerOrgPolicyRestIntegrationTest {
     }
 
     @Test
+    void aStaleEtagNeitherReplacesNorClearsThePolicy() {
+        String project = "crm-orgpolicy-etag";
+        String set = "{\"policy\":{\"constraint\":\"" + SKIP_NETWORK + "\",\"booleanPolicy\":{\"enforced\":true}";
+        String stale = given().urlEncodingEnabled(false).contentType("application/json").body(set + "}}")
+                .when().post("/v1/projects/" + project + ":setOrgPolicy")
+                .then().statusCode(200).extract().path("etag");
+        String current = given().urlEncodingEnabled(false).contentType("application/json")
+                .body(set + ",\"etag\":\"" + stale + "\"}}")
+                .when().post("/v1/projects/" + project + ":setOrgPolicy")
+                .then().statusCode(200).extract().path("etag");
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(set + ",\"etag\":\"" + stale + "\"}}")
+                .when().post("/v1/projects/" + project + ":setOrgPolicy")
+                .then().statusCode(409).body("error.status", equalTo("ABORTED"));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"constraint\":\"" + SKIP_NETWORK + "\",\"etag\":\"" + stale + "\"}")
+                .when().post("/v1/projects/" + project + ":clearOrgPolicy")
+                .then().statusCode(409).body("error.status", equalTo("ABORTED"));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"constraint\":\"" + SKIP_NETWORK + "\"}")
+                .when().post("/v1/projects/" + project + ":getOrgPolicy")
+                .then().statusCode(200).body("etag", equalTo(current));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"constraint\":\"" + SKIP_NETWORK + "\",\"etag\":\"" + current + "\"}")
+                .when().post("/v1/projects/" + project + ":clearOrgPolicy")
+                .then().statusCode(200);
+    }
+
+    @Test
     void theMethodsAreNotReadableWithGet() {
         String base = "/v1/projects/crm-orgpolicy-get";
 

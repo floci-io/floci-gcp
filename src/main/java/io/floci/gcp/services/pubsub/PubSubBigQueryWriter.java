@@ -45,9 +45,10 @@ public class PubSubBigQueryWriter implements BigQueryExportWriter {
             }
             throw e;
         }
-        if (table.getType() != null && !"TABLE".equals(table.getType())) {
+        String type = kind(table);
+        if (type != null && !"TABLE".equals(type)) {
             throw GcpException.invalidArgument("The BigQuery table " + exportConfig.table() + " is a "
-                    + table.getType() + ", not a table.");
+                    + type + ", not a table.");
         }
         Optional<String> mismatch = BigQueryMessageRows.incompatibility(table.getSchema(), exportConfig);
         if (mismatch.isPresent()) {
@@ -55,5 +56,13 @@ public class PubSubBigQueryWriter implements BigQueryExportWriter {
                     + " is not compatible with the subscription: " + mismatch.get());
         }
         return BigQueryConfig.State.ACTIVE;
+    }
+
+    /** A table made over REST with an external data configuration and no type is stored as a TABLE. */
+    private static String kind(Table table) {
+        if (table.getExtra().get("externalDataConfiguration") != null) {
+            return "EXTERNAL";
+        }
+        return table.getType();
     }
 }

@@ -1526,6 +1526,32 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void bigQueryExternalTableIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-external";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "an_external"},
+                 "schema": {"fields": [{"name": "data", "type": "BYTES"}]},
+                 "externalDataConfiguration": {"sourceUris": ["gs://bucket/file.csv"], "sourceFormat": "CSV"}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200);
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.an_external\"}"),
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.an_external\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+    }
+
+    @Test
     void bigQueryConfigOfARequestWithWronglyTypedValuesIsRefusedOverRest() {
         String project = "pubsub-rest-bq-types";
         String base = "/v1/projects/" + project;

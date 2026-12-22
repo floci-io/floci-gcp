@@ -3964,6 +3964,13 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void onlyArithmeticThatCouldLeaveThirtyTwoBitsIsTypedAsBigint() {
+        assertEquals("SELECT 1 + 1 AS two, x * 25 AS v", sql("SELECT 1 + 1 AS two, x * 25 AS v"));
+        assertEquals("SELECT v = CAST(65536 AS BIGINT) * CAST(65536 AS BIGINT) AS big, v = 1 AS one",
+                sql("SELECT v = 65536 * 65536 AS big, v = 1 AS one"));
+    }
+
+    @Test
     void implicitAliasAfterAParameterIsKept() {
         List<Map<String, Object>> named = List.of(param("p", "STRING", "abc"), param("n", "INT64", "5"));
         assertEquals("SELECT CAST('abc' AS VARCHAR) AS \"x\", CAST(5 AS BIGINT) AS \"n2\"",

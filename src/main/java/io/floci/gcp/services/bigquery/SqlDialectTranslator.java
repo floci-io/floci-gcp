@@ -11839,41 +11839,71 @@ final class SqlDialectTranslator {
     }
 
     /**
-     * DuckDB types a bare integer literal that fits in 32 bits as INTEGER, so arithmetic such as
-     * {@code 2147483647 + 1} overflows unless the operands are BIGINT.
+     * DuckDB types a bare integer literal that fits in 32 bits as INTEGER, so arithmetic among literals such as
+     * {@code 2147483647 + 1} overflows. Literals are typed BIGINT only where such arithmetic could leave 32 bits:
+     * a column operand is already BIGINT, and every other literal stays as written.
      */
     private void typeIntegerLiterals() {
-        Set<Integer> processed = new HashSet<>();
         for (int i = 0; i < tokens.size(); i++) {
-            Token token = tokens.get(i);
-            if (token.kind != Kind.NUMBER || floatLiterals.contains(token) || processed.contains(i)) {
-                continue;
-            }
-            String text = token.text.toLowerCase(Locale.ROOT);
-            if (text.contains(".") || text.contains("e")) {
+            if (integerValue(tokens.get(i)) == null) {
                 continue;
             }
             int[] group = literalGroup(i);
             List<int[]> operands = new ArrayList<>();
             List<String> operators = new ArrayList<>();
             operandChain(group[0], group[1], operands, operators);
-            if (operators.isEmpty()) {
-                continue;
-            }
-            for (int[] operand : operands) {
-                for (int position = operand[0]; position <= operand[1]; position++) {
-                    processed.add(position);
-                    Token literal = tokens.get(position);
-                    if (literal.kind != Kind.NUMBER || floatLiterals.contains(literal)) {
-                        continue;
+            int from = 0;
+            for (int k = 0; k <= operators.size(); k++) {
+                if (k == operators.size() || COMPARISON_OPERATORS.contains(operators.get(k))) {
+                    if (k > from) {
+                        typeIfOverflowing(operands.subList(from, k + 1), operators.subList(from, k));
                     }
-                    String literalText = literal.text.toLowerCase(Locale.ROOT);
-                    if (!literalText.contains(".") && !literalText.contains("e")) {
-                        bigintLiterals.add(literal);
-                    }
+                    from = k + 1;
                 }
             }
         }
+    }
+
+    /**
+     * Records the literals of a sum of products for a BIGINT cast when the product of their magnitudes plus one, an
+     * upper bound of the result under {@code +}, {@code -} and {@code *}, does not fit in 32 bits.
+     */
+    private void typeIfOverflowing(List<int[]> operands, List<String> operators) {
+        for (String operator : operators) {
+            if (!ADDITIVE.contains(operator) && !"*".equals(operator)) {
+                return;
+            }
+        }
+        List<Token> literals = new ArrayList<>();
+        BigInteger bound = BigInteger.ONE;
+        for (int[] operand : operands) {
+            for (int position = nextSignificant(operand[0], operand[1] + 1); position >= 0;
+                    position = nextSignificant(position + 1, operand[1] + 1)) {
+                Token token = tokens.get(position);
+                BigInteger value = integerValue(token);
+                if (value != null) {
+                    literals.add(token);
+                    bound = bound.multiply(value.abs().add(BigInteger.ONE));
+                } else if (!token.isPunct("(") && !token.isPunct(")") && !token.isPunct("+")
+                        && !token.isPunct("-") && !token.isPunct("*")) {
+                    return;
+                }
+            }
+        }
+        if (bound.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
+            bigintLiterals.addAll(literals);
+        }
+    }
+
+    private BigInteger integerValue(Token token) {
+        if (token.kind != Kind.NUMBER || floatLiterals.contains(token)) {
+            return null;
+        }
+        String text = token.text.toLowerCase(Locale.ROOT);
+        if (text.startsWith("0x")) {
+            return new BigInteger(text.substring(2), 16);
+        }
+        return text.chars().allMatch(Character::isDigit) ? new BigInteger(text) : null;
     }
 
     private boolean keepsDecimal(int literal) {

@@ -31,6 +31,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -1734,6 +1735,40 @@ class PubSubTest {
             assertThat(subscriptionAdminClient.getSubscription(subName).hasTopicMessageRetentionDuration())
                     .isFalse();
         } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(41)
+    void snapshotCreatedWithoutANameIsNamedAfterItsSubscription() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-sub"));
+        List<String> snapshots = new ArrayList<>();
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            for (int i = 0; i < 2; i++) {
+                Snapshot snapshot = subscriptionAdminClient.createSnapshot(
+                        CreateSnapshotRequest.newBuilder().setSubscription(subName.toString()).build());
+                snapshots.add(snapshot.getName());
+                assertThat(snapshot.getName()).matches(
+                        "projects/" + PROJECT_ID + "/snapshots/" + subName.getSubscription() + "-[0-9a-f]{16}");
+                assertThat(snapshot.getTopic()).isEqualTo(topicName.toString());
+            }
+            assertThat(snapshots.get(0)).isNotEqualTo(snapshots.get(1));
+            assertThat(subscriptionAdminClient.getSnapshot(snapshots.get(0)).getName()).isEqualTo(snapshots.get(0));
+            subscriptionAdminClient.seek(SeekRequest.newBuilder()
+                    .setSubscription(subName.toString()).setSnapshot(snapshots.get(0)).build());
+        } finally {
+            for (String snapshot : snapshots) {
+                try {
+                    subscriptionAdminClient.deleteSnapshot(snapshot);
+                } catch (Exception ignored) {
+                    // Cleanup after the assertions; the names are unique per run.
+                }
+            }
             deleteQuietly(subName, topicName);
         }
     }

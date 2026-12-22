@@ -50,6 +50,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
@@ -1804,11 +1806,13 @@ public class PubSubService {
     public StoredSnapshot createSnapshot(String snapshotName, String subscriptionName,
             Map<String, String> labels) {
         LOG.infof("createSnapshot name=%s subscription=%s", snapshotName, subscriptionName);
-        if (snapshotStore.get(snapshotName).isPresent()) {
+        boolean named = snapshotName != null && !snapshotName.isEmpty();
+        if (named && snapshotStore.get(snapshotName).isPresent()) {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
         }
         StoredSubscription sub = getSubscription(subscriptionName);
         synchronized (topicLock(sub.getTopic())) {
+            String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
             Instant now = clock.instant();
             // The snapshot lives 7 days from its oldest unacked message, and GCP refuses one that would expire
@@ -1816,17 +1820,36 @@ public class PubSubService {
             Instant oldest = unacked.isEmpty() ? now : publishInstant(unacked.getFirst().getPublishTime());
             Instant expiry = (oldest.isAfter(now) ? now : oldest).plus(SNAPSHOT_LIFETIME);
             if (expiry.isBefore(now.plus(MIN_SNAPSHOT_LIFETIME))) {
-                throw GcpException.failedPrecondition("Snapshot " + snapshotName + " would expire in less than"
+                throw GcpException.failedPrecondition("Snapshot " + name + " would expire in less than"
                         + " 1 hour: the oldest unacked message in " + subscriptionName + " is too old");
             }
-            StoredSnapshot snapshot = new StoredSnapshot(snapshotName, sub.getTopic(), expiry.toString());
+            StoredSnapshot snapshot = new StoredSnapshot(name, sub.getTopic(), expiry.toString());
             if (labels != null && !labels.isEmpty()) {
                 snapshot.setLabels(labels);
             }
-            snapshotStore.put(snapshotName, snapshot);
-            backlogs.put(snapshotName, new Backlog(sub.getTopic(), new ArrayList<>(unacked), expiry));
+            snapshotStore.put(name, snapshot);
+            backlogs.put(name, new Backlog(sub.getTopic(), new ArrayList<>(unacked), expiry));
             return snapshot;
         }
+    }
+
+    // Pub/Sub names a snapshot that the request does not name after the subscription, with 16 hex digits.
+    private String unusedSnapshotName(String subscriptionName) {
+        String project = GcpResourceNames.parseProject(subscriptionName);
+        if (project == null) {
+            throw GcpException.invalidArgument("Subscription " + subscriptionName + " names no project");
+        }
+        String prefix = "projects/" + project + "/snapshots/" + GcpResourceNames.lastSegment(subscriptionName) + "-";
+        String name;
+        do {
+            name = prefix + HexFormat.of().toHexDigits(snapshotSuffix());
+        } while (snapshotStore.get(name).isPresent());
+        return name;
+    }
+
+    // A test replaces this to get a name that is taken.
+    long snapshotSuffix() {
+        return ThreadLocalRandom.current().nextLong();
     }
 
     public List<String> listTopicSnapshots(String topicName) {

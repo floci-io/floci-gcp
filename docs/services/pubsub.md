@@ -36,7 +36,8 @@ policy, so a condition on `resource.name` can scope creation. Subscription creat
 `pubsub.subscriptions.create` on the containing project and
 `pubsub.topics.attachSubscription` on its topic. Snapshot creation checks
 `pubsub.snapshots.create` on the containing project and
-`pubsub.subscriptions.consume` on its subscription. Seek requires
+`pubsub.subscriptions.consume` on its subscription. A snapshot created without a
+name is contained in the project of its subscription. Seek requires
 `pubsub.subscriptions.consume` and, when seeking to a snapshot,
 `pubsub.snapshots.seek`. `ListTopicSubscriptions` and `ListTopicSnapshots` require
 `pubsub.topics.get`; `DetachSubscription` requires
@@ -404,6 +405,9 @@ A snapshot expires 7 days after the oldest unacknowledged message it captured (7
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
 hour away. Seeking to an expired snapshot returns `NOT_FOUND`, to a snapshot of another topic
 `INVALID_ARGUMENT`, and seeking a detached subscription `FAILED_PRECONDITION`.
+
+`CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
+names it `{subscription ID}-{16 hex digits}`.
 
 The retained messages are kept in memory, like the subscription queues: after a restart a snapshot
 still exists but seeking to it restores nothing.

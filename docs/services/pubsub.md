@@ -408,6 +408,13 @@ restart until it is updated.
 The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
 not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).
 
+## Labels
+
+A topic, a subscription and a snapshot take at most 64 labels. A key has 1 to 63 characters and starts with a
+lowercase letter or a letter without case. The other characters, and those of a value of up to 63 characters, can also
+be numbers, `_` and `-`. A key or a value has at most 128 bytes in UTF-8. Other labels are `INVALID_ARGUMENT`, also in
+an update whose mask does not name `labels`.
+
 ## Update Masks
 
 `UpdateTopic` and `UpdateSubscription` need an update mask, over gRPC and REST. A request without one is

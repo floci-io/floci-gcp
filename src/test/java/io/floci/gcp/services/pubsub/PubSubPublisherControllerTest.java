@@ -170,6 +170,16 @@ class PubSubPublisherControllerTest {
     }
 
     @Test
+    void createTopicRefusesABadLabelBeforeTheMessageRetention() {
+        Recorder<Topic> create = new Recorder<>();
+        controller.createTopic(Topic.newBuilder().setName(TOPIC).putLabels("", "a")
+                .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1)).build(), create);
+        assertEquals(Status.Code.INVALID_ARGUMENT, create.failure());
+        assertEquals("You have passed an invalid argument to the service (argument=Invalid labels: Invalid field"
+                + " \"labels\"; key is empty).", create.description());
+    }
+
+    @Test
     void createTopicRefusesAMessageRetentionOutsideTheRangeBeforeItLooksForTheTopic() {
         Recorder<Topic> create = new Recorder<>();
         controller.createTopic(Topic.newBuilder().setName(TOPIC)

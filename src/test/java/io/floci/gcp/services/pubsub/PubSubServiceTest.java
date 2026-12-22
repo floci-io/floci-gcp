@@ -3,12 +3,14 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsResponse;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.sun.net.httpserver.Headers;
@@ -497,6 +499,36 @@ class PubSubServiceTest {
 
         assertEquals("local", updated.getLabels().get("env"));
         assertEquals("attributes.event_type = \"a\"", updated.getFilter());
+    }
+
+    @Test
+    void badLabelIsRefusedBeforeTheOtherChecksOfTheService() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 20);
+        service.createSnapshot(SNAP, SUB, null);
+        Map<String, String> bad = Map.of("Team", "a");
+        List<String> labelsLeftOut = List.of("bogus");
+        FieldMask noPaths = FieldMask.getDefaultInstance();
+
+        assertBadLabel(() -> service.createTopic(TOPIC, bad, "1s"));
+        assertBadLabel(() -> service.updateTopic(TOPIC + "x", bad, "1s", null, labelsLeftOut));
+        assertBadLabel(() -> service.updateTopic(TOPIC + "x", Topic.newBuilder().putAllLabels(bad).build(), noPaths));
+        assertBadLabel(() -> service.createSubscription(SUB, TOPIC + "x", 700, bad, false, "1s", "((", null, null,
+                null, null, null, null, null, 0, false, false));
+        assertBadLabel(() -> service.updateSubscription(SUB + "x", 700, bad, null, "1s", null, null, null, null, null,
+                null, null, null, null, null, null, labelsLeftOut));
+        assertBadLabel(() -> service.updateSubscription(Subscription.newBuilder().setName(SUB + "x")
+                .putAllLabels(bad).setRetryPolicy(RetryPolicy.newBuilder()
+                        .setMinimumBackoff(Durations.fromSeconds(700))).build(), noPaths));
+        assertBadLabel(() -> service.createSnapshot(SNAP, SUB + "x", bad));
+        assertBadLabel(() -> service.updateSnapshot(SNAP + "x", bad, null, List.of()));
+    }
+
+    private static void assertBadLabel(Runnable request) {
+        GcpException refused = assertThrows(GcpException.class, request::run);
+        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
+        assertTrue(refused.getMessage().contains("(argument=Invalid labels: Invalid field \"labels\"; key \"Team\""),
+                refused.getMessage());
     }
 
     @Test
@@ -3088,6 +3120,7 @@ class PubSubServiceTest {
 
     private static final String TOPIC = "projects/p1/topics/t1";
     private static final String SUB = "projects/p1/subscriptions/s1";
+    private static final String SNAP = "projects/p1/snapshots/label-checks";
     private static final String SNAPSHOT = "projects/p1/snapshots/snap";
 
     @Test

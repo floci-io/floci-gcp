@@ -160,6 +160,8 @@ public class PubSubRestController {
         String name = subscriptionName(project, subscriptionId);
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
+        Map<String, String> labels = stringMap(body, "labels");
+        ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
         String messageRetention = messageRetention(body, "message_retention_duration");
         // Before the retry policy is read, which Pub/Sub checks after these.
@@ -168,7 +170,7 @@ public class PubSubRestController {
                 name,
                 topic,
                 int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"),
-                stringMap(body, "labels"),
+                labels,
                 booleanValue(body, "retainAckedMessages"),
                 messageRetention,
                 stringValue(body, "filter"),
@@ -215,12 +217,14 @@ public class PubSubRestController {
         body = jsonNames(body, UpdateSubscriptionRequest.getDescriptor());
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
+        Map<String, String> labels = stringMap(subscriptionBody, "labels");
+        ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
-                stringMap(subscriptionBody, "labels"),
+                labels,
                 optionalBooleanValue(subscriptionBody, "retainAckedMessages"),
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
                 stringValue(subscriptionBody, "filter"),

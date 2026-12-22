@@ -2712,6 +2712,18 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void badLabelIsRefusedBeforeTheOtherChecksOfACreateOverGrpc() {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName(ONCE_SUB).setTopic("projects/p1/topics/t1")
+                .putLabels("", "a").setMessageRetentionDuration(Durations.fromSeconds(1))
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(60)))
+                .build(), created);
+
+        assertInvalidArgument("You have passed an invalid argument to the service (argument=Invalid labels: Invalid"
+                + " field \"labels\"; key is empty).", created);
+    }
+
+    @Test
     void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
         service.createTopic("projects/p1/topics/t1");
         createOnce(Subscription.newBuilder());

@@ -1831,6 +1831,28 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void badLabelIsRefusedBeforeTheOtherChecksOverRest() {
+        String base = "/v1/projects/pubsub-rest-label-checks";
+        String badTtl = "\"expirationPolicy\": {\"ttl\": \"60s\"}, \"retryPolicy\": {\"minimumBackoff\": \"700s\"}";
+        String labels = "\"labels\": {\"team\": \"A\"}";
+        String refused = "You have passed an invalid argument to the service (argument=Invalid labels: Invalid field"
+                + " \"labels.team\"; value \"A\" does not conform to regular expression"
+                + " \"[\\p{Ll}\\p{Lo}\\p{N}_-]{0,63}\"; character \"A\" at position 0 is not a non-uppercased letter"
+                + " (Unicode character class Ll or Lo), digit, hyphen, or underscore).";
+
+        refusedSubscription("PUT", base + "/topics/t", "{" + labels + ", \"messageRetentionDuration\": \"1s\"}",
+                refused);
+        refusedSubscription("PATCH", base + "/topics/t", "{\"topic\": {" + labels + "}}", refused);
+        refusedSubscription("PUT", base + "/subscriptions/s", "{" + labels + ", " + badTtl + "}", refused);
+        refusedSubscription("PATCH", base + "/subscriptions/s", "{\"subscription\": {" + labels + ", " + badTtl + "}}",
+                refused);
+        refusedSubscription("PUT", base + "/snapshots/n", "{" + labels
+                + ", \"subscription\": \"projects/pubsub-rest-label-checks/subscriptions/s\"}", refused);
+        refusedSubscription("PATCH", base + "/snapshots/n", "{\"snapshot\": {" + labels + "}}", refused);
+        given().when().get(base + "/topics/t").then().statusCode(404);
+    }
+
+    @Test
     void updateMaskThatIsMissingOrNamesNoMutableFieldIsRefusedOverRest() {
         String project = "pubsub-rest-update-masks";
         String base = "/v1/projects/" + project;

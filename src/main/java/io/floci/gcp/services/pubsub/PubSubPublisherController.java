@@ -46,6 +46,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     public void createTopic(Topic request, StreamObserver<Topic> responseObserver) {
         LOG.infof("createTopic name=%s", request.getName());
         try {
+            ResourceLabels.requireValid(request.getLabelsMap());
             if (request.hasMessageRetentionDuration()) {
                 MessageRetention.requireInRange(request.getMessageRetentionDuration());
             }

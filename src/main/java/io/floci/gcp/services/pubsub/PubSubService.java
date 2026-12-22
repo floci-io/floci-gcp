@@ -322,6 +322,7 @@ public class PubSubService {
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
             Map<String, Object> messageStoragePolicy) {
         LOG.infof("createTopic name=%s", name);
+        ResourceLabels.requireValid(labels);
         MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         synchronized (topicLock(name)) {
             if (topicStore.get(name).isPresent()) {
@@ -356,6 +357,7 @@ public class PubSubService {
     public StoredTopic updateTopic(String name, com.google.pubsub.v1.Topic topicProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateTopic name=%s", name);
+        ResourceLabels.requireValid(topicProto.getLabelsMap());
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
             UpdateMaskPaths.TOPIC.requirePresent(updateMask.getPathsList());
@@ -387,6 +389,7 @@ public class PubSubService {
             String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
             List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
+        ResourceLabels.requireValid(labels);
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
             List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
@@ -498,6 +501,7 @@ public class PubSubService {
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
+        ResourceLabels.requireValid(labels);
         String retention = blankToNull(messageRetentionDuration);
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
         BigQueryExportConfig exportConfig = exportConfigOf(bigQueryConfig);
@@ -591,6 +595,7 @@ public class PubSubService {
     public StoredSubscription updateSubscription(com.google.pubsub.v1.Subscription subProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateSubscription name=%s", subProto.getName());
+        ResourceLabels.requireValid(subProto.getLabelsMap());
         // Pub/Sub checks a retry policy in the request before it looks for the subscription,
         // whether or not the mask names it.
         if (subProto.hasRetryPolicy()) {
@@ -770,6 +775,7 @@ public class PubSubService {
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
+        ResourceLabels.requireValid(labels);
         synchronized (subscriptionLock(name)) {
             StoredSubscription stored = getSubscription(name);
             List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
@@ -1976,6 +1982,7 @@ public class PubSubService {
     public StoredSnapshot createSnapshot(String snapshotName, String subscriptionName,
             Map<String, String> labels) {
         LOG.infof("createSnapshot name=%s subscription=%s", snapshotName, subscriptionName);
+        ResourceLabels.requireValid(labels);
         boolean named = snapshotName != null && !snapshotName.isEmpty();
         if (named && snapshotStore.get(snapshotName).isPresent()) {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
@@ -2051,6 +2058,7 @@ public class PubSubService {
     public StoredSnapshot updateSnapshot(String snapshotName, Map<String, String> labels,
             String expireTime, List<String> updateMaskPaths) {
         LOG.infof("updateSnapshot name=%s", snapshotName);
+        ResourceLabels.requireValid(labels);
         StoredSnapshot stored = getSnapshot(snapshotName);
         for (String path : updateMaskPaths) {
             switch (jsonMaskToProtoMask(path)) {

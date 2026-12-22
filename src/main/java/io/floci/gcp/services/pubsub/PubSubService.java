@@ -2057,11 +2057,24 @@ public class PubSubService {
         }
     }
 
-    // deliveredMap iterates in ack id hash order; put redelivered messages back in publish order.
+    // deliveredMap iterates in ack id hash order; merge redelivered messages back into the queue in publish order.
+    // A later nack must follow the messages an earlier nack already put back, not jump ahead of them.
     private static void requeueAtFront(ConcurrentLinkedDeque<QueuedMessage> queue, List<QueuedMessage> messages) {
+        if (messages.isEmpty()) {
+            return;
+        }
         messages.sort(PUBLISH_ORDER);
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            queue.addFirst(messages.get(i));
+        QueuedMessage newest = messages.getLast();
+        List<QueuedMessage> prefix = new ArrayList<>();
+        QueuedMessage head;
+        while ((head = queue.peekFirst()) != null && PUBLISH_ORDER.compare(head, newest) < 0) {
+            queue.pollFirst();
+            prefix.add(head);
+        }
+        prefix.addAll(messages);
+        prefix.sort(PUBLISH_ORDER);
+        for (int i = prefix.size() - 1; i >= 0; i--) {
+            queue.addFirst(prefix.get(i));
         }
     }
 

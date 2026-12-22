@@ -735,6 +735,27 @@ class PubSubServiceTest {
     }
 
     @Test
+    void modifyAckDeadlineRequeuesSeparateNacksInPublishOrder() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.publish("projects/p1/topics/t1", List.of(
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m1")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m2")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m3")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m4")).build()));
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 3);
+        assertEquals(List.of("m1", "m2", "m3"), dataOf(first));
+
+        // Clients can nack the messages of one pull in separate requests.
+        for (ReceivedMessage message : first) {
+            service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(message.getAckId()), 0);
+        }
+
+        assertEquals(List.of("m1", "m2", "m3", "m4"),
+                dataOf(service.pull("projects/p1/subscriptions/s1", 10)));
+    }
+
+    @Test
     void modifyAckDeadlineIgnoresAcknowledgedAndUnknownAckIds() {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);

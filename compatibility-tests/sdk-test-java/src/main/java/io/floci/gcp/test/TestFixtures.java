@@ -15,6 +15,8 @@ import com.google.cloud.datastore.Datastore;
 import com.google.cloud.datastore.DatastoreOptions;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreOptions;
+import com.google.cloud.ftp.v1.CloudFtpClient;
+import com.google.cloud.ftp.v1.CloudFtpSettings;
 import com.google.cloud.functions.v2.FunctionServiceClient;
 import com.google.cloud.functions.v2.FunctionServiceSettings;
 import com.google.cloud.iam.credentials.v1.IamCredentialsClient;
@@ -617,6 +619,13 @@ public final class TestFixtures {
                         .setCredentialsProvider(NoCredentialsProvider.create())
                         .build();
         return com.google.cloud.eventarc.v1.EventarcClient.create(settings);
+    }
+
+    public static CloudFtpClient cloudFtpClient() throws IOException {
+        return CloudFtpClient.create(CloudFtpSettings.newBuilder()
+                .setEndpoint(endpoint())
+                .setCredentialsProvider(NoCredentialsProvider.create())
+                .build());
     }
 
     public static ServiceUsageClient serviceUsageClient() throws IOException {

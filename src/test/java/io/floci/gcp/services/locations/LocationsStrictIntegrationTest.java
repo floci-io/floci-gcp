@@ -4,6 +4,7 @@ import com.google.cloud.tasks.v2.Queue;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.cloudftp.CloudFtpService;
 import io.floci.gcp.services.cloudfunctions.CloudFunctionsService;
 import io.floci.gcp.services.cloudrun.CloudRunInstancesService;
 import io.floci.gcp.services.cloudrun.CloudRunJobsService;
@@ -36,6 +37,7 @@ class LocationsStrictIntegrationTest {
     @Inject CloudTasksService tasks;
     @Inject SchedulerService scheduler;
     @Inject EventarcService eventarc;
+    @Inject CloudFtpService ftp;
     @Inject GkeService gke;
     @Inject CloudRunJobsService runJobs;
     @Inject CloudRunWorkerPoolsService runWorkerPools;
@@ -52,6 +54,8 @@ class LocationsStrictIntegrationTest {
                 scheduler.createJob("projects/loc-strict/locations/" + loc, job);
             },
             loc -> eventarc.createTrigger("loc-strict", loc, "t1", "{}", false),
+            loc -> ftp.createServer("loc-strict", loc, "s1", "{\"accessType\":\"EXTERNAL\","
+                    + "\"externalConfig\":{\"allowedCidrBlocks\":[\"10.0.0.0/8\"]}}"),
             loc -> gke.createCluster("loc-strict", loc, Map.of("name", "c1")),
             loc -> runJobs.createJob("loc-strict", loc, "j1", "{}", false),
             loc -> runWorkerPools.createWorkerPool("loc-strict", loc, "wp1", "{}", false),

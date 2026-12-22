@@ -17,7 +17,7 @@ location check described below.
 | REST | `GET` | `/v2/projects/{project}/locations/{location}` |
 | gRPC | `ListLocations`, `GetLocation` | `google.cloud.location.Locations` |
 
-The v1 paths are the ones Cloud KMS, Cloud Scheduler, Eventarc, Managed Kafka, Secret Manager and
+The v1 paths are the ones Cloud KMS, Cloud Scheduler, Eventarc, Cloud FTP, Managed Kafka, Secret Manager and
 Cloud Run v1 use. The v2 paths are the ones Cloud Tasks and Cloud Functions v2 use. Cloud Functions
 only defines list, but serving get on v2 as well does no harm.
 
@@ -54,7 +54,7 @@ example through the embedded DNS and TLS on port 443) gets the exact list for th
 |---|---|---|
 | `cloudkms.*` | catalog regions, `global`, `us`, `europe`, `asia` | `google.cloud.kms.v1.LocationMetadata` with `hsmAvailable` and `ekmAvailable` set to false, because the emulator keeps software keys only |
 | `cloudfunctions.*` | catalog regions | `google.cloud.functions.v2.LocationMetadata` with `environments: ["GEN_2"]` |
-| `run.*`, `cloudtasks.*`, `cloudscheduler.*`, `eventarc.*`, `managedkafka.*`, `secretmanager.*` | catalog regions | none |
+| `run.*`, `cloudtasks.*`, `cloudscheduler.*`, `eventarc.*`, `managedkafka.*`, `secretmanager.*`, `ftp.*` | catalog regions | none |
 
 Every other caller gets the catalog regions plus KMS's four extra locations, with no metadata.
 That covers gRPC (the gRPC bridge does not expose the call authority) and any REST host that
@@ -78,6 +78,7 @@ text, so this wording is floci-gcp's own.
 | Cloud Tasks | queue create, queue list | catalog regions |
 | Cloud Scheduler | job create, job list | catalog regions |
 | Eventarc | trigger create, trigger list | catalog regions |
+| Cloud FTP | server create, server list | catalog regions |
 | Managed Kafka | cluster create, cluster list | catalog regions |
 | GKE | cluster create, cluster list | catalog regions and zones |
 

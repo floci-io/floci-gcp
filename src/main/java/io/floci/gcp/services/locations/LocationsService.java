@@ -34,7 +34,7 @@ public class LocationsService {
     // First host labels of the APIs that serve this mixin. Any other host (an emulator endpoint
     // such as localhost) and every gRPC call identify no API, so they get the union of locations.
     static final Set<String> MIXIN_APIS = Set.of("cloudkms", "cloudfunctions", "cloudtasks",
-            "cloudscheduler", "secretmanager", "eventarc", "managedkafka", "run");
+            "cloudscheduler", "secretmanager", "eventarc", "managedkafka", "run", "ftp");
 
     private final LocationCatalog catalog;
     private final GrpcServerManager grpcServerManager;

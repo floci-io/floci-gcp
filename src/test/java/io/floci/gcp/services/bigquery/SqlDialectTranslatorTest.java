@@ -3964,6 +3964,19 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void overflowingLiteralsAreTypedInsideAMixedExpression() {
+        assertEquals("SELECT CAST(65536 AS BIGINT) * CAST(65536 AS BIGINT) + x AS v",
+                sql("SELECT 65536 * 65536 + x AS v"));
+        assertTrue(sql("SELECT 2147483647 * 2 / 2 AS v").contains("CAST(2147483647 AS BIGINT)"));
+    }
+
+    @Test
+    void theSmallestIntegerTakesItsSignIntoTheCast() {
+        assertEquals("SELECT CAST(-9223372036854775808 AS BIGINT) + CAST(1 AS BIGINT) AS v",
+                sql("SELECT -9223372036854775808 + 1 AS v"));
+    }
+
+    @Test
     void onlyArithmeticThatCouldLeaveThirtyTwoBitsIsTypedAsBigint() {
         assertEquals("SELECT 1 + 1 AS two, x * 25 AS v", sql("SELECT 1 + 1 AS two, x * 25 AS v"));
         assertEquals("SELECT v = CAST(65536 AS BIGINT) * CAST(65536 AS BIGINT) AS big, v = 1 AS one",

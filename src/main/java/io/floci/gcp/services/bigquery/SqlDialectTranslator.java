@@ -285,6 +285,8 @@ final class SqlDialectTranslator {
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
     /** Integer literals in arithmetic, rendered as BIGINT so DuckDB does not evaluate them in 32 bits. */
     private final Set<Token> bigintLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Unary minus signs rendered inside the BIGINT cast of the literal they negate. */
+    private final Set<Token> absorbedSigns = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean queryResult;
     private boolean scalarUdfBody;
     private boolean scalarUdfNamedTableSource;
@@ -11844,8 +11846,9 @@ final class SqlDialectTranslator {
      * a column operand is already BIGINT, and every other literal stays as written.
      */
     private void typeIntegerLiterals() {
+        Set<Token> analyzed = Collections.newSetFromMap(new IdentityHashMap<>());
         for (int i = 0; i < tokens.size(); i++) {
-            if (integerValue(tokens.get(i)) == null) {
+            if (integerValue(tokens.get(i)) == null || analyzed.contains(tokens.get(i))) {
                 continue;
             }
             int[] group = literalGroup(i);
@@ -11856,7 +11859,7 @@ final class SqlDialectTranslator {
             for (int k = 0; k <= operators.size(); k++) {
                 if (k == operators.size() || COMPARISON_OPERATORS.contains(operators.get(k))) {
                     if (k > from) {
-                        typeIfOverflowing(operands.subList(from, k + 1), operators.subList(from, k));
+                        typeIfOverflowing(operands.subList(from, k + 1), operators.subList(from, k), analyzed);
                     }
                     from = k + 1;
                 }
@@ -11865,33 +11868,61 @@ final class SqlDialectTranslator {
     }
 
     /**
-     * Records the literals of a sum of products for a BIGINT cast when the product of their magnitudes plus one, an
-     * upper bound of the result under {@code +}, {@code -} and {@code *}, does not fit in 32 bits.
+     * Records the literal operands of an arithmetic chain for a BIGINT cast when the product of their magnitudes
+     * plus one, an upper bound of any result computed from them alone, does not fit in 32 bits.
      */
-    private void typeIfOverflowing(List<int[]> operands, List<String> operators) {
+    private void typeIfOverflowing(List<int[]> operands, List<String> operators, Set<Token> analyzed) {
         for (String operator : operators) {
-            if (!ADDITIVE.contains(operator) && !"*".equals(operator)) {
+            if (!ADDITIVE.contains(operator) && !MULTIPLICATIVE.contains(operator)) {
                 return;
             }
         }
-        List<Token> literals = new ArrayList<>();
+        BigInteger limit = BigInteger.valueOf(Integer.MAX_VALUE);
+        List<Integer> literals = new ArrayList<>();
         BigInteger bound = BigInteger.ONE;
         for (int[] operand : operands) {
-            for (int position = nextSignificant(operand[0], operand[1] + 1); position >= 0;
-                    position = nextSignificant(position + 1, operand[1] + 1)) {
-                Token token = tokens.get(position);
-                BigInteger value = integerValue(token);
-                if (value != null) {
-                    literals.add(token);
-                    bound = bound.multiply(value.abs().add(BigInteger.ONE));
-                } else if (!token.isPunct("(") && !token.isPunct(")") && !token.isPunct("+")
-                        && !token.isPunct("-") && !token.isPunct("*")) {
-                    return;
+            for (int position : literalsOfConstantOperand(operand)) {
+                analyzed.add(tokens.get(position));
+                literals.add(position);
+                if (bound.compareTo(limit) <= 0) {
+                    bound = bound.multiply(integerValue(tokens.get(position)).add(BigInteger.ONE));
                 }
             }
         }
-        if (bound.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
-            bigintLiterals.addAll(literals);
+        if (bound.compareTo(limit) > 0) {
+            literals.forEach(this::typeAsBigint);
+        }
+    }
+
+    /** The integer literals of an operand made only of them, signs and parentheses; empty for any other operand. */
+    private List<Integer> literalsOfConstantOperand(int[] operand) {
+        List<Integer> literals = new ArrayList<>();
+        for (int position = nextSignificant(operand[0], operand[1] + 1); position >= 0;
+                position = nextSignificant(position + 1, operand[1] + 1)) {
+            Token token = tokens.get(position);
+            if (integerValue(token) != null) {
+                literals.add(position);
+            } else if (!token.isPunct("(") && !token.isPunct(")") && !token.isPunct("+")
+                    && !token.isPunct("-") && !token.isPunct("*") && !token.isPunct("/")) {
+                return List.of();
+            }
+        }
+        return literals;
+    }
+
+    /** The smallest INT64 has no positive BIGINT counterpart, so its minus sign goes inside the cast. */
+    private void typeAsBigint(int position) {
+        Token literal = tokens.get(position);
+        BigInteger value = integerValue(literal);
+        if (value.bitLength() < Long.SIZE) {
+            bigintLiterals.add(literal);
+            return;
+        }
+        int sign = signedStart(position);
+        if (sign != position && tokens.get(sign).isPunct("-")
+                && value.negate().equals(BigInteger.valueOf(Long.MIN_VALUE))) {
+            absorbedSigns.add(tokens.get(sign));
+            bigintLiterals.add(literal);
         }
     }
 
@@ -11900,10 +11931,13 @@ final class SqlDialectTranslator {
             return null;
         }
         String text = token.text.toLowerCase(Locale.ROOT);
-        if (text.startsWith("0x")) {
-            return new BigInteger(text.substring(2), 16);
+        boolean hex = text.startsWith("0x");
+        String digits = hex ? text.substring(2) : text;
+        int radix = hex ? 16 : 10;
+        if (digits.isEmpty() || !digits.chars().allMatch(c -> Character.digit(c, radix) >= 0)) {
+            return null;
         }
-        return text.chars().allMatch(Character::isDigit) ? new BigInteger(text) : null;
+        return new BigInteger(digits, radix);
     }
 
     private boolean keepsDecimal(int literal) {
@@ -17318,11 +17352,17 @@ final class SqlDialectTranslator {
                 continue;
             }
 
+            if (absorbedSigns.contains(t)) {
+                i++;
+                continue;
+            }
+
             if (t.kind == Kind.NUMBER) {
                 if (floatLiterals.contains(t)) {
                     out.append("CAST(").append(t.text).append(" AS DOUBLE)");
                 } else if (bigintLiterals.contains(t)) {
-                    out.append("CAST(").append(t.text).append(" AS BIGINT)");
+                    String sign = integerValue(t).bitLength() < Long.SIZE ? "" : "-";
+                    out.append("CAST(").append(sign).append(t.text).append(" AS BIGINT)");
                 } else {
                     out.append(t.text);
                 }

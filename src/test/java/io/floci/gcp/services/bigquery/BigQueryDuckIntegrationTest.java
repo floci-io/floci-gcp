@@ -3854,6 +3854,11 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT 0x7FFFFFFF + 0x1 AS v, 0x10000 * 0x10000 AS w", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f.v", equalTo(List.of("2147483648", "4294967296")));
+        query(Map.of("query", "SELECT 65536 * 65536 + x AS v, -9223372036854775808 + 1 AS w FROM UNNEST([0]) x",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("4294967296", "-9223372036854775807")));
     }
 
     @Test

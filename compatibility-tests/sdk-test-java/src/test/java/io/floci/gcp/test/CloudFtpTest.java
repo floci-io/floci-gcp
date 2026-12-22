@@ -3,12 +3,15 @@ package io.floci.gcp.test;
 import com.google.api.gax.rpc.NotFoundException;
 import com.google.cloud.ftp.v1.CloudFtpClient;
 import com.google.cloud.ftp.v1.ExternalServerConfig;
+import com.google.cloud.ftp.v1.GetServerRequest;
+import com.google.cloud.ftp.v1.GetUserRequest;
 import com.google.cloud.ftp.v1.ListServersRequest;
 import com.google.cloud.ftp.v1.Server;
 import com.google.cloud.ftp.v1.ServerView;
 import com.google.cloud.ftp.v1.StorageDirectoryMapping;
 import com.google.cloud.ftp.v1.User;
 import com.google.cloud.ftp.v1.UserCredential;
+import com.google.cloud.ftp.v1.UserView;
 import com.google.protobuf.FieldMask;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,7 +63,11 @@ class CloudFtpTest {
 
         assertThat(created.getName()).isEqualTo(SERVER);
         assertThat(created.getState()).isEqualTo(Server.State.ACTIVE);
-        assertThat(client.getServer(SERVER).getExternalConfig().getIpAddress()).isNotEmpty();
+        // The client sends view=0 when none is set, which the API documents as the basic view.
+        assertThat(client.getServer(SERVER).hasExternalConfig()).isFalse();
+        assertThat(client.getServer(GetServerRequest.newBuilder()
+                .setName(SERVER)
+                .setView(ServerView.SERVER_VIEW_FULL).build()).getExternalConfig().getIpAddress()).isNotEmpty();
     }
 
     @Test
@@ -109,7 +116,9 @@ class CloudFtpTest {
                 .get(10, TimeUnit.SECONDS);
 
         assertThat(created.getName()).isEqualTo(USER);
-        assertThat(client.getUser(USER).getUserCredentialsList()).hasSize(1);
+        assertThat(client.getUser(GetUserRequest.newBuilder()
+                .setName(USER)
+                .setView(UserView.USER_VIEW_FULL).build()).getUserCredentialsList()).hasSize(1);
     }
 
     @Test

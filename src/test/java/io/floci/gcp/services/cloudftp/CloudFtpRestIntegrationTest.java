@@ -7,6 +7,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
@@ -101,13 +102,26 @@ class CloudFtpRestIntegrationTest {
         given().contentType("application/json").queryParam("userId", "alice").body(USER)
                 .when().post("/v1/" + server + "/users").then().statusCode(200);
 
-        for (String basic : new String[] {"SERVER_VIEW_BASIC", "1"}) {
+        for (String basic : new String[] {"SERVER_VIEW_BASIC", "1", "SERVER_VIEW_UNSPECIFIED", "0"}) {
             given().queryParam("view", basic).when().get("/v1/" + server)
                     .then().statusCode(200)
                     .body("displayName", equalTo("one"))
                     .body("externalConfig", nullValue())
                     .body("googleManagedServerCredential", nullValue());
         }
+        for (String basic : new String[] {"USER_VIEW_BASIC", "1", "USER_VIEW_UNSPECIFIED", "0"}) {
+            given().queryParam("view", basic).when().get("/v1/" + server + "/users/alice")
+                    .then().statusCode(200)
+                    .body("username", equalTo("alice"))
+                    .body("userCredentials", nullValue())
+                    .body("storageDirectoryMappings", nullValue());
+        }
+        given().when().get("/v1/" + server)
+                .then().statusCode(200)
+                .body("externalConfig.allowedCidrBlocks", contains("10.0.0.0/8"));
+        given().when().get("/v1/" + server + "/users/alice")
+                .then().statusCode(200)
+                .body("userCredentials.credentialName", hasSize(1));
         for (String full : new String[] {"SERVER_VIEW_FULL", "2"}) {
             given().queryParam("view", full).when().get("/v1/" + parent + "/servers")
                     .then().statusCode(200)

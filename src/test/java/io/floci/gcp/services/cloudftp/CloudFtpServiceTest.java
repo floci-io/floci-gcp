@@ -256,6 +256,41 @@ class CloudFtpServiceTest {
     }
 
     @Test
+    void aProjectHoldsAtMost1024ServersOverAllLocations() {
+        fillProject(service, 1024);
+
+        assertStatus("RESOURCE_EXHAUSTED", () -> service.createServer("p1", "us-east1", "extra", EXTERNAL));
+        assertStatus("ALREADY_EXISTS", () -> service.createServer("p1", "us-west1", "s0", EXTERNAL));
+        service.createServer("p2", "us-west1", "s0", EXTERNAL);
+        service.deleteServer("projects/p1/locations/us-west1/servers/s0");
+        service.createServer("p1", "us-east1", "extra", EXTERNAL);
+    }
+
+    @Test
+    void concurrentCreatesCannotBothTakeTheLastServerOfAProject() throws Exception {
+        Gate gate = new Gate();
+        StorageBackend<String, String> servers = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, String value) {
+                if (key.endsWith("/last")) {
+                    gate.pass();
+                }
+                super.put(key, value);
+            }
+        };
+        service = service(servers, new InMemoryStorage<>());
+        fillProject(service, 1023);
+
+        FutureTask<Operation> last = new FutureTask<>(() -> service.createServer("p1", "us-west1", "last", EXTERNAL));
+        FutureTask<Operation> extra = new FutureTask<>(() -> service.createServer("p1", "us-east1", "extra", EXTERNAL));
+        gate.runSecondWhileFirstIsInside(last, extra);
+
+        last.get(10, TimeUnit.SECONDS);
+        assertFailed("RESOURCE_EXHAUSTED", extra);
+        assertEquals(1024, servers.keys().size());
+    }
+
+    @Test
     void aServerWithUsersCannotBeDeleted() {
         service.createServer("p1", "us-west1", "s1", EXTERNAL);
         // A sibling whose name starts with this server's must not count as its user.
@@ -320,6 +355,12 @@ class CloudFtpServiceTest {
             assertFailed("NOT_FOUND", competing);
             assertTrue(servers.isEmpty());
             assertTrue(users.isEmpty());
+        }
+    }
+
+    private static void fillProject(CloudFtpService service, int count) {
+        for (int i = 0; i < count; i++) {
+            service.createServer("p1", i % 2 == 0 ? "us-west1" : "europe-west1", "s" + i, EXTERNAL);
         }
     }
 

@@ -59,8 +59,8 @@ public class CloudFtpController {
                 names(view, ServerView.SERVER_VIEW_FULL)));
     }
 
-    // The enum documents an unset view as BASIC, but the live API answers a get without one in full: Google's
-    // Terraform provider reads external_config.ip_address that way and its acceptance tests check it.
+    // The enum documents an unset view as BASIC. A get that sends none is inferred to answer in full, not
+    // captured live: Google's Terraform provider sends none and its acceptance test checks external_config.
     @GET
     @Path("/{server}")
     public Response getServer(@PathParam("project") String project,
@@ -68,7 +68,7 @@ public class CloudFtpController {
                               @PathParam("server") String server,
                               @QueryParam("view") String view) {
         return json(service.getServer(serverName(project, location, server),
-                !names(view, ServerView.SERVER_VIEW_BASIC)));
+                view == null || names(view, ServerView.SERVER_VIEW_FULL)));
     }
 
     @PATCH
@@ -142,7 +142,7 @@ public class CloudFtpController {
                             @PathParam("user") String user,
                             @QueryParam("view") String view) {
         return json(service.getUser(userName(project, location, server, user),
-                !names(view, UserView.USER_VIEW_BASIC)));
+                view == null || names(view, UserView.USER_VIEW_FULL)));
     }
 
     @PATCH

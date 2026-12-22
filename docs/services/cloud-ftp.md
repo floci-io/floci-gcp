@@ -63,6 +63,7 @@ provider "google" {
 
 ## Behavior
 
+- A project holds at most 1024 servers over all its locations.
 - `accessType` must match the access configuration and cannot change after creation. `EXTERNAL`
   needs 1 to 500 IPv4 `allowedCidrBlocks`. `INTERNAL` needs 1 to 500 `consumerAcceptList` entries,
   each with a `connectionLimit` from 1 to 250, and takes up to 64 `consumerRejectList` entries.
@@ -72,14 +73,17 @@ provider "google" {
   documentation range `203.0.113.0/24`, and the service attachment, service agent and host key
   fingerprint are placeholders too. They stay the same for the life of a server.
 - `view=SERVER_VIEW_BASIC` leaves out the access configuration and host key credential, and
-  `view=USER_VIEW_BASIC` leaves out the credentials and directory mappings. A list without `view` is
-  basic. A get without `view` is full: the reference says basic, but Google's Terraform provider
-  sends no `view` and depends on the full answer.
+  `view=USER_VIEW_BASIC` leaves out the credentials and directory mappings. The unspecified view (`0`)
+  is basic too, and the Java client sends it when no view is set: ask for the full view to read those
+  fields. A list without `view` is basic. A get without `view` is full: the reference says basic, but
+  Google's Terraform provider sends no `view` and depends on the full answer. That is inferred from the
+  provider, not captured from the live API.
 
 ## Scope and deviations
 
-- The messages of validation errors are floci-gcp's own, and so is the `FAILED_PRECONDITION` status
-  for deleting a server that has users: Google documents only that the request fails.
+- The messages of validation errors are floci-gcp's own, and so are the `FAILED_PRECONDITION` status
+  for deleting a server that has users and the `RESOURCE_EXHAUSTED` status for a server over the
+  limit: Google documents only that those requests fail.
 - `loggingConfig` on a server is dropped. Google's published protobuf classes, which floci-gcp
   builds on, do not have the field yet.
 - `filter`, `orderBy` and `requestId` are ignored.

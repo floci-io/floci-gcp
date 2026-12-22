@@ -69,6 +69,7 @@ public class CloudFtpService {
     private static final Pattern IPV4_CIDR =
             Pattern.compile("(" + OCTET + "\\.){3}" + OCTET + "(/(3[0-2]|[12]?\\d))?");
 
+    private static final int MAX_SERVERS_PER_PROJECT = 1024;
     private static final int DEFAULT_USER_PAGE_SIZE = 50;
     private static final int MAX_USER_PAGE_SIZE = 1000;
 
@@ -122,6 +123,12 @@ public class CloudFtpService {
         String name = "projects/" + project + "/locations/" + location + "/servers/" + serverId;
         if (servers.get(name).isPresent()) {
             throw GcpException.alreadyExists("Server already exists: " + name);
+        }
+        // Google documents the limit, not the status. It is per project, so every location counts.
+        String projectPrefix = "projects/" + project + "/";
+        if (servers.keys().stream().filter(key -> key.startsWith(projectPrefix)).count() >= MAX_SERVERS_PER_PROJECT) {
+            throw GcpException.resourceExhausted(
+                    "Project " + project + " has reached the limit of " + MAX_SERVERS_PER_PROJECT + " servers");
         }
         return saveServer(server, name, now(), Server.State.ACTIVE, "create");
     }

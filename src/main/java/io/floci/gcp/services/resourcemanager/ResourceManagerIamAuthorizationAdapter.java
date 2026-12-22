@@ -43,6 +43,9 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
     public IamOperation restOperation(String method, Map<String, String> path, JsonNode body) {
         String name = Character.toUpperCase(method.charAt(0)) + method.substring(1);
         if (path.containsKey("project")) {
+            if ("getProject".equals(method) && ResourceManagerController.isCustomMethod(path.get("project"))) {
+                return new IamOperation("CustomMethodWithGet", "projects");
+            }
             return new IamOperation(name, "projects/" + path.get("project"));
         }
         if (path.containsKey("operation")) {
@@ -106,8 +109,7 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             case "SetOrgPolicy", "ClearOrgPolicy" -> "orgpolicy.policy.set";
             // Permission queries are evaluated separately; the GET variants return 405.
             case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet",
-                    "SetOrgPolicyWithGet", "GetOrgPolicyWithGet", "ListOrgPoliciesWithGet",
-                    "ClearOrgPolicyWithGet" -> null;
+                    "CustomMethodWithGet" -> null;
             default -> throw unsupported("operation " + operation.name());
         };
         return permission == null ? List.of() : List.of(new IamPermissionCheck(permission, requireResource(operation.resource())));

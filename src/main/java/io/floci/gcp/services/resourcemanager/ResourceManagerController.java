@@ -52,7 +52,7 @@ public class ResourceManagerController {
         return Response.ok(Map.of()).build();
     }
 
-    private static boolean isCustomMethod(String project) {
+    static boolean isCustomMethod(String project) {
         int colon = project.lastIndexOf(':');
         return colon >= 0 && CUSTOM_METHODS.contains(project.substring(colon + 1));
     }

@@ -129,7 +129,21 @@ class BigtableFilterTest {
         assertEquals(timestamps(3, 1, 5), timestamps(apply(RowFilter.newBuilder()
                 .setCellsPerColumnLimitFilter(1).build())));
         assertEquals(List.of(), apply(RowFilter.newBuilder().setCellsPerRowOffsetFilter(10).build()));
-        assertInvalid(RowFilter.newBuilder().setCellsPerRowLimitFilter(-1).build());
+    }
+
+    @Test
+    void cellCountsBelowOneAreInvalidAsOnBigtable() {
+        for (int count : new int[] {0, -1}) {
+            assertEquals("Error in field 'cells_per_row_offset_filter' : argument must be > 0",
+                    invalidMessage(RowFilter.newBuilder().setCellsPerRowOffsetFilter(count).build()));
+            assertEquals("Error in field 'cells_per_row_limit_filter' : argument must be > 0",
+                    invalidMessage(RowFilter.newBuilder().setCellsPerRowLimitFilter(count).build()));
+            assertEquals("Error in field 'cells_per_column_limit_filter' : argument must be > 0",
+                    invalidMessage(RowFilter.newBuilder().setCellsPerColumnLimitFilter(count).build()));
+        }
+        assertEquals("Error in chained row filter #1 : Error in field 'cells_per_row_limit_filter' : argument must be"
+                + " > 0", invalidMessage(chain(RowFilter.newBuilder().setPassAllFilter(true).build(),
+                        RowFilter.newBuilder().setCellsPerRowLimitFilter(0).build())));
     }
 
     @Test

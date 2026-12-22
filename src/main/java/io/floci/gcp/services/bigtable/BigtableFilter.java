@@ -222,15 +222,15 @@ final class BigtableFilter {
             }
             case VALUE_RANGE_FILTER -> cellFilter(valueRange(filter.getValueRangeFilter()));
             case CELLS_PER_ROW_OFFSET_FILTER -> {
-                int offset = nonNegative(filter.getCellsPerRowOffsetFilter(), "cells_per_row_offset_filter");
+                int offset = positive(filter.getCellsPerRowOffsetFilter(), "cells_per_row_offset_filter");
                 yield (key, in, sunk) -> offset >= in.size() ? List.of() : in.subList(offset, in.size());
             }
             case CELLS_PER_ROW_LIMIT_FILTER -> {
-                int limit = nonNegative(filter.getCellsPerRowLimitFilter(), "cells_per_row_limit_filter");
+                int limit = positive(filter.getCellsPerRowLimitFilter(), "cells_per_row_limit_filter");
                 yield (key, in, sunk) -> in.size() <= limit ? in : in.subList(0, limit);
             }
             case CELLS_PER_COLUMN_LIMIT_FILTER -> {
-                int limit = nonNegative(filter.getCellsPerColumnLimitFilter(), "cells_per_column_limit_filter");
+                int limit = positive(filter.getCellsPerColumnLimitFilter(), "cells_per_column_limit_filter");
                 yield (key, in, sunk) -> cellsPerColumn(in, limit);
             }
             case STRIP_VALUE_TRANSFORMER -> {
@@ -424,9 +424,10 @@ final class BigtableFilter {
         }
     }
 
-    private static int nonNegative(int value, String field) {
-        if (value < 0) {
-            throw BigtableErrors.invalidArgument(field + " must not be negative");
+    /** Bigtable refuses a cell count below 1, 0 included. */
+    private static int positive(int value, String field) {
+        if (value < 1) {
+            throw BigtableErrors.invalidArgument("Error in field '" + field + "' : argument must be > 0");
         }
         return value;
     }

@@ -13,6 +13,7 @@ import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -266,7 +267,7 @@ class BigtableFilterTest {
     }
 
     @Test
-    void interleavesCannotMultiplyARowPastTheReadLimit() {
+    void theReadLimitCountsEveryCopyAFilterReturns() {
         RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
         RowFilter doubling = interleave(passAll, passAll);
         RowFilter.Chain.Builder twentyDoublings = RowFilter.Chain.newBuilder();
@@ -275,35 +276,49 @@ class BigtableFilterTest {
         }
         RowFilter sink = RowFilter.newBuilder().setSink(true).build();
         RowFilter sinkingCopies = interleave(chain(doubling, doubling, sink), chain(doubling, doubling, sink));
-
-        GcpException tooLarge = assertThrows(GcpException.class, () -> BigtableFilter.compile(
-                RowFilter.newBuilder().setChain(twentyDoublings).build()).apply(KEY, ROW));
         List<FilterCell> big = List.of(cell("a", "x", 1, "v".repeat(50 << 20)));
 
-        assertEquals(Status.Code.FAILED_PRECONDITION, tooLarge.getGrpcCode());
-        assertEquals("The row filter output for row 'row-1' exceeds the limit of 256 MB per row", tooLarge.getMessage());
-        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
-                () -> BigtableFilter.compile(sinkingCopies).apply(KEY, big)).getGrpcCode());
-        assertEquals(2, BigtableFilter.compile(doubling).apply(KEY, big).size());
+        long copiesOfRow = BigtableFilter.outputBytes(apply(RowFilter.newBuilder().setChain(twentyDoublings).build()));
+        long sunkCopies = BigtableFilter.outputBytes(BigtableFilter.compile(sinkingCopies).apply(KEY, big));
+
+        assertEquals(BigtableFilter.outputBytes(ROW) << 20, copiesOfRow);
+        assertTrue(copiesOfRow > BigtableFilter.MAX_ROW_OUTPUT_BYTES);
+        assertEquals(8 * BigtableFilter.outputBytes(big), sunkCopies);
+        assertTrue(sunkCopies > BigtableFilter.MAX_ROW_OUTPUT_BYTES);
     }
 
     @Test
-    void theReadLimitAppliesToTheCellsAFilterReturnsNotToThoseItCopiesOnTheWay() {
+    void theReadLimitCountsTheCellsAFilterReturnsNotThoseItCopiesOnTheWay() {
         RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
         RowFilter doubling = interleave(passAll, passAll);
         List<FilterCell> twoHundredMiB = mebibyteCells(200);
         List<FilterCell> overTheLimit = mebibyteCells(257);
 
-        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
-                () -> BigtableFilter.compile(passAll).apply(KEY, overTheLimit)).getGrpcCode());
-        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class, () -> BigtableFilter.compile(
-                RowFilter.newBuilder().setColumnQualifierRegexFilter(bytes("q")).build()).apply(KEY, overTheLimit))
-                .getGrpcCode());
+        List<FilterCell> firstCopy = BigtableFilter.compile(chain(doubling,
+                RowFilter.newBuilder().setCellsPerRowLimitFilter(1).build())).apply(KEY, twoHundredMiB);
+        List<FilterCell> strippedCopies = BigtableFilter.compile(chain(doubling,
+                RowFilter.newBuilder().setStripValueTransformer(true).build())).apply(KEY, twoHundredMiB);
+
+        assertTrue(BigtableFilter.outputBytes(BigtableFilter.compile(passAll).apply(KEY, overTheLimit))
+                > BigtableFilter.MAX_ROW_OUTPUT_BYTES);
         assertTrue(BigtableFilter.compile(passAll).matches(KEY, overTheLimit));
-        assertEquals(1, BigtableFilter.compile(chain(doubling,
-                RowFilter.newBuilder().setCellsPerRowLimitFilter(1).build())).apply(KEY, twoHundredMiB).size());
-        assertEquals(400, BigtableFilter.compile(chain(doubling,
-                RowFilter.newBuilder().setStripValueTransformer(true).build())).apply(KEY, twoHundredMiB).size());
+        assertEquals(BigtableFilter.outputBytes(twoHundredMiB.subList(0, 1)), BigtableFilter.outputBytes(firstCopy));
+        assertEquals(400 * (64 + 1 + 1), BigtableFilter.outputBytes(strippedCopies));
+    }
+
+    @Test
+    void theReadLimitSeparatesTheRowsALiveBigtableReadAndRefused() {
+        // A live Bigtable read values of 256 MiB - 1 KiB in three cells, and refused 256 MiB in four.
+        ByteString ninetyMiB = ByteString.copyFrom(new byte[90 << 20]);
+        List<FilterCell> read = List.of(new FilterCell("a", bytes("f0"), 1, ninetyMiB, List.of()),
+                new FilterCell("a", bytes("f1"), 1, ninetyMiB, List.of()),
+                new FilterCell("a", bytes("f2"), 1, ninetyMiB.substring(0, (76 << 20) - 1024), List.of()));
+        List<FilterCell> refused = new ArrayList<>(read);
+        refused.add(new FilterCell("a", bytes("f3"), 1, ninetyMiB.substring(0, 1024), List.of()));
+
+        assertEquals(64 + 1 + 2 + 2, BigtableFilter.outputBytes(List.of(cell("a", "f0", 1, "vv"))));
+        assertTrue(BigtableFilter.outputBytes(read) <= BigtableFilter.MAX_ROW_OUTPUT_BYTES);
+        assertTrue(BigtableFilter.outputBytes(refused) > BigtableFilter.MAX_ROW_OUTPUT_BYTES);
     }
 
     @Test
@@ -322,8 +337,11 @@ class BigtableFilterTest {
         BigtableFilter sinkingPastTheBound = BigtableFilter.compile(
                 interleave(chain(atTheBound, sink), chain(atTheBound, sink)));
 
-        assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
-                () -> doublingPastTheBound.apply(KEY, ROW)).getGrpcCode());
+        GcpException tooManyCopies = assertThrows(GcpException.class, () -> doublingPastTheBound.apply(KEY, ROW));
+
+        assertEquals(Status.Code.FAILED_PRECONDITION, tooManyCopies.getGrpcCode());
+        assertEquals("The Interleaves and sinks of the row filter hold more than 4194304 cells of row 'row-1', the most"
+                + " floci-gcp allows", tooManyCopies.getMessage());
         assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,
                 () -> doublingPastTheBound.matches(KEY, ROW)).getGrpcCode());
         assertEquals(Status.Code.FAILED_PRECONDITION, assertThrows(GcpException.class,

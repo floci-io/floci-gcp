@@ -66,6 +66,8 @@ class BigtableDataServiceTest {
     private static final String INSTANCE = "projects/p1/instances/i1";
     private static final String TABLE = INSTANCE + "/tables/t1";
     private static final FeatureFlags REVERSE_SCANS = FeatureFlags.newBuilder().setReverseScans(true).build();
+    private static final Mutation DELETE_ROW = Mutation.newBuilder()
+            .setDeleteFromRow(Mutation.DeleteFromRow.getDefaultInstance()).build();
 
     private final InMemoryStorage<String, byte[]> rowBackend = new InMemoryStorage<>();
     private final BigtableRowStore rowStore = new BigtableRowStore(rowBackend);
@@ -624,6 +626,110 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void writesRefuseACellValueOver100MiBInAnyEntryOrBranch() {
+        ByteString overTheLimit = ByteString.copyFrom(new byte[BigtableDataService.MAX_CELL_VALUE_BYTES + 1]);
+        String tooLarge = "Cell values must be no greater than 104857600 bytes in length";
+        mutate("r1", set("a", "q", 1000, "v"));
+        List<Row> before = readAll();
+
+        assertEquals("Error in field 'Mutation list' : Error in element #1 : " + tooLarge,
+                message(() -> mutate("r1", set("a", "q", 2000, "v2"), set("a", "big", 1000, overTheLimit))));
+        assertEquals("Error in field 'Entry list' : Error in element #1 : Error in field 'Mutation list' : Error in"
+                + " element #0 : " + tooLarge, message(() -> data.mutateRows(MutateRowsRequest.newBuilder()
+                        .setTableName(TABLE).addEntries(entry("r1", set("a", "q", 2000, "v2")))
+                        .addEntries(entry("r2", set("a", "big", 1000, overTheLimit))).build())));
+        // r2 has no cell, so the predicate selects the false branch; the true branch is checked all the same.
+        assertEquals("Error in field 'true mutation list' : Error in element #0 : " + tooLarge,
+                message(() -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(TABLE)
+                        .setRowKey(bytes("r2")).addTrueMutations(set("a", "big", 1000, overTheLimit))
+                        .addFalseMutations(set("a", "q", 1000, "v")).build())));
+        assertEquals("Error in field 'false mutation list' : Error in element #0 : " + tooLarge,
+                message(() -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder().setTableName(TABLE)
+                        .setRowKey(bytes("r1")).addTrueMutations(set("a", "q", 2000, "v2"))
+                        .addFalseMutations(set("a", "big", 1000, overTheLimit)).build())));
+        assertEquals(before, readAll());
+        mutate("r1", set("a", "big", 1000, overTheLimit.substring(1)));
+        assertEquals(BigtableDataService.MAX_CELL_VALUE_BYTES,
+                readAll().getFirst().getFamilies(0).getColumns(0).getCells(0).getValue().size());
+    }
+
+    @Test
+    void mutateRowChecksCountRowKeyAndCellValuesInBigtablesOrderBeforeTheTable() {
+        String missing = INSTANCE + "/tables/missing";
+        Mutation overTheLimit = set("a", "q", 1000,
+                ByteString.copyFrom(new byte[BigtableDataService.MAX_CELL_VALUE_BYTES + 1]));
+
+        assertEquals("Too many mutations: 100001 provided; limit 100000", message(() -> data.mutateRow(
+                MutateRowRequest.newBuilder().setTableName(missing)
+                        .addAllMutations(Collections.nCopies(BigtableDataService.MAX_MUTATIONS + 1, DELETE_ROW))
+                        .build())));
+        assertEquals("Row keys must be non-empty", message(() -> data.mutateRow(MutateRowRequest.newBuilder()
+                .setTableName(missing).addMutations(overTheLimit).build())));
+        assertEquals("Error in field 'Mutation list' : Error in element #0 : Cell values must be no greater than"
+                + " 104857600 bytes in length", message(() -> data.mutateRow(MutateRowRequest.newBuilder()
+                        .setTableName(missing).setRowKey(bytes("r1")).addMutations(overTheLimit).build())));
+        assertCode(Status.Code.NOT_FOUND, () -> data.mutateRow(MutateRowRequest.newBuilder().setTableName(missing)
+                .setRowKey(bytes("r1")).addMutations(set("a", "q", 1500, "v")).build()));
+    }
+
+    @Test
+    void checkAndMutateRowChecksRowKeyPredicateCountsAndCellValuesInBigtablesOrderBeforeTheTable() {
+        CheckAndMutateRowRequest onMissingTable = CheckAndMutateRowRequest.newBuilder()
+                .setTableName(INSTANCE + "/tables/missing").build();
+        RowFilter badPredicate = RowFilter.newBuilder().setCellsPerRowLimitFilter(-1).build();
+        String predicateProblem = assertThrows(GcpException.class, () -> BigtableFilter.compile(badPredicate))
+                .getMessage();
+        List<Mutation> tooMany = Collections.nCopies(BigtableDataService.MAX_MUTATIONS + 1, DELETE_ROW);
+        Mutation overTheLimit = set("a", "q", 1000,
+                ByteString.copyFrom(new byte[BigtableDataService.MAX_CELL_VALUE_BYTES + 1]));
+
+        assertEquals("Row keys must be non-empty", message(() -> data.checkAndMutateRow(onMissingTable.toBuilder()
+                .setPredicateFilter(badPredicate).addAllTrueMutations(tooMany).build())));
+        assertEquals(predicateProblem, message(() -> data.checkAndMutateRow(onMissingTable.toBuilder()
+                .setRowKey(bytes("r1")).setPredicateFilter(badPredicate).addAllTrueMutations(tooMany).build())));
+        assertEquals("No true_mutations or false_mutations provided", message(() -> data.checkAndMutateRow(
+                onMissingTable.toBuilder().setRowKey(bytes("r1")).build())));
+        assertEquals("Too many true mutations: 100001 provided; limit 100000", message(() -> data.checkAndMutateRow(
+                onMissingTable.toBuilder().setRowKey(bytes("r1")).addAllTrueMutations(tooMany)
+                        .addAllFalseMutations(tooMany).build())));
+        assertEquals("Too many false mutations: 100001 provided; limit 100000", message(() -> data.checkAndMutateRow(
+                onMissingTable.toBuilder().setRowKey(bytes("r1")).addTrueMutations(DELETE_ROW)
+                        .addAllFalseMutations(tooMany).build())));
+        assertEquals("Error in field 'true mutation list' : Error in element #0 : Cell values must be no greater"
+                + " than 104857600 bytes in length", message(() -> data.checkAndMutateRow(onMissingTable.toBuilder()
+                        .setRowKey(bytes("r1")).addTrueMutations(overTheLimit).build())));
+        assertCode(Status.Code.NOT_FOUND, () -> data.checkAndMutateRow(onMissingTable.toBuilder()
+                .setRowKey(bytes("r1")).addTrueMutations(set("a", "q", 1500, "v")).build()));
+    }
+
+    @Test
+    void mutateRowsChecksEveryEntryBeforeTheTableAndTheirTimestampsAfterIt() {
+        String missing = INSTANCE + "/tables/missing";
+        Mutation overTheLimit = set("a", "q", 1000,
+                ByteString.copyFrom(new byte[BigtableDataService.MAX_CELL_VALUE_BYTES + 1]));
+
+        assertEquals("No mutations provided", message(() -> data.mutateRows(MutateRowsRequest.newBuilder()
+                .setTableName(missing).addEntries(entry("r1")).addEntries(entry("r2")).build())));
+        assertEquals("Too many mutations: 100002 provided; limit 100000", message(() -> data.mutateRows(
+                MutateRowsRequest.newBuilder().setTableName(missing).addEntries(entry("", DELETE_ROW))
+                        .addEntries(MutateRowsRequest.Entry.newBuilder().setRowKey(bytes("r2")).addAllMutations(
+                                Collections.nCopies(BigtableDataService.MAX_MUTATIONS + 1, DELETE_ROW)))
+                        .build())));
+        assertEquals("Error in field 'Entry list' : Error in element #0 : Row keys must be non-empty",
+                message(() -> data.mutateRows(MutateRowsRequest.newBuilder().setTableName(missing)
+                        .addEntries(entry("", set("a", "q", 1000, "v"))).build())));
+        // The cell value of the second entry is checked before the timestamp of the first.
+        assertEquals("Error in field 'Entry list' : Error in element #1 : Error in field 'Mutation list' : Error in"
+                + " element #0 : Cell values must be no greater than 104857600 bytes in length",
+                message(() -> data.mutateRows(MutateRowsRequest.newBuilder().setTableName(TABLE)
+                        .addEntries(entry("r1", set("a", "q", 1500, "v"))).addEntries(entry("r2", overTheLimit))
+                        .build())));
+        assertCode(Status.Code.NOT_FOUND, () -> data.mutateRows(MutateRowsRequest.newBuilder().setTableName(missing)
+                .addEntries(entry("r1", set("a", "q", 1500, "v"))).build()));
+        assertEquals(List.of(), readAll());
+    }
+
+    @Test
     void readRowsReportsRequestStats() {
         mutate("k1", set("a", "x", 1000, "v"), set("b", "x", 1000, "v"));
         mutate("k2", set("a", "x", 1000, "v"));
@@ -742,6 +848,37 @@ class BigtableDataServiceTest {
 
         assertEquals(1, observer.messages.size());
         assertFalse(observer.completed);
+    }
+
+    @Test
+    void readRowsFailsOnARowPastThe256MiBReadLimitWithOrWithoutAFilter() {
+        ByteString ninetyMiB = ByteString.copyFrom(new byte[90 << 20]);
+        // 256.75 MiB of values, which Bigtable's message rounds to 257MiB.
+        mutate("big", set("a", "q1", 1000, ninetyMiB), set("a", "q2", 1000, ninetyMiB),
+                set("a", "q3", 1000, ninetyMiB.substring(0, (76 << 20) + (768 << 10))));
+        mutate("small", set("a", "q", 1000, "v"));
+        RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
+        RowFilter strippedCopies = RowFilter.newBuilder().setChain(RowFilter.Chain.newBuilder()
+                .addFilters(RowFilter.newBuilder().setInterleave(RowFilter.Interleave.newBuilder()
+                        .addFilters(passAll).addFilters(passAll)))
+                .addFilters(RowFilter.newBuilder().setStripValueTransformer(true))).build();
+        String tooLarge = "Error while reading table '" + TABLE + "' : Read returned 257MiB from row 'big' which"
+                + " exceeds the limit of 256MiB. Make sure you are setting an appropriate request filter to retrieve"
+                + " only recent versions and only the columns you want. If columns are accumulating more versions"
+                + " than you need to read, you can also create a garbage collection policy:"
+                + " https://cloud.google.com/bigtable/docs/configuring-garbage-collection#versions";
+
+        Status unfiltered = readFailure(request().build());
+        Status filtered = readFailure(request().setFilter(passAll).build());
+        List<Row> stripped = read(request().setFilter(strippedCopies).build(), FeatureFlags.getDefaultInstance());
+
+        assertEquals(Status.Code.FAILED_PRECONDITION, unfiltered.getCode());
+        assertEquals(tooLarge, unfiltered.getDescription());
+        assertEquals(Status.Code.FAILED_PRECONDITION, filtered.getCode());
+        assertEquals(tooLarge, filtered.getDescription());
+        assertEquals(List.of("big", "small"), keys(stripped));
+        assertEquals(6, stripped.getFirst().getFamilies(0).getColumnsList().stream()
+                .mapToInt(Column::getCellsCount).sum());
     }
 
     @Test
@@ -1128,8 +1265,12 @@ class BigtableDataServiceTest {
     }
 
     private static Mutation set(String family, String qualifier, long timestamp, String value) {
+        return set(family, qualifier, timestamp, bytes(value));
+    }
+
+    private static Mutation set(String family, String qualifier, long timestamp, ByteString value) {
         return Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder().setFamilyName(family)
-                .setColumnQualifier(bytes(qualifier)).setTimestampMicros(timestamp).setValue(bytes(value))).build();
+                .setColumnQualifier(bytes(qualifier)).setTimestampMicros(timestamp).setValue(value)).build();
     }
 
     private static Mutation deleteColumn(String family, String qualifier, long start, long end) {
@@ -1166,6 +1307,15 @@ class BigtableDataServiceTest {
         assertNull(observer.error);
         assertTrue(observer.completed);
         return ReadRowsAssembler.rows(observer.messages, request.getReversed());
+    }
+
+    /** The status a read fails with. */
+    private Status readFailure(ReadRowsRequest request) {
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        data.readRows(request, FeatureFlags.getDefaultInstance(), observer).run();
+        assertFalse(observer.completed);
+        assertNotNull(observer.error);
+        return Status.fromThrowable(observer.error);
     }
 
     private List<SampleRowKeysResponse> samples(SampleRowKeysRequest request) {

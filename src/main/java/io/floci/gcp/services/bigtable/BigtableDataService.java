@@ -77,9 +77,12 @@ public class BigtableDataService {
         this.locks = locks;
     }
 
+    /** Checks the request in Bigtable's order: mutation count, row key and cell values, then the table. */
     public MutateRowResponse mutateRow(MutateRowRequest request) {
         String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
         checkMutationCount(request.getMutationsCount());
+        checkRowKey(request.getRowKey());
+        checkCellValues("", "Mutation list", request.getMutationsList());
         Lock lock = locks.table(name).readLock();
         lock.lock();
         try {
@@ -93,17 +96,24 @@ public class BigtableDataService {
 
     /**
      * Applies each entry atomically on its own and reports its status. A malformed entry (no mutations, a bad row
-     * key or timestamp) fails the whole request, as on Bigtable. A family the table lacks fails every entry and
-     * applies none, as Bigtable answered for a batch of two. Any other failure fails only its entry.
+     * key or timestamp, a cell value over 100 MiB) fails the whole request, as on Bigtable. A family the table lacks
+     * fails every entry and applies none, as Bigtable answered for a batch of two. Any other failure fails only its
+     * entry.
+     *
+     * <p>The checks run in Bigtable's order: the request's mutation count; each entry's mutation count, row key and
+     * cell values; the table; each entry's timestamps; and its families.
      */
     public MutateRowsResponse mutateRows(MutateRowsRequest request) {
         String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
-        if (request.getEntriesCount() == 0) {
+        long total = request.getEntriesList().stream().mapToLong(MutateRowsRequest.Entry::getMutationsCount).sum();
+        if (total == 0) {
             throw BigtableErrors.invalidArgument("No mutations provided");
         }
-        long total = request.getEntriesList().stream().mapToLong(MutateRowsRequest.Entry::getMutationsCount).sum();
         if (total > MAX_MUTATIONS) {
-            throw BigtableErrors.invalidArgument("Too many mutations: " + total + ", at most " + MAX_MUTATIONS);
+            throw tooManyMutations("", total);
+        }
+        for (int i = 0; i < request.getEntriesCount(); i++) {
+            checkEntry(request.getEntries(i), i);
         }
         MutateRowsResponse.Builder response = MutateRowsResponse.newBuilder();
         Lock lock = locks.table(name).readLock();
@@ -112,7 +122,7 @@ public class BigtableDataService {
             StoredTable table = tables.requireTable(name);
             Table schema = BigtableTableService.schemaOf(table);
             for (int i = 0; i < request.getEntriesCount(); i++) {
-                checkEntry(schema, request.getEntries(i), i);
+                checkEntryMutations(schema, request.getEntries(i), i);
             }
             if (namesUnknownFamily(schema, request)) {
                 for (int i = 0; i < request.getEntriesCount(); i++) {
@@ -182,8 +192,8 @@ public class BigtableDataService {
         List<BigtableRowSet.Interval> intervals = BigtableRowSet.plan(request.getRows());
         Iterator<Map.Entry<String, byte[]>> selected = BigtableRowSet.rows(rows.rows(table),
                 BigtableRowStore.prefix(table), intervals, request.getReversed());
-        return new BigtableReadRowsStream(observer, selected, BigtableRowStore.prefix(table).length(),
-                request.getRowsLimit(),
+        return new BigtableReadRowsStream(observer, "table '" + name + "'", selected,
+                BigtableRowStore.prefix(table).length(), request.getRowsLimit(),
                 request.getRequestStatsView() == ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL,
                 filter, features.getLastScannedRowResponses());
     }
@@ -242,26 +252,31 @@ public class BigtableDataService {
     /**
      * Applies the true or the false mutations, depending on whether the predicate filter outputs any cell of the
      * row (without a predicate: whether the row has any cell). Predicate and mutations run atomically on the row.
+     * The checks run in Bigtable's order: row key, predicate, mutation counts and cell values, then the table, and
+     * they cover both branches, whichever the predicate picks.
      */
     public CheckAndMutateRowResponse checkAndMutateRow(CheckAndMutateRowRequest request) {
         String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        checkRowKey(request.getRowKey());
+        BigtableFilter predicate = request.hasPredicateFilter()
+                ? BigtableFilter.compile(request.getPredicateFilter()) : null;
         if (request.getTrueMutationsCount() + request.getFalseMutationsCount() == 0) {
             throw BigtableErrors.invalidArgument("No true_mutations or false_mutations provided");
         }
         // The limit applies to each branch on its own.
-        for (int count : new int[] {request.getTrueMutationsCount(), request.getFalseMutationsCount()}) {
-            if (count > MAX_MUTATIONS) {
-                throw BigtableErrors.invalidArgument("Too many mutations: " + count + ", at most " + MAX_MUTATIONS);
-            }
+        if (request.getTrueMutationsCount() > MAX_MUTATIONS) {
+            throw tooManyMutations("true ", request.getTrueMutationsCount());
         }
-        BigtableFilter predicate = request.hasPredicateFilter()
-                ? BigtableFilter.compile(request.getPredicateFilter()) : null;
+        if (request.getFalseMutationsCount() > MAX_MUTATIONS) {
+            throw tooManyMutations("false ", request.getFalseMutationsCount());
+        }
+        checkCellValues("", "true mutation list", request.getTrueMutationsList());
+        checkCellValues("", "false mutation list", request.getFalseMutationsList());
         Lock lock = locks.table(name).readLock();
         lock.lock();
         try {
             StoredTable table = tables.requireTable(name);
             Table schema = BigtableTableService.schemaOf(table);
-            checkRowKey(request.getRowKey());
             request.getTrueMutationsList().forEach(mutation -> checkMutation(schema, mutation));
             request.getFalseMutationsList().forEach(mutation -> checkMutation(schema, mutation));
             String key = BigtableRowStore.key(table, request.getRowKey());
@@ -380,8 +395,11 @@ public class BigtableDataService {
         }
     }
 
-    /** The checks of a MutateRows entry that fail the whole request rather than the entry. */
-    private static void checkEntry(Table schema, MutateRowsRequest.Entry entry, int index) {
+    /**
+     * The checks of a MutateRows entry that fail the whole request rather than the entry and come before the table
+     * lookup; Bigtable runs them on every entry before any of {@link #checkEntryMutations}.
+     */
+    private static void checkEntry(MutateRowsRequest.Entry entry, int index) {
         String prefix = "Error in field 'Entry list' : Error in element #" + index + " : ";
         if (entry.getMutationsCount() == 0) {
             throw BigtableErrors.invalidArgument(prefix + "No mutations provided in entry");
@@ -390,6 +408,11 @@ public class BigtableDataService {
         if (problem != null) {
             throw BigtableErrors.invalidArgument(prefix + problem);
         }
+        checkCellValues(prefix, "Mutation list", entry.getMutationsList());
+    }
+
+    /** The checks of a MutateRows entry's mutations that fail the whole request rather than the entry. */
+    private static void checkEntryMutations(Table schema, MutateRowsRequest.Entry entry, int index) {
         for (int i = 0; i < entry.getMutationsCount(); i++) {
             try {
                 checkMutationShape(schema, entry.getMutations(i));
@@ -400,8 +423,8 @@ public class BigtableDataService {
         }
     }
 
+    /** Applies the mutations of one row; the caller has checked its row key. */
     private void mutate(StoredTable table, Table schema, ByteString rowKey, List<Mutation> mutations) {
-        checkRowKey(rowKey);
         for (Mutation mutation : mutations) {
             checkMutation(schema, mutation);
         }
@@ -488,6 +511,20 @@ public class BigtableDataService {
             case DELETE_FROM_ROW -> row.clear();
             case ADD_TO_CELL, MERGE_TO_CELL, MUTATION_NOT_SET ->
                     throw new IllegalStateException("Unchecked mutation " + mutation.getMutationCase());
+        }
+    }
+
+    /**
+     * Bigtable's check that no SetCell value passes {@link #MAX_CELL_VALUE_BYTES}, which fails the request;
+     * {@code field} names the mutation list in the error, behind {@code prefix}.
+     */
+    private static void checkCellValues(String prefix, String field, List<Mutation> mutations) {
+        for (int i = 0; i < mutations.size(); i++) {
+            Mutation mutation = mutations.get(i);
+            if (mutation.hasSetCell() && mutation.getSetCell().getValue().size() > MAX_CELL_VALUE_BYTES) {
+                throw BigtableErrors.invalidArgument(prefix + "Error in field '" + field + "' : Error in element #"
+                        + i + " : Cell values must be no greater than " + MAX_CELL_VALUE_BYTES + " bytes in length");
+            }
         }
     }
 
@@ -584,8 +621,14 @@ public class BigtableDataService {
             throw BigtableErrors.invalidArgument("No mutations provided");
         }
         if (count > MAX_MUTATIONS) {
-            throw BigtableErrors.invalidArgument("Too many mutations: " + count + ", at most " + MAX_MUTATIONS);
+            throw tooManyMutations("", count);
         }
+    }
+
+    /** Bigtable's error for more than {@link #MAX_MUTATIONS} mutations; {@code branch} is "true ", "false " or "". */
+    private static GcpException tooManyMutations(String branch, long count) {
+        return BigtableErrors.invalidArgument("Too many " + branch + "mutations: " + count + " provided; limit "
+                + MAX_MUTATIONS);
     }
 
     private static String dataTableName(String tableName, String authorizedViewName, String materializedViewName) {

@@ -106,9 +106,20 @@ final class BigtableFilter {
     }
 
     /**
-     * The cells a read returns for a row, in wire order, including what sinks send straight to the output. Fails when
-     * they pass {@link #MAX_ROW_OUTPUT_BYTES}, counting a family, qualifier and value plus
-     * {@link #CELL_OVERHEAD_BYTES} for each.
+     * The bytes a read returns for these cells, as checked against {@link #MAX_ROW_OUTPUT_BYTES}: a family, qualifier
+     * and value plus {@link #CELL_OVERHEAD_BYTES} for each.
+     */
+    static long outputBytes(List<FilterCell> cells) {
+        long bytes = 0;
+        for (FilterCell cell : cells) {
+            bytes += CELL_OVERHEAD_BYTES + cell.family().length() + cell.qualifier().size() + cell.value().size();
+        }
+        return bytes;
+    }
+
+    /**
+     * The cells a read returns for a row, in wire order, including what sinks send straight to the output. The read
+     * checks them against the read limit.
      */
     List<FilterCell> apply(ByteString rowKey, List<FilterCell> cells) {
         Sunk sunk = new Sunk();
@@ -118,13 +129,6 @@ final class BigtableFilter {
             merged.addAll(sunk.cells);
             merged.sort(WIRE_ORDER);
             out = merged;
-        }
-        long bytes = 0;
-        for (FilterCell cell : out) {
-            bytes += CELL_OVERHEAD_BYTES + cell.family().length() + cell.qualifier().size() + cell.value().size();
-        }
-        if (bytes > MAX_ROW_OUTPUT_BYTES) {
-            throw tooLarge(rowKey);
         }
         return out;
     }
@@ -142,13 +146,9 @@ final class BigtableFilter {
      */
     private static void checkCopies(ByteString rowKey, long held, List<FilterCell> cells) {
         if (held + cells.size() > MAX_CELL_COPIES) {
-            throw tooLarge(rowKey);
+            throw GcpException.failedPrecondition("The Interleaves and sinks of the row filter hold more than "
+                    + MAX_CELL_COPIES + " cells of row '" + rowKey.toStringUtf8() + "', the most floci-gcp allows");
         }
-    }
-
-    private static GcpException tooLarge(ByteString rowKey) {
-        return GcpException.failedPrecondition("The row filter output for row '" + rowKey.toStringUtf8()
-                + "' exceeds the limit of 256 MB per row");
     }
 
     @FunctionalInterface

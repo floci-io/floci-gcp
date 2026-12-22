@@ -553,7 +553,17 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                 .setRetainAckedMessages(stored.isRetainAckedMessages())
                 .setEnableMessageOrdering(stored.isEnableMessageOrdering())
                 .setEnableExactlyOnceDelivery(stored.isEnableExactlyOnceDelivery())
-                .setDetached(stored.isDetached());
+                .setDetached(stored.isDetached())
+                .setState(Subscription.State.ACTIVE);
+        String topicRetention = service.topicMessageRetention(stored);
+        if (topicRetention != null) {
+            try {
+                builder.setTopicMessageRetentionDuration(Durations.parse(topicRetention));
+            } catch (ParseException e) {
+                LOG.debugf(e, "Ignoring invalid message retention duration for the topic of subscription %s: %s",
+                        stored.getName(), topicRetention);
+            }
+        }
         if (stored.getLabels() != null) {
             builder.putAllLabels(stored.getLabels());
         }

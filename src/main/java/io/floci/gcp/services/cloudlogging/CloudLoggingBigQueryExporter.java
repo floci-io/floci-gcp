@@ -184,6 +184,11 @@ public class CloudLoggingBigQueryExporter {
             copy.put("name", field.get("name"));
             copy.put("type", field.get("type"));
             copy.put("mode", field.get("mode") == null ? "NULLABLE" : field.get("mode"));
+            for (String constraint : List.of("maxLength", "precision", "scale", "roundingMode")) {
+                if (field.get(constraint) != null) {
+                    copy.put(constraint, field.get(constraint));
+                }
+            }
             if (field.get("fields") instanceof List<?> nested && !nested.isEmpty()) {
                 copy.put("fields", normalize((List<Map<String, Object>>) nested));
             }

@@ -36,7 +36,8 @@ policy, so a condition on `resource.name` can scope creation. Subscription creat
 `pubsub.subscriptions.create` on the containing project and
 `pubsub.topics.attachSubscription` on its topic. Snapshot creation checks
 `pubsub.snapshots.create` on the containing project and
-`pubsub.subscriptions.consume` on its subscription. Seek requires
+`pubsub.subscriptions.consume` on its subscription. A snapshot created without a
+name is contained in the project of its subscription. Seek requires
 `pubsub.subscriptions.consume` and, when seeking to a snapshot,
 `pubsub.snapshots.seek`. `ListTopicSubscriptions` and `ListTopicSnapshots` require
 `pubsub.topics.get`; `DetachSubscription` requires
@@ -406,11 +407,18 @@ update). The config of a subscription that is already stored is read as it is.
 `PERMISSION_DENIED` when the BigQuery service is disabled (`floci-gcp.services.bigquery.enabled=false`), in which
 case the table is not looked up and the schema is not checked. On a BigQuery subscription the subscription's own
 `state` is `RESOURCE_ERROR` when the BigQuery state is not `ACTIVE`, otherwise `ACTIVE`; other subscriptions
-have none. The state is kept in memory, so a subscription that was `PERMISSION_DENIED` reads `ACTIVE` after a
+are `ACTIVE`. The state is kept in memory, so a subscription that was `PERMISSION_DENIED` reads `ACTIVE` after a
 restart until it is updated.
 
 The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
 not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).
+
+## Subscription State And Topic Retention
+
+A subscription is served with `state` `ACTIVE`, except a BigQuery subscription whose BigQuery state is not
+`ACTIVE`, which is `RESOURCE_ERROR` (see BigQuery Subscriptions). It is served with
+`topicMessageRetentionDuration` while its topic has a `messageRetentionDuration`, and the value follows the topic.
+A value for either field in a request is not read.
 
 ## Subscription Expiration Policy
 
@@ -437,6 +445,12 @@ removes the policy. Over gRPC a path in JSON spelling, such as `deadLetterPolicy
 A dead-letter topic that is deleted later stays in the policy. A message that reaches `maxDeliveryAttempts`
 is then redelivered and not forwarded.
 
+## Subscription Ack Deadline
+
+`ackDeadlineSeconds` is 10 to 600, and 0 or unset stores 10. `CreateSubscription`, and an `UpdateSubscription`
+whose mask names it, answer `INVALID_ARGUMENT` for a value out of range. An update whose mask names it
+stores 10 when the request has no value.
+
 ## Snapshots
 
 A snapshot keeps what its subscription had not acknowledged when it was created, plus every message
@@ -449,6 +463,9 @@ A snapshot expires 7 days after the oldest unacknowledged message it captured (7
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
 hour away. Seeking to an expired snapshot returns `NOT_FOUND`, to a snapshot of another topic
 `INVALID_ARGUMENT`, and seeking a detached subscription `FAILED_PRECONDITION`.
+
+`CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
+names it `{subscription ID}-{16 hex digits}`.
 
 The retained messages are kept in memory, like the subscription queues: after a restart a snapshot
 still exists but seeking to it restores nothing.

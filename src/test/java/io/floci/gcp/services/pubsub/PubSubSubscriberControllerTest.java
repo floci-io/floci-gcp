@@ -7,8 +7,10 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.GetSnapshotRequest;
 import com.google.pubsub.v1.GetSubscriptionRequest;
 import com.google.pubsub.v1.ListSubscriptionsRequest;
 import com.google.pubsub.v1.ListSubscriptionsResponse;
@@ -22,6 +24,7 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.SeekResponse;
+import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
@@ -2312,7 +2315,7 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
-    void aSubscriptionWithoutBigQueryReportsNoState() {
+    void aSubscriptionWithoutBigQueryIsActive() {
         service.createTopic("projects/p1/topics/t1");
 
         RecordingObserver<Subscription> created = new RecordingObserver<>();
@@ -2320,7 +2323,7 @@ class PubSubSubscriberControllerTest {
                 .setTopic("projects/p1/topics/t1").build(), created);
 
         assertNull(created.error.get());
-        assertEquals(Subscription.State.STATE_UNSPECIFIED, created.values.get(0).getState());
+        assertEquals(Subscription.State.ACTIVE, created.values.get(0).getState());
         assertFalse(created.values.get(0).hasBigqueryConfig());
     }
 
@@ -2551,6 +2554,191 @@ class PubSubSubscriberControllerTest {
         assertNull(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config").error.get());
         assertTrue(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
         assertNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
+    }
+
+    private static String badAckDeadline(int seconds) {
+        return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
+                + " 600 seconds.";
+    }
+
+    private static Subscription.Builder ackDeadline(int seconds) {
+        return Subscription.newBuilder().setAckDeadlineSeconds(seconds);
+    }
+
+    @Test
+    void createRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        for (int seconds : List.of(-1, 1, 9, 601, Integer.MAX_VALUE)) {
+            assertRefused(createOnce(ackDeadline(seconds)), badAckDeadline(seconds));
+        }
+        // Before the filter.
+        assertRefused(createOnce(ackDeadline(700).setFilter("bogus ::")), badAckDeadline(700));
+        // After the dead letter policy and the lookup of the topic.
+        assertRefused(createOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3))),
+                tooFewAttempts(3));
+        assertNotFound(createOnce(ackDeadline(700).setTopic("projects/p1/topics/none")),
+                "Topic not found: projects/p1/topics/none");
+        // After the retry policy and the check of exactly-once delivery.
+        assertRefused(createOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds())),
+                BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(createOnce(ackDeadline(5).setEnableExactlyOnceDelivery(true).setPushConfig(pushed())),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        assertEquals(600, createOnce(ackDeadline(600)).values.get(0).getAckDeadlineSeconds());
+        // After the lookup of the name.
+        assertEquals(Status.Code.ALREADY_EXISTS,
+                Status.fromThrowable(createOnce(ackDeadline(700)).error.get()).getCode());
+        service.deleteSubscription(ONCE_SUB);
+        assertEquals(10, createOnce(ackDeadline(10)).values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void createStoresTenSecondsForASubscriptionThatNamesNoAckDeadline() {
+        service.createTopic("projects/p1/topics/t1");
+
+        assertEquals(10, createOnce(Subscription.newBuilder()).values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(ackDeadline(45));
+
+        for (int seconds : List.of(-1, 9, 601)) {
+            assertRefused(updateOnce(ackDeadline(seconds), "ack_deadline_seconds"), badAckDeadline(seconds));
+        }
+        // Before the retention and the dead letter policy.
+        assertRefused(updateOnce(ackDeadline(5).setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "ack_deadline_seconds", "message_retention_duration"), badAckDeadline(5));
+        assertRefused(updateOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3)),
+                "ack_deadline_seconds", "dead_letter_policy"), badAckDeadline(5));
+        // After the retry policy, the lookup of the subscription and the paths of the mask.
+        assertRefused(updateOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "ack_deadline_seconds"), BACKOFF_OUT_OF_BOUNDS);
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(ackDeadline(5).setName("projects/p1/subscriptions/none"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertRefused(updateOnce(ackDeadline(5), "ack_deadline_seconds", "dead_letter_policy.bogus"),
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        assertRefused(updateOnce(ackDeadline(5).setFilter("attributes:x"), "ack_deadline_seconds", "filter"),
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: the 'filter' field in the"
+                        + " Subscription is not mutable.");
+        assertEquals(45, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+
+        // A deadline outside the mask is not read.
+        Subscription labelled = updateOnce(ackDeadline(700).putLabels("team", "a"), "labels").values.get(0);
+        assertEquals(Map.of("team", "a"), labelled.getLabelsMap());
+        assertEquals(45, labelled.getAckDeadlineSeconds());
+        assertEquals(600, updateOnce(ackDeadline(600), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, updateOnce(ackDeadline(10), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateStoresTenSecondsForAnAckDeadlineThatTheMaskNamesAndTheRequestDoesNot() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(ackDeadline(45));
+
+        Subscription updated = updateOnce(Subscription.newBuilder(), "ack_deadline_seconds").values.get(0);
+
+        assertEquals(10, updated.getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    private Subscription served(String name) {
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(name).build(), read);
+        return read.values.get(0);
+    }
+
+    private static void assertActiveWithTopicRetention(Subscription subscription, long seconds) {
+        assertEquals(Subscription.State.ACTIVE, subscription.getState());
+        assertEquals(Durations.fromSeconds(seconds), subscription.getTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNow() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+
+        assertActiveWithTopicRetention(createOnce(Subscription.newBuilder()).values.get(0), 600);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+        RecordingObserver<ListSubscriptionsResponse> listed = new RecordingObserver<>();
+        controller.listSubscriptions(ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), listed);
+        assertActiveWithTopicRetention(listed.values.get(0).getSubscriptions(0), 600);
+        assertActiveWithTopicRetention(
+                updateOnce(Subscription.newBuilder().putLabels("team", "a"), "labels").values.get(0), 600);
+
+        service.updateTopic(topic, null, "1200s", null, List.of("message_retention_duration"));
+        assertActiveWithTopicRetention(served(ONCE_SUB), 1200);
+
+        service.updateTopic(topic, null, null, null, List.of("message_retention_duration"));
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWithoutRetentionIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1", null, "soon");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+        createOnce(Subscription.newBuilder());
+
+        service.detachSubscription(ONCE_SUB);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+
+        service.deleteTopic(topic);
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void createSnapshotOverGrpcWithoutANameAnswersTheNameItGave() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+
+        RecordingObserver<Snapshot> created = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription(ONCE_SUB).putLabels("team", "a").build(), created);
+
+        Snapshot snapshot = created.values.get(0);
+        assertTrue(snapshot.getName().matches("projects/p1/snapshots/once-[0-9a-f]{16}"), snapshot.getName());
+        assertEquals("projects/p1/topics/t1", snapshot.getTopic());
+        assertEquals(Map.of("team", "a"), snapshot.getLabelsMap());
+        RecordingObserver<Snapshot> read = new RecordingObserver<>();
+        controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot.getName()).build(), read);
+        assertEquals(snapshot, read.values.get(0));
+
+        RecordingObserver<Snapshot> missing = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/none").build(), missing);
+        assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
     }
 
     private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";

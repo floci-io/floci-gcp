@@ -1645,10 +1645,10 @@ class PubSubRestIntegrationTest {
                 .body("bigqueryConfig", not(hasKey("unknownKey")));
         given().when().get(base + "/subscriptions").then().statusCode(200)
                 .body("subscriptions[0].state", equalTo("ACTIVE"));
-        // A subscription without BigQuery has no state.
+        // A subscription without BigQuery is ACTIVE.
         given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
                 .when().put(base + "/subscriptions/pulling").then().statusCode(200)
-                .body("$", not(hasKey("state")));
+                .body("state", equalTo("ACTIVE"));
     }
 
     @Test
@@ -1719,6 +1719,163 @@ class PubSubRestIntegrationTest {
                 .then().statusCode(400)
                 .body("error.status", equalTo("INVALID_ARGUMENT"))
                 .body("error.message", equalTo(message));
+    }
+
+    private static String badAckDeadline(int seconds) {
+        return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
+                + " 600 seconds.";
+    }
+
+    private static void patchedAckDeadline(String path, String body, int seconds) {
+        given().contentType("application/json").body(body)
+                .when().patch(path)
+                .then().statusCode(200).body("ackDeadlineSeconds", equalTo(seconds));
+        given().when().get(path).then().statusCode(200).body("ackDeadlineSeconds", equalTo(seconds));
+    }
+
+    @Test
+    void ackDeadlineOutsideTenToSixHundredSecondsIsRefusedOverRest() {
+        String project = "pubsub-rest-ack-deadline-range";
+        String base = "/v1/projects/" + project;
+        String events = "projects/" + project + "/topics/events";
+        String topic = "\"topic\": \"" + events + "\"";
+        String masked = ", \"updateMask\": \"ackDeadlineSeconds\"}";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        String refused = base + "/subscriptions/refused";
+        for (int seconds : List.of(-1, 1, 9, 601)) {
+            refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": " + seconds + "}",
+                    badAckDeadline(seconds));
+        }
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ack_deadline_seconds\": 700}", badAckDeadline(700));
+        // Before the filter.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": 700, \"filter\": \"bogus ::\"}",
+                badAckDeadline(700));
+        // After the dead letter policy and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": 5, "
+                + deadLetterPolicy(events, 3) + "}", "The value for max_delivery_attempts is too small. You passed 3"
+                + " in the request, but the minimum value is 5.");
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/none\", \"ackDeadlineSeconds\": 700}")
+                .when().put(refused).then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
+        given().when().get(refused).then().statusCode(404);
+
+        String lowest = base + "/subscriptions/lowest";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 10}")
+                .when().put(lowest).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+        String unnamed = base + "/subscriptions/unnamed";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 0}")
+                .when().put(unnamed).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 600}")
+                .when().put(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(600));
+        // After the lookup of the name.
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 700}")
+                .when().put(worker).then().statusCode(409);
+
+        for (int seconds : List.of(-1, 9, 601)) {
+            refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": " + seconds + "}"
+                    + masked, badAckDeadline(seconds));
+        }
+        // Before the retention and the dead letter policy.
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5,"
+                + " \"messageRetentionDuration\": \"1s\"}, \"updateMask\":"
+                + " \"ackDeadlineSeconds,messageRetentionDuration\"}", badAckDeadline(5));
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5, "
+                + deadLetterPolicy(events, 3) + "}, \"updateMask\": \"ackDeadlineSeconds,deadLetterPolicy\"}",
+                badAckDeadline(5));
+        // After the lookup of the subscription and the paths of the mask.
+        given().contentType("application/json").body("{\"subscription\": {\"ackDeadlineSeconds\": 5}" + masked)
+                .when().patch(base + "/subscriptions/none").then().statusCode(404);
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5}, \"updateMask\":"
+                + " \"ackDeadlineSeconds,deadLetterPolicy.bogus\"}",
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
+                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
+                        + " than 'pushConfig'.");
+        // A PATCH without a mask checks a deadline that it names.
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 700}}",
+                badAckDeadline(700));
+        given().when().get(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(600));
+
+        // A deadline outside the mask is not read.
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 700, \"labels\": {\"team\": \"a\"}},"
+                + " \"updateMask\": \"labels\"}", 600);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 10}" + masked, 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ack_deadline_seconds\": 45},"
+                + " \"updateMask\": \"ack_deadline_seconds\"}", 45);
+        // The mask without a deadline stores ten seconds.
+        patchedAckDeadline(worker, "{\"subscription\": {}" + masked, 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}" + masked, 45);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 0}" + masked, 10);
+        // A PATCH without a mask keeps the deadline when it names none.
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}}", 45);
+        patchedAckDeadline(worker, "{\"subscription\": {\"labels\": {\"team\": \"b\"}}}", 45);
+    }
+
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNowOverRest() {
+        String project = "pubsub-rest-subscription-state";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String retentionMask = "\"updateMask\": \"messageRetentionDuration\"}";
+        given().contentType("application/json").body("{\"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/topics/events").then().statusCode(200);
+
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{" + topic + "}")
+                .when().put(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0].topicMessageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"team\": \"a\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        // Both fields are output only.
+        given().contentType("application/json")
+                .body("{" + topic + ", \"state\": \"RESOURCE_ERROR\", \"topicMessageRetentionDuration\": \"900s\"}")
+                .when().put(base + "/subscriptions/other").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"1200s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("1200s"));
+
+        given().contentType("application/json").body("{\"topic\": {}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"600s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().delete(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationHasNoTopicRetentionOverRest() {
+        String project = "pubsub-rest-subscription-state-old";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        // Releases before the REST duration check stored the text of the request.
+        service.createTopic(topic, null, "soon");
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0]", not(hasKey("topicMessageRetentionDuration")));
     }
 
     private static String deadLetterPolicy(String topic, int maxDeliveryAttempts) {

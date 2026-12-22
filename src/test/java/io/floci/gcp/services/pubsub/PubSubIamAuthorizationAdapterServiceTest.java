@@ -2,9 +2,13 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.StreamingPullRequest;
 import io.floci.core.json.CoreJackson;
+import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamOperation;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
@@ -14,10 +18,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -26,6 +32,32 @@ class PubSubIamAuthorizationAdapterServiceTest {
     private static final String TOPIC = PROJECT + "/topics/topic";
     private static final String SUBSCRIPTION = PROJECT + "/subscriptions/subscription";
     private static final String SNAPSHOT = PROJECT + "/snapshots/snapshot";
+
+    @Test
+    void snapshotCreatedWithoutANameIsCheckedOnTheProjectOfItsSubscription() {
+        PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(mock(PubSubService.class));
+        ObjectNode json = CoreJackson.jsonMapper().createObjectNode().put("subscription", SUBSCRIPTION);
+
+        IamOperation operation = adapter.grpcOperation("CreateSnapshot", json);
+
+        assertEquals(new IamOperation("createSnapshot", PROJECT, SUBSCRIPTION), operation);
+        assertEquals(operation, adapter.grpcOperation("CreateSnapshot",
+                CreateSnapshotRequest.newBuilder().setSubscription(SUBSCRIPTION).build()));
+        assertEquals(List.of(
+                new IamPermissionCheck("pubsub.snapshots.create", IamResource.project(PROJECT)),
+                new IamPermissionCheck("pubsub.subscriptions.consume", adapter.requireResource(SUBSCRIPTION))),
+                adapter.checks(operation));
+        // A name keeps the snapshot as the resource.
+        assertEquals(new IamOperation("createSnapshot", SNAPSHOT, SUBSCRIPTION), adapter.grpcOperation(
+                "CreateSnapshot", json.deepCopy().put("name", SNAPSHOT)));
+        GcpException noProject = assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
+                CreateSnapshotRequest.newBuilder().setSubscription("odd").build()));
+        assertEquals("Subscription odd names no project", noProject.getMessage());
+        assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
+                CreateSnapshotRequest.newBuilder().setName(" ").setSubscription(SUBSCRIPTION).build()));
+        assertThrows(GcpException.class, () -> adapter.grpcOperation("CreateSnapshot",
+                CreateSnapshotRequest.newBuilder().setName(SNAPSHOT).build()));
+    }
 
     @Test
     void everyImplementedRestAndGrpcHandlerHasAnAuthorizationMapping() throws Exception {

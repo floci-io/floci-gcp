@@ -27,6 +27,7 @@ import com.google.pubsub.v1.UpdateSnapshotRequest;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import com.google.pubsub.v1.UpdateTopicRequest;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
@@ -173,9 +174,8 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "ModifyPushConfig" -> named("modifyPushConfig", request, "subscription");
             case "ModifyAckDeadline" -> named("modifyAckDeadline", request, "subscription");
             case "StreamingPull" -> named("streamingPull", request, "subscription");
-            case "CreateSnapshot" -> new IamOperation("createSnapshot",
-                    required(JsonNodes.text(request.path("name")), "name"),
-                    required(JsonNodes.text(request.path("subscription")), "subscription"));
+            case "CreateSnapshot" -> createSnapshot(JsonNodes.text(request.path("name")),
+                    JsonNodes.text(request.path("subscription")));
             case "GetSnapshot" -> named("getSnapshot", request, "snapshot");
             case "ListSnapshots" -> named("listSnapshots", request, "project");
             case "UpdateSnapshot" -> new IamOperation("updateSnapshot",
@@ -212,7 +212,8 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "ModifyPushConfig" -> new IamOperation("modifyPushConfig", required(((ModifyPushConfigRequest) request).getSubscription(), "subscription"));
             case "ModifyAckDeadline" -> new IamOperation("modifyAckDeadline", required(((ModifyAckDeadlineRequest) request).getSubscription(), "subscription"));
             case "StreamingPull" -> new IamOperation("streamingPull", ((StreamingPullRequest) request).getSubscription());
-            case "CreateSnapshot" -> new IamOperation("createSnapshot", required(((CreateSnapshotRequest) request).getName(), "name"), required(((CreateSnapshotRequest) request).getSubscription(), "subscription"));
+            case "CreateSnapshot" -> createSnapshot(((CreateSnapshotRequest) request).getName(),
+                    ((CreateSnapshotRequest) request).getSubscription());
             case "GetSnapshot" -> new IamOperation("getSnapshot", required(((GetSnapshotRequest) request).getSnapshot(), "snapshot"));
             case "ListSnapshots" -> new IamOperation("listSnapshots", required(((ListSnapshotsRequest) request).getProject(), "project"));
             case "UpdateSnapshot" -> new IamOperation("updateSnapshot", required(((UpdateSnapshotRequest) request).getSnapshot().getName(), "snapshot.name"));
@@ -329,6 +330,19 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
         return Map.of("roles/owner", ADMIN_PERMISSIONS,
                 "roles/editor", EDITOR_PERMISSIONS,
                 "roles/viewer", BASIC_VIEWER_PERMISSIONS);
+    }
+
+    // Pub/Sub names a snapshot that the request does not name, in the project of the subscription.
+    private static IamOperation createSnapshot(String snapshot, String subscription) {
+        String source = required(subscription, "subscription");
+        String project = GcpResourceNames.parseProject(source);
+        if (snapshot != null && !snapshot.isEmpty()) {
+            return new IamOperation("createSnapshot", required(snapshot, "name"), source);
+        }
+        if (project == null) {
+            throw GcpException.invalidArgument("Subscription " + source + " names no project");
+        }
+        return new IamOperation("createSnapshot", "projects/" + project, source);
     }
 
     private static IamOperation named(String method, JsonNode request, String field) {

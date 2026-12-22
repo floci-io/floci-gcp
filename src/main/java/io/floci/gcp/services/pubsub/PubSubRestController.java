@@ -607,6 +607,7 @@ public class PubSubRestController {
         } else if (subscription.getBigQueryConfig() == null) {
             response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
         }
+        String subscriptionState = "ACTIVE";
         if (subscription.getBigQueryConfig() != null) {
             // The state is the service's, never one a client sent.
             BigQueryConfig.State state = service.bigQueryState(subscription);
@@ -614,7 +615,9 @@ public class PubSubRestController {
                     BigQueryExportConfig.fromRest(subscription.getBigQueryConfig()).toStored());
             bigQueryConfig.put("state", state.name());
             response.put("bigqueryConfig", bigQueryConfig);
-            response.put("state", state == BigQueryConfig.State.ACTIVE ? "ACTIVE" : "RESOURCE_ERROR");
+            if (state != BigQueryConfig.State.ACTIVE) {
+                subscriptionState = "RESOURCE_ERROR";
+            }
         }
         response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {
@@ -625,6 +628,11 @@ public class PubSubRestController {
                     "deadLetterTopic", subscription.getDeadLetterTopic(),
                     "maxDeliveryAttempts", subscription.getMaxDeliveryAttempts()));
         }
+        String topicRetention = service.topicMessageRetention(subscription);
+        if (topicRetention != null) {
+            response.put("topicMessageRetentionDuration", topicRetention);
+        }
+        response.put("state", subscriptionState);
         return response;
     }
 

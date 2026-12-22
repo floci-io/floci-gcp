@@ -45,6 +45,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -2295,10 +2296,12 @@ class PubSubServiceTest {
         service.shutdownExecutors();
         service = newService(null);
         service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 3600, null, false,
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 600, null, false,
                 null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
 
+        // No request stores this deadline. A subscription saved before the range was checked can have it.
         StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
+        subscription.setAckDeadlineSeconds(3600);
 
         assertEquals(Duration.ofSeconds(600), service.pushRequestTimeout(subscription));
     }
@@ -2702,6 +2705,58 @@ class PubSubServiceTest {
     private static final String TOPIC = "projects/p1/topics/t1";
     private static final String SUB = "projects/p1/subscriptions/s1";
     private static final String SNAPSHOT = "projects/p1/snapshots/snap";
+
+    @Test
+    void snapshotCreatedWithoutANameIsNamedAfterItsSubscription() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("a");
+
+        StoredSnapshot unnamed = service.createSnapshot("", SUB, Map.of("team", "a"));
+        StoredSnapshot other = service.createSnapshot(null, SUB, null);
+
+        assertTrue(unnamed.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), unnamed.getName());
+        assertTrue(other.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), other.getName());
+        assertNotEquals(unnamed.getName(), other.getName());
+        assertEquals(TOPIC, unnamed.getTopic());
+        assertEquals(Map.of("team", "a"), service.getSnapshot(unnamed.getName()).getLabels());
+        service.acknowledge(SUB, List.of(pullOne(SUB).getAckId()));
+        service.seek(SUB, unnamed.getName(), null);
+        assertEquals(List.of("a"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
+    void snapshotCreatedWithoutANameSkipsANameThatIsTaken() {
+        Iterator<Long> suffixes = List.of(1L, 1L, 1L, 2L).iterator();
+        service.shutdownExecutors();
+        retryExecutor = new RecordingRetryExecutor();
+        service = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(), iamService, clock,
+                retryExecutor, null) {
+            @Override
+            long snapshotSuffix() {
+                return suffixes.next();
+            }
+        };
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+
+        assertEquals("projects/p1/snapshots/s1-0000000000000001", service.createSnapshot("", SUB, null).getName());
+        assertEquals("projects/p1/snapshots/s1-0000000000000002", service.createSnapshot("", SUB, null).getName());
+        assertFalse(suffixes.hasNext());
+    }
+
+    @Test
+    void snapshotWithoutANameNeedsASubscriptionThatExistsInAProject() {
+        service.createTopic(TOPIC);
+        service.createSubscription("odd", TOPIC, 10);
+
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.createSnapshot("", "projects/p1/subscriptions/none", null));
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+        GcpException noProject = assertThrows(GcpException.class, () -> service.createSnapshot("", "odd", null));
+        assertEquals("INVALID_ARGUMENT", noProject.getGcpStatus());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+    }
 
     @Test
     void seekToSnapshotRestoresMessagesAckedSinceIt() {

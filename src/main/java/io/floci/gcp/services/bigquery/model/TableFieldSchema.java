@@ -14,6 +14,11 @@ public class TableFieldSchema {
     private String mode;
     private String description;
     private List<TableFieldSchema> fields;
+    // int64 on the wire, so JSON strings; Jackson also coerces a JSON number into the string.
+    private String maxLength;
+    private String precision;
+    private String scale;
+    private String roundingMode;
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -29,4 +34,16 @@ public class TableFieldSchema {
 
     public List<TableFieldSchema> getFields() { return fields; }
     public void setFields(List<TableFieldSchema> fields) { this.fields = fields; }
+
+    public String getMaxLength() { return maxLength; }
+    public void setMaxLength(String maxLength) { this.maxLength = maxLength; }
+
+    public String getPrecision() { return precision; }
+    public void setPrecision(String precision) { this.precision = precision; }
+
+    public String getScale() { return scale; }
+    public void setScale(String scale) { this.scale = scale; }
+
+    public String getRoundingMode() { return roundingMode; }
+    public void setRoundingMode(String roundingMode) { this.roundingMode = roundingMode; }
 }

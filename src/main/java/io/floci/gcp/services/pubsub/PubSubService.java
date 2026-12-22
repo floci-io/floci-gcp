@@ -52,6 +52,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -67,6 +68,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
@@ -499,12 +501,12 @@ public class PubSubService {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
+        int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
         BigQueryConfig.State exportState = exportConfig == null ? null
                 : checkExportConfig(name, exportConfig, pushEndpoint);
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
-        int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : MIN_ACK_DEADLINE_SECONDS;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
@@ -534,6 +536,15 @@ public class PubSubService {
                 .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
     }
 
+    /**
+     * The retention the subscription's topic has now. Null when it has none, when the stored value is not
+     * a duration, or when the topic is gone.
+     */
+    String topicMessageRetention(StoredSubscription subscription) {
+        return topicStore.get(subscription.getTopic()).map(StoredTopic::getMessageRetentionDuration)
+                .filter(MessageRetention::isDuration).orElse(null);
+    }
+
     public List<StoredSubscription> listSubscriptions(String project) {
         LOG.debugf("listSubscriptions project=%s", project);
         String prefix = "projects/" + project + "/subscriptions/";
@@ -557,6 +568,8 @@ public class PubSubService {
             }
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
             SubscriptionDeadLetterPolicy.requireKnownPaths(updateMask.getPathsList());
+            int ackDeadline = updateMask.getPathsList().contains("ack_deadline_seconds")
+                    ? subscriptionAckDeadline(subProto.getAckDeadlineSeconds()) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
             Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -619,7 +632,7 @@ public class PubSubService {
             }
             for (String path : updateMask.getPathsList()) {
                 switch (path) {
-                    case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(subProto.getAckDeadlineSeconds());
+                    case "ack_deadline_seconds" -> stored.setAckDeadlineSeconds(ackDeadline);
                     case "labels" -> stored.setLabels(subProto.getLabelsMap().isEmpty() ? null
                             : new java.util.HashMap<>(subProto.getLabelsMap()));
                     case "retain_acked_messages" -> stored.setRetainAckedMessages(subProto.getRetainAckedMessages());
@@ -738,6 +751,11 @@ public class PubSubService {
             SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
                     : SubscriptionExpiration.Mask.of(protoMaskPaths);
             SubscriptionDeadLetterPolicy.requireKnownPaths(protoMaskPaths);
+            // A PATCH without a mask keeps the deadline when it names none.
+            boolean ackDeadlineMasked = replaceAll ? ackDeadlineSeconds != 0
+                    : masked(updateMaskPaths, "ack_deadline_seconds");
+            int ackDeadline = ackDeadlineMasked
+                    ? subscriptionAckDeadline(ackDeadlineSeconds) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
             Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -777,11 +795,7 @@ public class PubSubService {
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                     blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
-            if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
-                if (ackDeadlineSeconds > 0) {
-                    stored.setAckDeadlineSeconds(ackDeadlineSeconds);
-                }
-            }
+            stored.setAckDeadlineSeconds(ackDeadline);
             if (replaceAll || masked(updateMaskPaths, "labels")) {
                 stored.setLabels(emptyToNull(labels));
             }
@@ -1227,6 +1241,11 @@ public class PubSubService {
                     + " and " + MAX_ACK_DEADLINE_SECONDS + " seconds.");
         }
         return (int) ackDeadlineSeconds;
+    }
+
+    // Pub/Sub stores its shortest deadline for a request that names none.
+    private static int subscriptionAckDeadline(int requested) {
+        return requested == 0 ? MIN_ACK_DEADLINE_SECONDS : validateSubscriptionAckDeadlineSeconds(requested);
     }
 
     // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push
@@ -1960,11 +1979,13 @@ public class PubSubService {
     public StoredSnapshot createSnapshot(String snapshotName, String subscriptionName,
             Map<String, String> labels) {
         LOG.infof("createSnapshot name=%s subscription=%s", snapshotName, subscriptionName);
-        if (snapshotStore.get(snapshotName).isPresent()) {
+        boolean named = snapshotName != null && !snapshotName.isEmpty();
+        if (named && snapshotStore.get(snapshotName).isPresent()) {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
         }
         StoredSubscription sub = getSubscription(subscriptionName);
         synchronized (topicLock(sub.getTopic())) {
+            String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
             Instant now = clock.instant();
             // The snapshot lives 7 days from its oldest unacked message, and GCP refuses one that would expire
@@ -1972,17 +1993,36 @@ public class PubSubService {
             Instant oldest = unacked.isEmpty() ? now : publishInstant(unacked.getFirst().getPublishTime());
             Instant expiry = (oldest.isAfter(now) ? now : oldest).plus(SNAPSHOT_LIFETIME);
             if (expiry.isBefore(now.plus(MIN_SNAPSHOT_LIFETIME))) {
-                throw GcpException.failedPrecondition("Snapshot " + snapshotName + " would expire in less than"
+                throw GcpException.failedPrecondition("Snapshot " + name + " would expire in less than"
                         + " 1 hour: the oldest unacked message in " + subscriptionName + " is too old");
             }
-            StoredSnapshot snapshot = new StoredSnapshot(snapshotName, sub.getTopic(), expiry.toString());
+            StoredSnapshot snapshot = new StoredSnapshot(name, sub.getTopic(), expiry.toString());
             if (labels != null && !labels.isEmpty()) {
                 snapshot.setLabels(labels);
             }
-            snapshotStore.put(snapshotName, snapshot);
-            backlogs.put(snapshotName, new Backlog(sub.getTopic(), new ArrayList<>(unacked), expiry));
+            snapshotStore.put(name, snapshot);
+            backlogs.put(name, new Backlog(sub.getTopic(), new ArrayList<>(unacked), expiry));
             return snapshot;
         }
+    }
+
+    // Pub/Sub names a snapshot that the request does not name after the subscription, with 16 hex digits.
+    private String unusedSnapshotName(String subscriptionName) {
+        String project = GcpResourceNames.parseProject(subscriptionName);
+        if (project == null) {
+            throw GcpException.invalidArgument("Subscription " + subscriptionName + " names no project");
+        }
+        String prefix = "projects/" + project + "/snapshots/" + GcpResourceNames.lastSegment(subscriptionName) + "-";
+        String name;
+        do {
+            name = prefix + HexFormat.of().toHexDigits(snapshotSuffix());
+        } while (snapshotStore.get(name).isPresent());
+        return name;
+    }
+
+    // A test replaces this to get a name that is taken.
+    long snapshotSuffix() {
+        return ThreadLocalRandom.current().nextLong();
     }
 
     public List<String> listTopicSnapshots(String topicName) {

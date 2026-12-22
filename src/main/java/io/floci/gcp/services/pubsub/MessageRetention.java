@@ -34,6 +34,17 @@ final class MessageRetention {
         requireInRange(parsed);
     }
 
+    /** A topic stored before the REST API checked durations can hold any text. */
+    static boolean isDuration(String retention) {
+        try {
+            Durations.parse(retention);
+            return true;
+        } catch (ParseException ignored) {
+            // The answer is that it is not one.
+            return false;
+        }
+    }
+
     static void requireInRange(Duration retention) {
         if (!Durations.isValid(retention)) {
             throw GcpException.invalidArgument(

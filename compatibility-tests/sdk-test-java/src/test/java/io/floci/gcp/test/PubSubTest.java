@@ -31,6 +31,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -1653,6 +1654,50 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(39)
+    void ackDeadlineOutsideTenToSixHundredSecondsIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-sub"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try {
+            topicAdminClient.createTopic(topicName);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                        subscription.clone().setAckDeadlineSeconds(seconds).build()))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThatThrownBy(() -> subscriptionAdminClient.getSubscription(subName))
+                    .isInstanceOf(NotFoundException.class);
+
+            assertThat(subscriptionAdminClient.createSubscription(
+                    subscription.clone().setAckDeadlineSeconds(600).build()).getAckDeadlineSeconds()).isEqualTo(600);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> updateAckDeadline(subscription.clone().setAckDeadlineSeconds(seconds)))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(600);
+            assertThat(updateAckDeadline(subscription.clone().setAckDeadlineSeconds(45)).getAckDeadlineSeconds())
+                    .isEqualTo(45);
+            // The mask without a deadline stores ten seconds.
+            assertThat(updateAckDeadline(subscription.clone()).getAckDeadlineSeconds()).isEqualTo(10);
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(10);
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    private static Subscription updateAckDeadline(Subscription.Builder subscription) {
+        return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build());
+    }
+
     private static DeadLetterPolicy deadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return DeadLetterPolicy.newBuilder()
                 .setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts).build();
@@ -1661,6 +1706,71 @@ class PubSubTest {
     private static Subscription updateDeadLetterPolicy(Subscription.Builder subscription, String path) {
         return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(subscription).setUpdateMask(FieldMask.newBuilder().addPaths(path)).build());
+    }
+
+    @Test
+    @Order(40)
+    void subscriptionIsServedAsActiveWithTheRetentionOfItsTopic() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("state-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("state-sub"));
+        FieldMask retention = FieldMask.newBuilder().addPaths("message_retention_duration").build();
+        try {
+            topicAdminClient.createTopic(Topic.newBuilder().setName(topicName.toString())
+                    .setMessageRetentionDuration(Duration.newBuilder().setSeconds(600)).build());
+            Subscription created = subscriptionAdminClient.createSubscription(Subscription.newBuilder()
+                    .setName(subName.toString()).setTopic(topicName.toString()).build());
+            assertThat(created.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(created.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(600);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())
+                            .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1200)))
+                    .setUpdateMask(retention).build());
+            Subscription read = subscriptionAdminClient.getSubscription(subName);
+            assertThat(read.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(read.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(1200);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())).setUpdateMask(retention).build());
+            assertThat(subscriptionAdminClient.getSubscription(subName).hasTopicMessageRetentionDuration())
+                    .isFalse();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(41)
+    void snapshotCreatedWithoutANameIsNamedAfterItsSubscription() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-sub"));
+        List<String> snapshots = new ArrayList<>();
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            for (int i = 0; i < 2; i++) {
+                Snapshot snapshot = subscriptionAdminClient.createSnapshot(
+                        CreateSnapshotRequest.newBuilder().setSubscription(subName.toString()).build());
+                snapshots.add(snapshot.getName());
+                assertThat(snapshot.getName()).matches(
+                        "projects/" + PROJECT_ID + "/snapshots/" + subName.getSubscription() + "-[0-9a-f]{16}");
+                assertThat(snapshot.getTopic()).isEqualTo(topicName.toString());
+            }
+            assertThat(snapshots.get(0)).isNotEqualTo(snapshots.get(1));
+            assertThat(subscriptionAdminClient.getSnapshot(snapshots.get(0)).getName()).isEqualTo(snapshots.get(0));
+            subscriptionAdminClient.seek(SeekRequest.newBuilder()
+                    .setSubscription(subName.toString()).setSnapshot(snapshots.get(0)).build());
+        } finally {
+            for (String snapshot : snapshots) {
+                try {
+                    subscriptionAdminClient.deleteSnapshot(snapshot);
+                } catch (Exception ignored) {
+                    // Cleanup after the assertions; the names are unique per run.
+                }
+            }
+            deleteQuietly(subName, topicName);
+        }
     }
 
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,

@@ -342,7 +342,9 @@ resource "google_bigquery_table" "events" {
   schema = jsonencode([
     { name = "occurred_at", type = "TIMESTAMP", mode = "REQUIRED" },
     { name = "user_id", type = "STRING", mode = "NULLABLE" },
-    { name = "kind", type = "STRING", mode = "NULLABLE" }
+    { name = "kind", type = "STRING", mode = "NULLABLE" },
+    { name = "payload", type = "STRING", mode = "NULLABLE", maxLength = "64" },
+    { name = "amount", type = "NUMERIC", mode = "NULLABLE", precision = "10", scale = "2" }
   ])
 }
 

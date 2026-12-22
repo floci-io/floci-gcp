@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +25,7 @@ import static io.floci.gcp.services.cloudlogging.AuditLogIntegrationTest.payload
 import static io.floci.gcp.services.cloudlogging.AuditLogIntegrationTest.project;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -97,11 +97,8 @@ class AuditForwardedCallerIpIntegrationTest {
     }
 
     static void assertLoopback(String callerIp) {
-        try {
-            assertTrue(InetAddress.getByName(callerIp).isLoopbackAddress(), callerIp);
-        } catch (UnknownHostException e) {
-            throw new AssertionError(callerIp, e);
-        }
+        assertFalse(callerIp == null || callerIp.isBlank(), "callerIp is missing");
+        assertTrue(InetAddress.ofLiteral(callerIp).isLoopbackAddress(), callerIp);
     }
 
     public static class TrustedLoopbackProxy implements QuarkusTestProfile {

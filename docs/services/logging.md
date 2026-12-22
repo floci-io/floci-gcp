@@ -597,7 +597,8 @@ QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
 ```
 
 Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address of its own
-client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). With
+client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr` for REST through
+`proxy_pass`, and `grpc_set_header X-Forwarded-For $remote_addr` for gRPC through `grpc_pass`). With
 [TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
 peer is the loopback address.
 

@@ -57,6 +57,44 @@ final class RowCodec {
         return new TableSchema(normalizeFields(schema.getFields()));
     }
 
+    /**
+     * A query result's schema as BigQuery names it: a STRUCT field whose declared name starts with
+     * {@code _field_} is output as {@code _field_<position>}. Only the reported schema changes, so the query and
+     * an outer query still read the field by its declared name.
+     */
+    static TableSchema resultSchema(TableSchema schema) {
+        if (schema == null || schema.getFields() == null) {
+            return schema;
+        }
+        return new TableSchema(schema.getFields().stream()
+                .map(field -> positionalStructNames(field, field.getName()))
+                .toList());
+    }
+
+    private static TableFieldSchema positionalStructNames(TableFieldSchema field, String name) {
+        TableFieldSchema copy = new TableFieldSchema();
+        copy.setName(name);
+        copy.setType(field.getType());
+        copy.setMode(field.getMode());
+        copy.setDescription(field.getDescription());
+        copy.setMaxLength(field.getMaxLength());
+        copy.setPrecision(field.getPrecision());
+        copy.setScale(field.getScale());
+        copy.setRoundingMode(field.getRoundingMode());
+        List<TableFieldSchema> children = field.getFields();
+        if (children != null) {
+            List<TableFieldSchema> named = new ArrayList<>(children.size());
+            for (int position = 0; position < children.size(); position++) {
+                TableFieldSchema child = children.get(position);
+                String childName = child.getName().startsWith("_field_") ? "_field_" + (position + 1)
+                        : child.getName();
+                named.add(positionalStructNames(child, childName));
+            }
+            copy.setFields(named);
+        }
+        return copy;
+    }
+
     private static List<TableFieldSchema> normalizeFields(List<TableFieldSchema> fields) {
         List<TableFieldSchema> normalized = new ArrayList<>(fields.size());
         for (TableFieldSchema field : fields) {

@@ -467,7 +467,7 @@ public class BigQueryController {
         resp.setJobReference(new JobReference(job.getProjectId(), null, job.getLocation()));
         resp.setJobComplete(true);
         resp.setCacheHit(false);
-        resp.setSchema(job.getSchema());
+        resp.setSchema(RowCodec.resultSchema(job.getSchema()));
         resp.setTotalBytesProcessed(job.getTotalBytesProcessed());
         return resp;
     }
@@ -494,7 +494,7 @@ public class BigQueryController {
         }
 
         BigQueryService.TableData data = service.queryResults(job.getProjectId(), job, format);
-        resp.setSchema(data.schema());
+        resp.setSchema(RowCodec.resultSchema(data.schema()));
         resp.setTotalRows(String.valueOf(data.rows().size()));
         PageToken.Page<TableRow> page = pageRows(data.rows(), maxResults, pageToken, startIndex);
         if (!page.items().isEmpty()) {
@@ -560,7 +560,7 @@ public class BigQueryController {
             statistics.put("totalBytesProcessed", bytes);
             queryStatistics.put("statementType", sj.getStatementType() != null ? sj.getStatementType() : "SELECT");
             if (sj.isDryRun() && sj.getSchema() != null) {
-                queryStatistics.put("schema", sj.getSchema());
+                queryStatistics.put("schema", RowCodec.resultSchema(sj.getSchema()));
             }
             if (sj.getNumDmlAffectedRows() != null) {
                 queryStatistics.put("numDmlAffectedRows", sj.getNumDmlAffectedRows());

@@ -1490,6 +1490,71 @@ class PubSubRestIntegrationTest {
         patchedAckDeadline(worker, "{\"subscription\": {\"labels\": {\"team\": \"b\"}}}", 45);
     }
 
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNowOverRest() {
+        String project = "pubsub-rest-subscription-state";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String retentionMask = "\"updateMask\": \"messageRetentionDuration\"}";
+        given().contentType("application/json").body("{\"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/topics/events").then().statusCode(200);
+
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{" + topic + "}")
+                .when().put(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0].topicMessageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"team\": \"a\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        // Both fields are output only.
+        given().contentType("application/json")
+                .body("{" + topic + ", \"state\": \"RESOURCE_ERROR\", \"topicMessageRetentionDuration\": \"900s\"}")
+                .when().put(base + "/subscriptions/other").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"1200s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("1200s"));
+
+        given().contentType("application/json").body("{\"topic\": {}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"600s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().delete(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationHasNoTopicRetentionOverRest() {
+        String project = "pubsub-rest-subscription-state-old";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        // Releases before the REST duration check stored the text of the request.
+        service.createTopic(topic, null, "soon");
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0]", not(hasKey("topicMessageRetentionDuration")));
+    }
+
     private static String deadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return "\"deadLetterPolicy\": {\"deadLetterTopic\": \"" + topic + "\", \"maxDeliveryAttempts\": "
                 + maxDeliveryAttempts + "}";

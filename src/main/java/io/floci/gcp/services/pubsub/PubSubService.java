@@ -506,6 +506,15 @@ public class PubSubService {
                 .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
     }
 
+    /**
+     * The retention the subscription's topic has now. Null when it has none, when the stored value is not
+     * a duration, or when the topic is gone.
+     */
+    String topicMessageRetention(StoredSubscription subscription) {
+        return topicStore.get(subscription.getTopic()).map(StoredTopic::getMessageRetentionDuration)
+                .filter(MessageRetention::isDuration).orElse(null);
+    }
+
     public List<StoredSubscription> listSubscriptions(String project) {
         LOG.debugf("listSubscriptions project=%s", project);
         String prefix = "projects/" + project + "/subscriptions/";

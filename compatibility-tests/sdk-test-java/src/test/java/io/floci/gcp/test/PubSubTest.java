@@ -1707,6 +1707,37 @@ class PubSubTest {
                 .setSubscription(subscription).setUpdateMask(FieldMask.newBuilder().addPaths(path)).build());
     }
 
+    @Test
+    @Order(40)
+    void subscriptionIsServedAsActiveWithTheRetentionOfItsTopic() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("state-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("state-sub"));
+        FieldMask retention = FieldMask.newBuilder().addPaths("message_retention_duration").build();
+        try {
+            topicAdminClient.createTopic(Topic.newBuilder().setName(topicName.toString())
+                    .setMessageRetentionDuration(Duration.newBuilder().setSeconds(600)).build());
+            Subscription created = subscriptionAdminClient.createSubscription(Subscription.newBuilder()
+                    .setName(subName.toString()).setTopic(topicName.toString()).build());
+            assertThat(created.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(created.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(600);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())
+                            .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1200)))
+                    .setUpdateMask(retention).build());
+            Subscription read = subscriptionAdminClient.getSubscription(subName);
+            assertThat(read.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(read.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(1200);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())).setUpdateMask(retention).build());
+            assertThat(subscriptionAdminClient.getSubscription(subName).hasTopicMessageRetentionDuration())
+                    .isFalse();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

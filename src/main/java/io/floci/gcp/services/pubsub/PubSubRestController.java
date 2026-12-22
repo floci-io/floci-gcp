@@ -207,7 +207,7 @@ public class PubSubRestController {
                 service.listSubscriptions(project), pageSize, pageToken);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("subscriptions", page.items().stream()
-                .map(PubSubRestController::subscriptionResponse)
+                .map(this::subscriptionResponse)
                 .toList());
         if (page.nextPageToken() != null) {
             response.put("nextPageToken", page.nextPageToken());
@@ -566,11 +566,11 @@ public class PubSubRestController {
         return response;
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
         return subscriptionResponse(subscription, null);
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription,
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription,
             Map<String, String> pushAttributes) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", subscription.getName());
@@ -620,6 +620,11 @@ public class PubSubRestController {
                     "deadLetterTopic", subscription.getDeadLetterTopic(),
                     "maxDeliveryAttempts", subscription.getMaxDeliveryAttempts()));
         }
+        String topicRetention = service.topicMessageRetention(subscription);
+        if (topicRetention != null) {
+            response.put("topicMessageRetentionDuration", topicRetention);
+        }
+        response.put("state", "ACTIVE");
         return response;
     }
 

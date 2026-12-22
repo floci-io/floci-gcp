@@ -355,6 +355,12 @@ with `enable_exactly_once_delivery` is `INVALID_ARGUMENT` on `CreateSubscription
 an `UpdateSubscription` whose mask names one of them. One update can turn exactly-once delivery off and set a
 push endpoint.
 
+## Subscription State And Topic Retention
+
+A subscription is served with `state` `ACTIVE`. It is served with `topicMessageRetentionDuration` while its
+topic has a `messageRetentionDuration`, and the value follows the topic. A value for either field in a
+request is not read.
+
 ## Subscription Expiration Policy
 
 A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.

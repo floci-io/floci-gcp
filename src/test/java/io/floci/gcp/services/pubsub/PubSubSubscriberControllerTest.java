@@ -10,6 +10,8 @@ import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.GetSubscriptionRequest;
+import com.google.pubsub.v1.ListSubscriptionsRequest;
+import com.google.pubsub.v1.ListSubscriptionsResponse;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PubsubMessage;
@@ -2508,6 +2510,73 @@ class PubSubSubscriberControllerTest {
 
         assertEquals(10, updated.getAckDeadlineSeconds());
         assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    private Subscription served(String name) {
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(name).build(), read);
+        return read.values.get(0);
+    }
+
+    private static void assertActiveWithTopicRetention(Subscription subscription, long seconds) {
+        assertEquals(Subscription.State.ACTIVE, subscription.getState());
+        assertEquals(Durations.fromSeconds(seconds), subscription.getTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNow() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+
+        assertActiveWithTopicRetention(createOnce(Subscription.newBuilder()).values.get(0), 600);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+        RecordingObserver<ListSubscriptionsResponse> listed = new RecordingObserver<>();
+        controller.listSubscriptions(ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), listed);
+        assertActiveWithTopicRetention(listed.values.get(0).getSubscriptions(0), 600);
+        assertActiveWithTopicRetention(
+                updateOnce(Subscription.newBuilder().putLabels("team", "a"), "labels").values.get(0), 600);
+
+        service.updateTopic(topic, null, "1200s", null, List.of("message_retention_duration"));
+        assertActiveWithTopicRetention(served(ONCE_SUB), 1200);
+
+        service.updateTopic(topic, null, null, null, List.of("message_retention_duration"));
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWithoutRetentionIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1", null, "soon");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+        createOnce(Subscription.newBuilder());
+
+        service.detachSubscription(ONCE_SUB);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+
+        service.deleteTopic(topic);
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
     }
 
     private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";

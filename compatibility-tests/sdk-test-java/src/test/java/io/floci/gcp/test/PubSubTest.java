@@ -1812,6 +1812,41 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(43)
+    void updateMaskThatIsMissingOrNamesNoMutableFieldIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("mask-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("mask-sub"));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 10);
+
+            for (FieldMask mask : List.of(FieldMask.getDefaultInstance(),
+                    FieldMask.newBuilder().addPaths("labels").addPaths("enable_message_ordering").build(),
+                    FieldMask.newBuilder().addPaths("labels").addPaths("bogus").build())) {
+                assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(
+                        UpdateSubscriptionRequest.newBuilder()
+                                .setSubscription(Subscription.newBuilder().setName(subName.toString())
+                                        .setEnableMessageOrdering(true).putLabels("team", "a"))
+                                .setUpdateMask(mask).build()))
+                        .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("update_mask");
+            }
+            for (FieldMask mask : List.of(FieldMask.getDefaultInstance(),
+                    FieldMask.newBuilder().addPaths("labels").addPaths("name").build())) {
+                assertThatThrownBy(() -> topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                        .setTopic(Topic.newBuilder().setName(topicName.toString()).putLabels("team", "a"))
+                        .setUpdateMask(mask).build()))
+                        .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("update_mask");
+            }
+
+            assertThat(subscriptionAdminClient.getSubscription(subName).getEnableMessageOrdering()).isFalse();
+            assertThat(subscriptionAdminClient.getSubscription(subName).getLabelsMap()).isEmpty();
+            assertThat(topicAdminClient.getTopic(topicName).getLabelsMap()).isEmpty();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

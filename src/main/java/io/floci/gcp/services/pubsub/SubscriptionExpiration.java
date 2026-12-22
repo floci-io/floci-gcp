@@ -31,16 +31,8 @@ final class SubscriptionExpiration {
     /** The parts of the policy that an update mask names. */
     record Mask(boolean whole, boolean ttl, boolean seconds, boolean nanos) {
 
-        static final Mask WHOLE = new Mask(true, false, false, false);
-
-        /** Reads proto field paths. The first one below the policy that names no field is refused. */
+        /** Reads proto field paths. */
         static Mask of(List<String> paths) {
-            for (String path : paths) {
-                if (path.startsWith(PROTO_NAME + ".") && !path.equals(TTL_PATH)
-                        && !path.equals(SECONDS_PATH) && !path.equals(NANOS_PATH)) {
-                    throw PubSubService.unknownSubscriptionField(path);
-                }
-            }
             return new Mask(paths.contains(PROTO_NAME), paths.contains(TTL_PATH), paths.contains(SECONDS_PATH),
                     paths.contains(NANOS_PATH));
         }

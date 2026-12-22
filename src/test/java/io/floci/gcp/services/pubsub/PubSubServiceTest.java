@@ -45,6 +45,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Iterator;
@@ -499,45 +500,44 @@ class PubSubServiceTest {
     }
 
     @Test
-    void updateSubscriptionWithoutUpdateMaskAcceptsTheExistingFilterInTheBody() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
-                "attributes.event_type = \"a\"");
+    void updateWithoutAMaskIsRefusedAfterTheLookupAndChangesNothing() {
+        service.createTopic(TOPIC, Map.of("env", "a"), null);
+        service.createSubscription(SUB, TOPIC, 20);
+        String none = "projects/p1/subscriptions/none";
 
-        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
-                Map.of("env", "local"), null, null, "attributes.event_type = \"a\"", null, null, null,
-                null, null, null, null, null, null);
+        for (List<String> noPaths : Arrays.asList(null, List.<String>of())) {
+            assertMaskRequired("Subscription", () -> updateLabels(SUB, noPaths));
+            assertNotFound(() -> updateLabels(none, noPaths));
+            assertMaskRequired("Topic", () -> service.updateTopic(TOPIC, Map.of("env", "b"), "1s", null, noPaths));
+            assertNotFound(() -> service.updateTopic(TOPIC + "x", null, null, null, noPaths));
+        }
+        FieldMask noPaths = FieldMask.getDefaultInstance();
+        assertMaskRequired("Subscription", () -> service.updateSubscription(
+                Subscription.newBuilder().setName(SUB).setAckDeadlineSeconds(700).build(), noPaths));
+        assertNotFound(() -> service.updateSubscription(Subscription.newBuilder().setName(none).build(), noPaths));
+        assertMaskRequired("Topic", () -> service.updateTopic(TOPIC, Topic.newBuilder().putLabels("env", "b").build(),
+                noPaths));
+        assertNotFound(() -> service.updateTopic(TOPIC + "x", Topic.getDefaultInstance(), noPaths));
 
-        assertEquals("local", updated.getLabels().get("env"));
-        assertEquals("attributes.event_type = \"a\"", updated.getFilter());
+        assertNull(service.getSubscription(SUB).getLabels());
+        assertEquals(20, service.getSubscription(SUB).getAckDeadlineSeconds());
+        assertEquals(Map.of("env", "a"), service.getTopic(TOPIC).getLabels());
     }
 
-    @Test
-    void updateSubscriptionWithoutUpdateMaskRejectsADifferentFilterInTheBody() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
-                "attributes.event_type = \"a\"");
-
-        GcpException ex = assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
-                        "attributes.event_type = \"b\"", null, null, null, null, null, null, null, null,
-                        null));
-        assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
-        assertEquals("attributes.event_type = \"a\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+    private void updateLabels(String subscription, List<String> maskPaths) {
+        service.updateSubscription(subscription, 0, Map.of("env", "b"), null, null, null, null, null, null, null,
+                null, null, null, null, maskPaths);
     }
 
-    @Test
-    void updateSubscriptionWithoutUpdateMaskPreservesTheFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
-                "attributes.event_type = \"a\"");
+    private static void assertMaskRequired(String resource, Runnable update) {
+        GcpException refused = assertThrows(GcpException.class, update::run);
+        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
+        assertEquals("The update_mask in the Update" + resource + "Request must be set, and must contain a non-empty"
+                + " paths list.", refused.getMessage());
+    }
 
-        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
-                Map.of("env", "local"), null, null, null, null, null, null, null, null, null, null, null,
-                null);
-
-        assertEquals("attributes.event_type = \"a\"", updated.getFilter());
+    private static void assertNotFound(Runnable update) {
+        assertEquals("NOT_FOUND", assertThrows(GcpException.class, update::run).getGcpStatus());
     }
 
     @Test
@@ -3774,14 +3774,14 @@ class PubSubServiceTest {
     }
 
     @Test
-    void restUpdateStoresOnlyTheKnownKeysOfTheMaskedConfigAndAWholeReplaceDoesToo() {
+    void restUpdateStoresOnlyTheKnownKeysOfTheMaskedConfig() {
         RecordingExportWriter writer = useExportWriter();
         service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
 
         restUpdate(null, Map.of("table", "p1.d1.t1", "state", "NOT_FOUND"), "bigqueryConfig");
         assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
 
-        restUpdate(null, Map.of("table", "p1.d1.t2", "dropUnknownFields", true, "x", 1));
+        restUpdate(null, Map.of("table", "p1.d1.t2", "dropUnknownFields", true, "x", 1), "bigqueryConfig");
         assertEquals(Map.of("table", "p1.d1.t2", "dropUnknownFields", true),
                 service.getSubscription(BQ_SUB).getBigQueryConfig());
         assertEquals(List.of("p1.d1.t1", "p1.d1.t2"), writer.validated);

@@ -36,7 +36,8 @@ Under `/v1/projects/{project}/locations/{location}`:
 and `update_mask`. Every mutation returns a `google.longrunning.Operation` that is already done.
 
 The same server and user methods are served under `/v1alpha`, the version gcloud calls. Of the operations
-methods, `/v1alpha` has only `GET /operations/{operation}`.
+methods, `/v1alpha` has only `GET /operations/{operation}`. Operations started there report `apiVersion`
+`v1alpha`, but their `@type` values name the v1 messages.
 
 ## gcloud
 

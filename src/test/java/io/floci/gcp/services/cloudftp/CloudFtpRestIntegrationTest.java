@@ -155,10 +155,14 @@ class CloudFtpRestIntegrationTest {
         String server = parent + "/servers/s1";
         String operation = given().contentType("application/json").queryParam("serverId", "s1").body(SERVER)
                 .when().post("/v1alpha/" + parent + "/servers")
-                .then().statusCode(200).body("done", equalTo(true)).extract().path("name");
+                .then().statusCode(200)
+                .body("done", equalTo(true))
+                .body("metadata.apiVersion", equalTo("v1alpha"))
+                .extract().path("name");
         given().when().get("/v1alpha/" + operation)
                 .then().statusCode(200)
                 .body("metadata.'@type'", equalTo(METADATA_TYPE))
+                .body("metadata.apiVersion", equalTo("v1alpha"))
                 .body("response.name", equalTo(server));
         given().when().get("/v1alpha/" + parent + "/operations/missing")
                 .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
@@ -172,6 +176,8 @@ class CloudFtpRestIntegrationTest {
                 .body("displayName", equalTo("one"))
                 .body("state", equalTo("STOPPED"))
                 .body("externalConfig.allowedCidrBlocks", contains("172.16.0.0/12"));
+        given().when().delete("/v1/" + server)
+                .then().statusCode(200).body("metadata.apiVersion", equalTo("v1"));
     }
 
     @Test

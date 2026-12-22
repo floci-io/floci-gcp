@@ -2,6 +2,7 @@ package io.floci.gcp.services.cloudftp;
 
 import com.google.cloud.ftp.v1.ServerView;
 import com.google.cloud.ftp.v1.UserView;
+import com.google.longrunning.Operation;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.ProtocolMessageEnum;
 import io.floci.gcp.core.common.MediaTypes;
@@ -45,7 +46,7 @@ public class CloudFtpController {
                                  @QueryParam("serverId") String serverId,
                                  @QueryParam("server_id") String protoServerId,
                                  String body) {
-        return json(service.createServer(project, location, either(serverId, protoServerId), body));
+        return operation(service.createServer(project, location, either(serverId, protoServerId), body));
     }
 
     @GET
@@ -78,7 +79,7 @@ public class CloudFtpController {
                                  @QueryParam("updateMask") String updateMask,
                                  @QueryParam("update_mask") String protoUpdateMask,
                                  String body) {
-        return json(service.updateServer(serverName(project, location, server), body,
+        return operation(service.updateServer(serverName(project, location, server), body,
                 either(updateMask, protoUpdateMask)));
     }
 
@@ -87,7 +88,7 @@ public class CloudFtpController {
     public Response deleteServer(@PathParam("project") String project,
                                  @PathParam("location") String location,
                                  @PathParam("server") String server) {
-        return json(service.deleteServer(serverName(project, location, server)));
+        return operation(service.deleteServer(serverName(project, location, server)));
     }
 
     @POST
@@ -96,7 +97,7 @@ public class CloudFtpController {
     public Response startServer(@PathParam("project") String project,
                                 @PathParam("location") String location,
                                 @PathParam("server") String server) {
-        return json(service.startServer(serverName(project, location, server)));
+        return operation(service.startServer(serverName(project, location, server)));
     }
 
     @POST
@@ -105,7 +106,7 @@ public class CloudFtpController {
     public Response stopServer(@PathParam("project") String project,
                                @PathParam("location") String location,
                                @PathParam("server") String server) {
-        return json(service.stopServer(serverName(project, location, server)));
+        return operation(service.stopServer(serverName(project, location, server)));
     }
 
     @POST
@@ -116,7 +117,7 @@ public class CloudFtpController {
                                @QueryParam("userId") String userId,
                                @QueryParam("user_id") String protoUserId,
                                String body) {
-        return json(service.createUser(serverName(project, location, server),
+        return operation(service.createUser(serverName(project, location, server),
                 either(userId, protoUserId), body));
     }
 
@@ -153,7 +154,7 @@ public class CloudFtpController {
                                @QueryParam("updateMask") String updateMask,
                                @QueryParam("update_mask") String protoUpdateMask,
                                String body) {
-        return json(service.updateUser(userName(project, location, server, user), body,
+        return operation(service.updateUser(userName(project, location, server, user), body,
                 either(updateMask, protoUpdateMask)));
     }
 
@@ -163,7 +164,11 @@ public class CloudFtpController {
                                @PathParam("location") String location,
                                @PathParam("server") String server,
                                @PathParam("user") String user) {
-        return json(service.deleteUser(userName(project, location, server, user)));
+        return operation(service.deleteUser(userName(project, location, server, user)));
+    }
+
+    Response operation(Operation operation) {
+        return json(operation);
     }
 
     private static String either(String jsonName, String protoName) {

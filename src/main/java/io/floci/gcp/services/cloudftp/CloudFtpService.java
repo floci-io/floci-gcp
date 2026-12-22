@@ -14,6 +14,7 @@ import com.google.longrunning.Operation;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Empty;
 import com.google.protobuf.FieldMask;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.FieldMaskUtil;
@@ -366,6 +367,17 @@ public class CloudFtpService {
                         .setVerb(verb)
                         .setApiVersion("v1")
                         .build());
+    }
+
+    /** Records v1alpha as the version that started the operation. Google publishes no v1alpha message types. */
+    Operation startedByV1Alpha(Operation operation) {
+        try {
+            OperationMetadata metadata = operation.getMetadata().unpack(OperationMetadata.class);
+            return operations.complete(operation.getName(), null,
+                    metadata.toBuilder().setApiVersion("v1alpha").build());
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException("Operation without Cloud FTP metadata: " + operation.getName(), e);
+        }
     }
 
     private Server requireServer(String name) {

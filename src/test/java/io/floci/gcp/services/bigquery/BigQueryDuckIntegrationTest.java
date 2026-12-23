@@ -3972,7 +3972,20 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT STRUCT(1 AS _FIELD_2, 2 AS _field_5, 3 AS a, 4 AS a) AS s",
                 "useLegacySql", false))
                 .then().statusCode(400);
-        // A lone _field_ name keeps its name, so an outer query reads it as BigQuery reads the declared name.
+        query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "2")));
+        // The job's destination table names the field as the results do.
+        String jobId = query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s",
+                "useLegacySql", false)).then().statusCode(200).extract().path("jobReference.jobId");
+        Response job = given().when().get(BASE + "/jobs/" + jobId);
+        String destination = BASE + "/datasets/" + job.path("configuration.query.destinationTable.datasetId")
+                + "/tables/" + job.path("configuration.query.destinationTable.tableId");
+        given().when().get(destination)
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2")));
+        // The result schema renames a lone _field_ name, and an outer query still reads the declared one.
         query(Map.of("query", "SELECT t.s._field_5 AS v FROM (SELECT STRUCT(1 AS a, 2 AS _field_5) AS s) t",
                 "useLegacySql", false))
                 .then().statusCode(200)

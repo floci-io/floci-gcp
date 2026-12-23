@@ -412,8 +412,8 @@ not settle (the check order, the message of a schema mismatch, a push endpoint n
 
 `UpdateTopic` and `UpdateSubscription` need an update mask, over gRPC and REST. A request without one is
 `INVALID_ARGUMENT` and changes nothing. So is a mask with a path that names no field, or a field that cannot
-change: `name` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached` and `state` of a
-subscription.
+change: `name` and `satisfies_pzs` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached`,
+`state` and `analytics_hub_subscription_info` of a subscription.
 
 ## Subscription State And Topic Retention
 

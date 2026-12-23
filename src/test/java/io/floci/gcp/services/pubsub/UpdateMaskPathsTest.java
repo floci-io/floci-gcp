@@ -56,6 +56,12 @@ class UpdateMaskPathsTest {
                 () -> UpdateMaskPaths.SUBSCRIPTION.requireMutable(List.of("labels", field)));
     }
 
+    @Test
+    void fieldBelowOneThatCannotChangeIsAccepted() {
+        assertDoesNotThrow(() -> UpdateMaskPaths.SUBSCRIPTION.requireMutable(
+                List.of("analytics_hub_subscription_info.listing", "analytics_hub_subscription_info.subscription")));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"name", "satisfies_pzs"})
     void topicFieldThatCannotChangeIsRefused(String field) {

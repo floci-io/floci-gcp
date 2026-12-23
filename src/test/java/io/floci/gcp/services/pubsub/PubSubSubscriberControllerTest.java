@@ -2115,6 +2115,11 @@ class PubSubSubscriberControllerTest {
         assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
     }
 
+    private static void assertInvalidArgument(String description, RecordingObserver<?> observer) {
+        assertInvalidArgument(observer);
+        assertEquals(description, Status.fromThrowable(observer.error.get()).getDescription());
+    }
+
     private static void assertInvalidArgument(RecordingObserver<?> observer) {
         assertEquals(Status.Code.INVALID_ARGUMENT,
                 ((StatusRuntimeException) observer.error.get()).getStatus().getCode());
@@ -2704,6 +2709,24 @@ class PubSubSubscriberControllerTest {
         assertEquals(Subscription.State.ACTIVE, created.getState());
         assertFalse(created.hasTopicMessageRetentionDuration());
         assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+        String invalid = "Invalid update_mask provided in the UpdateSubscriptionRequest: ";
+        Subscription.Builder change = Subscription.newBuilder().setAckDeadlineSeconds(700).putLabels("team", "a");
+
+        assertInvalidArgument(invalid + "'ackDeadlineSeconds' is not a known Subscription field. Note that field paths"
+                + " must be of the form 'push_config' rather than 'pushConfig'.",
+                updateOnce(change, "labels", "ackDeadlineSeconds"));
+        assertInvalidArgument(invalid + "the 'topic' field in the Subscription is not mutable.",
+                updateOnce(change, "ack_deadline_seconds", "topic"));
+        assertInvalidArgument("The update_mask in the UpdateSubscriptionRequest must be set, and must contain a"
+                + " non-empty paths list.", updateOnce(change));
+        assertEquals(10, served(ONCE_SUB).getAckDeadlineSeconds());
+        assertEquals(0, served(ONCE_SUB).getLabelsCount());
     }
 
     @Test

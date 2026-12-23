@@ -414,28 +414,6 @@ class PubSubStreamingPullFlowControlTest {
                 .map(received -> received.getMessage().getData().toStringUtf8()).toList());
     }
 
-    @Test
-    void streamOpenedBeforeOrderingWasTurnedOnStillHandsOverWhenItCloses() throws Exception {
-        Stream oldest = open(SUBSCRIPTION, 1, 0);
-        Stream next = open(SUBSCRIPTION, 0, 0);
-        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
-                .setSubscription(Subscription.newBuilder().setName(SUBSCRIPTION).setEnableMessageOrdering(true))
-                .setUpdateMask(FieldMask.newBuilder().addPaths("enable_message_ordering"))
-                .build(), new Events<>(new ArrayList<>(), "update"));
-        for (int i = 0; i < 3; i++) {
-            service.publish(TOPIC, List.of(PubsubMessage.newBuilder()
-                    .setData(ByteString.copyFromUtf8("m" + i)).setOrderingKey("k").build()));
-        }
-        assertEquals(1, oldest.messages().size());
-        assertTrue(next.messages().isEmpty());
-
-        oldest.requests.onCompleted();
-
-        awaitMessages(next, 2);
-        assertEquals(List.of("m1", "m2"), next.messages().stream()
-                .map(received -> received.getMessage().getData().toStringUtf8()).toList());
-    }
-
     /**
      * A stream of 3 holds the first 3 of 6 messages. An ack of the first makes its pull go on, and the pull
      * stops after it took the fourth message from the queue and before it leased it, with the lease lock

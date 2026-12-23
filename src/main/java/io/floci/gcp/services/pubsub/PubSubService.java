@@ -358,11 +358,12 @@ public class PubSubService {
         LOG.infof("updateTopic name=%s", name);
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
+            UpdateMaskPaths.TOPIC.requirePresent(updateMask.getPathsList());
             if (updateMask.getPathsList().contains("message_retention_duration")
                     && topicProto.hasMessageRetentionDuration()) {
                 MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
             }
-            TopicMessageStoragePolicy.requireKnownPaths(updateMask.getPathsList());
+            UpdateMaskPaths.TOPIC.requireMutable(updateMask.getPathsList());
             if (TopicMessageStoragePolicy.masked(updateMask.getPathsList())) {
                 Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
                 TopicMessageStoragePolicy.requireRegions(storagePolicy);
@@ -388,20 +389,18 @@ public class PubSubService {
         LOG.infof("updateTopic name=%s", name);
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
-            boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
-            boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+            List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
+            UpdateMaskPaths.TOPIC.requirePresent(protoMaskPaths);
+            boolean retentionMasked = masked(updateMaskPaths, "message_retention_duration");
             if (retentionMasked) {
                 MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
             }
-            // A request without a mask, which Pub/Sub refuses, leaves the policy alone.
-            List<String> protoMaskPaths = replaceAll ? List.of()
-                    : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
-            TopicMessageStoragePolicy.requireKnownPaths(protoMaskPaths);
+            UpdateMaskPaths.TOPIC.requireMutable(protoMaskPaths);
             boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
             if (replacePolicy) {
                 TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
             }
-            if (replaceAll || masked(updateMaskPaths, "labels")) {
+            if (masked(updateMaskPaths, "labels")) {
                 stored.setLabels(emptyToNull(labels));
             }
             if (retentionMasked) {
@@ -599,11 +598,9 @@ public class PubSubService {
         }
         synchronized (subscriptionLock(subProto.getName())) {
             StoredSubscription stored = getSubscription(subProto.getName());
-            if (updateMask.getPathsList().contains("filter")) {
-                throw filterNotMutable(stored.getName());
-            }
+            UpdateMaskPaths.SUBSCRIPTION.requirePresent(updateMask.getPathsList());
+            UpdateMaskPaths.SUBSCRIPTION.requireMutable(updateMask.getPathsList());
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
-            SubscriptionDeadLetterPolicy.requireKnownPaths(updateMask.getPathsList());
             int ackDeadline = updateMask.getPathsList().contains("ack_deadline_seconds")
                     ? subscriptionAckDeadline(subProto.getAckDeadlineSeconds()) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
@@ -623,7 +620,7 @@ public class PubSubService {
             }
             String requestedEndpoint = subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null;
             boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
-            BigQueryMask bigQueryMask = BigQueryMask.of(updateMask.getPathsList(), false);
+            BigQueryMask bigQueryMask = BigQueryMask.of(updateMask.getPathsList());
             boolean bigQueryMasked = bigQueryMask.applies();
             boolean pushMasked = masked(updateMask.getPathsList(), PushConfigChange.ROOT);
             // The config the update leaves: the masked one, or the one the subscription has.
@@ -635,7 +632,7 @@ public class PubSubService {
             BigQueryConfig.State exportState = null;
             if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
                 String endpointAfter = PushConfigChange.endpointAfter(
-                        updateMask.getPathsList(), false, stored, requestedEndpoint);
+                        updateMask.getPathsList(), stored, requestedEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked
                                 ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
@@ -644,13 +641,13 @@ public class PubSubService {
             }
             boolean deadLetterMasked = masked(updateMask.getPathsList(), SubscriptionDeadLetterPolicy.MASK_PATH);
             SubscriptionDeadLetterPolicy deadLetterPolicy = !deadLetterMasked ? null
-                    : SubscriptionDeadLetterPolicy.updated(updateMask.getPathsList(), false, stored,
+                    : SubscriptionDeadLetterPolicy.updated(updateMask.getPathsList(), stored,
                             SubscriptionDeadLetterPolicy.ofRequest(
                                     subProto.hasDeadLetterPolicy()
                                             ? subProto.getDeadLetterPolicy().getDeadLetterTopic() : null,
                                     subProto.getDeadLetterPolicy().getMaxDeliveryAttempts()));
             requireValidDeadLetterPolicy(deadLetterPolicy);
-            PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), false, stored,
+            PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), stored,
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
                     subProto.getPushConfig().getAttributesMap());
             if (pushConfigChange != null) {
@@ -678,8 +675,6 @@ public class PubSubService {
                                     Durations.toString(subProto.getMessageRetentionDuration()));
                         }
                     }
-                    case "enable_message_ordering" -> stored.setEnableMessageOrdering(
-                            subProto.getEnableMessageOrdering());
                     case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                             subProto.getEnableExactlyOnceDelivery());
                     case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
@@ -777,23 +772,15 @@ public class PubSubService {
         LOG.infof("updateSubscription name=%s", name);
         synchronized (subscriptionLock(name)) {
             StoredSubscription stored = getSubscription(name);
-            boolean replaceAll = updateMaskPaths == null || updateMaskPaths.isEmpty();
-
-            if (filterChangeRequested(stored.getFilter(), filter, updateMaskPaths)) {
-                throw filterNotMutable(stored.getName());
-            }
-            List<String> protoMaskPaths = replaceAll ? List.of()
-                    : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
-            SubscriptionExpiration.Mask policyMask = replaceAll ? SubscriptionExpiration.Mask.WHOLE
-                    : SubscriptionExpiration.Mask.of(protoMaskPaths);
-            SubscriptionDeadLetterPolicy.requireKnownPaths(protoMaskPaths);
-            // A PATCH without a mask keeps the deadline when it names none.
-            boolean ackDeadlineMasked = replaceAll ? ackDeadlineSeconds != 0
-                    : masked(updateMaskPaths, "ack_deadline_seconds");
+            List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
+            UpdateMaskPaths.SUBSCRIPTION.requirePresent(protoMaskPaths);
+            UpdateMaskPaths.SUBSCRIPTION.requireMutable(protoMaskPaths);
+            SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(protoMaskPaths);
+            boolean ackDeadlineMasked = masked(updateMaskPaths, "ack_deadline_seconds");
             int ackDeadline = ackDeadlineMasked
                     ? subscriptionAckDeadline(ackDeadlineSeconds) : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
-            boolean retentionMasked = replaceAll || masked(updateMaskPaths, "message_retention_duration");
+            boolean retentionMasked = masked(updateMaskPaths, "message_retention_duration");
             Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
                     SubscriptionExpiration.toProto(expirationPolicy), stored.getExpirationPolicy());
             if (retentionMasked) {
@@ -803,10 +790,10 @@ public class PubSubService {
                 SubscriptionExpiration.requireRetentionWithinTtl(retentionAfterUpdate(stored, retentionMasked,
                         blankToNull(messageRetentionDuration)), newExpirationPolicy);
             }
-            boolean exactlyOnceMasked = replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery");
-            BigQueryMask bigQueryMask = BigQueryMask.of(updateMaskPaths, replaceAll);
+            boolean exactlyOnceMasked = masked(updateMaskPaths, "enable_exactly_once_delivery");
+            BigQueryMask bigQueryMask = BigQueryMask.of(updateMaskPaths);
             boolean bigQueryMasked = bigQueryMask.applies();
-            boolean pushMasked = replaceAll || masked(updateMaskPaths, PushConfigChange.ROOT);
+            boolean pushMasked = masked(updateMaskPaths, PushConfigChange.ROOT);
             // The config the update leaves: the masked one, or the one the subscription has.
             BigQueryExportConfig exportConfig = bigQueryMasked
                     ? exportConfigAfter(bigQueryMask, stored, exportConfigOf(bigQueryConfig))
@@ -814,28 +801,27 @@ public class PubSubService {
             boolean bigQueryAfter = bigQueryMasked ? exportConfig != null : hasBigQuery(stored);
             BigQueryConfig.State exportState = null;
             if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
-                String endpointAfter = PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint);
+                String endpointAfter = PushConfigChange.endpointAfter(updateMaskPaths, stored, pushEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked && enableExactlyOnceDelivery != null
                                 ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
                         endpointAfter, bigQueryAfter);
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
-            boolean deadLetterMasked = replaceAll
-                    || masked(updateMaskPaths, SubscriptionDeadLetterPolicy.MASK_PATH);
+            boolean deadLetterMasked = masked(updateMaskPaths, SubscriptionDeadLetterPolicy.MASK_PATH);
             SubscriptionDeadLetterPolicy deadLetterPolicy = !deadLetterMasked ? null
-                    : SubscriptionDeadLetterPolicy.updated(protoMaskPaths, replaceAll, stored,
+                    : SubscriptionDeadLetterPolicy.updated(protoMaskPaths, stored,
                             SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic,
                                     maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
             requireValidDeadLetterPolicy(deadLetterPolicy);
-            PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
+            PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, stored,
                     blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
 
             stored.setAckDeadlineSeconds(ackDeadline);
-            if (replaceAll || masked(updateMaskPaths, "labels")) {
+            if (masked(updateMaskPaths, "labels")) {
                 stored.setLabels(emptyToNull(labels));
             }
-            if (replaceAll || masked(updateMaskPaths, "retain_acked_messages")) {
+            if (masked(updateMaskPaths, "retain_acked_messages")) {
                 if (retainAckedMessages != null) {
                     stored.setRetainAckedMessages(retainAckedMessages);
                 }
@@ -859,18 +845,13 @@ public class PubSubService {
                 stored.setMessageRetentionDuration(retention != null
                         ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
             }
-            if (replaceAll || masked(updateMaskPaths, "retry_policy")) {
+            if (masked(updateMaskPaths, "retry_policy")) {
                 stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
             }
             if (deadLetterMasked) {
                 setDeadLetterPolicy(stored, deadLetterPolicy);
             }
-            if (replaceAll || masked(updateMaskPaths, "enable_message_ordering")) {
-                if (enableMessageOrdering != null) {
-                    stored.setEnableMessageOrdering(enableMessageOrdering);
-                }
-            }
-            if (replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery")) {
+            if (masked(updateMaskPaths, "enable_exactly_once_delivery")) {
                 if (enableExactlyOnceDelivery != null) {
                     stored.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
                 }
@@ -1005,10 +986,7 @@ public class PubSubService {
     private record BigQueryMask(boolean replace, Set<String> fields) {
         private static final String ROOT = "bigquery_config";
 
-        static BigQueryMask of(List<String> paths, boolean replaceAll) {
-            if (replaceAll) {
-                return new BigQueryMask(true, Set.of());
-            }
+        static BigQueryMask of(List<String> paths) {
             Set<String> fields = new LinkedHashSet<>();
             for (String path : paths) {
                 String mask = jsonMaskToProtoMask(path);
@@ -1068,18 +1046,18 @@ public class PubSubService {
         private static final String TOKEN_AUDIENCE = TOKEN + ".audience";
 
         /** The endpoint an update leaves, for a check that Pub/Sub runs before those of {@link #of}. */
-        static String endpointAfter(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
+        static String endpointAfter(List<String> updateMaskPaths, StoredSubscription stored,
                 String endpoint) {
-            boolean named = replaceAll || updateMaskPaths.stream()
+            boolean named = updateMaskPaths.stream()
                     .map(PubSubService::jsonMaskToProtoMask)
                     .anyMatch(path -> path.equals(ROOT) || path.equals(ENDPOINT));
             return named ? endpoint : stored.getPushEndpoint();
         }
 
         /** Null when the mask leaves the push config alone. */
-        static PushConfigChange of(List<String> updateMaskPaths, boolean replaceAll, StoredSubscription stored,
+        static PushConfigChange of(List<String> updateMaskPaths, StoredSubscription stored,
                 String endpoint, PushOidcToken token, Map<String, String> attributes) {
-            List<String> paths = replaceAll ? List.of(ROOT) : updateMaskPaths.stream()
+            List<String> paths = updateMaskPaths.stream()
                     .map(PubSubService::jsonMaskToProtoMask)
                     .filter(path -> path.equals(ROOT) || path.startsWith(ROOT + "."))
                     .toList();
@@ -1428,28 +1406,6 @@ public class PubSubService {
             pushDeliveryExecutor.submit(
                     () -> deliverPushMessage(current.get(), message, attempt + 1));
         }, delayNanos, TimeUnit.NANOSECONDS);
-    }
-
-    // A mask makes "filter" itself the trigger, as in GCP. Without a mask GCP rejects the request
-    // outright, so only a value that actually differs is treated as a change here.
-    private static boolean filterChangeRequested(String current, String requested,
-            List<String> updateMaskPaths) {
-        if (updateMaskPaths != null && !updateMaskPaths.isEmpty()) {
-            return masked(updateMaskPaths, "filter");
-        }
-        return requested != null && !Objects.equals(blankToNull(requested), current);
-    }
-
-    private static GcpException filterNotMutable(String name) {
-        LOG.warnf("updateSubscription rejected: filter is not mutable name=%s", name);
-        return GcpException.invalidArgument("Invalid update_mask provided in the "
-                + "UpdateSubscriptionRequest: the 'filter' field in the Subscription is not mutable.");
-    }
-
-    static GcpException unknownSubscriptionField(String path) {
-        return GcpException.invalidArgument("Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path
-                + "' is not a known Subscription field. Note that field paths must be of the form 'push_config'"
-                + " rather than 'pushConfig'.");
     }
 
     // The checks of the policy itself come first, as in Pub/Sub. No policy passes.
@@ -2389,6 +2345,11 @@ public class PubSubService {
         return updateMaskPaths.stream()
                 .map(PubSubService::jsonMaskToProtoMask)
                 .anyMatch(mask -> mask.equals(path) || mask.startsWith(path + "."));
+    }
+
+    private static List<String> protoMaskPaths(List<String> updateMaskPaths) {
+        return updateMaskPaths == null ? List.of()
+                : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
     }
 
     static String jsonMaskToProtoMask(String path) {

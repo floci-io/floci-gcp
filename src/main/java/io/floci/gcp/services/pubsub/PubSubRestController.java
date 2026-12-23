@@ -235,8 +235,7 @@ public class PubSubRestController {
                 optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
                 maskPaths);
-        // A request without a mask replaces the whole subscription here.
-        boolean attributesMasked = maskPaths.isEmpty() || PushAttributes.masked(maskPaths);
+        boolean attributesMasked = PushAttributes.masked(maskPaths);
         return Response.ok(subscriptionResponse(subscription,
                 PushAttributes.ofUpdated(attributesMasked, pushAttributes, subscription))).build();
     }

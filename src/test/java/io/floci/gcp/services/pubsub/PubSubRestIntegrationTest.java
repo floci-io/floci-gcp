@@ -22,6 +22,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class PubSubRestIntegrationTest {
@@ -415,7 +416,7 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
-    void topicMessageStoragePolicyIsLeftAloneByAnUnknownMaskPathAndByARequestWithoutAMask() {
+    void topicMessageStoragePolicyIsLeftAloneByAnUnknownMaskPath() {
         String base = "/v1/projects/pubsub-rest-storage-policy-masks";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
@@ -430,11 +431,7 @@ class PubSubRestIntegrationTest {
                         + " 'message_storage_policy.bogus' is not a known Topic field. Note that field paths must be"
                         + " of the form 'push_config' rather than 'pushConfig'."));
 
-        // Pub/Sub refuses a request without a mask. The emulator takes it for labels and retention.
-        given().contentType("application/json").body("{\"topic\": {\"labels\": {\"env\": \"local\"}}}")
-                .when().patch(base + "/topics/t")
-                .then().statusCode(200)
-                .body("labels.env", equalTo("local"))
+        given().when().get(base + "/topics/t").then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
     }
 
@@ -1819,9 +1816,6 @@ class PubSubRestIntegrationTest {
                 "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
                         + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
                         + " than 'pushConfig'.");
-        // A PATCH without a mask checks a deadline that it names.
-        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 700}}",
-                badAckDeadline(700));
         given().when().get(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(600));
 
         // A deadline outside the mask is not read.
@@ -1834,9 +1828,48 @@ class PubSubRestIntegrationTest {
         patchedAckDeadline(worker, "{\"subscription\": {}" + masked, 10);
         patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}" + masked, 45);
         patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 0}" + masked, 10);
-        // A PATCH without a mask keeps the deadline when it names none.
-        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}}", 45);
-        patchedAckDeadline(worker, "{\"subscription\": {\"labels\": {\"team\": \"b\"}}}", 45);
+    }
+
+    @Test
+    void updateMaskThatIsMissingOrNamesNoMutableFieldIsRefusedOverRest() {
+        String project = "pubsub-rest-update-masks";
+        String base = "/v1/projects/" + project;
+        String topic = base + "/topics/events";
+        String worker = base + "/subscriptions/worker";
+        given().when().put(topic).then().statusCode(200);
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(worker).then().statusCode(200);
+
+        String subscription = "{\"subscription\": {\"labels\": {\"team\": \"a\"}, \"ackDeadlineSeconds\": 700,"
+                + " \"enableMessageOrdering\": true}";
+        String required = "The update_mask in the Update%sRequest must be set, and must contain a non-empty paths list.";
+        refusedSubscription("PATCH", worker, subscription + "}", required.formatted("Subscription"));
+        refusedSubscription("PATCH", worker, subscription + ", \"updateMask\": \"\"}",
+                required.formatted("Subscription"));
+        String invalid = "Invalid update_mask provided in the Update%sRequest: ";
+        // The path is named by its proto name, and before the deadline is checked.
+        refusedSubscription("PATCH", worker, subscription
+                        + ", \"updateMask\": \"labels,enableMessageOrdering,ackDeadlineSeconds\"}",
+                invalid.formatted("Subscription")
+                        + "the 'enable_message_ordering' field in the Subscription is not mutable.");
+        refusedSubscription("PATCH", worker + "?updateMask=pushConfig.bogus", subscription + "}",
+                invalid.formatted("Subscription") + "'push_config.bogus' is not a known Subscription field. Note that"
+                        + " field paths must be of the form 'push_config' rather than 'pushConfig'.");
+        given().when().get(worker).then().statusCode(200).body("$", not(hasKey("labels")))
+                .body("enableMessageOrdering", equalTo(false)).body("ackDeadlineSeconds", equalTo(10));
+
+        String labels = "{\"topic\": {\"labels\": {\"team\": \"a\"}, \"messageRetentionDuration\": \"1s\"}";
+        given().contentType("application/json").body(labels + "}").when().patch(topic).then().statusCode(400)
+                .body("error.message", equalTo(required.formatted("Topic")));
+        given().contentType("application/json").body(labels + ", \"updateMask\": \"labels,name\"}")
+                .when().patch(topic).then().statusCode(400)
+                .body("error.message", equalTo(invalid.formatted("Topic")
+                        + "the 'name' field in the Topic is not mutable."));
+        // The retention range comes before the paths.
+        given().contentType("application/json").body(labels + ", \"updateMask\": \"name,messageRetentionDuration\"}")
+                .when().patch(topic).then().statusCode(400)
+                .body("error.message", startsWith("The value for message retention duration is out of bounds."));
+        given().when().get(topic).then().statusCode(200).body("$", not(hasKey("labels")));
     }
 
     @Test
@@ -2080,14 +2113,6 @@ class PubSubRestIntegrationTest {
                         + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts,deadLetterPolicy\"}")
                 .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
         given().when().get(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
-
-        // A request without a mask replaces the whole subscription here.
-        refusedSubscription("PATCH", plain, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}}", tooFew);
-        given().contentType("application/json").body("{\"subscription\": {" + deadLetterPolicy(other, 6) + "}}")
-                .when().patch(plain).then().statusCode(200)
-                .body("deadLetterPolicy", equalTo(Map.of("deadLetterTopic", other, "maxDeliveryAttempts", 6)));
-        given().contentType("application/json").body("{\"subscription\": {}}")
-                .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
 
         // After the check of exactly-once delivery.
         String exactlyOnce = base + "/subscriptions/once";

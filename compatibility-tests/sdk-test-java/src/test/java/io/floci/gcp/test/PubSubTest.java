@@ -1847,6 +1847,37 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(44)
+    void labelThatPubSubDoesNotAllowIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("label-topic"));
+        ProjectTopicName badTopic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("label-bad-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("label-sub"));
+        try {
+            topicAdminClient.createTopic(Topic.newBuilder().setName(topicName.toString()).putLabels("team", "a").build());
+
+            assertThatThrownBy(() -> topicAdminClient.createTopic(
+                    Topic.newBuilder().setName(badTopic.toString()).putLabels("Team", "a").build()))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid labels");
+            assertThatThrownBy(() -> topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString()).putLabels("team", "A"))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build()))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid labels");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(Subscription.newBuilder()
+                    .setName(subName.toString()).setTopic(topicName.toString()).putLabels("a.b", "a").build()))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid labels");
+
+            assertThat(topicAdminClient.getTopic(topicName).getLabelsMap()).isEqualTo(Map.of("team", "a"));
+        } finally {
+            deleteQuietly(subName, topicName);
+            try {
+                topicAdminClient.deleteTopic(badTopic);
+            } catch (Exception ignored) {
+                // Only there when the create was not refused.
+            }
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

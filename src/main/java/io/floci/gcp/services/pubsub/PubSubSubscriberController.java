@@ -72,6 +72,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            ResourceLabels.requireValid(request.getLabelsMap());
             if (request.getExpirationPolicy().hasTtl()) {
                 SubscriptionExpiration.requireTtl(request.getExpirationPolicy().getTtl());
             }

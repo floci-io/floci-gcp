@@ -1670,7 +1670,7 @@ class PubSubSubscriberControllerTest {
         assertEquals(Durations.fromDays(3), updated.values.get(0).getMessageRetentionDuration());
 
         service.updateSubscription("projects/p1/subscriptions/rest", 0, null, null, null, null, null, null,
-                Map.of("ttl", "2678400s"), null, null, null, null, null, List.of("expirationPolicy"));
+                Map.of("ttl", "2678400s"), null, null, null, null, List.of("expirationPolicy"));
         assertEquals("259200s",
                 service.getSubscription("projects/p1/subscriptions/rest").getMessageRetentionDuration());
     }
@@ -2709,6 +2709,18 @@ class PubSubSubscriberControllerTest {
         assertEquals(Subscription.State.ACTIVE, created.getState());
         assertFalse(created.hasTopicMessageRetentionDuration());
         assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void badLabelIsRefusedBeforeTheOtherChecksOfACreateOverGrpc() {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName(ONCE_SUB).setTopic("projects/p1/topics/t1")
+                .putLabels("", "a").setMessageRetentionDuration(Durations.fromSeconds(1))
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(60)))
+                .build(), created);
+
+        assertInvalidArgument("You have passed an invalid argument to the service (argument=Invalid labels: Invalid"
+                + " field \"labels\"; key is empty).", created);
     }
 
     @Test

@@ -61,6 +61,15 @@ resource "google_project_iam_member" "publisher" {
   member  = "serviceAccount:${google_service_account.compat.email}"
 }
 
+resource "google_project_organization_policy" "serial_port" {
+  project    = var.project
+  constraint = "constraints/compute.disableSerialPortAccess"
+
+  boolean_policy {
+    enforced = true
+  }
+}
+
 # ── Cloud Run ────────────────────────────────────────────────────────────────
 resource "terraform_data" "cloud_run_replacement" {
   input = var.cloud_run_replace_token

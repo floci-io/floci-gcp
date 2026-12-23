@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -70,8 +71,7 @@ public class ResourceManagerOrgPolicyService {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
         String constraint = constraintOf((Map<String, Object>) policy);
-        requirePolicyShape(policy);
-        Map<String, Object> stored = new LinkedHashMap<>((Map<String, Object>) policy);
+        Map<String, Object> stored = requirePolicyShape(policy);
         requireCurrentEtag(key(projectId, constraint), policy.get("etag"));
         stored.put("etag", newEtag());
         stored.put("updateTime", Instant.now().toString());
@@ -146,31 +146,54 @@ public class ResourceManagerOrgPolicyService {
         return name;
     }
 
-    /** Exactly one policy type, holding only the fields the API defines for it. */
-    private static void requirePolicyShape(Map<?, ?> policy) {
-        Map<String, Object> types = new LinkedHashMap<>();
-        fieldsOf(policy).forEach((name, value) -> {
-            if (POLICY_TYPES.contains(name)) {
-                types.put(name, value);
-            } else {
+    /**
+     * Exactly one policy type, holding only the fields the API defines for it. Returns the policy under its JSON
+     * field names with unset fields left out, which is what gets stored.
+     */
+    private static Map<String, Object> requirePolicyShape(Map<?, ?> policy) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        int types = 0;
+        for (Map.Entry<String, Object> field : fieldsOf(policy).entrySet()) {
+            String name = field.getKey();
+            Object value = field.getValue();
+            if (!POLICY_TYPES.contains(name)) {
                 requireValid(POLICY_FIELDS.contains(name));
+                if (value != null) {
+                    requireValid("version".equals(name) ? isInteger(value) : value instanceof String);
+                    normalized.put(name, value);
+                }
+            } else if (value != null) {
+                requireValid(value instanceof Map<?, ?>);
+                normalized.put(name, requireTypeShape(name, (Map<?, ?>) value));
+                types++;
             }
-        });
-        requireValid(types.size() == 1);
-        types.forEach((name, value) -> {
-            requireValid(value instanceof Map<?, ?>);
-            Map<String, Object> fields = fieldsOf((Map<?, ?>) value);
-            switch (name) {
-                case "booleanPolicy" -> requireValid(fields.keySet().stream().allMatch("enforced"::equals)
-                        && fields.values().stream().allMatch(Boolean.class::isInstance));
-                case "listPolicy" -> requireListPolicyShape(fields);
-                default -> requireValid(fields.isEmpty());
+        }
+        requireValid(types == 1);
+        return normalized;
+    }
+
+    private static Map<String, Object> requireTypeShape(String type, Map<?, ?> value) {
+        Map<String, Object> fields = fieldsOf(value);
+        switch (type) {
+            case "booleanPolicy" -> {
+                requireValid(fields.keySet().stream().allMatch("enforced"::equals));
+                requireValid(fields.values().stream().allMatch(set -> set == null || set instanceof Boolean));
             }
-        });
+            case "listPolicy" -> requireListPolicyShape(fields);
+            default -> requireValid(fields.isEmpty());
+        }
+        fields.values().removeIf(Objects::isNull);
+        return fields;
+    }
+
+    /** Proto JSON writes an int32 as a number or a numeric string. */
+    private static boolean isInteger(Object value) {
+        return value instanceof Integer || value instanceof String text && text.matches("-?[0-9]{1,9}");
     }
 
     private static void requireListPolicyShape(Map<String, Object> listPolicy) {
         requireValid(LIST_POLICY_FIELDS.containsAll(listPolicy.keySet()));
+        listPolicy.values().removeIf(Objects::isNull);
         Object allValues = listPolicy.getOrDefault("allValues", "ALL_VALUES_UNSPECIFIED");
         requireValid(allValues instanceof String mode && ALL_VALUES.contains(mode));
         for (String member : List.of("allowedValues", "deniedValues")) {
@@ -182,14 +205,17 @@ public class ResourceManagerOrgPolicyService {
         requireValid(listPolicy.getOrDefault("inheritFromParent", false) instanceof Boolean);
     }
 
-    /** The fields that are set, under their JSON names: proto JSON also reads the snake case ones. */
+    /**
+     * The message's fields under their JSON names: proto JSON also reads the snake case ones, and a field given
+     * under both is refused.
+     */
     private static Map<String, Object> fieldsOf(Map<?, ?> message) {
         Map<String, Object> fields = new LinkedHashMap<>();
         message.forEach((name, value) -> {
-            if (value != null) {
-                fields.put(SNAKE_CASE.matcher(String.valueOf(name))
-                        .replaceAll(match -> match.group(1).toUpperCase(Locale.ROOT)), value);
-            }
+            String jsonName = SNAKE_CASE.matcher(String.valueOf(name))
+                    .replaceAll(match -> match.group(1).toUpperCase(Locale.ROOT));
+            requireValid(!fields.containsKey(jsonName));
+            fields.put(jsonName, value);
         });
         return fields;
     }

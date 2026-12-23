@@ -212,7 +212,9 @@ class ResourceManagerOrgPolicyServiceTest {
                 Map.of("booleanPolicy", Map.of("enforced", "yes")),
                 Map.of("listPolicy", Map.of("allowedValues", "projects/a")),
                 Map.of("listPolicy", Map.of("allValues", "ALLOW", "deniedValues", List.of("projects/a"))),
-                Map.of("restoreDefault", Map.of("enforced", true)));
+                Map.of("restoreDefault", Map.of("enforced", true)),
+                Map.of("booleanPolicy", Map.of(), "version", false),
+                Map.of("booleanPolicy", true, "boolean_policy", Map.of()));
 
         for (Map<String, Object> body : bodies) {
             Map<String, Object> policy = new LinkedHashMap<>(body);
@@ -225,11 +227,23 @@ class ResourceManagerOrgPolicyServiceTest {
     }
 
     @Test
+    void anUndefinedFieldIsRejectedEvenWhenNull() {
+        Map<String, Object> policy = new LinkedHashMap<>(Map.of("constraint", SKIP_NETWORK, "booleanPolicy", Map.of()));
+        policy.put("unknownField", null);
+
+        assertEquals(400, assertThrows(GcpException.class,
+                () -> service.setOrgPolicy("proj-a", Map.of("policy", policy))).getHttpStatus());
+    }
+
+    @Test
     void restoreDefaultAndSnakeCaseFieldsAreAccepted() {
         service.setOrgPolicy("proj-a", Map.of("policy",
                 Map.of("constraint", SKIP_NETWORK, "restoreDefault", Map.of())));
-        service.setOrgPolicy("proj-a", Map.of("policy",
+        Map<String, Object> stored = service.setOrgPolicy("proj-a", Map.of("policy",
                 Map.of("constraint", SERIAL_PORT, "boolean_policy", Map.of("enforced", true))));
+
+        assertEquals(Map.of("enforced", true), stored.get("booleanPolicy"));
+        assertFalse(stored.containsKey("boolean_policy"));
     }
 
     private static Map<String, Object> booleanPolicy(String constraint, boolean enforced, Object etag) {

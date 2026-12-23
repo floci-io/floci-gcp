@@ -165,7 +165,21 @@ public class BigQueryController {
     @Path("/{projectId}/datasets/{datasetId}/tables/{tableId}")
     public Response getTable(@PathParam("projectId") String projectId,
             @PathParam("datasetId") String datasetId, @PathParam("tableId") String tableId) {
-        return Response.ok(service.getTable(projectId, datasetId, tableId)).build();
+        Table table = service.getTable(projectId, datasetId, tableId);
+        return Response.ok(BigQueryService.ANON_DATASET.equals(datasetId) ? asQueryResult(table) : table).build();
+    }
+
+    /** A query's anonymous destination table, naming its fields as the query's results do. */
+    private static Table asQueryResult(Table stored) {
+        Table table = new Table();
+        table.setTableReference(stored.getTableReference());
+        table.setId(stored.getId());
+        table.setType(stored.getType());
+        table.setSchema(RowCodec.resultSchema(stored.getSchema()));
+        table.setCreationTime(stored.getCreationTime());
+        table.setLastModifiedTime(stored.getLastModifiedTime());
+        table.setNumRows(stored.getNumRows());
+        return table;
     }
 
     @PATCH

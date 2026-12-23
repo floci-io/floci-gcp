@@ -85,14 +85,26 @@ final class RowCodec {
         if (children != null) {
             List<TableFieldSchema> named = new ArrayList<>(children.size());
             for (int position = 0; position < children.size(); position++) {
-                TableFieldSchema child = children.get(position);
-                String childName = child.getName().startsWith("_field_") ? "_field_" + (position + 1)
-                        : child.getName();
-                named.add(positionalStructNames(child, childName));
+                named.add(positionalStructNames(children.get(position), positionalName(children, position)));
             }
             copy.setFields(named);
         }
         return copy;
+    }
+
+    /** A {@code _field_} name is reported by position, unless a sibling already has that name. */
+    private static String positionalName(List<TableFieldSchema> siblings, int position) {
+        String declared = siblings.get(position).getName();
+        if (!declared.startsWith("_field_")) {
+            return declared;
+        }
+        String positional = "_field_" + (position + 1);
+        for (int other = 0; other < siblings.size(); other++) {
+            if (other != position && siblings.get(other).getName().equalsIgnoreCase(positional)) {
+                return declared;
+            }
+        }
+        return positional;
     }
 
     private static List<TableFieldSchema> normalizeFields(List<TableFieldSchema> fields) {

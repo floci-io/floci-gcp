@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -1850,6 +1853,61 @@ class PubSubRestIntegrationTest {
                 + ", \"subscription\": \"projects/pubsub-rest-label-checks/subscriptions/s\"}", refused);
         refusedSubscription("PATCH", base + "/snapshots/n", "{\"snapshot\": {" + labels + "}}", refused);
         given().when().get(base + "/topics/t").then().statusCode(404);
+    }
+
+    @Test
+    void labelsThatAreNoMapOfStringsAreRefusedOverRest() {
+        String base = "/v1/projects/pubsub-rest-label-types";
+        String bool = "\"labels\": {\"a\": null, \"b\": true}";
+        String text = "\"labels\": \"x\"";
+
+        for (String resource : List.of("Topic", "Subscription", "Snapshot")) {
+            String field = resource.toLowerCase(Locale.ROOT);
+            String url = base + "/" + field + "s/r";
+            String created = "Snapshot".equals(resource) ? "CreateSnapshotRequest" : resource;
+            refusedSubscription("PUT", url, "{" + bool + "}",
+                    "Invalid value at 'labels[1].value' (TYPE_STRING), true");
+            refusedSubscription("PATCH", url, "{\"" + field + "\": {" + bool + "}}",
+                    "Invalid value at '" + field + ".labels[1].value' (TYPE_STRING), true");
+            refusedSubscription("PUT", url, "{" + text + "}",
+                    "Invalid value at 'labels' (type.googleapis.com/google.pubsub.v1." + created
+                            + ".LabelsEntry), \"x\"");
+            refusedSubscription("PATCH", url, "{\"" + field + "\": {" + text + "}}",
+                    "Invalid value at '" + field + ".labels' (type.googleapis.com/google.pubsub.v1." + resource
+                            + ".LabelsEntry), \"x\"");
+        }
+    }
+
+    @Test
+    void nullLabelIsIgnoredExceptForASnapshotOverRest() {
+        String base = "/v1/projects/pubsub-rest-null-labels";
+        String nulls = IntStream.range(0, 65).mapToObj(i -> "\"K" + i + "\": null").collect(Collectors.joining(", "));
+        String ignored = "\"labels\": {\"a\": \"\", " + nulls + "}";
+        String topic = "projects/pubsub-rest-null-labels/topics/t";
+        String subscription = "projects/pubsub-rest-null-labels/subscriptions/s";
+
+        labelsAfter("PUT", base + "/topics/t", "{" + ignored + "}", Map.of("a", ""));
+        labelsAfter("PATCH", base + "/topics/t", "{\"topic\": {" + ignored + "}, \"updateMask\": \"labels\"}",
+                Map.of("a", ""));
+        labelsAfter("PUT", base + "/subscriptions/s", "{" + ignored + ", \"topic\": \"" + topic + "\"}",
+                Map.of("a", ""));
+        labelsAfter("PATCH", base + "/subscriptions/s",
+                "{\"subscription\": {" + ignored + "}, \"updateMask\": \"labels\"}", Map.of("a", ""));
+
+        String ofSubscription = ", \"subscription\": \"" + subscription + "\"}";
+        labelsAfter("PUT", base + "/snapshots/n", "{\"labels\": {\"a\": null}" + ofSubscription, Map.of("a", ""));
+        labelsAfter("PATCH", base + "/snapshots/n",
+                "{\"snapshot\": {\"labels\": {\"b\": null}}, \"updateMask\": \"labels\"}", Map.of("b", ""));
+        refusedSubscription("PUT", base + "/snapshots/n2", "{\"labels\": {" + nulls + "}" + ofSubscription,
+                "You have passed an invalid argument to the service (argument=Invalid labels: Invalid field"
+                        + " \"labels\"; at most 64 entries allowed but found 65).");
+    }
+
+    private static void labelsAfter(String method, String path, String body, Map<String, String> labels) {
+        given().contentType("application/json").body(body)
+        .when().request(method, path)
+        .then().statusCode(200).body("labels", equalTo(labels));
+        given().when().get(path).then().statusCode(200).body("labels", equalTo(labels));
     }
 
     @Test

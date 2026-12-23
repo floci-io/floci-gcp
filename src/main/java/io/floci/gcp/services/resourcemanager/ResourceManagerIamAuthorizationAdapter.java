@@ -30,7 +30,8 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
     @Override
     public Set<Class<?>> restControllers() {
         return Set.of(ResourceManagerController.class, ResourceManagerProjectsController.class,
-                ResourceManagerIamController.class, ResourceManagerOperationsController.class);
+                ResourceManagerIamController.class, ResourceManagerOrgPolicyController.class,
+                ResourceManagerOperationsController.class);
     }
 
     @Override
@@ -42,6 +43,9 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
     public IamOperation restOperation(String method, Map<String, String> path, JsonNode body) {
         String name = Character.toUpperCase(method.charAt(0)) + method.substring(1);
         if (path.containsKey("project")) {
+            if ("getProject".equals(method) && ResourceManagerController.isCustomMethod(path.get("project"))) {
+                return new IamOperation("CustomMethodWithGet", "projects");
+            }
             return new IamOperation(name, "projects/" + path.get("project"));
         }
         if (path.containsKey("operation")) {
@@ -101,8 +105,11 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
             case "ListProjects" -> null;
             case "GetIamPolicy" -> "resourcemanager.projects.getIamPolicy";
             case "SetIamPolicy" -> "resourcemanager.projects.setIamPolicy";
+            case "GetOrgPolicy", "ListOrgPolicies" -> "orgpolicy.policy.get";
+            case "SetOrgPolicy", "ClearOrgPolicy" -> "orgpolicy.policy.set";
             // Permission queries are evaluated separately; the GET variants return 405.
-            case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet" -> null;
+            case "TestIamPermissions", "GetIamPolicyWithGet", "SetIamPolicyWithGet", "TestIamPermissionsWithGet",
+                    "CustomMethodWithGet" -> null;
             default -> throw unsupported("operation " + operation.name());
         };
         return permission == null ? List.of() : List.of(new IamPermissionCheck(permission, requireResource(operation.resource())));
@@ -132,15 +139,18 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
                         "resourcemanager.projects.getIamPolicy", "resourcemanager.projects.setIamPolicy"),
                 "roles/resourcemanager.projectDeleter", Set.of("resourcemanager.projects.delete"),
                 "roles/resourcemanager.projectMover", Set.of("resourcemanager.projects.get",
-                        "resourcemanager.projects.update"));
+                        "resourcemanager.projects.update"),
+                "roles/orgpolicy.policyViewer", Set.of("orgpolicy.policy.get"),
+                "roles/orgpolicy.policyAdmin", Set.of("orgpolicy.policy.get", "orgpolicy.policy.set"));
     }
     @Override
     public Map<String, Set<String>> basicRoles() {
         Map<String, Set<String>> predefined = roles();
-        Set<String> editor = union(predefined.get("roles/browser"), Set.of("resourcemanager.projects.update"));
+        Set<String> viewer = union(predefined.get("roles/browser"), Set.of("orgpolicy.policy.get"));
+        Set<String> editor = union(viewer, Set.of("resourcemanager.projects.update"));
         Set<String> owner = union(predefined.get("roles/resourcemanager.projectIamAdmin"), editor,
                 Set.of("resourcemanager.projects.delete", "resourcemanager.projects.undelete"));
-        return Map.of("roles/owner", owner, "roles/editor", editor, "roles/viewer", predefined.get("roles/browser"));
+        return Map.of("roles/owner", owner, "roles/editor", editor, "roles/viewer", viewer);
     }
 
     @SafeVarargs

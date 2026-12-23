@@ -22,7 +22,8 @@ import java.util.Set;
 public class ResourceManagerController {
 
     private static final Set<String> CUSTOM_METHODS =
-            Set.of("getIamPolicy", "setIamPolicy", "testIamPermissions", "undelete", "getAncestry");
+            Set.of("getIamPolicy", "setIamPolicy", "testIamPermissions", "undelete", "getAncestry",
+                    "setOrgPolicy", "getOrgPolicy", "listOrgPolicies", "clearOrgPolicy");
 
     private final ResourceManagerService service;
 
@@ -51,7 +52,7 @@ public class ResourceManagerController {
         return Response.ok(Map.of()).build();
     }
 
-    private static boolean isCustomMethod(String project) {
+    static boolean isCustomMethod(String project) {
         int colon = project.lastIndexOf(':');
         return colon >= 0 && CUSTOM_METHODS.contains(project.substring(colon + 1));
     }

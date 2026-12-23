@@ -86,17 +86,6 @@ final class TopicMessageStoragePolicy {
                 .build();
     }
 
-    /** Refuses a mask path under the policy that names none of its fields. */
-    static void requireKnownPaths(List<String> protoMaskPaths) {
-        for (String path : protoMaskPaths) {
-            if (path.startsWith(MASK + ".") && !MASK_PATHS.contains(path)) {
-                throw GcpException.invalidArgument("Invalid update_mask provided in the UpdateTopicRequest: '" + path
-                        + "' is not a known Topic field. Note that field paths must be of the form 'push_config'"
-                        + " rather than 'pushConfig'.");
-            }
-        }
-    }
-
     // Pub/Sub replaces the whole policy when the mask names only one of its fields.
     static boolean masked(List<String> protoMaskPaths) {
         return protoMaskPaths.stream().anyMatch(MASK_PATHS::contains);

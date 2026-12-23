@@ -655,3 +655,16 @@ setup() {
         -input=false -no-color
     assert_success
 }
+
+@test "Terraform: project organization policy set and read back without drift" {
+    result=$(gcp_curl -X POST -H 'Content-Type: application/json' \
+        -d '{"constraint":"constraints/compute.disableSerialPortAccess"}' \
+        "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}:getOrgPolicy")
+    assert_equal "$(echo "$result" | jq -r '.booleanPolicy.enforced')" "true"
+
+    run terraform plan -detailed-exitcode \
+        -target=google_project_organization_policy.serial_port \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}

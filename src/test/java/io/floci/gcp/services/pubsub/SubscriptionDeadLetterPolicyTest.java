@@ -70,8 +70,6 @@ class SubscriptionDeadLetterPolicyTest {
         assertNull(updated(List.of("dead_letter_policy"), stored(TOPIC, 7), null));
         // The whole policy wins over a child path.
         assertNull(updated(List.of(ATTEMPTS_PATH, "dead_letter_policy"), stored(TOPIC, 7), null));
-        assertEquals(requested, SubscriptionDeadLetterPolicy.updated(List.of(), true, stored(TOPIC, 7), requested));
-        assertNull(SubscriptionDeadLetterPolicy.updated(List.of(), true, stored(TOPIC, 7), null));
     }
 
     @Test
@@ -99,35 +97,9 @@ class SubscriptionDeadLetterPolicyTest {
                 updated(List.of(TOPIC_PATH), stored(null, 0), requested));
     }
 
-    @Test
-    void unknownPathBelowThePolicyIsRefused() {
-        assertDoesNotThrow(() -> SubscriptionDeadLetterPolicy.requireKnownPaths(
-                List.of("labels", "dead_letter_policy", TOPIC_PATH, ATTEMPTS_PATH, "dead_letter_policy_x",
-                        "deadLetterPolicyX", "ackDeadlineSeconds")));
-
-        GcpException refused = assertThrows(GcpException.class, () -> SubscriptionDeadLetterPolicy.requireKnownPaths(
-                List.of(TOPIC_PATH, "dead_letter_policy.bogus", "dead_letter_policy.other")));
-        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
-        assertEquals("Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is"
-                + " not a known Subscription field. Note that field paths must be of the form 'push_config' rather"
-                + " than 'pushConfig'.", refused.getMessage());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"deadLetterPolicy", "deadLetterPolicy.maxDeliveryAttempts",
-            "dead_letter_policy.maxDeliveryAttempts", "deadLetterPolicy.dead_letter_topic", "deadLetterPolicy.bogus"})
-    void pathInJsonSpellingIsRefused(String path) {
-        GcpException refused = assertThrows(GcpException.class,
-                () -> SubscriptionDeadLetterPolicy.requireKnownPaths(List.of("labels", path, "dead_letter_policy.x")));
-        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
-        assertEquals("Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path + "' is not a known"
-                + " Subscription field. Note that field paths must be of the form 'push_config' rather than"
-                + " 'pushConfig'.", refused.getMessage());
-    }
-
     private static SubscriptionDeadLetterPolicy updated(List<String> paths, StoredSubscription stored,
             SubscriptionDeadLetterPolicy requested) {
-        return SubscriptionDeadLetterPolicy.updated(paths, false, stored, requested);
+        return SubscriptionDeadLetterPolicy.updated(paths, stored, requested);
     }
 
     private static StoredSubscription stored(String deadLetterTopic, int maxDeliveryAttempts) {

@@ -177,6 +177,15 @@ class ResourceManagerOrgPolicyRestIntegrationTest {
     }
 
     @Test
+    void aPolicyWithTwoPolicyTypesIsRefused() {
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"policy\":{\"constraint\":\"" + SKIP_NETWORK
+                        + "\",\"booleanPolicy\":{\"enforced\":true},\"listPolicy\":{}}}")
+                .when().post("/v1/projects/crm-orgpolicy-shape:setOrgPolicy")
+                .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
     void theMethodsAreNotReadableWithGet() {
         String base = "/v1/projects/crm-orgpolicy-get";
 

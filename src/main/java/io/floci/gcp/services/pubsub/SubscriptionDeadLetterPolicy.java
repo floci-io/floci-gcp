@@ -27,26 +27,12 @@ record SubscriptionDeadLetterPolicy(String topic, int maxDeliveryAttempts) {
     }
 
     /**
-     * Refuses the first path that names the policy, or a field below it, and is no proto field path. A path in
-     * JSON spelling is one of these. REST converts its mask before this check.
-     */
-    static void requireKnownPaths(List<String> paths) {
-        for (String path : paths) {
-            String protoPath = PubSubService.jsonMaskToProtoMask(path);
-            boolean namesPolicy = protoPath.equals(MASK_PATH) || protoPath.startsWith(MASK_PATH + ".");
-            if (namesPolicy && !path.equals(MASK_PATH) && !path.equals(TOPIC_PATH) && !path.equals(ATTEMPTS_PATH)) {
-                throw PubSubService.unknownSubscriptionField(path);
-            }
-        }
-    }
-
-    /**
      * The policy an update leaves, or null when it leaves none. A mask of the whole policy takes the one in the
      * request. A child path changes that field of the policy the subscription has.
      */
-    static SubscriptionDeadLetterPolicy updated(List<String> protoPaths, boolean replaceAll,
-            StoredSubscription stored, SubscriptionDeadLetterPolicy requested) {
-        if (replaceAll || protoPaths.contains(MASK_PATH)) {
+    static SubscriptionDeadLetterPolicy updated(List<String> protoPaths, StoredSubscription stored,
+            SubscriptionDeadLetterPolicy requested) {
+        if (protoPaths.contains(MASK_PATH)) {
             return requested;
         }
         String topic = stored.getDeadLetterTopic() == null ? "" : stored.getDeadLetterTopic();

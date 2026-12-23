@@ -6,12 +6,14 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PullRequest;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSnapshotRequest;
@@ -92,7 +94,7 @@ public class PubSubRestController {
         body = jsonNames(body, Topic.getDescriptor());
         String name = topicName(project, topicId);
         LOG.infof("REST create Pub/Sub topic name=%s", name);
-        StoredTopic topic = service.createTopic(name, stringMap(body, "labels"),
+        StoredTopic topic = service.createTopic(name, labels(body, "", Topic.getDescriptor()),
                 messageRetention(body, "message_retention_duration"),
                 TopicMessageStoragePolicy.fromRest(body, ""));
         return Response.ok(topicResponse(topic)).build();
@@ -126,7 +128,8 @@ public class PubSubRestController {
         body = jsonNames(body, UpdateTopicRequest.getDescriptor());
         Map<String, Object> topicBody = updateResource(body, "topic");
         StoredTopic topic = service.updateTopic(topicName(project, topicId),
-                stringMap(topicBody, "labels"), messageRetention(topicBody, "topic.message_retention_duration"),
+                labels(topicBody, "topic", Topic.getDescriptor()),
+                messageRetention(topicBody, "topic.message_retention_duration"),
                 TopicMessageStoragePolicy.fromRest(topicBody, "topic"),
                 updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(topicResponse(topic)).build();
@@ -160,6 +163,8 @@ public class PubSubRestController {
         String name = subscriptionName(project, subscriptionId);
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
+        Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
+        ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
         String messageRetention = messageRetention(body, "message_retention_duration");
         // Before the retry policy is read, which Pub/Sub checks after these.
@@ -168,7 +173,7 @@ public class PubSubRestController {
                 name,
                 topic,
                 int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"),
-                stringMap(body, "labels"),
+                labels,
                 booleanValue(body, "retainAckedMessages"),
                 messageRetention,
                 stringValue(body, "filter"),
@@ -215,12 +220,14 @@ public class PubSubRestController {
         body = jsonNames(body, UpdateSubscriptionRequest.getDescriptor());
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
+        Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
+        ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
-                stringMap(subscriptionBody, "labels"),
+                labels,
                 optionalBooleanValue(subscriptionBody, "retainAckedMessages"),
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
                 stringValue(subscriptionBody, "filter"),
@@ -232,11 +239,9 @@ public class PubSubRestController {
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
-                optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
                 maskPaths);
-        // A request without a mask replaces the whole subscription here.
-        boolean attributesMasked = maskPaths.isEmpty() || PushAttributes.masked(maskPaths);
+        boolean attributesMasked = PushAttributes.masked(maskPaths);
         return Response.ok(subscriptionResponse(subscription,
                 PushAttributes.ofUpdated(attributesMasked, pushAttributes, subscription))).build();
     }
@@ -329,12 +334,13 @@ public class PubSubRestController {
     public Response createSnapshot(@PathParam("project") String project,
                                    @PathParam("snapshot") String snapshotId,
                                    Map<String, Object> body) {
+        Map<String, String> labels = snapshotLabels(body, "", CreateSnapshotRequest.getDescriptor());
         String subscription = canonical(stringValue(body, "subscription"));
         if (subscription == null || subscription.isBlank()) {
             throw GcpException.invalidArgument("subscription is required");
         }
         return Response.ok(snapshotResponse(service.createSnapshot(snapshotName(project, snapshotId),
-                subscription, stringMap(body, "labels")))).build();
+                subscription, labels))).build();
     }
 
     @GET
@@ -365,7 +371,7 @@ public class PubSubRestController {
         Map<String, Object> snapshotBody = updateResource(body, "snapshot");
         String expireTime = stringValue(snapshotBody, "expireTime");
         StoredSnapshot snapshot = service.updateSnapshot(snapshotName(project, snapshotId),
-                stringMap(snapshotBody, "labels"),
+                snapshotLabels(snapshotBody, "snapshot", Snapshot.getDescriptor()),
                 expireTime == null ? null : timestampInstant(expireTime, "expireTime"),
                 updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(snapshotResponse(snapshot)).build();
@@ -762,18 +768,13 @@ public class PubSubRestController {
         return topic == null ? "" : topic;
     }
 
-    private static Map<String, String> stringMap(Map<?, ?> body, String key) {
-        Object raw = value(body, key);
-        if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
-            return null;
-        }
-        Map<String, String> out = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (entry.getKey() != null && entry.getValue() != null) {
-                out.put(entry.getKey().toString(), entry.getValue().toString());
-            }
-        }
-        return out;
+    // Pub/Sub ignores a null label of a topic or a subscription. For a snapshot it is an empty value.
+    private static Map<String, String> labels(Map<?, ?> body, String path, Descriptor message) {
+        return JsonStringMap.readWithoutNulls(value(body, "labels"), path, "labels", message);
+    }
+
+    private static Map<String, String> snapshotLabels(Map<?, ?> body, String path, Descriptor message) {
+        return JsonStringMap.read(value(body, "labels"), path, "labels", message);
     }
 
     private static Map<String, Object> objectMap(Map<String, Object> body, String key) {

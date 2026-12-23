@@ -653,3 +653,17 @@ setup() {
         -input=false -no-color
     assert_success
 }
+
+@test "OpenTofu: project organization policy set and read back without drift" {
+    run gcp_curl -X POST -H 'Content-Type: application/json' \
+        -d '{"constraint":"constraints/compute.disableSerialPortAccess"}' \
+        "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}:getOrgPolicy"
+    assert_success
+    assert_output --partial '"enforced":true'
+
+    run tofu plan -detailed-exitcode \
+        -target=google_project_organization_policy.serial_port \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}

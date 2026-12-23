@@ -1670,7 +1670,7 @@ class PubSubSubscriberControllerTest {
         assertEquals(Durations.fromDays(3), updated.values.get(0).getMessageRetentionDuration());
 
         service.updateSubscription("projects/p1/subscriptions/rest", 0, null, null, null, null, null, null,
-                Map.of("ttl", "2678400s"), null, null, null, null, null, List.of("expirationPolicy"));
+                Map.of("ttl", "2678400s"), null, null, null, null, List.of("expirationPolicy"));
         assertEquals("259200s",
                 service.getSubscription("projects/p1/subscriptions/rest").getMessageRetentionDuration());
     }
@@ -2113,6 +2113,11 @@ class PubSubSubscriberControllerTest {
                 .build(), new RecordingObserver<>());
         assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcServiceAccountEmail());
         assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+    }
+
+    private static void assertInvalidArgument(String description, RecordingObserver<?> observer) {
+        assertInvalidArgument(observer);
+        assertEquals(description, Status.fromThrowable(observer.error.get()).getDescription());
     }
 
     private static void assertInvalidArgument(RecordingObserver<?> observer) {
@@ -2704,6 +2709,36 @@ class PubSubSubscriberControllerTest {
         assertEquals(Subscription.State.ACTIVE, created.getState());
         assertFalse(created.hasTopicMessageRetentionDuration());
         assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void badLabelIsRefusedBeforeTheOtherChecksOfACreateOverGrpc() {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName(ONCE_SUB).setTopic("projects/p1/topics/t1")
+                .putLabels("", "a").setMessageRetentionDuration(Durations.fromSeconds(1))
+                .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(60)))
+                .build(), created);
+
+        assertInvalidArgument("You have passed an invalid argument to the service (argument=Invalid labels: Invalid"
+                + " field \"labels\"; key is empty).", created);
+    }
+
+    @Test
+    void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+        String invalid = "Invalid update_mask provided in the UpdateSubscriptionRequest: ";
+        Subscription.Builder change = Subscription.newBuilder().setAckDeadlineSeconds(700).putLabels("team", "a");
+
+        assertInvalidArgument(invalid + "'ackDeadlineSeconds' is not a known Subscription field. Note that field paths"
+                + " must be of the form 'push_config' rather than 'pushConfig'.",
+                updateOnce(change, "labels", "ackDeadlineSeconds"));
+        assertInvalidArgument(invalid + "the 'topic' field in the Subscription is not mutable.",
+                updateOnce(change, "ack_deadline_seconds", "topic"));
+        assertInvalidArgument("The update_mask in the UpdateSubscriptionRequest must be set, and must contain a"
+                + " non-empty paths list.", updateOnce(change));
+        assertEquals(10, served(ONCE_SUB).getAckDeadlineSeconds());
+        assertEquals(0, served(ONCE_SUB).getLabelsCount());
     }
 
     @Test

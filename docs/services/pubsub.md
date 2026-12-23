@@ -314,11 +314,6 @@ value differs, so restating the current filter fails too. A patch that does not 
 mask succeeds and leaves the filter untouched, even when the request body carries one. The update
 mask governs, so clients that echo a whole subscription back keep working.
 
-GCP requires an update mask on `subscriptions.patch`; floci-gcp also accepts a patch without one and
-treats it as replacing every field. On that path a body carrying the subscription's current filter is
-accepted and the filter is left alone, a body carrying a different one is rejected, and a body
-omitting it leaves the filter in place rather than clearing it.
-
 To change a filter, follow the same path as in GCP: snapshot the subscription, create a new one with
 the desired filter, `Seek` to the snapshot, move subscribers over, then delete the old subscription.
 
@@ -427,6 +422,20 @@ restart until it is updated.
 
 The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
 not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).
+
+## Labels
+
+A topic, a subscription and a snapshot take at most 64 labels. A key has 1 to 63 characters and starts with a
+lowercase letter or a letter without case. The other characters, and those of a value of up to 63 characters, can also
+be numbers, `_` and `-`. A key or a value has at most 128 bytes in UTF-8. Other labels are `INVALID_ARGUMENT`, also in
+an update whose mask does not name `labels`.
+
+## Update Masks
+
+`UpdateTopic` and `UpdateSubscription` need an update mask, over gRPC and REST. A request without one is
+`INVALID_ARGUMENT` and changes nothing. So is a mask with a path that names no field, or a field that cannot
+change: `name` and `satisfies_pzs` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached`,
+`state` and `analytics_hub_subscription_info` of a subscription.
 
 ## Subscription State And Topic Retention
 

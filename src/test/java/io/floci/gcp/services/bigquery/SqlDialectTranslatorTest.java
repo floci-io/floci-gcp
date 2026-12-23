@@ -3971,6 +3971,13 @@ class SqlDialectTranslatorTest {
     }
 
     @Test
+    void aGroupInsideAChainThatIsNotTypedIsStillAnalyzed() {
+        String casts = "CAST(2147483647 AS BIGINT) + CAST(1 AS BIGINT)";
+        assertTrue(sql("SELECT x * 2 + (2147483647 + 1) AS v").contains(casts));
+        assertTrue(sql("SELECT (2147483647 + 1) || 'a' AS v").contains(casts));
+    }
+
+    @Test
     void theSmallestIntegerTakesItsSignIntoTheCast() {
         assertEquals("SELECT CAST(-9223372036854775808 AS BIGINT) + CAST(1 AS BIGINT) AS v",
                 sql("SELECT -9223372036854775808 + 1 AS v"));

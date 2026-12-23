@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
@@ -180,7 +181,7 @@ public class PubSubRestController {
                 pushEndpoint(body),
                 pushOidcToken(body),
                 pushAttributes(body, "push_config"),
-                objectMap(body, "bigqueryConfig"),
+                bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
@@ -237,7 +238,7 @@ public class PubSubRestController {
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
                 pushAttributes,
-                objectMap(subscriptionBody, "bigqueryConfig"),
+                bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
@@ -606,10 +607,17 @@ public class PubSubRestController {
         } else if (subscription.getBigQueryConfig() == null) {
             response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
         }
+        String subscriptionState = "ACTIVE";
         if (subscription.getBigQueryConfig() != null) {
-            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(subscription.getBigQueryConfig());
-            bigQueryConfig.putIfAbsent("state", "ACTIVE");
+            // The state is the service's, never one a client sent.
+            BigQueryConfig.State state = service.bigQueryState(subscription);
+            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(
+                    BigQueryExportConfig.fromRest(subscription.getBigQueryConfig()).toStored());
+            bigQueryConfig.put("state", state.name());
             response.put("bigqueryConfig", bigQueryConfig);
+            if (state != BigQueryConfig.State.ACTIVE) {
+                subscriptionState = "RESOURCE_ERROR";
+            }
         }
         response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {
@@ -624,7 +632,7 @@ public class PubSubRestController {
         if (topicRetention != null) {
             response.put("topicMessageRetentionDuration", topicRetention);
         }
-        response.put("state", "ACTIVE");
+        response.put("state", subscriptionState);
         return response;
     }
 
@@ -728,6 +736,15 @@ public class PubSubRestController {
         Map<String, Object> oidcToken = pushConfig == null ? null : objectMap(pushConfig, "oidcToken");
         return oidcToken == null ? null : new PubSubService.PushOidcToken(
                 stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
+    }
+
+    // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.
+    private static Map<String, Object> bigQueryConfig(Map<String, Object> body, String configPath) {
+        Map<String, Object> config = objectMap(body, "bigqueryConfig");
+        if (config != null) {
+            BigQueryExportConfig.requireRestTypes(config, configPath);
+        }
+        return config;
     }
 
     private static Map<String, Object> retryPolicy(Map<String, Object> body) {

@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
+import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
@@ -28,6 +29,7 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -53,6 +55,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,6 +73,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 public class PubSubService {
@@ -131,8 +135,13 @@ public class PubSubService {
     // its lock, so no two of them can pair exactly-once delivery with a push endpoint or a BigQuery config.
     // Nothing else is locked inside it, and it is never taken inside the topic lock or a lease lock.
     private final Object[] subscriptionLocks = subscriptionLockStripes();
+    // Where each BigQuery subscription stands, by name and incarnation, as of its last create or update.
+    // Never read under another lock, and written under the subscription's own on update.
+    private final ConcurrentHashMap<String, ExportState> exportStates = new ConcurrentHashMap<>();
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
+    // Resolved on use: BigQuery depends on Cloud Storage, which depends on this service.
+    private final Supplier<BigQueryExportWriter> bigQueryWriter;
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final GrpcServerManager grpcServerManager;
@@ -159,7 +168,8 @@ public class PubSubService {
     @Inject
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
-            IamCredentialsService iamCredentialsService) {
+            IamCredentialsService iamCredentialsService, Instance<PubSubBigQueryWriter> bigQueryWriters) {
+        this.bigQueryWriter = bigQueryWriters::get;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
@@ -229,6 +239,21 @@ public class PubSubService {
             Duration pushRequestTimeoutOverride,
             IamCredentialsService iamCredentialsService,
             Duration streamDeliveryDelay) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                iamCredentialsService, streamDeliveryDelay, BigQueryExportWriter.NONE);
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService,
+            Duration streamDeliveryDelay,
+            BigQueryExportWriter bigQueryWriter) {
+        this.bigQueryWriter = () -> bigQueryWriter;
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
@@ -476,8 +501,8 @@ public class PubSubService {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
         String retention = blankToNull(messageRetentionDuration);
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
-        requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint,
-                bigQueryConfig != null && !bigQueryConfig.isEmpty());
+        BigQueryExportConfig exportConfig = exportConfigOf(bigQueryConfig);
+        requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint, exportConfig != null);
         SubscriptionDeadLetterPolicy deadLetterPolicy =
                 SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic, maxDeliveryAttempts);
         requireValidDeadLetterPolicy(deadLetterPolicy);
@@ -491,6 +516,8 @@ public class PubSubService {
             throw GcpException.notFound("Topic not found: " + topicName);
         }
         int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
+        BigQueryConfig.State exportState = exportConfig == null ? null
+                : checkExportConfig(name, exportConfig, pushEndpoint);
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
@@ -504,12 +531,13 @@ public class PubSubService {
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
         setPushEndpointVersion(sub, pushEndpointVersion);
-        sub.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
+        sub.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
         setDeadLetterPolicy(sub, deadLetterPolicy);
         sub.setEnableMessageOrdering(enableMessageOrdering);
         sub.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
+        markExportState(sub, exportState);
         subStore.put(name, sub);
         queues.put(name, new ConcurrentLinkedDeque<>());
         delivered.put(name, new ConcurrentHashMap<>());
@@ -595,15 +623,24 @@ public class PubSubService {
             }
             String requestedEndpoint = subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null;
             boolean exactlyOnceMasked = updateMask.getPathsList().contains("enable_exactly_once_delivery");
-            boolean bigQueryMasked = masked(updateMask.getPathsList(), "bigquery_config");
-            if (exactlyOnceMasked || bigQueryMasked || masked(updateMask.getPathsList(), PushConfigChange.ROOT)) {
-                // This update stores no BigQuery config, so the one the subscription has stays.
+            BigQueryMask bigQueryMask = BigQueryMask.of(updateMask.getPathsList(), false);
+            boolean bigQueryMasked = bigQueryMask.applies();
+            boolean pushMasked = masked(updateMask.getPathsList(), PushConfigChange.ROOT);
+            // The config the update leaves: the masked one, or the one the subscription has.
+            BigQueryExportConfig exportConfig = bigQueryMasked
+                    ? exportConfigAfter(bigQueryMask, stored,
+                            subProto.hasBigqueryConfig() ? exportConfigOf(subProto.getBigqueryConfig()) : null)
+                    : null;
+            boolean bigQueryAfter = bigQueryMasked ? exportConfig != null : hasBigQuery(stored);
+            BigQueryConfig.State exportState = null;
+            if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
+                String endpointAfter = PushConfigChange.endpointAfter(
+                        updateMask.getPathsList(), false, stored, requestedEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked
                                 ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
-                        PushConfigChange.endpointAfter(updateMask.getPathsList(), false, stored, requestedEndpoint),
-                        stored.getBigQueryConfig() != null
-                                || bigQueryMasked && !subProto.getBigqueryConfig().getTable().isEmpty());
+                        endpointAfter, bigQueryAfter);
+                exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
             boolean deadLetterMasked = masked(updateMask.getPathsList(), SubscriptionDeadLetterPolicy.MASK_PATH);
             SubscriptionDeadLetterPolicy deadLetterPolicy = !deadLetterMasked ? null
@@ -624,6 +661,10 @@ public class PubSubService {
             if (policyMasked) {
                 keepDefaultRetention(stored);
                 stored.setExpirationPolicy(expirationPolicy);
+            }
+            if (bigQueryMasked) {
+                stored.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
+                markExportState(stored, exportState);
             }
             for (String path : updateMask.getPathsList()) {
                 switch (path) {
@@ -763,14 +804,22 @@ public class PubSubService {
                         blankToNull(messageRetentionDuration)), newExpirationPolicy);
             }
             boolean exactlyOnceMasked = replaceAll || masked(updateMaskPaths, "enable_exactly_once_delivery");
-            boolean bigQueryMasked = replaceAll || masked(updateMaskPaths, "bigquery_config");
-            if (exactlyOnceMasked || bigQueryMasked || masked(updateMaskPaths, PushConfigChange.ROOT)) {
+            BigQueryMask bigQueryMask = BigQueryMask.of(updateMaskPaths, replaceAll);
+            boolean bigQueryMasked = bigQueryMask.applies();
+            boolean pushMasked = replaceAll || masked(updateMaskPaths, PushConfigChange.ROOT);
+            // The config the update leaves: the masked one, or the one the subscription has.
+            BigQueryExportConfig exportConfig = bigQueryMasked
+                    ? exportConfigAfter(bigQueryMask, stored, exportConfigOf(bigQueryConfig))
+                    : null;
+            boolean bigQueryAfter = bigQueryMasked ? exportConfig != null : hasBigQuery(stored);
+            BigQueryConfig.State exportState = null;
+            if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
+                String endpointAfter = PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked && enableExactlyOnceDelivery != null
                                 ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
-                        PushConfigChange.endpointAfter(updateMaskPaths, replaceAll, stored, pushEndpoint),
-                        bigQueryMasked ? bigQueryConfig != null && !bigQueryConfig.isEmpty()
-                                : stored.getBigQueryConfig() != null);
+                        endpointAfter, bigQueryAfter);
+                exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
             boolean deadLetterMasked = replaceAll
                     || masked(updateMaskPaths, SubscriptionDeadLetterPolicy.MASK_PATH);
@@ -796,8 +845,9 @@ public class PubSubService {
                 setPushOidcToken(stored, pushConfigChange.token());
                 setPushEndpointVersion(stored, pushConfigChange.version());
             }
-            if (replaceAll || masked(updateMaskPaths, "bigquery_config")) {
-                stored.setBigQueryConfig(emptyObjectMapToNull(bigQueryConfig));
+            if (bigQueryMasked) {
+                stored.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
+                markExportState(stored, exportState);
             }
             if (policyMasked) {
                 keepDefaultRetention(stored);
@@ -847,6 +897,9 @@ public class PubSubService {
         synchronized (subscriptionLock(subName)) {
             StoredSubscription stored = getSubscription(subName);
             requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
+            if (hasBigQuery(stored)) {
+                requireNoPushWithBigQuery(pushEndpoint);
+            }
             requireServiceAccountEmail(token);
             String version = PushAttributes.version(attributes);
             stored.setPushEndpoint(pushEndpoint);
@@ -881,6 +934,116 @@ public class PubSubService {
                     "A subscription cannot have bigquery config set with exactly once delivery configured.");
         }
     }
+
+    // A subscription delivers to a push endpoint or to BigQuery, not both.
+    private static void requireNoPushWithBigQuery(String pushEndpoint) {
+        if (pushEndpoint != null && !pushEndpoint.isEmpty()) {
+            throw GcpException.invalidArgument(
+                    "A subscription cannot have push config set with bigquery config configured.");
+        }
+    }
+
+    // The config of a request or of a stored subscription, without anything that is not a field of it. An empty
+    // one is no config.
+    private static BigQueryExportConfig exportConfigOf(Map<String, Object> values) {
+        return values == null ? null : nonEmpty(BigQueryExportConfig.fromRest(values));
+    }
+
+    private static BigQueryExportConfig exportConfigOf(BigQueryConfig values) {
+        return nonEmpty(BigQueryExportConfig.fromProto(values));
+    }
+
+    private static BigQueryExportConfig nonEmpty(BigQueryExportConfig config) {
+        return config.toStored().isEmpty() ? null : config;
+    }
+
+    // In the order Pub/Sub checks a create, after the topic: the config itself, the push config next to it, then
+    // the table. The state it returns is that of the config as it starts.
+    private BigQueryConfig.State checkExportConfig(String subscription, BigQueryExportConfig config,
+            String pushEndpoint) {
+        config.requireValid();
+        requireNoPushWithBigQuery(pushEndpoint);
+        return bigQueryWriter.get().validate(subscription, config);
+    }
+
+    // What an update that names the BigQuery config or the push config checks of the config it leaves. Only a
+    // masked config is looked up again: a push change on a BigQuery subscription never reaches for its table.
+    private BigQueryConfig.State checkExportUpdate(StoredSubscription stored, BigQueryExportConfig leaves,
+            boolean bigQueryMasked, boolean bigQueryAfter, String endpointAfter) {
+        if (!bigQueryAfter) {
+            return null;
+        }
+        if (bigQueryMasked) {
+            return checkExportConfig(stored.getName(), leaves, endpointAfter);
+        }
+        requireNoPushWithBigQuery(endpointAfter);
+        return null;
+    }
+
+    // Any stored map counts, also one of an older version whose keys are not the ones read now.
+    private static boolean hasBigQuery(StoredSubscription stored) {
+        return stored.getBigQueryConfig() != null && !stored.getBigQueryConfig().isEmpty();
+    }
+
+    // The config an update leaves when its mask names the config: a root mask replaces it with the one sent, and
+    // child masks take only the fields they name from the one sent, on top of the stored one. That is checked as
+    // a whole, so a merged config without a valid table is refused.
+    private static BigQueryExportConfig exportConfigAfter(BigQueryMask mask, StoredSubscription stored,
+            BigQueryExportConfig sent) {
+        if (mask.replace()) {
+            return sent;
+        }
+        BigQueryExportConfig base = exportConfigOf(stored.getBigQueryConfig());
+        return (base == null ? BigQueryExportConfig.EMPTY : base).with(mask.fields(),
+                sent == null ? BigQueryExportConfig.EMPTY : sent);
+    }
+
+    /**
+     * What an update mask says of the BigQuery config: the root replaces it, children name the writable fields to
+     * change, and {@code state}, which is output only, names nothing.
+     */
+    private record BigQueryMask(boolean replace, Set<String> fields) {
+        private static final String ROOT = "bigquery_config";
+
+        static BigQueryMask of(List<String> paths, boolean replaceAll) {
+            if (replaceAll) {
+                return new BigQueryMask(true, Set.of());
+            }
+            Set<String> fields = new LinkedHashSet<>();
+            for (String path : paths) {
+                String mask = jsonMaskToProtoMask(path);
+                if (mask.equals(ROOT)) {
+                    return new BigQueryMask(true, Set.of());
+                }
+                String child = mask.startsWith(ROOT + ".") ? mask.substring(ROOT.length() + 1) : "";
+                if (BigQueryExportConfig.WRITABLE_FIELDS.contains(child)) {
+                    fields.add(child);
+                }
+            }
+            return new BigQueryMask(false, fields);
+        }
+
+        boolean applies() {
+            return replace || !fields.isEmpty();
+        }
+    }
+
+    private void markExportState(StoredSubscription stored, BigQueryConfig.State state) {
+        if (state == null) {
+            exportStates.remove(stored.getName());
+        } else {
+            exportStates.put(stored.getName(), new ExportState(stored.getCreationId(), state));
+        }
+    }
+
+    /** The state of a BigQuery subscription's config: ACTIVE, or PERMISSION_DENIED while there is no BigQuery. */
+    public BigQueryConfig.State bigQueryState(StoredSubscription subscription) {
+        ExportState known = exportStates.get(subscription.getName());
+        return known != null && known.creationId().equals(subscription.getCreationId())
+                ? known.state() : BigQueryConfig.State.ACTIVE;
+    }
+
+    private record ExportState(String creationId, BigQueryConfig.State state) {}
 
     private static void requireServiceAccountEmail(PushOidcToken token) {
         if (token != null && blankToNull(token.serviceAccountEmail()) == null) {
@@ -972,15 +1135,18 @@ public class PubSubService {
 
     public void deleteSubscription(String name) {
         LOG.infof("deleteSubscription name=%s", name);
-        if (subStore.get(name).isEmpty()) {
+        Optional<StoredSubscription> existing = subStore.get(name);
+        if (existing.isEmpty()) {
             LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
             throw GcpException.notFound("Subscription not found: " + name);
         }
+        String creationId = existing.get().getCreationId();
         iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
         queues.remove(name);
         delivered.remove(name);
         listeners.remove(name);
         pendingPush.remove(name);
+        removeExportState(name, creationId);
     }
 
     public void detachSubscription(String name) {
@@ -996,6 +1162,13 @@ public class PubSubService {
         delivered.remove(name);
         listeners.remove(name);
         pendingPush.remove(name);
+        removeExportState(name, sub.getCreationId());
+    }
+
+    // Only the state of the incarnation that went: a subscription created again under the name meanwhile has its own.
+    private void removeExportState(String name, String creationId) {
+        exportStates.computeIfPresent(name,
+                (key, known) -> Objects.equals(known.creationId(), creationId) ? null : known);
     }
 
     public List<String> listTopicSubscriptions(String topicName) {

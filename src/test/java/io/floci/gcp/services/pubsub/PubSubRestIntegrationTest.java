@@ -12,7 +12,9 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -73,6 +75,8 @@ class PubSubRestIntegrationTest {
                 .body("labels.env", equalTo("patched"))
                 .body("messageRetentionDuration", equalTo("1200s"));
 
+        createTable(project, "orders_analytics", "order_events", ORDER_COLUMNS);
+        createTable(project, "orders_analytics", "order_events_v2", ORDER_COLUMNS);
         given()
                 .contentType("application/json")
                 .body("""
@@ -1390,6 +1394,351 @@ class PubSubRestIntegrationTest {
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
     }
 
+    /** The columns a table needs next to data when its subscription has write_metadata. */
+    private static final String METADATA_COLUMNS = "{\"name\": \"subscription_name\", \"type\": \"STRING\"},"
+            + " {\"name\": \"message_id\", \"type\": \"STRING\"},"
+            + " {\"name\": \"publish_time\", \"type\": \"TIMESTAMP\"},"
+            + " {\"name\": \"attributes\", \"type\": \"JSON\"}";
+
+    private static final String ORDER_COLUMNS = "{\"name\": \"order_id\", \"type\": \"STRING\"}";
+
+    /** A BigQuery subscription needs its table, so a test makes the dataset (if it is not there) and the table. */
+    private static void createTable(String project, String dataset, String table, String columns) {
+        given().contentType("application/json")
+                .body("{\"datasetReference\": {\"datasetId\": \"" + dataset + "\"}}")
+                .when().post("/bigquery/v2/projects/" + project + "/datasets")
+                .then().statusCode(anyOf(equalTo(200), equalTo(409)));
+        given().contentType("application/json")
+                .body("{\"tableReference\": {\"tableId\": \"" + table + "\"},"
+                        + " \"schema\": {\"fields\": [" + columns + "]}}")
+                .when().post("/bigquery/v2/projects/" + project + "/datasets/" + dataset + "/tables")
+                .then().statusCode(200);
+    }
+
+    private static String bigQuerySubscription(String project, String bigQueryConfig) {
+        return "{\"topic\": \"projects/" + project + "/topics/events\", \"bigqueryConfig\": " + bigQueryConfig
+                + "}";
+    }
+
+    private static void createEventsTopic(String project) {
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/events").then().statusCode(200);
+    }
+
+    @Test
+    void bigQuerySubscriptionIsCheckedAgainstItsTableOverRest() {
+        String project = "pubsub-rest-bq-checks";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "no_data", "{\"name\": \"payload\", \"type\": \"STRING\"}");
+        createTable(project, "ds", "numeric_data", "{\"name\": \"data\", \"type\": \"INTEGER\"}");
+        String notFound = "The BigQuery table or dataset specified cannot be found.";
+
+        // The table and the dataset have to exist.
+        for (String table : List.of(project + ".ds.missing", project + ".nodataset.plain")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(404)
+                    .body("error.status", equalTo("NOT_FOUND"))
+                    .body("error.message", equalTo(notFound));
+        }
+        // The schema has to fit.
+        for (String table : List.of("no_data", "numeric_data")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds." + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"));
+        }
+        // A table that fits only a subscription that writes the table's own columns.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + project + ".ds.no_data\", \"useTableSchema\": true}"))
+                .when().put(base + "/subscriptions/by-table-schema").then().statusCode(200)
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        // The config itself, and push next to it, are checked before the table is looked up.
+        for (String config : List.of(
+                "{\"table\": \"" + project + ".ds.plain\", \"useTopicSchema\": true, \"useTableSchema\": true}",
+                "{\"table\": \"ds.plain\"}", "{\"table\": \"" + project + "..plain\"}")) {
+            given().contentType("application/json").body(bigQuerySubscription(project, config))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+        }
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{\"topic\": \"projects/" + project
+                + "/topics/events\", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"},"
+                + " \"bigqueryConfig\": {\"table\": \"" + project + ".ds.missing\"}}",
+                "A subscription cannot have push config set with bigquery config configured.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        // use_topic_schema is accepted: there are no topic schemas, so it writes the message body.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + project + ".ds.plain\", \"useTopicSchema\": true}"))
+                .when().put(base + "/subscriptions/by-topic-schema").then().statusCode(200)
+                .body("bigqueryConfig.useTopicSchema", equalTo(true))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void bigQueryTableNamesWithAnExtraSeparatorAreRefusedBeforeTheLookupOverRest() {
+        String project = "pubsub-rest-bq-names";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+
+        for (String table : List.of(project + ".ds.plain.extra", "a.b.ds.plain")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", containsString("is not valid. Expected the form"));
+        }
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ":ds.plain\"}"))
+                .when().put(base + "/subscriptions/colon-form").then().statusCode(200);
+    }
+
+    @Test
+    void bigQueryViewsAndOtherNonTablesAreRefusedOverRest() {
+        String project = "pubsub-rest-bq-view";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "a_view"},
+                 "view": {"query": "SELECT 'x' AS data", "useLegacySql": false}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200).body("type", equalTo("VIEW"));
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.a_view\"}"),
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.a_view\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+    }
+
+    @Test
+    void bigQueryExternalTableIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-external";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "an_external"},
+                 "schema": {"fields": [{"name": "data", "type": "BYTES"}]},
+                 "externalDataConfiguration": {"sourceUris": ["gs://bucket/file.csv"], "sourceFormat": "CSV"}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200);
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.an_external\"}"),
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.an_external\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+    }
+
+    @Test
+    void bigQueryConfigOfARequestWithWronglyTypedValuesIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-types";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        String table = "\"table\": \"" + project + ".ds.plain\"";
+        String subscription = base + "/subscriptions/exporting";
+        given().contentType("application/json").body(bigQuerySubscription(project, "{" + table + "}"))
+                .when().put(subscription).then().statusCode(200);
+
+        // Create reads the config at 'bigquery_config', an update at 'subscription.bigquery_config'.
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"writeMetadata\": \"yes\"}"),
+                "Invalid value at 'bigquery_config.write_metadata' (TYPE_BOOL), \"yes\"");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": 12}"),
+                "Invalid value at 'bigquery_config.table' (TYPE_STRING), 12");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"serviceAccountEmail\": false}"),
+                "Invalid value at 'bigquery_config.service_account_email' (TYPE_STRING), false");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"dropUnknownFields\": 1}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "Invalid value at 'subscription.bigquery_config.drop_unknown_fields' (TYPE_BOOL), 1");
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": {\"a\": 1}}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}",
+                "Invalid value at 'subscription.bigquery_config.table' (table), Starting an object on a scalar field");
+        // The strings "true" and "false" are booleans, and nothing was changed by the refusals.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"writeMetadata\": \"true\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.writeMetadata", equalTo(true));
+    }
+
+    @Test
+    void childMasksOfTheBigQueryConfigMergeOntoTheStoredConfigOverRest() {
+        String project = "pubsub-rest-bq-merge";
+        String base = "/v1/projects/" + project;
+        String subscription = base + "/subscriptions/exporting";
+        createEventsTopic(project);
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\","
+                        + " \"useTableSchema\": true, \"dropUnknownFields\": true}"))
+                .when().put(subscription).then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.first"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true))
+                .body("bigqueryConfig.dropUnknownFields", equalTo(true));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.second\"}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true));
+        // The output-only state names nothing.
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"bigqueryConfig.state\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"));
+        // No table is left on a subscription that never had a config.
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/pulling").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/pulling",
+                "{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}",
+                "bigquery_config.table \"\" is not valid. Expected the form {projectId}.{datasetId}.{tableId}.");
+    }
+
+    @Test
+    void bigQuerySubscriptionFindsATableInAnotherProjectOverRest() {
+        String project = "pubsub-rest-bq-here";
+        String tableProject = "pubsub-rest-bq-there";
+        createEventsTopic(project);
+        createTable(tableProject, "remote_ds", "events", "{\"name\": \"data\", \"type\": \"STRING\"}");
+
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + tableProject + ".remote_ds.events\"}"))
+                .when().put("/v1/projects/" + project + "/subscriptions/remote").then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(tableProject + ".remote_ds.events"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        // The table is not in the subscription's own project.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".remote_ds.events\"}"))
+                .when().put("/v1/projects/" + project + "/subscriptions/local").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+    }
+
+    @Test
+    void bigQuerySubscriptionReportsItsStateAndIgnoresOneTheClientSendsOverRest() {
+        String project = "pubsub-rest-bq-state";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        String config = "{\"table\": \"" + project + ".ds.events\", \"state\": \"SCHEMA_MISMATCH\","
+                + " \"unknownKey\": 1}";
+
+        given().contentType("application/json").body(bigQuerySubscription(project, config))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"))
+                .body("bigqueryConfig", not(hasKey("unknownKey")));
+        given().when().get(base + "/subscriptions/exporting").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"))
+                .body("bigqueryConfig", not(hasKey("unknownKey")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"));
+        // A subscription without BigQuery is ACTIVE.
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/pulling").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void updateOfABigQuerySubscriptionIsCheckedAndStoredOverRest() {
+        String project = "pubsub-rest-bq-update";
+        String base = "/v1/projects/" + project;
+        String subscription = base + "/subscriptions/exporting";
+        createEventsTopic(project);
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"STRING\"}");
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\"}"))
+                .when().put(subscription).then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.second\","
+                        + " \"writeMetadata\": false, \"state\": \"NOT_FOUND\"}}, \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.gone\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(404)
+                .body("error.message", equalTo("The BigQuery table or dataset specified cannot be found."));
+        given().when().get(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"));
+        // Push and BigQuery do not go together.
+        String together = "A subscription cannot have push config set with bigquery config configured.";
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}},"
+                        + " \"updateMask\": \"pushConfig\"}", together);
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
+                .when().post(subscription + ":modifyPushConfig").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(together));
+        given().when().get(subscription).then().statusCode(200).body("$", not(hasKey("pushConfig")));
+    }
+
+    @Test
+    void bigQuerySubscriptionOnAPushSubscriptionIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-on-push";
+        String subscription = "/v1/projects/" + project + "/subscriptions/pushing";
+        createEventsTopic(project);
+        createTable(project, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/events\","
+                        + " \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
+                .when().put(subscription).then().statusCode(200);
+
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.events\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "A subscription cannot have push config set with bigquery config configured.");
+        // The same request can take the push endpoint away.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"pushConfig\": {}, \"bigqueryConfig\": {\"table\": \"" + project
+                        + ".ds.events\"}}, \"updateMask\": \"pushConfig,bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.events"))
+                .body("$", not(hasKey("pushConfig")));
+    }
+
     private static void refusedSubscription(String method, String path, String body, String message) {
         given().contentType("application/json").body(body)
                 .when().request(method, path)
@@ -1877,7 +2226,7 @@ class PubSubRestIntegrationTest {
                 .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
                 .body("enableExactlyOnceDelivery", equalTo(false));
 
-        // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
+        createTable(project, "dataset", "table", "{\"name\": \"data\", \"type\": \"BYTES\"}");
         String exporting = base + "/subscriptions/exporting";
         given().contentType("application/json").body("{" + topic + ", " + bigQuery + "}")
                 .when().put(exporting).then().statusCode(200);

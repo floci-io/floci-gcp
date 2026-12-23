@@ -38,9 +38,7 @@ final class SubscriptionExpiration {
             for (String path : paths) {
                 if (path.startsWith(PROTO_NAME + ".") && !path.equals(TTL_PATH)
                         && !path.equals(SECONDS_PATH) && !path.equals(NANOS_PATH)) {
-                    throw GcpException.invalidArgument("Invalid update_mask provided in the"
-                            + " UpdateSubscriptionRequest: '" + path + "' is not a known Subscription field. Note"
-                            + " that field paths must be of the form 'push_config' rather than 'pushConfig'.");
+                    throw PubSubService.unknownSubscriptionField(path);
                 }
             }
             return new Mask(paths.contains(PROTO_NAME), paths.contains(TTL_PATH), paths.contains(SECONDS_PATH),

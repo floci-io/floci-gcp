@@ -264,6 +264,29 @@ abstract class PubSubIamEnforcementContract {
     }
 
     @Test
+    void snapshotCreationWithoutANameRequiresProjectAndSourceSubscriptionPermissions() {
+        String topic = project + "/topics/unnamed-snapshots";
+        String subscription = project + "/subscriptions/unnamed-snapshots";
+        service.createTopic(topic);
+        service.createSubscription(subscription, topic, 10);
+        grant(project, "roles/pubsub.admin", "resource.name == '" + project + "'");
+
+        SubscriberGrpc.SubscriberBlockingStub subscriber = SubscriberGrpc.newBlockingStub(caller)
+                .withDeadlineAfter(5, TimeUnit.SECONDS);
+        CreateSnapshotRequest request = CreateSnapshotRequest.newBuilder().setSubscription(subscription).build();
+        if (enforced()) {
+            StatusRuntimeException error = assertThrows(StatusRuntimeException.class,
+                    () -> subscriber.createSnapshot(request));
+            assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
+            assertTrue(service.listTopicSnapshots(topic).isEmpty());
+        }
+        grant(subscription, "roles/pubsub.subscriber", null);
+        String snapshot = subscriber.createSnapshot(request).getName();
+        assertTrue(snapshot.matches(project + "/snapshots/unnamed-snapshots-[0-9a-f]{16}"), snapshot);
+        assertEquals(List.of(snapshot), service.listTopicSnapshots(topic));
+    }
+
+    @Test
     void detachingSubscriptionRequiresPermissionOnItsTopic() {
         String topic = project + "/topics/detach";
         String subscription = project + "/subscriptions/detach";

@@ -664,6 +664,32 @@ class BigQueryDuckDmlIntegrationTest {
     }
 
     @Test
+    @Order(11)
+    void destinationWritesRespectColumnConstraints() {
+        query("CREATE SCHEMA constrained_ds").then().statusCode(200);
+        given().contentType("application/json")
+                .body("""
+                        {"tableReference": {"tableId": "limited"}, "schema": {"fields": [
+                          {"name": "label", "type": "STRING", "maxLength": "5"},
+                          {"name": "amount", "type": "NUMERIC", "precision": "5", "scale": "2"}]}}
+                        """)
+                .when().post(BASE + "/datasets/constrained_ds/tables").then().statusCode(200);
+        Map<String, Object> destination = Map.of("datasetId", "constrained_ds", "tableId", "limited");
+
+        insertJob(Map.of("query", "SELECT 'far too long' AS label, 1 AS amount", "useLegacySql", false,
+                "destinationTable", destination, "writeDisposition", "WRITE_APPEND")).then().statusCode(200)
+                .body("status.errorResult.reason", equalTo("invalidQuery"))
+                .body("status.errorResult.message", containsString("label"));
+        given().when().get(BASE + "/datasets/constrained_ds/tables/limited").then().body("numRows", equalTo("0"));
+
+        insertJob(Map.of("query", "SELECT 'fits' AS label, 1.125 AS amount", "useLegacySql", false,
+                "destinationTable", destination, "writeDisposition", "WRITE_APPEND")).then().statusCode(200)
+                .body("status.errorResult", nullValue());
+        given().when().get(BASE + "/datasets/constrained_ds/tables/limited/data").then()
+                .body("rows[0].f.v", equalTo(Arrays.asList("fits", "1.13")));
+    }
+
+    @Test
     @Order(12)
     void destinationTableWithoutATableIdIsRejected() {
         // This used to return a DONE job and persist a table under the key "shop/null".

@@ -12,7 +12,9 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -73,6 +75,8 @@ class PubSubRestIntegrationTest {
                 .body("labels.env", equalTo("patched"))
                 .body("messageRetentionDuration", equalTo("1200s"));
 
+        createTable(project, "orders_analytics", "order_events", ORDER_COLUMNS);
+        createTable(project, "orders_analytics", "order_events_v2", ORDER_COLUMNS);
         given()
                 .contentType("application/json")
                 .body("""
@@ -1390,12 +1394,851 @@ class PubSubRestIntegrationTest {
                 .then().statusCode(200).body("messageRetentionDuration", equalTo("604800s"));
     }
 
+    /** The columns a table needs next to data when its subscription has write_metadata. */
+    private static final String METADATA_COLUMNS = "{\"name\": \"subscription_name\", \"type\": \"STRING\"},"
+            + " {\"name\": \"message_id\", \"type\": \"STRING\"},"
+            + " {\"name\": \"publish_time\", \"type\": \"TIMESTAMP\"},"
+            + " {\"name\": \"attributes\", \"type\": \"JSON\"}";
+
+    private static final String ORDER_COLUMNS = "{\"name\": \"order_id\", \"type\": \"STRING\"}";
+
+    /** A BigQuery subscription needs its table, so a test makes the dataset (if it is not there) and the table. */
+    private static void createTable(String project, String dataset, String table, String columns) {
+        given().contentType("application/json")
+                .body("{\"datasetReference\": {\"datasetId\": \"" + dataset + "\"}}")
+                .when().post("/bigquery/v2/projects/" + project + "/datasets")
+                .then().statusCode(anyOf(equalTo(200), equalTo(409)));
+        given().contentType("application/json")
+                .body("{\"tableReference\": {\"tableId\": \"" + table + "\"},"
+                        + " \"schema\": {\"fields\": [" + columns + "]}}")
+                .when().post("/bigquery/v2/projects/" + project + "/datasets/" + dataset + "/tables")
+                .then().statusCode(200);
+    }
+
+    private static String bigQuerySubscription(String project, String bigQueryConfig) {
+        return "{\"topic\": \"projects/" + project + "/topics/events\", \"bigqueryConfig\": " + bigQueryConfig
+                + "}";
+    }
+
+    private static void createEventsTopic(String project) {
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/events").then().statusCode(200);
+    }
+
+    @Test
+    void bigQuerySubscriptionIsCheckedAgainstItsTableOverRest() {
+        String project = "pubsub-rest-bq-checks";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "no_data", "{\"name\": \"payload\", \"type\": \"STRING\"}");
+        createTable(project, "ds", "numeric_data", "{\"name\": \"data\", \"type\": \"INTEGER\"}");
+        String notFound = "The BigQuery table or dataset specified cannot be found.";
+
+        // The table and the dataset have to exist.
+        for (String table : List.of(project + ".ds.missing", project + ".nodataset.plain")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(404)
+                    .body("error.status", equalTo("NOT_FOUND"))
+                    .body("error.message", equalTo(notFound));
+        }
+        // The schema has to fit.
+        for (String table : List.of("no_data", "numeric_data")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds." + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"));
+        }
+        // A table that fits only a subscription that writes the table's own columns.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + project + ".ds.no_data\", \"useTableSchema\": true}"))
+                .when().put(base + "/subscriptions/by-table-schema").then().statusCode(200)
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        // The config itself, and push next to it, are checked before the table is looked up.
+        for (String config : List.of(
+                "{\"table\": \"" + project + ".ds.plain\", \"useTopicSchema\": true, \"useTableSchema\": true}",
+                "{\"table\": \"ds.plain\"}", "{\"table\": \"" + project + "..plain\"}")) {
+            given().contentType("application/json").body(bigQuerySubscription(project, config))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+        }
+        refusedSubscription("PUT", base + "/subscriptions/refused", "{\"topic\": \"projects/" + project
+                + "/topics/events\", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"},"
+                + " \"bigqueryConfig\": {\"table\": \"" + project + ".ds.missing\"}}",
+                "A subscription cannot have push config set with bigquery config configured.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        // use_topic_schema is accepted: there are no topic schemas, so it writes the message body.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + project + ".ds.plain\", \"useTopicSchema\": true}"))
+                .when().put(base + "/subscriptions/by-topic-schema").then().statusCode(200)
+                .body("bigqueryConfig.useTopicSchema", equalTo(true))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void bigQueryTableNamesWithAnExtraSeparatorAreRefusedBeforeTheLookupOverRest() {
+        String project = "pubsub-rest-bq-names";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+
+        for (String table : List.of(project + ".ds.plain.extra", "a.b.ds.plain")) {
+            given().contentType("application/json")
+                    .body(bigQuerySubscription(project, "{\"table\": \"" + table + "\"}"))
+                    .when().put(base + "/subscriptions/refused")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", containsString("is not valid. Expected the form"));
+        }
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ":ds.plain\"}"))
+                .when().put(base + "/subscriptions/colon-form").then().statusCode(200);
+    }
+
+    @Test
+    void bigQueryViewsAndOtherNonTablesAreRefusedOverRest() {
+        String project = "pubsub-rest-bq-view";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "a_view"},
+                 "view": {"query": "SELECT 'x' AS data", "useLegacySql": false}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200).body("type", equalTo("VIEW"));
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.a_view\"}"),
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.a_view\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.a_view is a VIEW, not a table.");
+    }
+
+    @Test
+    void bigQueryExternalTableIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-external";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "an_external"},
+                 "schema": {"fields": [{"name": "data", "type": "BYTES"}]},
+                 "externalDataConfiguration": {"sourceUris": ["gs://bucket/file.csv"], "sourceFormat": "CSV"}}
+                """).when().post("/bigquery/v2/projects/" + project + "/datasets/ds/tables")
+                .then().statusCode(200);
+
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.an_external\"}"),
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.plain\"}"))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/exporting",
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.an_external\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "The BigQuery table " + project + ".ds.an_external is a EXTERNAL, not a table.");
+    }
+
+    @Test
+    void bigQueryConfigOfARequestWithWronglyTypedValuesIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-types";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "plain", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        String table = "\"table\": \"" + project + ".ds.plain\"";
+        String subscription = base + "/subscriptions/exporting";
+        given().contentType("application/json").body(bigQuerySubscription(project, "{" + table + "}"))
+                .when().put(subscription).then().statusCode(200);
+
+        // Create reads the config at 'bigquery_config', an update at 'subscription.bigquery_config'.
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"writeMetadata\": \"yes\"}"),
+                "Invalid value at 'bigquery_config.write_metadata' (TYPE_BOOL), \"yes\"");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{\"table\": 12}"),
+                "Invalid value at 'bigquery_config.table' (TYPE_STRING), 12");
+        refusedSubscription("PUT", base + "/subscriptions/refused",
+                bigQuerySubscription(project, "{" + table + ", \"serviceAccountEmail\": false}"),
+                "Invalid value at 'bigquery_config.service_account_email' (TYPE_STRING), false");
+        given().when().get(base + "/subscriptions/refused").then().statusCode(404);
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"dropUnknownFields\": 1}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "Invalid value at 'subscription.bigquery_config.drop_unknown_fields' (TYPE_BOOL), 1");
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": {\"a\": 1}}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}",
+                "Invalid value at 'subscription.bigquery_config.table' (table), Starting an object on a scalar field");
+        // The strings "true" and "false" are booleans, and nothing was changed by the refusals.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {" + table + ", \"writeMetadata\": \"true\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.writeMetadata", equalTo(true));
+    }
+
+    @Test
+    void childMasksOfTheBigQueryConfigMergeOntoTheStoredConfigOverRest() {
+        String project = "pubsub-rest-bq-merge";
+        String base = "/v1/projects/" + project;
+        String subscription = base + "/subscriptions/exporting";
+        createEventsTopic(project);
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"BYTES\"}, " + METADATA_COLUMNS);
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\","
+                        + " \"useTableSchema\": true, \"dropUnknownFields\": true}"))
+                .when().put(subscription).then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.first"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true))
+                .body("bigqueryConfig.dropUnknownFields", equalTo(true));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.second\"}},"
+                        + " \"updateMask\": \"bigqueryConfig.table\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"))
+                .body("bigqueryConfig.writeMetadata", equalTo(true))
+                .body("bigqueryConfig.useTableSchema", equalTo(true));
+        // The output-only state names nothing.
+        given().contentType("application/json")
+                .body("{\"subscription\": {}, \"updateMask\": \"bigqueryConfig.state\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"));
+        // No table is left on a subscription that never had a config.
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/pulling").then().statusCode(200);
+        refusedSubscription("PATCH", base + "/subscriptions/pulling",
+                "{\"subscription\": {\"bigqueryConfig\": {\"writeMetadata\": true}},"
+                        + " \"updateMask\": \"bigqueryConfig.writeMetadata\"}",
+                "bigquery_config.table \"\" is not valid. Expected the form {projectId}.{datasetId}.{tableId}.");
+    }
+
+    @Test
+    void bigQuerySubscriptionFindsATableInAnotherProjectOverRest() {
+        String project = "pubsub-rest-bq-here";
+        String tableProject = "pubsub-rest-bq-there";
+        createEventsTopic(project);
+        createTable(tableProject, "remote_ds", "events", "{\"name\": \"data\", \"type\": \"STRING\"}");
+
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project,
+                        "{\"table\": \"" + tableProject + ".remote_ds.events\"}"))
+                .when().put("/v1/projects/" + project + "/subscriptions/remote").then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(tableProject + ".remote_ds.events"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        // The table is not in the subscription's own project.
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".remote_ds.events\"}"))
+                .when().put("/v1/projects/" + project + "/subscriptions/local").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+    }
+
+    @Test
+    void bigQuerySubscriptionReportsItsStateAndIgnoresOneTheClientSendsOverRest() {
+        String project = "pubsub-rest-bq-state";
+        String base = "/v1/projects/" + project;
+        createEventsTopic(project);
+        createTable(project, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        String config = "{\"table\": \"" + project + ".ds.events\", \"state\": \"SCHEMA_MISMATCH\","
+                + " \"unknownKey\": 1}";
+
+        given().contentType("application/json").body(bigQuerySubscription(project, config))
+                .when().put(base + "/subscriptions/exporting").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"))
+                .body("bigqueryConfig", not(hasKey("unknownKey")));
+        given().when().get(base + "/subscriptions/exporting").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"))
+                .body("bigqueryConfig", not(hasKey("unknownKey")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"));
+        // A subscription without BigQuery is ACTIVE.
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\"}")
+                .when().put(base + "/subscriptions/pulling").then().statusCode(200)
+                .body("state", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void updateOfABigQuerySubscriptionIsCheckedAndStoredOverRest() {
+        String project = "pubsub-rest-bq-update";
+        String base = "/v1/projects/" + project;
+        String subscription = base + "/subscriptions/exporting";
+        createEventsTopic(project);
+        createTable(project, "ds", "first", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        createTable(project, "ds", "second", "{\"name\": \"data\", \"type\": \"STRING\"}");
+        given().contentType("application/json")
+                .body(bigQuerySubscription(project, "{\"table\": \"" + project + ".ds.first\"}"))
+                .when().put(subscription).then().statusCode(200);
+
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.second\","
+                        + " \"writeMetadata\": false, \"state\": \"NOT_FOUND\"}}, \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"))
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.gone\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(404)
+                .body("error.message", equalTo("The BigQuery table or dataset specified cannot be found."));
+        given().when().get(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.second"));
+        // Push and BigQuery do not go together.
+        String together = "A subscription cannot have push config set with bigquery config configured.";
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}},"
+                        + " \"updateMask\": \"pushConfig\"}", together);
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
+                .when().post(subscription + ":modifyPushConfig").then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"))
+                .body("error.message", equalTo(together));
+        given().when().get(subscription).then().statusCode(200).body("$", not(hasKey("pushConfig")));
+    }
+
+    @Test
+    void bigQuerySubscriptionOnAPushSubscriptionIsRefusedOverRest() {
+        String project = "pubsub-rest-bq-on-push";
+        String subscription = "/v1/projects/" + project + "/subscriptions/pushing";
+        createEventsTopic(project);
+        createTable(project, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/events\","
+                        + " \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
+                .when().put(subscription).then().statusCode(200);
+
+        refusedSubscription("PATCH", subscription,
+                "{\"subscription\": {\"bigqueryConfig\": {\"table\": \"" + project + ".ds.events\"}},"
+                        + " \"updateMask\": \"bigqueryConfig\"}",
+                "A subscription cannot have push config set with bigquery config configured.");
+        // The same request can take the push endpoint away.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"pushConfig\": {}, \"bigqueryConfig\": {\"table\": \"" + project
+                        + ".ds.events\"}}, \"updateMask\": \"pushConfig,bigqueryConfig\"}")
+                .when().patch(subscription).then().statusCode(200)
+                .body("bigqueryConfig.table", equalTo(project + ".ds.events"))
+                .body("$", not(hasKey("pushConfig")));
+    }
+
     private static void refusedSubscription(String method, String path, String body, String message) {
         given().contentType("application/json").body(body)
                 .when().request(method, path)
                 .then().statusCode(400)
                 .body("error.status", equalTo("INVALID_ARGUMENT"))
                 .body("error.message", equalTo(message));
+    }
+
+    private static String badAckDeadline(int seconds) {
+        return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
+                + " 600 seconds.";
+    }
+
+    private static void patchedAckDeadline(String path, String body, int seconds) {
+        given().contentType("application/json").body(body)
+                .when().patch(path)
+                .then().statusCode(200).body("ackDeadlineSeconds", equalTo(seconds));
+        given().when().get(path).then().statusCode(200).body("ackDeadlineSeconds", equalTo(seconds));
+    }
+
+    @Test
+    void ackDeadlineOutsideTenToSixHundredSecondsIsRefusedOverRest() {
+        String project = "pubsub-rest-ack-deadline-range";
+        String base = "/v1/projects/" + project;
+        String events = "projects/" + project + "/topics/events";
+        String topic = "\"topic\": \"" + events + "\"";
+        String masked = ", \"updateMask\": \"ackDeadlineSeconds\"}";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        String refused = base + "/subscriptions/refused";
+        for (int seconds : List.of(-1, 1, 9, 601)) {
+            refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": " + seconds + "}",
+                    badAckDeadline(seconds));
+        }
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ack_deadline_seconds\": 700}", badAckDeadline(700));
+        // Before the filter.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": 700, \"filter\": \"bogus ::\"}",
+                badAckDeadline(700));
+        // After the dead letter policy and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"ackDeadlineSeconds\": 5, "
+                + deadLetterPolicy(events, 3) + "}", "The value for max_delivery_attempts is too small. You passed 3"
+                + " in the request, but the minimum value is 5.");
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/" + project + "/topics/none\", \"ackDeadlineSeconds\": 700}")
+                .when().put(refused).then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));
+        given().when().get(refused).then().statusCode(404);
+
+        String lowest = base + "/subscriptions/lowest";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 10}")
+                .when().put(lowest).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+        String unnamed = base + "/subscriptions/unnamed";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 0}")
+                .when().put(unnamed).then().statusCode(200).body("ackDeadlineSeconds", equalTo(10));
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 600}")
+                .when().put(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(600));
+        // After the lookup of the name.
+        given().contentType("application/json").body("{" + topic + ", \"ackDeadlineSeconds\": 700}")
+                .when().put(worker).then().statusCode(409);
+
+        for (int seconds : List.of(-1, 9, 601)) {
+            refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": " + seconds + "}"
+                    + masked, badAckDeadline(seconds));
+        }
+        // Before the retention and the dead letter policy.
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5,"
+                + " \"messageRetentionDuration\": \"1s\"}, \"updateMask\":"
+                + " \"ackDeadlineSeconds,messageRetentionDuration\"}", badAckDeadline(5));
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5, "
+                + deadLetterPolicy(events, 3) + "}, \"updateMask\": \"ackDeadlineSeconds,deadLetterPolicy\"}",
+                badAckDeadline(5));
+        // After the lookup of the subscription and the paths of the mask.
+        given().contentType("application/json").body("{\"subscription\": {\"ackDeadlineSeconds\": 5}" + masked)
+                .when().patch(base + "/subscriptions/none").then().statusCode(404);
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 5}, \"updateMask\":"
+                + " \"ackDeadlineSeconds,deadLetterPolicy.bogus\"}",
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
+                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
+                        + " than 'pushConfig'.");
+        // A PATCH without a mask checks a deadline that it names.
+        refusedSubscription("PATCH", worker, "{\"subscription\": {\"ackDeadlineSeconds\": 700}}",
+                badAckDeadline(700));
+        given().when().get(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(600));
+
+        // A deadline outside the mask is not read.
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 700, \"labels\": {\"team\": \"a\"}},"
+                + " \"updateMask\": \"labels\"}", 600);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 10}" + masked, 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ack_deadline_seconds\": 45},"
+                + " \"updateMask\": \"ack_deadline_seconds\"}", 45);
+        // The mask without a deadline stores ten seconds.
+        patchedAckDeadline(worker, "{\"subscription\": {}" + masked, 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}" + masked, 45);
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 0}" + masked, 10);
+        // A PATCH without a mask keeps the deadline when it names none.
+        patchedAckDeadline(worker, "{\"subscription\": {\"ackDeadlineSeconds\": 45}}", 45);
+        patchedAckDeadline(worker, "{\"subscription\": {\"labels\": {\"team\": \"b\"}}}", 45);
+    }
+
+    @Test
+    void subscriptionAndSnapshotOfADeletedTopicNameTheDeletedTopicOverRest() {
+        String project = "pubsub-rest-deleted-topic";
+        String base = "/v1/projects/" + project;
+        String topic = "{\"topic\": \"projects/" + project + "/topics/events\"}";
+        String worker = base + "/subscriptions/worker";
+        String snapshot = base + "/snapshots/kept";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body(topic).when().put(worker).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(snapshot).then().statusCode(200);
+
+        given().when().delete(base + "/topics/events").then().statusCode(200);
+
+        given().when().get(worker).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().when().get(snapshot).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().urlEncodingEnabled(false).when().post(worker + ":detach").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+
+        // A topic with the same name is another topic.
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body(topic).when().put(base + "/subscriptions/later")
+                .then().statusCode(200).body("topic", equalTo("projects/" + project + "/topics/events"));
+
+        given().when().get(worker).then().statusCode(200).body("topic", equalTo("_deleted-topic_"));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions.find { it.name.endsWith('/worker') }.topic", equalTo("_deleted-topic_"))
+                .body("subscriptions.find { it.name.endsWith('/later') }.topic",
+                        equalTo("projects/" + project + "/topics/events"));
+        given().when().get(base + "/snapshots").then().statusCode(200)
+                .body("snapshots[0].topic", equalTo("_deleted-topic_"));
+        given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
+                .body("subscriptions", equalTo(List.of("projects/" + project + "/subscriptions/later")));
+        given().when().get(base + "/topics/events/snapshots").then().statusCode(200)
+                .body("$", anEmptyMap());
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"snapshot\": \"projects/" + project + "/snapshots/kept\"}")
+                .when().post(base + "/subscriptions/later:seek").then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"));
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(base + "/snapshots/late").then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"))
+                .body("error.message", equalTo("The operation could not be completed because the requested"
+                        + " subscription is attached to a deleted topic."));
+    }
+
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNowOverRest() {
+        String project = "pubsub-rest-subscription-state";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String retentionMask = "\"updateMask\": \"messageRetentionDuration\"}";
+        given().contentType("application/json").body("{\"messageRetentionDuration\": \"600s\"}")
+                .when().put(base + "/topics/events").then().statusCode(200);
+
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{" + topic + "}")
+                .when().put(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0].topicMessageRetentionDuration", equalTo("600s"));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"team\": \"a\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+        // Both fields are output only.
+        given().contentType("application/json")
+                .body("{" + topic + ", \"state\": \"RESOURCE_ERROR\", \"topicMessageRetentionDuration\": \"900s\"}")
+                .when().put(base + "/subscriptions/other").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("600s"));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"1200s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("topicMessageRetentionDuration", equalTo("1200s"));
+
+        given().contentType("application/json").body("{\"topic\": {}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"messageRetentionDuration\": \"600s\"}, " + retentionMask)
+                .when().patch(base + "/topics/events").then().statusCode(200);
+        given().when().delete(base + "/topics/events").then().statusCode(200);
+        given().when().get(worker).then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationHasNoTopicRetentionOverRest() {
+        String project = "pubsub-rest-subscription-state-old";
+        String base = "/v1/projects/" + project;
+        String topic = "projects/" + project + "/topics/events";
+        // Releases before the REST duration check stored the text of the request.
+        service.createTopic(topic, null, "soon");
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions/worker").then().statusCode(200)
+                .body("state", equalTo("ACTIVE")).body("$", not(hasKey("topicMessageRetentionDuration")));
+        given().when().get(base + "/subscriptions").then().statusCode(200)
+                .body("subscriptions[0].state", equalTo("ACTIVE"))
+                .body("subscriptions[0]", not(hasKey("topicMessageRetentionDuration")));
+    }
+
+    private static String deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return "\"deadLetterPolicy\": {\"deadLetterTopic\": \"" + topic + "\", \"maxDeliveryAttempts\": "
+                + maxDeliveryAttempts + "}";
+    }
+
+    private static String badDeadLetterTopic(String name) {
+        return "Invalid resource name given (dead_letter_topic=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+    }
+
+    @Test
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefusedOverRest() {
+        String project = "pubsub-rest-dead-letter";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String dead = "projects/" + project + "/topics/dead";
+        String other = "projects/" + project + "/topics/other";
+        String none = "projects/" + project + "/topics/none";
+        String tooFew = "The value for max_delivery_attempts is too small. You passed 3 in the request, but the"
+                + " minimum value is 5.";
+        String tooMany = "The value for max_delivery_attempts is too large. You passed 101 in the request, but the"
+                + " maximum value is 100.";
+        String push = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}";
+        String pushWithoutAccount = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\","
+                + " \"oidcToken\": {\"audience\": \"hook\"}}";
+        String once = "\"enableExactlyOnceDelivery\": true";
+        String withPush = "A subscription cannot have push config set with exactly once delivery configured.";
+        for (String name : List.of("events", "dead", "other")) {
+            given().contentType("application/json").body("{}").when().put(base + "/topics/" + name)
+                    .then().statusCode(200);
+        }
+
+        String refused = base + "/subscriptions/refused";
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 3) + "}", tooFew);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 101) + "}", tooMany);
+        refusedSubscription("PUT", refused, "{" + topic + ", \"dead_letter_policy\": {\"dead_letter_topic\": \""
+                + dead + "\", \"max_delivery_attempts\": 3}}", tooFew);
+        // A policy without a topic, an empty one too.
+        refusedSubscription("PUT", refused, "{" + topic + ", \"deadLetterPolicy\": {}}", badDeadLetterTopic(""));
+        refusedSubscription("PUT", refused, "{" + topic + ", \"deadLetterPolicy\": {\"maxDeliveryAttempts\": 7}}",
+                badDeadLetterTopic(""));
+        // The name before the attempts, and the attempts before the lookup of the dead letter topic.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy("bad", 3) + "}",
+                badDeadLetterTopic("bad"));
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(none, 3) + "}", tooFew);
+        // Before the filter and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{\"topic\": \"" + none + "\", \"filter\": \"bogus ::\", "
+                + deadLetterPolicy(dead, 3) + "}", tooFew);
+        // After the check of exactly-once delivery.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + deadLetterPolicy(dead, 3) + ", " + push + ", "
+                + once + "}", withPush);
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/gone\", "
+                        + deadLetterPolicy(none, 5) + "}")
+                .when().put(refused).then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"))
+                .body("error.message", equalTo("Topic not found: " + none));
+        given().when().get(refused).then().statusCode(404);
+
+        // A null policy is none.
+        String plain = base + "/subscriptions/plain";
+        given().contentType("application/json").body("{" + topic + ", \"deadLetterPolicy\": null}")
+                .when().put(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+        // Before the lookup of the name.
+        refusedSubscription("PUT", plain, "{" + topic + ", " + deadLetterPolicy(dead, 3) + "}", tooFew);
+
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                tooFew);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 101) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                tooMany);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {\"deadLetterPolicy\": {}}, \"updateMask\": \"deadLetterPolicy\"}",
+                badDeadLetterTopic(""));
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy("bad", 3) + "}, \"updateMask\": \"deadLetterPolicy\"}",
+                badDeadLetterTopic("bad"));
+        // The attempts alone leave a policy without a topic.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {\"deadLetterPolicy\": {\"maxDeliveryAttempts\": 7}},"
+                + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts\"}", badDeadLetterTopic(""));
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {" + deadLetterPolicy(dead, 7) + "}, \"updateMask\": \"deadLetterPolicy.bogus\"}",
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: 'dead_letter_policy.bogus' is not a"
+                        + " known Subscription field. Note that field paths must be of the form 'push_config' rather"
+                        + " than 'pushConfig'.");
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + deadLetterPolicy(none, 5) + "}, \"updateMask\": \"deadLetterPolicy\"}")
+                .when().patch(plain).then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"))
+                .body("error.message", equalTo("Topic not found: " + none));
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}")
+                .when().patch(base + "/subscriptions/none").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+        // Before the OIDC account.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + ", "
+                + pushWithoutAccount + "}, \"updateMask\": \"deadLetterPolicy,pushConfig\"}", tooFew);
+        // A policy outside the mask is not read.
+        given().contentType("application/json").body("{\"subscription\": {" + deadLetterPolicy("bad", 3)
+                        + ", \"labels\": {\"team\": \"a\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(plain).then().statusCode(200)
+                .body("labels", equalTo(Map.of("team", "a")))
+                .body("$", not(hasKey("deadLetterPolicy")));
+
+        // The topic alone gives a policy with the default attempts.
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 50), "deadLetterPolicy.deadLetterTopic", dead, 5);
+        refusedSubscription("PATCH", plain, "{\"subscription\": {\"deadLetterPolicy\": {\"maxDeliveryAttempts\": 3}},"
+                + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts\"}", tooFew);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(other, 9), "deadLetterPolicy.maxDeliveryAttempts", dead, 9);
+        patchedDeadLetterPolicy(plain, "\"dead_letter_policy\": {\"max_delivery_attempts\": 16}",
+                "dead_letter_policy.max_delivery_attempts", dead, 16);
+        refusedSubscription("PATCH", plain,
+                "{\"subscription\": {}, \"updateMask\": \"deadLetterPolicy.deadLetterTopic\"}",
+                badDeadLetterTopic(""));
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(other, 50), "deadLetterPolicy.deadLetterTopic", other, 16);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 14),
+                "deadLetterPolicy.maxDeliveryAttempts,deadLetterPolicy.deadLetterTopic", dead, 14);
+        // A request without a policy has zero attempts, which stand for the default.
+        patchedDeadLetterPolicy(plain, "\"labels\": {}", "deadLetterPolicy.maxDeliveryAttempts", dead, 5);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 100), "deadLetterPolicy", dead, 100);
+        patchedDeadLetterPolicy(plain, deadLetterPolicy(dead, 0), "deadLetterPolicy", dead, 5);
+        // The whole policy wins over a child path, and a null policy is none.
+        given().contentType("application/json").body("{\"subscription\": {\"deadLetterPolicy\": null},"
+                        + " \"updateMask\": \"deadLetterPolicy.maxDeliveryAttempts,deadLetterPolicy\"}")
+                .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+        given().when().get(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+
+        // A request without a mask replaces the whole subscription here.
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}}", tooFew);
+        given().contentType("application/json").body("{\"subscription\": {" + deadLetterPolicy(other, 6) + "}}")
+                .when().patch(plain).then().statusCode(200)
+                .body("deadLetterPolicy", equalTo(Map.of("deadLetterTopic", other, "maxDeliveryAttempts", 6)));
+        given().contentType("application/json").body("{\"subscription\": {}}")
+                .when().patch(plain).then().statusCode(200).body("$", not(hasKey("deadLetterPolicy")));
+
+        // After the check of exactly-once delivery.
+        String exactlyOnce = base + "/subscriptions/once";
+        given().contentType("application/json").body("{" + topic + ", " + once + "}")
+                .when().put(exactlyOnce).then().statusCode(200);
+        refusedSubscription("PATCH", exactlyOnce, "{\"subscription\": {" + deadLetterPolicy(dead, 3) + ", " + push
+                + "}, \"updateMask\": \"deadLetterPolicy,pushConfig\"}", withPush);
+    }
+
+    private static void patchedDeadLetterPolicy(String path, String subscriptionFields, String mask, String topic,
+            int maxDeliveryAttempts) {
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + subscriptionFields + "}, \"updateMask\": \"" + mask + "\"}")
+                .when().patch(path).then().statusCode(200)
+                .body("deadLetterPolicy",
+                        equalTo(Map.of("deadLetterTopic", topic, "maxDeliveryAttempts", maxDeliveryAttempts)));
+    }
+
+    @Test
+    void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOverRest() {
+        String project = "pubsub-rest-exactly-once";
+        String base = "/v1/projects/" + project;
+        String topic = "\"topic\": \"projects/" + project + "/topics/events\"";
+        String push = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}";
+        String badPush = "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"oidcToken\": {},"
+                + " \"attributes\": {\"x-goog-version\": \"v9\"}}";
+        String bigQuery = "\"bigqueryConfig\": {\"table\": \"" + project + ".dataset.table\"}";
+        String once = "\"enableExactlyOnceDelivery\": true";
+        String withPush = "A subscription cannot have push config set with exactly once delivery configured.";
+        String withBigQuery = "A subscription cannot have bigquery config set with exactly once delivery configured.";
+        String backoff = "The value for minimum_backoff is out of bounds. You passed 11m40s in the request, but the"
+                + " value must be between 0 and 10m.";
+        String retention = "The value for message retention duration is out of bounds. You passed 1s in the request,"
+                + " but the value must be between 10m and 744h.";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+
+        String refused = base + "/subscriptions/refused";
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once + "}", withPush);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + bigQuery + ", " + once + "}", withBigQuery);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + bigQuery + ", " + once + "}",
+                withPush);
+        // Before the filter, the OIDC account, the endpoint version and the lookup of the topic.
+        refusedSubscription("PUT", refused, "{\"topic\": \"projects/" + project + "/topics/none\", " + badPush
+                + ", \"filter\": \"bogus ::\", " + once + "}", withPush);
+        // After the retention and the retry policy.
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once
+                + ", \"messageRetentionDuration\": \"1s\"}", retention);
+        refusedSubscription("PUT", refused, "{" + topic + ", " + push + ", " + once
+                + ", \"retryPolicy\": {\"minimumBackoff\": \"700s\"}}", backoff);
+        given().when().get(refused).then().statusCode(404);
+
+        // An empty endpoint makes no push subscription.
+        String pulling = base + "/subscriptions/pulling";
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"\"}, " + once + "}")
+                .when().put(pulling).then().statusCode(200).body("enableExactlyOnceDelivery", equalTo(true));
+        // Before the lookup of the name.
+        refusedSubscription("PUT", pulling, "{" + topic + ", " + push + ", " + once + "}", withPush);
+
+        for (String pushConfig : List.of(push, badPush)) {
+            given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                    .when().post(pulling + ":modifyPushConfig")
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(withPush));
+        }
+        given().urlEncodingEnabled(false).contentType("application/json").body("{\"pushConfig\": {}}")
+                .when().post(pulling + ":modifyPushConfig").then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json").body("{" + push + "}")
+                .when().post(base + "/subscriptions/none:modifyPushConfig").then().statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
+
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + "}, \"updateMask\": \"pushConfig\"}", withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + "}, \"updateMask\": \"pushConfig.pushEndpoint\"}", withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + bigQuery + "}, \"updateMask\": \"bigqueryConfig\"}", withBigQuery);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + push + ", " + bigQuery + "}, \"updateMask\": \"pushConfig,bigqueryConfig\"}",
+                withPush);
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + badPush + "}, \"updateMask\": \"pushConfig\"}", withPush);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + push
+                + ", \"retryPolicy\": {\"minimumBackoff\": \"700s\"}}, \"updateMask\": \"pushConfig,retryPolicy\"}",
+                backoff);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + push
+                + ", \"messageRetentionDuration\": \"1s\"}, \"updateMask\": \"pushConfig,messageRetentionDuration\"}",
+                retention);
+        // A push config outside the mask is not read.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"labels\": {\"a\": \"b\"}, " + push + "}, \"updateMask\": \"labels\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+
+        // One request can turn exactly-once delivery off and set an endpoint, and the other way round.
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"enableExactlyOnceDelivery\": false, " + push + "},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
+                .body("enableExactlyOnceDelivery", equalTo(false));
+        refusedSubscription("PATCH", pulling,
+                "{\"subscription\": {" + once + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}", withPush);
+        refusedSubscription("PATCH", pulling, "{\"subscription\": {" + once + ", " + push + "},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}", withPush);
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"enableExactlyOnceDelivery\": false},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery\"}")
+                .when().patch(pulling).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", \"pushConfig\": {}},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,pushConfig\"}")
+                .when().patch(pulling).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+
+        String plain = base + "/subscriptions/plain";
+        given().contentType("application/json").body("{" + topic + "}").when().put(plain).then().statusCode(200);
+        refusedSubscription("PATCH", plain, "{\"subscription\": {" + once + ", " + bigQuery + "},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery,bigqueryConfig\"}", withBigQuery);
+        // An endpoint outside the mask does not count.
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", " + push + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}")
+                .when().patch(plain).then().statusCode(200)
+                .body("pushConfig", not(hasKey("pushEndpoint")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
+        // Exactly-once delivery outside the mask does not count either.
+        String pushing = base + "/subscriptions/pushing";
+        given().contentType("application/json").body("{" + topic + "}").when().put(pushing).then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + ", " + push + "}, \"updateMask\": \"pushConfig\"}")
+                .when().patch(pushing).then().statusCode(200)
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
+                .body("enableExactlyOnceDelivery", equalTo(false));
+
+        createTable(project, "dataset", "table", "{\"name\": \"data\", \"type\": \"BYTES\"}");
+        String exporting = base + "/subscriptions/exporting";
+        given().contentType("application/json").body("{" + topic + ", " + bigQuery + "}")
+                .when().put(exporting).then().statusCode(200);
+        refusedSubscription("PATCH", exporting,
+                "{\"subscription\": {" + once + "}, \"updateMask\": \"enableExactlyOnceDelivery\"}", withBigQuery);
+        // An update over REST clears the BigQuery config that its mask names.
+        given().contentType("application/json")
+                .body("{\"subscription\": {" + once + "},"
+                        + " \"updateMask\": \"enableExactlyOnceDelivery,bigqueryConfig\"}")
+                .when().patch(exporting).then().statusCode(200)
+                .body("$", not(hasKey("bigqueryConfig")))
+                .body("enableExactlyOnceDelivery", equalTo(true));
     }
 
     @Test
@@ -1676,6 +2519,20 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void emptyListIsLeftOutOfTheAnswerOverRest() {
+        String base = "/v1/projects/pubsub-rest-empty-lists";
+        for (String list : List.of("/topics", "/subscriptions", "/snapshots")) {
+            given().when().get(base + list).then().statusCode(200).body("$", anEmptyMap());
+        }
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().when().get(base + "/topics").then().statusCode(200).body("topics", hasSize(1));
+        for (String list : List.of("/subscriptions", "/snapshots", "/topics/events/subscriptions",
+                "/topics/events/snapshots")) {
+            given().when().get(base + list).then().statusCode(200).body("$", anEmptyMap());
+        }
+    }
+
+    @Test
     void topicSubscriptionsAreListedAndPagedOverRest() {
         String project = "pubsub-rest-topic-subs";
         String base = "/v1/projects/" + project;
@@ -1732,7 +2589,7 @@ class PubSubRestIntegrationTest {
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("detached", equalTo(true));
         given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
-                .body("subscriptions", empty());
+                .body("$", anEmptyMap());
         given().urlEncodingEnabled(false)
                 .when().post(base + "/subscriptions/missing:detach")
                 .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));

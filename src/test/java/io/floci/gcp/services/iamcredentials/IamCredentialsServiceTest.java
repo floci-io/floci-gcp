@@ -341,6 +341,27 @@ class IamCredentialsServiceTest {
     }
 
     @Test
+    void acceptsAnyScopeTheOAuthCatalogDefines() {
+        for (String scope : List.of("https://www.googleapis.com/auth/bigquery",
+                "https://www.googleapis.com/auth/userinfo.email")) {
+            IamCredentialsService.GeneratedAccessToken token = service.generateAccessToken(
+                    SERVICE_ACCOUNT, List.of(scope), "60s");
+
+            assertTrue(token.accessToken().startsWith(IamCredentialsService.TOKEN_PREFIX), scope);
+        }
+    }
+
+    @Test
+    void acceptsAMixOfAKnownAndAnUnknownScope() {
+        IamCredentialsService.GeneratedAccessToken token = service.generateAccessToken(
+                SERVICE_ACCOUNT,
+                List.of("https://example.com/auth/not-a-google-scope", IamCredentialsService.CLOUD_PLATFORM_SCOPE),
+                "60s");
+
+        assertTrue(token.accessToken().startsWith(IamCredentialsService.TOKEN_PREFIX));
+    }
+
+    @Test
     void rejectsBlankServiceAccount() {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.generateAccessToken(
@@ -372,7 +393,7 @@ class IamCredentialsServiceTest {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.generateAccessToken(
                         SERVICE_ACCOUNT,
-                        List.of("https://www.googleapis.com/auth/userinfo.email"),
+                        List.of("https://example.com/auth/not-a-google-scope"),
                         "60s"));
 
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());

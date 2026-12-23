@@ -1,12 +1,16 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
 import com.google.protobuf.Timestamp;
+import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsResponse;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.Subscription;
+import com.google.pubsub.v1.Topic;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.core.json.CoreJackson;
@@ -20,10 +24,16 @@ import io.floci.gcp.services.iamcredentials.IamCredentialsServices;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 import io.floci.gcp.services.pubsub.model.StoredTopic;
+import io.floci.gcp.testing.ThreadStates;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -37,10 +47,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -50,6 +63,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,7 +73,9 @@ class PubSubServiceTest {
 
     private PubSubService service;
     private IamService iamService;
+    private InMemoryStorage<String, StoredTopic> topicStore;
     private InMemoryStorage<String, StoredSubscription> subStore;
+    private InMemoryStorage<String, StoredSnapshot> snapshotStore;
     private MutableClock clock;
     /** Push retries really fire after this, whatever delay the service asked for, so retry tests run fast. */
     private static final Duration PUSH_RETRY_DELAY = Duration.ofMillis(50);
@@ -82,7 +100,9 @@ class PubSubServiceTest {
 
     @BeforeEach
     void setUp() {
+        topicStore = new InMemoryStorage<>();
         subStore = new InMemoryStorage<>();
+        snapshotStore = new InMemoryStorage<>();
         iamService = IamServices.inMemory();
         clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
         service = newService(PUSH_TIMEOUT);
@@ -91,9 +111,9 @@ class PubSubServiceTest {
     private PubSubService newService(Duration pushTimeout) {
         retryExecutor = new RecordingRetryExecutor();
         return new PubSubService(
-                new InMemoryStorage<>(),
+                topicStore,
                 subStore,
-                new InMemoryStorage<>(),
+                snapshotStore,
                 iamService,
                 clock,
                 retryExecutor,
@@ -316,6 +336,93 @@ class PubSubServiceTest {
                 Map.of(), null, null, null, null, null, List.of("expiration_policy"));
 
         assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+    }
+
+    @Test
+    void subscriptionStoredWithAPushEndpointAndExactlyOnceDeliveryCanStillChangeOtherFields() {
+        String name = "projects/p1/subscriptions/s1";
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(name, "projects/p1/topics/t1", 10);
+        // A version without the check could store this.
+        StoredSubscription saved = subStore.get(name).orElseThrow();
+        saved.setPushEndpoint("http://127.0.0.1:1/hook");
+        saved.setEnableExactlyOnceDelivery(true);
+        subStore.put(name, saved);
+
+        service.updateSubscription(name, 0, Map.of("env", "local"), null, null, null, null, null, null, null, null,
+                null, null, null, List.of("labels"));
+        assertEquals(Map.of("env", "local"), service.getSubscription(name).getLabels());
+        service.updateSubscription(Subscription.newBuilder().setName(name).putLabels("env", "ci").build(),
+                FieldMask.newBuilder().addPaths("labels").build());
+        assertEquals(Map.of("env", "ci"), service.getSubscription(name).getLabels());
+    }
+
+    static Stream<Arguments> exactlyOnceDeliveryAgainstPushOrBigQuery() {
+        List<SubscriptionChange> exactlyOnce = List.of(
+                new SubscriptionChange("exactly-once by gRPC update", true, false, s -> s.updateSubscription(
+                        Subscription.newBuilder().setName(RACED_SUB).setEnableExactlyOnceDelivery(true).build(),
+                        FieldMask.newBuilder().addPaths("enable_exactly_once_delivery").build())),
+                new SubscriptionChange("exactly-once by REST update", true, false, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, null, null, null, null, null, null, null, true,
+                        List.of("enableExactlyOnceDelivery"))));
+        List<SubscriptionChange> delivery = List.of(
+                new SubscriptionChange("push by gRPC update", false, false, s -> s.updateSubscription(
+                        Subscription.newBuilder().setName(RACED_SUB)
+                                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(),
+                        FieldMask.newBuilder().addPaths("push_config").build())),
+                new SubscriptionChange("push by REST update", false, false, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null, null,
+                        List.of("pushConfig"))),
+                new SubscriptionChange("push by ModifyPushConfig", false, false,
+                        s -> s.modifyPushConfig(RACED_SUB, RACED_HOOK, null)),
+                new SubscriptionChange("BigQuery by REST update", false, true, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null,
+                        null, null, null, List.of("bigqueryConfig"))));
+        return exactlyOnce.stream().flatMap(on -> delivery.stream().flatMap(
+                to -> Stream.of(Arguments.of(on, to), Arguments.of(to, on))));
+    }
+
+    @ParameterizedTest(name = "{0}, then {1}")
+    @MethodSource("exactlyOnceDeliveryAgainstPushOrBigQuery")
+    void changeThatWouldPairExactlyOnceDeliveryWithPushOrBigQueryWaitsForTheOtherAndIsRefused(
+            SubscriptionChange first, SubscriptionChange second) throws Exception {
+        PausableSubscriptionStore store = new PausableSubscriptionStore();
+        service.shutdownExecutors();
+        subStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(RACED_SUB, "projects/p1/topics/t1", 10);
+        store.armPause();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            // The first call has passed the check and has not stored its change yet.
+            Future<?> firstCall = executor.submit(() -> first.call().accept(service));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> secondCall;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), first + " never reached its put");
+                secondCall = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    second.call().accept(service);
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, secondCall);
+                assertFalse(secondCall.isDone(), second + " ran while " + first + " held the subscription");
+            } finally {
+                store.release.countDown();
+            }
+            firstCall.get(5, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> secondCall.get(5, TimeUnit.SECONDS));
+            GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+            assertEquals("INVALID_ARGUMENT", cause.getGcpStatus());
+            assertEquals("A subscription cannot have " + (first.bigQuery() || second.bigQuery() ? "bigquery" : "push")
+                    + " config set with exactly once delivery configured.", cause.getMessage());
+        }
+
+        StoredSubscription stored = service.getSubscription(RACED_SUB);
+        assertEquals(first.exactlyOnce(), stored.isEnableExactlyOnceDelivery());
+        assertEquals(!first.exactlyOnce() && !first.bigQuery(), stored.hasPushEndpoint());
+        assertEquals(first.bigQuery(), stored.getBigQueryConfig() != null);
     }
 
     @Test
@@ -555,6 +662,7 @@ class PubSubServiceTest {
 
         StoredSubscription corrupted =
                 new StoredSubscription("projects/p1/subscriptions/corrupted", "projects/p1/topics/t1", 10);
+        corrupted.setTopicCreationId(service.getTopic("projects/p1/topics/t1").getCreationId());
         corrupted.setFilter("this is not a filter (((");
         subStore.put(corrupted.getName(), corrupted);
 
@@ -634,6 +742,27 @@ class PubSubServiceTest {
 
         assertEquals(List.of("m1", "m2", "m3"), service.pull("projects/p1/subscriptions/s1", 10).stream()
                 .map(m -> m.getMessage().getData().toStringUtf8()).toList());
+    }
+
+    @Test
+    void modifyAckDeadlineRequeuesSeparateNacksInPublishOrder() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.publish("projects/p1/topics/t1", List.of(
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m1")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m2")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m3")).build(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m4")).build()));
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 3);
+        assertEquals(List.of("m1", "m2", "m3"), dataOf(first));
+
+        // Clients can nack the messages of one pull in separate requests.
+        for (ReceivedMessage message : first) {
+            service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(message.getAckId()), 0);
+        }
+
+        assertEquals(List.of("m1", "m2", "m3", "m4"),
+                dataOf(service.pull("projects/p1/subscriptions/s1", 10)));
     }
 
     @Test
@@ -1942,9 +2071,16 @@ class PubSubServiceTest {
 
     private void createPushSubscription(HttpServer server, Map<String, Object> retryPolicy,
             String deadLetterTopic, int maxDeliveryAttempts) {
+        boolean belowMinimum = maxDeliveryAttempts > 0 && maxDeliveryAttempts < 5;
         service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 10, null, false,
                 null, null, "http://localhost:" + server.getAddress().getPort() + "/hook", null, null, retryPolicy,
-                deadLetterTopic, maxDeliveryAttempts, false, false);
+                deadLetterTopic, belowMinimum ? 5 : maxDeliveryAttempts, false, false);
+        if (belowMinimum) {
+            // Fewer attempts than a request may ask for keep these tests short.
+            StoredSubscription saved = subStore.get("projects/p1/subscriptions/push").orElseThrow();
+            saved.setMaxDeliveryAttempts(maxDeliveryAttempts);
+            subStore.put("projects/p1/subscriptions/push", saved);
+        }
     }
 
     private void awaitRetries(int count) throws InterruptedException {
@@ -2188,10 +2324,12 @@ class PubSubServiceTest {
         service.shutdownExecutors();
         service = newService(null);
         service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 3600, null, false,
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 600, null, false,
                 null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
 
+        // No request stores this deadline. A subscription saved before the range was checked can have it.
         StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
+        subscription.setAckDeadlineSeconds(3600);
 
         assertEquals(Duration.ofSeconds(600), service.pushRequestTimeout(subscription));
     }
@@ -2590,11 +2728,419 @@ class PubSubServiceTest {
         assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
     }
 
+    // ── Deleted topic ──────────────────────────────────────────────────────────
+
+    private static final String NEW_SUB = "projects/p1/subscriptions/s2";
+    private static final String ON_DELETED_TOPIC = "The operation could not be completed because the requested"
+            + " subscription is attached to a deleted topic.";
+
+    private static String anotherTopic(String subscriptionTopic, String snapshotTopic) {
+        return "The subscription's topic (" + subscriptionTopic + ") is different from that of the snapshot ("
+                + snapshotTopic + "); they must match in order for Seek work. Note that if a topic is deleted and"
+                + " then re-created with the same name, it is considered a distinct topic for these purposes.";
+    }
+
+    private String servedTopicOfSubscription(String name) {
+        return service.servedTopic(service.getSubscription(name));
+    }
+
+    private void acknowledgeAll(String subscription) {
+        service.acknowledge(subscription,
+                service.pull(subscription, 10).stream().map(ReceivedMessage::getAckId).toList());
+    }
+
+    @Test
+    void subscriptionOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("before");
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+
+        service.deleteTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        ReceivedMessage kept = pullOne(SUB);
+        assertEquals("before", kept.getMessage().getData().toStringUtf8());
+        service.acknowledge(SUB, List.of(kept.getAckId()));
+
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        publish("after");
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(TOPIC, servedTopicOfSubscription(NEW_SUB));
+        assertEquals(List.of(NEW_SUB), service.listTopicSubscriptions(TOPIC));
+        assertTrue(service.pull(SUB, 10).isEmpty());
+        assertEquals(List.of("after"), dataOf(service.pull(NEW_SUB, 10)));
+    }
+
+    @Test
+    void snapshotOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("kept");
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        assertEquals(TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+
+        service.deleteTopic(TOPIC);
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        publish("later");
+
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(service.getSnapshot(SNAPSHOT)));
+        assertTrue(service.listTopicSnapshots(TOPIC).isEmpty());
+        GcpException e = assertThrows(GcpException.class, () -> service.seek(NEW_SUB, SNAPSHOT, null));
+        assertEquals("FAILED_PRECONDITION", e.getGcpStatus());
+        assertEquals(anotherTopic(TOPIC, TOPIC), e.getMessage());
+        // The old subscription is on the topic of the snapshot, which got nothing published since.
+        acknowledgeAll(SUB);
+        service.seek(SUB, SNAPSHOT, null);
+        assertEquals(List.of("kept"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void snapshotAndDetachOfASubscriptionOnADeletedTopicAreRefused(boolean createdAgain) {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.deleteTopic(TOPIC);
+        if (createdAgain) {
+            service.createTopic(TOPIC);
+        }
+
+        GcpException snapshot = assertThrows(GcpException.class, () -> service.createSnapshot(SNAPSHOT, SUB, null));
+        GcpException detach = assertThrows(GcpException.class, () -> service.detachSubscription(SUB));
+
+        assertEquals("FAILED_PRECONDITION", snapshot.getGcpStatus());
+        assertEquals(ON_DELETED_TOPIC, snapshot.getMessage());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+        assertEquals("NOT_FOUND", detach.getGcpStatus());
+        assertEquals("Topic not found: " + TOPIC, detach.getMessage());
+        assertFalse(service.getSubscription(SUB).isDetached());
+    }
+
+    @Test
+    void detachedSubscriptionNamesTheDeletedTopicAfterItsTopicIsDeleted() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.detachSubscription(SUB);
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+
+        service.deleteTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertTrue(service.getSubscription(SUB).isDetached());
+    }
+
+    @Test
+    void subscriptionStoredByAnOlderReleaseStaysOnItsTopicUntilTheTopicIsDeleted() {
+        String otherTopic = "projects/p1/topics/other";
+        topicStore.put(TOPIC, new StoredTopic(TOPIC));
+        topicStore.put(otherTopic, new StoredTopic(otherTopic));
+        subStore.put(SUB, new StoredSubscription(SUB, TOPIC, 10));
+
+        publish("old");
+        service.publish(otherTopic, List.of(PubsubMessage.newBuilder()
+                .setData(ByteString.copyFromUtf8("elsewhere")).build()));
+
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(List.of(SUB), service.listTopicSubscriptions(TOPIC));
+        assertTrue(service.listTopicSubscriptions(otherTopic).isEmpty());
+        assertEquals(List.of("old"), dataOf(service.pull(SUB, 10)));
+        snapshotStore.put(SNAPSHOT, new StoredSnapshot(SNAPSHOT, otherTopic, clock.instant().plus(
+                Duration.ofDays(7)).toString()));
+        assertEquals("FAILED_PRECONDITION",
+                assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null)).getGcpStatus());
+        assertNull(service.createSubscription(NEW_SUB, TOPIC, 10).getTopicCreationId());
+
+        service.deleteTopic(TOPIC);
+        service.createTopic(TOPIC);
+
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(NEW_SUB));
+    }
+
+    @Test
+    void subscriptionAndSnapshotKeepTheTopicTheyWereCreatedOnThroughStorage() {
+        ObjectMapper mapper = CoreJackson.jsonMapper();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        service.updateTopic(TOPIC, Map.of("team", "a"), null, null, List.of("labels"));
+
+        StoredTopic topic = mapper.readValue(mapper.writeValueAsString(service.getTopic(TOPIC)), StoredTopic.class);
+        StoredSubscription subscription = mapper.readValue(
+                mapper.writeValueAsString(service.getSubscription(SUB)), StoredSubscription.class);
+        StoredSnapshot snapshot = mapper.readValue(
+                mapper.writeValueAsString(service.getSnapshot(SNAPSHOT)), StoredSnapshot.class);
+
+        assertNotNull(topic.getCreationId());
+        assertEquals(topic.getCreationId(), subscription.getTopicCreationId());
+        assertEquals(topic.getCreationId(), snapshot.getTopicCreationId());
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void subscriptionCreatedWhileItsTopicIsDeletedIsOnTheDeletedTopic(boolean createdAgain) {
+        InterleavingStore<StoredSubscription> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        subStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        // The create has found the topic and has not stored the subscription yet.
+        store.beforeNextPut = () -> {
+            service.deleteTopic(TOPIC);
+            if (createdAgain) {
+                service.createTopic(TOPIC);
+            }
+        };
+
+        service.createSubscription(SUB, TOPIC, 10);
+
+        assertNull(store.beforeNextPut);
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        if (createdAgain) {
+            assertTrue(service.listTopicSubscriptions(TOPIC).isEmpty());
+            publish("later");
+            assertTrue(service.pull(SUB, 10).isEmpty());
+        }
+    }
+
+    @ParameterizedTest(name = "topic created again: {0}")
+    @ValueSource(booleans = {false, true})
+    void snapshotCreatedWhileItsTopicIsDeletedIsOnTheDeletedTopic(boolean createdAgain) {
+        InterleavingStore<StoredSnapshot> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        snapshotStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        // The create has found the subscription on its topic and has not stored the snapshot yet.
+        store.beforeNextPut = () -> {
+            service.deleteTopic(TOPIC);
+            if (createdAgain) {
+                service.createTopic(TOPIC);
+            }
+        };
+
+        StoredSnapshot snapshot = service.createSnapshot(SNAPSHOT, SUB, null);
+
+        assertNull(store.beforeNextPut);
+        assertEquals(PubSubService.DELETED_TOPIC, service.servedTopic(snapshot));
+        if (createdAgain) {
+            assertTrue(service.listTopicSnapshots(TOPIC).isEmpty());
+            publish("later");
+            service.seek(SUB, SNAPSHOT, null);
+            assertTrue(service.pull(SUB, 10).isEmpty());
+        }
+    }
+
+    @Test
+    void messagePublishedWhileItsTopicIsDeletedAndCreatedAgainGoesToTheDeletedTopic() {
+        InterleavingStore<StoredTopic> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        topicStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        // The publish has found the topic and has not looked for its subscriptions and snapshots yet.
+        store.afterNextGet = () -> {
+            service.deleteTopic(TOPIC);
+            service.createTopic(TOPIC);
+            service.createSubscription(NEW_SUB, TOPIC, 10);
+        };
+
+        publish("raced");
+
+        assertNull(store.afterNextGet);
+        assertTrue(service.pull(NEW_SUB, 10).isEmpty());
+        List<ReceivedMessage> received = service.pull(SUB, 10);
+        assertEquals(List.of("raced"), dataOf(received));
+        // The snapshot of the deleted topic retained it too.
+        service.acknowledge(SUB, received.stream().map(ReceivedMessage::getAckId).toList());
+        service.seek(SUB, SNAPSHOT, null);
+        assertEquals(List.of("raced"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
+    void topicCreateWaitsForAnotherCreateOfItsNameAndIsRefused() throws Exception {
+        PausableTopicStore store = pausableTopicStore();
+        store.armPause();
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> secondWaitsForFirst(store,
+                () -> service.createTopic(TOPIC), () -> service.createTopic(TOPIC)));
+
+        GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+        assertEquals("ALREADY_EXISTS", cause.getGcpStatus());
+        service.createSubscription(SUB, TOPIC, 10);
+        assertEquals(TOPIC, servedTopicOfSubscription(SUB));
+    }
+
+    static Stream<Arguments> topicUpdates() {
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Topic.newBuilder().putLabels("team", "a").build(),
+                        FieldMask.newBuilder().addPaths("labels").build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Map.of("team", "a"), null, null, List.of("labels"))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("topicUpdates")
+    void topicDeleteWaitsForAnUpdateSoTheUpdateCannotStoreTheTopicAgain(String name, Consumer<PubSubService> update)
+            throws Exception {
+        PausableTopicStore store = pausableTopicStore();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        store.armPause();
+
+        secondWaitsForFirst(store, () -> update.accept(service), () -> service.deleteTopic(TOPIC));
+
+        assertThrows(GcpException.class, () -> service.getTopic(TOPIC));
+        service.createTopic(TOPIC);
+        service.createSubscription(NEW_SUB, TOPIC, 10);
+        assertEquals(PubSubService.DELETED_TOPIC, servedTopicOfSubscription(SUB));
+        assertEquals(TOPIC, servedTopicOfSubscription(NEW_SUB));
+    }
+
+    private PausableTopicStore pausableTopicStore() {
+        PausableTopicStore store = new PausableTopicStore();
+        service.shutdownExecutors();
+        topicStore = store;
+        service = newService(PUSH_TIMEOUT);
+        return store;
+    }
+
+    /** Starts the second call while the first is inside its put, and checks that it waits. */
+    private static void secondWaitsForFirst(PausableTopicStore store, Runnable first, Runnable second)
+            throws Exception {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<?> firstCall = executor.submit(first);
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> secondCall;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), "the first call never reached its put");
+                secondCall = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    second.run();
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, secondCall);
+                assertFalse(secondCall.isDone(), "the second call ran while the first held the topic");
+            } finally {
+                store.release.countDown();
+            }
+            firstCall.get(5, TimeUnit.SECONDS);
+            secondCall.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Holds one put until the test releases it. */
+    private static final class PausableTopicStore extends InMemoryStorage<String, StoredTopic> {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean armed = new AtomicBoolean();
+
+        void armPause() {
+            armed.set(true);
+        }
+
+        @Override
+        public void put(String key, StoredTopic value) {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                await(release);
+            }
+            super.put(key, value);
+        }
+    }
+
+    /** Runs a step once on the calling thread, right before the next write or right after the next read. */
+    private static final class InterleavingStore<V> extends InMemoryStorage<String, V> {
+        Runnable beforeNextPut;
+        Runnable afterNextGet;
+
+        @Override
+        public void put(String key, V value) {
+            Runnable step = beforeNextPut;
+            beforeNextPut = null;
+            if (step != null) {
+                step.run();
+            }
+            super.put(key, value);
+        }
+
+        @Override
+        public Optional<V> get(String key) {
+            Optional<V> value = super.get(key);
+            Runnable step = afterNextGet;
+            afterNextGet = null;
+            if (step != null) {
+                step.run();
+            }
+            return value;
+        }
+    }
+
     // ── Seek to a snapshot ─────────────────────────────────────────────────────
 
     private static final String TOPIC = "projects/p1/topics/t1";
     private static final String SUB = "projects/p1/subscriptions/s1";
     private static final String SNAPSHOT = "projects/p1/snapshots/snap";
+
+    @Test
+    void snapshotCreatedWithoutANameIsNamedAfterItsSubscription() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("a");
+
+        StoredSnapshot unnamed = service.createSnapshot("", SUB, Map.of("team", "a"));
+        StoredSnapshot other = service.createSnapshot(null, SUB, null);
+
+        assertTrue(unnamed.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), unnamed.getName());
+        assertTrue(other.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), other.getName());
+        assertNotEquals(unnamed.getName(), other.getName());
+        assertEquals(TOPIC, unnamed.getTopic());
+        assertEquals(Map.of("team", "a"), service.getSnapshot(unnamed.getName()).getLabels());
+        service.acknowledge(SUB, List.of(pullOne(SUB).getAckId()));
+        service.seek(SUB, unnamed.getName(), null);
+        assertEquals(List.of("a"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
+    void snapshotCreatedWithoutANameSkipsANameThatIsTaken() {
+        Iterator<Long> suffixes = List.of(1L, 1L, 1L, 2L).iterator();
+        service.shutdownExecutors();
+        retryExecutor = new RecordingRetryExecutor();
+        service = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(), iamService, clock,
+                retryExecutor, null) {
+            @Override
+            long snapshotSuffix() {
+                return suffixes.next();
+            }
+        };
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+
+        assertEquals("projects/p1/snapshots/s1-0000000000000001", service.createSnapshot("", SUB, null).getName());
+        assertEquals("projects/p1/snapshots/s1-0000000000000002", service.createSnapshot("", SUB, null).getName());
+        assertFalse(suffixes.hasNext());
+    }
+
+    @Test
+    void snapshotWithoutANameNeedsASubscriptionThatExistsInAProject() {
+        service.createTopic(TOPIC);
+        service.createSubscription("odd", TOPIC, 10);
+
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.createSnapshot("", "projects/p1/subscriptions/none", null));
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+        GcpException noProject = assertThrows(GcpException.class, () -> service.createSnapshot("", "odd", null));
+        assertEquals("INVALID_ARGUMENT", noProject.getGcpStatus());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+    }
 
     @Test
     void seekToSnapshotRestoresMessagesAckedSinceIt() {
@@ -2683,7 +3229,8 @@ class PubSubServiceTest {
 
         GcpException e = assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null));
 
-        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals("FAILED_PRECONDITION", e.getGcpStatus());
+        assertEquals(anotherTopic(TOPIC, "projects/p1/topics/other"), e.getMessage());
         assertEquals(List.of("kept"), dataOf(service.pull(SUB, 10)));
     }
 
@@ -2880,10 +3427,9 @@ class PubSubServiceTest {
     void aSnapshotTakenBeforeAnyPullAfterARestartCapturesTheQueue() {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
-        PubSubService restarted = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(),
+        PubSubService restarted = new PubSubService(topicStore, subStore, new InMemoryStorage<>(),
                 iamService, clock);
         try {
-            restarted.createTopic(TOPIC);
             restarted.publish(TOPIC, List.of(PubsubMessage.newBuilder()
                     .setData(ByteString.copyFromUtf8("queued")).build()));
             restarted.createSnapshot(SNAPSHOT, SUB, null);
@@ -2973,6 +3519,731 @@ class PubSubServiceTest {
         return stack.length > 0
                 && stack[0].getClassName().equals(PubSubService.class.getName())
                 && stack[0].getMethodName().equals("seek");
+    }
+
+    private static final String BQ_SUB = "projects/p1/subscriptions/bq";
+    private static final String BQ_TOPIC = "projects/p1/topics/t1";
+    private static final String PUSH_WITH_BIGQUERY =
+            "A subscription cannot have push config set with bigquery config configured.";
+
+    /** Records the tables it is asked about and answers, or fails, as told. */
+    private static final class RecordingExportWriter implements BigQueryExportWriter {
+        final List<String> validated = Collections.synchronizedList(new ArrayList<>());
+        volatile RuntimeException failure;
+        volatile BigQueryConfig.State state = BigQueryConfig.State.ACTIVE;
+
+        @Override
+        public BigQueryConfig.State validate(String subscription, BigQueryExportConfig config) {
+            validated.add(config.table());
+            if (failure != null) {
+                throw failure;
+            }
+            return state;
+        }
+    }
+
+    private RecordingExportWriter useExportWriter() {
+        RecordingExportWriter writer = new RecordingExportWriter();
+        service.shutdownExecutors();
+        retryExecutor = new RecordingRetryExecutor();
+        service = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(), iamService, clock,
+                retryExecutor, PUSH_TIMEOUT, null, Duration.ZERO, writer);
+        service.createTopic(BQ_TOPIC);
+        return writer;
+    }
+
+    private StoredSubscription createBigQuerySubscription(Map<String, Object> bigQueryConfig) {
+        return service.createSubscription(BQ_SUB, BQ_TOPIC, 10, null, false, null, null, null, bigQueryConfig, null,
+                null, null, 0, false, false);
+    }
+
+    private StoredSubscription createPushSubscription() {
+        return service.createSubscription(BQ_SUB, BQ_TOPIC, 10, null, false, null, null, RACED_HOOK, null, null,
+                null, null, 0, false, false);
+    }
+
+    private static Subscription grpcBigQuery(String table) {
+        return Subscription.newBuilder().setName(BQ_SUB)
+                .setBigqueryConfig(BigQueryConfig.newBuilder().setTable(table).setWriteMetadata(true)).build();
+    }
+
+    private void grpcUpdate(Subscription subscription, String... paths) {
+        service.updateSubscription(subscription, FieldMask.newBuilder().addAllPaths(List.of(paths)).build());
+    }
+
+    private void restUpdate(String pushEndpoint, Map<String, Object> bigQueryConfig, String... paths) {
+        service.updateSubscription(BQ_SUB, 0, null, null, null, null, pushEndpoint, bigQueryConfig, null, null, null,
+                null, null, null, List.of(paths));
+    }
+
+    private static GcpException refused(Executable call) {
+        return assertThrows(GcpException.class, call);
+    }
+
+    @Test
+    void createBigQuerySubscriptionStoresTheKnownKeysChecksTheTableAndStartsActive() {
+        RecordingExportWriter writer = useExportWriter();
+        Map<String, Object> sent = new LinkedHashMap<>();
+        sent.put("table", "p1.d1.t1");
+        sent.put("useTableSchema", true);
+        sent.put("state", "SCHEMA_MISMATCH");
+        sent.put("somethingElse", 1);
+
+        StoredSubscription created = createBigQuerySubscription(sent);
+
+        assertEquals(Map.of("table", "p1.d1.t1", "useTableSchema", true), created.getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1"), writer.validated);
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(created));
+        assertEquals(created.getBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void createWithAnEmptyBigQueryConfigIsAPullSubscriptionAndAsksNothingOfBigQuery() {
+        RecordingExportWriter writer = useExportWriter();
+
+        assertNull(createBigQuerySubscription(Map.of("state", "ACTIVE")).getBigQueryConfig());
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void createRefusesBothSchemaOptionsAndAMalformedTableBeforeAskingBigQuery() {
+        RecordingExportWriter writer = useExportWriter();
+
+        GcpException both = refused(() -> createBigQuerySubscription(
+                Map.of("table", "p1.d1.t1", "useTopicSchema", true, "useTableSchema", true)));
+        GcpException malformed = refused(() -> createBigQuerySubscription(Map.of("table", "d1.t1")));
+        GcpException noTable = refused(() -> createBigQuerySubscription(Map.of("writeMetadata", true)));
+
+        assertEquals("INVALID_ARGUMENT", both.getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", malformed.getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", noTable.getGcpStatus());
+        assertEquals(List.of(), writer.validated);
+        assertThrows(GcpException.class, () -> service.getSubscription(BQ_SUB));
+    }
+
+    @Test
+    void createRefusesPushTogetherWithBigQueryBeforeAskingBigQuery() {
+        RecordingExportWriter writer = useExportWriter();
+
+        GcpException e = refused(() -> service.createSubscription(BQ_SUB, BQ_TOPIC, 10, null, false, null, null,
+                RACED_HOOK, Map.of("table", "p1.d1.t1"), null, null, null, 0, false, false));
+
+        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals(PUSH_WITH_BIGQUERY, e.getMessage());
+        assertEquals(List.of(), writer.validated);
+        assertThrows(GcpException.class, () -> service.getSubscription(BQ_SUB));
+    }
+
+    @Test
+    void createWithAnEmptyPushEndpointAndBigQueryIsAccepted() {
+        useExportWriter();
+
+        StoredSubscription created = service.createSubscription(BQ_SUB, BQ_TOPIC, 10, null, false, null, null, "",
+                Map.of("table", "p1.d1.t1"), null, null, null, 0, false, false);
+
+        assertEquals("p1.d1.t1", created.getBigQueryConfig().get("table"));
+    }
+
+    @Test
+    void createReportsWhatTheTableCheckThrowsAndStoresNothing() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.failure = GcpException.notFound("The BigQuery table or dataset specified cannot be found.");
+
+        GcpException missing = refused(() -> createBigQuerySubscription(Map.of("table", "p1.d1.t1")));
+        writer.failure = GcpException.invalidArgument("schema");
+        GcpException mismatch = refused(() -> createBigQuerySubscription(Map.of("table", "p1.d1.t1")));
+
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+        assertEquals("The BigQuery table or dataset specified cannot be found.", missing.getMessage());
+        assertEquals("INVALID_ARGUMENT", mismatch.getGcpStatus());
+        assertThrows(GcpException.class, () -> service.getSubscription(BQ_SUB));
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(new StoredSubscription(BQ_SUB, BQ_TOPIC, 10)));
+    }
+
+    @Test
+    void createChecksTheTopicAndExactlyOnceDeliveryBeforeTheTable() {
+        RecordingExportWriter writer = useExportWriter();
+
+        GcpException noTopic = refused(() -> service.createSubscription(BQ_SUB, "projects/p1/topics/gone", 10, null,
+                false, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null, 0, false, false));
+        GcpException exactlyOnce = refused(() -> service.createSubscription(BQ_SUB, BQ_TOPIC, 10, null, false,
+                null, null, null, Map.of("table", "p1.d1.t1"), null, null, null, 0, false, true));
+
+        assertEquals("NOT_FOUND", noTopic.getGcpStatus());
+        assertEquals("Topic not found: projects/p1/topics/gone", noTopic.getMessage());
+        assertEquals("A subscription cannot have bigquery config set with exactly once delivery configured.",
+                exactlyOnce.getMessage());
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void aBigQuerySubscriptionIsInThePermissionDeniedStateWhileThereIsNoBigQuery() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+
+        StoredSubscription created = createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(created));
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(service.getSubscription(BQ_SUB)));
+    }
+
+    @Test
+    void theStateBelongsToTheIncarnationAndGoesWithTheSubscription() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        service.deleteSubscription(BQ_SUB);
+        writer.state = BigQueryConfig.State.ACTIVE;
+
+        StoredSubscription recreated = createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(recreated));
+
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+        restUpdate(null, Map.of("table", "p1.d1.t2"), "bigqueryConfig");
+        StoredSubscription current = service.getSubscription(BQ_SUB);
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(current));
+        // Another incarnation under the name does not see it, and detaching drops it.
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(new StoredSubscription(BQ_SUB, BQ_TOPIC, 10)));
+        service.detachSubscription(BQ_SUB);
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(service.getSubscription(BQ_SUB)));
+    }
+
+    @Test
+    void grpcUpdateStoresTheMaskedBigQueryConfigAfterCheckingItsTable() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config");
+
+        assertEquals(Map.of("table", "p1.d1.t1", "writeMetadata", true),
+                service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1"), writer.validated);
+        grpcUpdate(grpcBigQuery("p1.d1.t2"), "bigquery_config");
+        assertEquals("p1.d1.t2", service.getSubscription(BQ_SUB).getBigQueryConfig().get("table"));
+        assertEquals(List.of("p1.d1.t1", "p1.d1.t2"), writer.validated);
+    }
+
+    @Test
+    void grpcUpdateOutsideTheMaskLeavesTheBigQueryConfigAndNeverAsksBigQuery() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        writer.validated.clear();
+
+        grpcUpdate(grpcBigQuery("p1.d1.other").toBuilder().putLabels("env", "ci").build(), "labels");
+
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(Map.of("env", "ci"), service.getSubscription(BQ_SUB).getLabels());
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void grpcUpdateThatClearsTheBigQueryConfigMakesAPullSubscription() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        writer.validated.clear();
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).build(), "bigquery_config");
+
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertNull(stored.getBigQueryConfig());
+        assertEquals(BigQueryConfig.State.ACTIVE, service.bigQueryState(stored));
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void anUpdateWithAnInvalidOrMissingTableChangesNothing() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        Map<String, Object> before = service.getSubscription(BQ_SUB).getBigQueryConfig();
+
+        GcpException both = refused(() -> restUpdate(null,
+                Map.of("table", "p1.d1.t2", "useTopicSchema", true, "useTableSchema", true), "bigqueryConfig"));
+        GcpException malformed = refused(() -> grpcUpdate(grpcBigQuery("t2"), "bigquery_config"));
+        writer.failure = GcpException.notFound("The BigQuery table or dataset specified cannot be found.");
+        GcpException missing = refused(() -> grpcUpdate(grpcBigQuery("p1.d1.t2"), "bigquery_config"));
+        writer.failure = GcpException.invalidArgument("schema");
+        GcpException mismatch = refused(() -> restUpdate(null, Map.of("table", "p1.d1.t2"), "bigqueryConfig"));
+
+        assertEquals("INVALID_ARGUMENT", both.getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", malformed.getGcpStatus());
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", mismatch.getGcpStatus());
+        assertEquals(before, service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void restUpdateStoresOnlyTheKnownKeysOfTheMaskedConfigAndAWholeReplaceDoesToo() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        restUpdate(null, Map.of("table", "p1.d1.t1", "state", "NOT_FOUND"), "bigqueryConfig");
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+
+        restUpdate(null, Map.of("table", "p1.d1.t2", "dropUnknownFields", true, "x", 1));
+        assertEquals(Map.of("table", "p1.d1.t2", "dropUnknownFields", true),
+                service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1", "p1.d1.t2"), writer.validated);
+
+        restUpdate(null, null, "bigqueryConfig");
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    private Map<String, Object> richBigQueryConfig() {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("table", "p1.d1.t1");
+        config.put("useTableSchema", true);
+        config.put("dropUnknownFields", true);
+        config.put("serviceAccountEmail", "sa@x");
+        return config;
+    }
+
+    @Test
+    void grpcChildMaskChangesOnlyTheNamedFieldAndKeepsTheTableAndTheOtherFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        // The request carries another table, which the mask does not name.
+        grpcUpdate(grpcBigQuery("p1.d1.other"), "bigquery_config.write_metadata");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("writeMetadata", true);
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1"), writer.validated);
+    }
+
+    @Test
+    void grpcChildMaskOnTheTableAloneKeepsTheStoredFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        grpcUpdate(grpcBigQuery("p1.d1.t2"), "bigquery_config.table");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("table", "p1.d1.t2");
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t2"), writer.validated);
+    }
+
+    @Test
+    void grpcMaskOfTheOutputOnlyStateChangesNothingAndNeverClearsTheConfig() {
+        RecordingExportWriter writer = useExportWriter();
+        writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+        writer.state = BigQueryConfig.State.ACTIVE;
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).build(), "bigquery_config.state");
+
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertEquals(richBigQueryConfig(), stored.getBigQueryConfig());
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(stored));
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void grpcChildMaskOnASubscriptionWithoutAConfigMergesOntoAnEmptyOne() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        GcpException noTable = refused(() -> grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config.write_metadata"));
+        assertEquals("INVALID_ARGUMENT", noTable.getGcpStatus());
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+
+        grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config.table");
+
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void grpcChildMaskThatLeavesNoValidTableIsRefusedAndChangesNothing() {
+        useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+
+        GcpException e = refused(() -> grpcUpdate(
+                Subscription.newBuilder().setName(BQ_SUB).setBigqueryConfig(BigQueryConfig.getDefaultInstance()).build(),
+                "bigquery_config.table"));
+
+        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void restChildMaskChangesOnlyTheNamedFieldAndKeepsTheTableAndTheOtherFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        // The body carries another table, which the mask does not name; both spellings of the mask are read.
+        restUpdate(null, Map.of("table", "p1.d1.other", "writeMetadata", true), "bigqueryConfig.writeMetadata");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("writeMetadata", true);
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        restUpdate(null, Map.of("writeMetadata", false), "bigquery_config.write_metadata");
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t1", "p1.d1.t1"), writer.validated);
+    }
+
+    @Test
+    void restChildMaskOnTheTableAloneKeepsTheStoredFlags() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        restUpdate(null, Map.of("table", "p1.d1.t2", "writeMetadata", true), "bigqueryConfig.table");
+
+        Map<String, Object> expected = richBigQueryConfig();
+        expected.put("table", "p1.d1.t2");
+        assertEquals(expected, service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of("p1.d1.t2"), writer.validated);
+    }
+
+    @Test
+    void restMaskOfTheOutputOnlyStateChangesNothingAndNeverClearsTheConfig() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+        writer.validated.clear();
+
+        restUpdate(null, Map.of("state", "ACTIVE"), "bigqueryConfig.state");
+        restUpdate(null, null, "bigqueryConfig.state");
+
+        assertEquals(richBigQueryConfig(), service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+    }
+
+    @Test
+    void restChildMaskOnASubscriptionWithoutAConfigMergesOntoAnEmptyOne() {
+        RecordingExportWriter writer = useExportWriter();
+        service.createSubscription(BQ_SUB, BQ_TOPIC, 10);
+
+        GcpException noTable = refused(() -> restUpdate(null, Map.of("writeMetadata", true),
+                "bigqueryConfig.writeMetadata"));
+        assertEquals("INVALID_ARGUMENT", noTable.getGcpStatus());
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(List.of(), writer.validated);
+
+        restUpdate(null, Map.of("table", "p1.d1.t1"), "bigqueryConfig.table");
+
+        assertEquals(Map.of("table", "p1.d1.t1"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void aRootMaskStillReplacesTheWholeConfigAndAnUnsentRootClearsIt() {
+        useExportWriter();
+        createBigQuerySubscription(richBigQueryConfig());
+
+        restUpdate(null, Map.of("table", "p1.d1.t2"), "bigqueryConfig");
+        assertEquals(Map.of("table", "p1.d1.t2"), service.getSubscription(BQ_SUB).getBigQueryConfig());
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).build(), "bigquery_config");
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+    }
+
+    @Test
+    void aStoredConfigOfAnOlderVersionWithNoKnownKeyStillCountsAsBigQueryForAPushUpdate() {
+        useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        // A version that kept the state in the map.
+        StoredSubscription legacy = subStore.get(BQ_SUB).orElseThrow();
+        legacy.setBigQueryConfig(new LinkedHashMap<>(Map.of("state", "ACTIVE")));
+        subStore.put(BQ_SUB, legacy);
+
+        GcpException grpc = refused(() -> grpcUpdate(Subscription.newBuilder().setName(BQ_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(), "push_config"));
+        GcpException rest = refused(() -> restUpdate(RACED_HOOK, null, "pushConfig"));
+        GcpException modify = refused(() -> service.modifyPushConfig(BQ_SUB, RACED_HOOK, null));
+
+        assertEquals("INVALID_ARGUMENT", grpc.getGcpStatus());
+        assertEquals(PUSH_WITH_BIGQUERY, grpc.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, rest.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, modify.getMessage());
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("endsOfASubscription")
+    void aDeleteOrDetachThatRacesARecreateLeavesTheStateOfTheNewSubscription(
+            String name, Consumer<PubSubService> end) throws Exception {
+        PausableSubscriptionStore store = new PausableSubscriptionStore();
+        RecordingExportWriter writer = useExportWriter();
+        service.shutdownExecutors();
+        subStore = store;
+        service = new PubSubService(new InMemoryStorage<>(), subStore, new InMemoryStorage<>(), iamService, clock,
+                new RecordingRetryExecutor(), PUSH_TIMEOUT, null, Duration.ZERO, writer);
+        service.createTopic(BQ_TOPIC);
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        store.armEndPause();
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            // The end has removed the subscription from the store and not its state yet.
+            Future<?> endCall = executor.submit(() -> end.accept(service));
+            try {
+                assertTrue(store.endEntered.await(5, TimeUnit.SECONDS), name + " never reached the store");
+                if (name.equals("detach")) {
+                    service.deleteSubscription(BQ_SUB);
+                }
+                writer.state = BigQueryConfig.State.PERMISSION_DENIED;
+                createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+            } finally {
+                store.endRelease.countDown();
+            }
+            endCall.get(5, TimeUnit.SECONDS);
+        }
+
+        assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(service.getSubscription(BQ_SUB)));
+    }
+
+    static Stream<Arguments> endsOfASubscription() {
+        return Stream.of(
+                Arguments.of("delete", (Consumer<PubSubService>) s -> s.deleteSubscription(BQ_SUB)),
+                Arguments.of("detach", (Consumer<PubSubService>) s -> s.detachSubscription(BQ_SUB)));
+    }
+
+    @Test
+    void updateThatSetsBigQueryOnAPushSubscriptionIsRefusedUnlessItClearsThePushEndpoint() {
+        RecordingExportWriter writer = useExportWriter();
+        createPushSubscription();
+
+        GcpException grpc = refused(() -> grpcUpdate(grpcBigQuery("p1.d1.t1"), "bigquery_config"));
+        GcpException rest = refused(() -> restUpdate(null, Map.of("table", "p1.d1.t1"), "bigqueryConfig"));
+
+        assertEquals("INVALID_ARGUMENT", grpc.getGcpStatus());
+        assertEquals(PUSH_WITH_BIGQUERY, grpc.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, rest.getMessage());
+        assertEquals(List.of(), writer.validated);
+        assertNull(service.getSubscription(BQ_SUB).getBigQueryConfig());
+        assertEquals(RACED_HOOK, service.getSubscription(BQ_SUB).getPushEndpoint());
+
+        // The same update takes the push endpoint away.
+        grpcUpdate(grpcBigQuery("p1.d1.t1").toBuilder().setPushConfig(PushConfig.getDefaultInstance()).build(),
+                "bigquery_config", "push_config");
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertEquals("p1.d1.t1", stored.getBigQueryConfig().get("table"));
+        assertFalse(stored.hasPushEndpoint());
+    }
+
+    @Test
+    void restUpdateThatSetsBigQueryAndClearsThePushEndpointIsAccepted() {
+        useExportWriter();
+        createPushSubscription();
+
+        restUpdate("", Map.of("table", "p1.d1.t1"), "bigqueryConfig", "pushConfig");
+
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertEquals("p1.d1.t1", stored.getBigQueryConfig().get("table"));
+        assertFalse(stored.hasPushEndpoint());
+    }
+
+    @Test
+    void updateThatSetsAPushEndpointOnABigQuerySubscriptionIsRefusedUnlessItClearsTheConfig() {
+        RecordingExportWriter writer = useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        writer.validated.clear();
+
+        GcpException grpc = refused(() -> grpcUpdate(Subscription.newBuilder().setName(BQ_SUB)
+                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(), "push_config"));
+        GcpException rest = refused(() -> restUpdate(RACED_HOOK, null, "pushConfig"));
+        GcpException whole = refused(() -> restUpdate(RACED_HOOK, Map.of("table", "p1.d1.t1")));
+
+        assertEquals(PUSH_WITH_BIGQUERY, grpc.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, rest.getMessage());
+        assertEquals("INVALID_ARGUMENT", whole.getGcpStatus());
+        // A push change does not look the table up again.
+        assertEquals(List.of(), writer.validated);
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+        assertEquals("p1.d1.t1", service.getSubscription(BQ_SUB).getBigQueryConfig().get("table"));
+
+        // The same update takes the BigQuery config away.
+        restUpdate(RACED_HOOK, null, "pushConfig", "bigqueryConfig");
+        StoredSubscription stored = service.getSubscription(BQ_SUB);
+        assertNull(stored.getBigQueryConfig());
+        assertEquals(RACED_HOOK, stored.getPushEndpoint());
+    }
+
+    @Test
+    void anUpdateThatLeavesPushAndBigQueryAloneIsNotRefusedForAStoredPair() {
+        useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+        // A version without the check could store this.
+        StoredSubscription saved = subStore.get(BQ_SUB).orElseThrow();
+        saved.setPushEndpoint(RACED_HOOK);
+        subStore.put(BQ_SUB, saved);
+
+        grpcUpdate(Subscription.newBuilder().setName(BQ_SUB).putLabels("env", "ci").build(), "labels");
+
+        assertEquals(Map.of("env", "ci"), service.getSubscription(BQ_SUB).getLabels());
+    }
+
+    @Test
+    void modifyPushConfigWithAnEndpointOnABigQuerySubscriptionIsRefused() {
+        useExportWriter();
+        createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+
+        GcpException e = refused(() -> service.modifyPushConfig(BQ_SUB, RACED_HOOK, null));
+        GcpException viaProto = refused(() -> service.modifyPushConfig(BQ_SUB,
+                PushConfig.newBuilder().setPushEndpoint(RACED_HOOK).build()));
+
+        assertEquals("INVALID_ARGUMENT", e.getGcpStatus());
+        assertEquals(PUSH_WITH_BIGQUERY, e.getMessage());
+        assertEquals(PUSH_WITH_BIGQUERY, viaProto.getMessage());
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+        // An empty endpoint is a pull configuration, which a BigQuery subscription keeps.
+        service.modifyPushConfig(BQ_SUB, "", null);
+        assertEquals("p1.d1.t1", service.getSubscription(BQ_SUB).getBigQueryConfig().get("table"));
+    }
+
+    static Stream<Arguments> pushAgainstBigQuery() {
+        List<SubscriptionChange> bigQuery = List.of(
+                new SubscriptionChange("BigQuery by gRPC update", false, true, s -> s.updateSubscription(
+                        grpcBigQuery("p1.d1.t1").toBuilder().setName(RACED_SUB).build(),
+                        FieldMask.newBuilder().addPaths("bigquery_config").build())),
+                new SubscriptionChange("BigQuery by REST update", false, true, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null,
+                        null, null, null, List.of("bigqueryConfig"))));
+        List<SubscriptionChange> push = List.of(
+                new SubscriptionChange("push by ModifyPushConfig", false, false,
+                        s -> s.modifyPushConfig(RACED_SUB, RACED_HOOK, null)),
+                new SubscriptionChange("push by gRPC update", false, false, s -> s.updateSubscription(
+                        Subscription.newBuilder().setName(RACED_SUB)
+                                .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(),
+                        FieldMask.newBuilder().addPaths("push_config").build())),
+                new SubscriptionChange("push by REST update", false, false, s -> s.updateSubscription(
+                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null, null,
+                        List.of("pushConfig"))));
+        return bigQuery.stream().flatMap(b -> push.stream().flatMap(
+                p -> Stream.of(Arguments.of(b, p), Arguments.of(p, b))));
+    }
+
+    @ParameterizedTest(name = "{0}, then {1}")
+    @MethodSource("pushAgainstBigQuery")
+    void changeThatWouldPairPushWithBigQueryWaitsForTheOtherAndIsRefused(
+            SubscriptionChange first, SubscriptionChange second) throws Exception {
+        PausableSubscriptionStore store = new PausableSubscriptionStore();
+        service.shutdownExecutors();
+        subStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic("projects/p1/topics/t1");
+        service.createSubscription(RACED_SUB, "projects/p1/topics/t1", 10);
+        store.armPause();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            // The first call has passed the check and has not stored its change yet.
+            Future<?> firstCall = executor.submit(() -> first.call().accept(service));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            Future<?> secondCall;
+            try {
+                assertTrue(store.entered.await(5, TimeUnit.SECONDS), first + " never reached its put");
+                secondCall = executor.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    second.call().accept(service);
+                });
+                ThreadStates.awaitBlockedOrDone(secondThread, secondCall);
+                assertFalse(secondCall.isDone(), second + " ran while " + first + " held the subscription");
+            } finally {
+                store.release.countDown();
+            }
+            firstCall.get(5, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> secondCall.get(5, TimeUnit.SECONDS));
+            GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+            assertEquals("INVALID_ARGUMENT", cause.getGcpStatus());
+            assertEquals(PUSH_WITH_BIGQUERY, cause.getMessage());
+        }
+
+        StoredSubscription stored = service.getSubscription(RACED_SUB);
+        assertEquals(first.bigQuery(), stored.getBigQueryConfig() != null);
+        assertEquals(!first.bigQuery(), stored.hasPushEndpoint());
+    }
+
+    private static final String RACED_SUB = "projects/p1/subscriptions/raced";
+    private static final String RACED_HOOK = "http://127.0.0.1:1/hook";
+
+    /** A call that turns exactly-once delivery on, or one that sets a push endpoint or a BigQuery config. */
+    private record SubscriptionChange(String name, boolean exactlyOnce, boolean bigQuery,
+            Consumer<PubSubService> call) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    /**
+     * Subscription store that behaves like a persistent backend: reads and writes hand out deep copies, so a
+     * stale copy held by a paused writer stays stale. The first put after {@link #armPause()} signals
+     * {@link #entered} and waits for {@link #release} before storing.
+     */
+    private static final class PausableSubscriptionStore extends InMemoryStorage<String, StoredSubscription> {
+        private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final CountDownLatch endEntered = new CountDownLatch(1);
+        final CountDownLatch endRelease = new CountDownLatch(1);
+        private final AtomicBoolean armed = new AtomicBoolean();
+        private final AtomicBoolean endArmed = new AtomicBoolean();
+
+        void armPause() {
+            armed.set(true);
+        }
+
+        /** Pauses the first delete after it has removed the entry, or the first detaching put after it stored it. */
+        void armEndPause() {
+            endArmed.set(true);
+        }
+
+        @Override
+        public void delete(String key) {
+            super.delete(key);
+            pauseEnd();
+        }
+
+        private void pauseEnd() {
+            if (endArmed.compareAndSet(true, false)) {
+                endEntered.countDown();
+                try {
+                    assertTrue(endRelease.await(5, TimeUnit.SECONDS), "paused end was never released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+
+        @Override
+        public void put(String key, StoredSubscription value) {
+            if (armed.compareAndSet(true, false)) {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS), "paused put was never released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            super.put(key, copy(value));
+            if (value.isDetached()) {
+                pauseEnd();
+            }
+        }
+
+        @Override
+        public Optional<StoredSubscription> get(String key) {
+            return super.get(key).map(PausableSubscriptionStore::copy);
+        }
+
+        @Override
+        public List<StoredSubscription> scan(Predicate<String> keyFilter) {
+            return super.scan(keyFilter).stream().map(PausableSubscriptionStore::copy).toList();
+        }
+
+        private static StoredSubscription copy(StoredSubscription subscription) {
+            return MAPPER.readValue(MAPPER.writeValueAsString(subscription), StoredSubscription.class);
+        }
     }
 
     private static void await(CountDownLatch latch) {

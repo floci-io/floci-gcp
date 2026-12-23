@@ -1,10 +1,86 @@
 package io.floci.gcp.services.bigtable;
 
 import com.google.bigtable.admin.v2.BigtableTableAdminGrpc;
+import com.google.bigtable.admin.v2.CheckConsistencyRequest;
+import com.google.bigtable.admin.v2.CheckConsistencyResponse;
+import com.google.bigtable.admin.v2.CreateTableRequest;
+import com.google.bigtable.admin.v2.DeleteTableRequest;
+import com.google.bigtable.admin.v2.DropRowRangeRequest;
+import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
+import com.google.bigtable.admin.v2.GenerateConsistencyTokenResponse;
+import com.google.bigtable.admin.v2.GetTableRequest;
+import com.google.bigtable.admin.v2.ListTablesRequest;
+import com.google.bigtable.admin.v2.ListTablesResponse;
+import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
+import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.UpdateTableRequest;
+import com.google.longrunning.Operation;
+import com.google.protobuf.Empty;
+import io.floci.gcp.core.common.GcpGrpcController;
+import io.grpc.stub.StreamObserver;
 
-/** {@code google.bigtable.admin.v2.BigtableTableAdmin}. Methods not overridden answer UNIMPLEMENTED. */
+/**
+ * {@code google.bigtable.admin.v2.BigtableTableAdmin}. Methods not overridden answer UNIMPLEMENTED. Every method runs
+ * on a worker thread: it takes table locks, and may rewrite or drop every row of a table.
+ */
 public class BigtableTableAdminController extends BigtableTableAdminGrpc.BigtableTableAdminImplBase {
 
-    BigtableTableAdminController() {
+    private final BigtableTableService tables;
+
+    BigtableTableAdminController(BigtableTableService tables) {
+        this.tables = tables;
+    }
+
+    @Override
+    public void createTable(CreateTableRequest request, StreamObserver<Table> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.createTable(request));
+    }
+
+    @Override
+    public void getTable(GetTableRequest request, StreamObserver<Table> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.getTable(request));
+    }
+
+    @Override
+    public void listTables(ListTablesRequest request, StreamObserver<ListTablesResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.listTables(request));
+    }
+
+    @Override
+    public void updateTable(UpdateTableRequest request, StreamObserver<Operation> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.updateTable(request));
+    }
+
+    @Override
+    public void deleteTable(DeleteTableRequest request, StreamObserver<Empty> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> {
+            tables.deleteTable(request);
+            return Empty.getDefaultInstance();
+        });
+    }
+
+    @Override
+    public void modifyColumnFamilies(ModifyColumnFamiliesRequest request, StreamObserver<Table> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.modifyColumnFamilies(request));
+    }
+
+    @Override
+    public void dropRowRange(DropRowRangeRequest request, StreamObserver<Empty> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> {
+            tables.dropRowRange(request);
+            return Empty.getDefaultInstance();
+        });
+    }
+
+    @Override
+    public void generateConsistencyToken(GenerateConsistencyTokenRequest request,
+            StreamObserver<GenerateConsistencyTokenResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.generateConsistencyToken(request));
+    }
+
+    @Override
+    public void checkConsistency(CheckConsistencyRequest request,
+            StreamObserver<CheckConsistencyResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> tables.checkConsistency(request));
     }
 }

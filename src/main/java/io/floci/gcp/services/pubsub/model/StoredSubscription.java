@@ -13,6 +13,8 @@ public class StoredSubscription {
     private String name;
     private String creationId;
     private String topic;
+    // The creationId of the topic this subscription was created on.
+    private String topicCreationId;
     private int ackDeadlineSeconds = 10;
     private Map<String, String> labels;
     private String filter;
@@ -52,6 +54,9 @@ public class StoredSubscription {
 
     public String getTopic() { return topic; }
     public void setTopic(String topic) { this.topic = topic; }
+
+    public String getTopicCreationId() { return topicCreationId; }
+    public void setTopicCreationId(String topicCreationId) { this.topicCreationId = topicCreationId; }
 
     public int getAckDeadlineSeconds() { return ackDeadlineSeconds; }
     public void setAckDeadlineSeconds(int ackDeadlineSeconds) { this.ackDeadlineSeconds = ackDeadlineSeconds; }

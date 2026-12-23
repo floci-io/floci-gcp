@@ -11,7 +11,7 @@ the Discovery document define): datasets, tables with schemas, `tabledata.insert
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_ENABLED` | `true` | Enable/disable BigQuery |
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a small built-in SQL subset and no Docker container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.1.0` | Image of the SQL engine sidecar |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Image of the SQL engine sidecar |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck instead of starting one. The host may contain an underscore, as in Docker Compose's `floci-duck.<project>_default` |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows from. Only needed when `DUCK_URL` points somewhere the resolved docker host cannot reach, such as another machine |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_TOKEN` | _(none)_ | Bearer token for floci-duck's SQL endpoints. A managed sidecar gets it as `FLOCI_DUCK_TOKEN`; with `DUCK_URL`, set the same token on that sidecar. It travels over plain HTTP, so put a floci-duck at a remote `DUCK_URL` behind TLS or on a trusted network. Visible ASCII only, no spaces. |
@@ -275,6 +275,42 @@ future. Streaming through `tabledata.insertAll` or the Storage Write API into a 
 partition accepts values from 10 years in the past through 1 year in the future. Queries do not
 physically prune partitions, partition expiration is not applied, and `requirePartitionFilter` is
 not enforced.
+
+### Column constraints
+
+A schema field keeps `maxLength`, `precision`, `scale` and `roundingMode`, and returns them from
+`tables.insert`, `get`, `patch` and `update`, and from load-job schemas. `maxLength`, `precision`
+and `scale` are int64 values, written as JSON strings and also accepted as JSON numbers. A schema
+that breaks the rules is rejected with 400 and reason `invalid`: `maxLength` only on `STRING` and
+`BYTES`; `precision`, `scale` and `roundingMode` only on `NUMERIC` and `BIGNUMERIC`; `scale` needs
+`precision`; `NUMERIC` needs `0 <= scale <= 9` and `max(1, scale) <= precision <= scale + 29`;
+`BIGNUMERIC` needs `0 <= scale <= 38` and `max(1, scale) <= precision <= scale + 38` (so
+`NUMERIC(2, 2)` and `BIGNUMERIC(38, 38)` are valid); `roundingMode` is
+`ROUND_HALF_AWAY_FROM_ZERO` (the default) or `ROUND_HALF_EVEN`, and `ROUNDING_MODE_UNSPECIFIED`
+or an empty value counts as not set.
+
+The constraints are enforced when a value is written through `tabledata.insertAll`, the Storage
+Write API, NEWLINE_DELIMITED_JSON load jobs, and query results written to an existing destination
+table:
+
+- `STRING(L)` allows at most `L` Unicode code points, and `BYTES(L)` at most `L` bytes after
+  base64 decoding (a value that is not valid base64 is rejected).
+- `NUMERIC(P, S)` and `BIGNUMERIC(P, S)` round the fractional digits to `S` with the field's
+  rounding mode (`1.125` becomes `1.13` in `NUMERIC(5, 2)` by default) and reject a value with more
+  than `P - S` integer digits after rounding. A `precision` without a `scale` means scale `0`. A
+  `roundingMode` without a `precision` rounds to the type's own scale (9 for `NUMERIC`, 38 for
+  `BIGNUMERIC`) and rejects a value beyond the type's range. Decimal values are checked by their
+  digit counts before any rounding, so an extreme exponent is rejected or becomes `0` at once.
+
+A rejected row is an `insertErrors` entry with reason `invalid` and the field as its location, a
+`FIELDS_ERROR` row error in the Storage Write API, a bad record in a load job, and a failed query
+job. A field without constraints is not validated any further than before. The Storage Write API
+write-stream schema (`view = FULL`) carries `maxLength`, `precision` and `scale`, nested fields
+included.
+
+Not covered yet: DML (`INSERT`/`UPDATE`/`MERGE`), CSV, Parquet and Avro loads, `STRING(10)` style
+parameters in DDL column types, the `data_type` column of `INFORMATION_SCHEMA.COLUMNS`, and the
+decimal types in the Avro read schema.
 
 ## GoogleSQL support
 
@@ -710,12 +746,14 @@ literal   := 'string' | "string" | integer | float | TRUE | FALSE
 
 | Legacy type | Accepted `insertAll` values | Wire encoding |
 |---|---|---|
-| `STRING` | string, number, boolean | as-is |
+| `STRING` | string, number, boolean (at most `maxLength` code points when declared) | as-is |
 | `INTEGER` (`INT64`) | integral number, decimal string | decimal string |
 | `FLOAT` (`FLOAT64`) | number, decimal string | decimal string |
 | `BOOLEAN` (`BOOL`) | boolean, `"true"`/`"false"` | `"true"`/`"false"` |
 | `RECORD` (`STRUCT`) | object (validated against nested fields) | `{f:[...]}` |
 | any + `REPEATED` mode | array of the base type | array of `{v}` |
+| `NUMERIC`, `BIGNUMERIC` with `precision` | number or decimal string, rounded to `scale` | decimal string |
+| `BYTES` with `maxLength` | base64 string of at most `maxLength` bytes | as-is |
 | other (`TIMESTAMP`, `DATE`, ...) | stored/echoed textually | as-is |
 
 ## Deviations from real BigQuery

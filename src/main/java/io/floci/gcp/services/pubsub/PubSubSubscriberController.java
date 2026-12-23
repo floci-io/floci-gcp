@@ -94,7 +94,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     request.getPushConfig().getAttributesMap(),
                     storedBigQueryConfig(request), expirationPolicy,
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
-                    deadLetterPolicy.getDeadLetterTopic(), deadLetterPolicy.getMaxDeliveryAttempts(),
+                    request.hasDeadLetterPolicy() ? deadLetterPolicy.getDeadLetterTopic() : null,
+                    deadLetterPolicy.getMaxDeliveryAttempts(),
                     request.getEnableMessageOrdering(), request.getEnableExactlyOnceDelivery());
             responseObserver.onNext(buildSubscription(stored, PushAttributes.ofCreated(stored)));
             responseObserver.onCompleted();
@@ -521,10 +522,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         }
     }
 
-    private static Snapshot buildSnapshot(StoredSnapshot stored) {
+    private Snapshot buildSnapshot(StoredSnapshot stored) {
         Snapshot.Builder builder = Snapshot.newBuilder()
                 .setName(stored.getName())
-                .setTopic(stored.getTopic());
+                .setTopic(service.servedTopic(stored));
         if (stored.getExpireTime() != null) {
             try {
                 Instant expiry = Instant.parse(stored.getExpireTime());
@@ -540,19 +541,29 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         return builder.build();
     }
 
-    private static Subscription buildSubscription(StoredSubscription stored) {
+    private Subscription buildSubscription(StoredSubscription stored) {
         return buildSubscription(stored, null);
     }
 
-    private static Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
+    private Subscription buildSubscription(StoredSubscription stored, Map<String, String> pushAttributes) {
         Subscription.Builder builder = Subscription.newBuilder()
                 .setName(stored.getName())
-                .setTopic(stored.getTopic())
+                .setTopic(service.servedTopic(stored))
                 .setAckDeadlineSeconds(stored.getAckDeadlineSeconds())
                 .setRetainAckedMessages(stored.isRetainAckedMessages())
                 .setEnableMessageOrdering(stored.isEnableMessageOrdering())
                 .setEnableExactlyOnceDelivery(stored.isEnableExactlyOnceDelivery())
-                .setDetached(stored.isDetached());
+                .setDetached(stored.isDetached())
+                .setState(Subscription.State.ACTIVE);
+        String topicRetention = service.topicMessageRetention(stored);
+        if (topicRetention != null) {
+            try {
+                builder.setTopicMessageRetentionDuration(Durations.parse(topicRetention));
+            } catch (ParseException e) {
+                LOG.debugf(e, "Ignoring invalid message retention duration for the topic of subscription %s: %s",
+                        stored.getName(), topicRetention);
+            }
+        }
         if (stored.getLabels() != null) {
             builder.putAllLabels(stored.getLabels());
         }
@@ -584,7 +595,10 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         }
         if (stored.getBigQueryConfig() != null) {
             Map<String, Object> config = stored.getBigQueryConfig();
-            BigQueryConfig.Builder bigQuery = BigQueryConfig.newBuilder().setState(BigQueryConfig.State.ACTIVE);
+            BigQueryConfig.State bigQueryState = service.bigQueryState(stored);
+            BigQueryConfig.Builder bigQuery = BigQueryConfig.newBuilder().setState(bigQueryState);
+            builder.setState(bigQueryState == BigQueryConfig.State.ACTIVE
+                    ? Subscription.State.ACTIVE : Subscription.State.RESOURCE_ERROR);
             if (config.containsKey("table")) {
                 bigQuery.setTable(stringValue(config, "table"));
             }
@@ -629,30 +643,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     }
 
     private static Map<String, Object> storedBigQueryConfig(Subscription request) {
-        if (!request.hasBigqueryConfig()) {
-            return null;
-        }
-        BigQueryConfig config = request.getBigqueryConfig();
-        Map<String, Object> stored = new LinkedHashMap<>();
-        if (!config.getTable().isEmpty()) {
-            stored.put("table", config.getTable());
-        }
-        if (config.getUseTopicSchema()) {
-            stored.put("useTopicSchema", true);
-        }
-        if (config.getUseTableSchema()) {
-            stored.put("useTableSchema", true);
-        }
-        if (config.getWriteMetadata()) {
-            stored.put("writeMetadata", true);
-        }
-        if (config.getDropUnknownFields()) {
-            stored.put("dropUnknownFields", true);
-        }
-        if (!config.getServiceAccountEmail().isEmpty()) {
-            stored.put("serviceAccountEmail", config.getServiceAccountEmail());
-        }
-        return stored;
+        return request.hasBigqueryConfig() ? BigQueryExportConfig.fromProto(request.getBigqueryConfig()).toStored() : null;
     }
 
     private static Map<String, Object> storedExpirationPolicy(Subscription request) {

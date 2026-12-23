@@ -160,7 +160,10 @@ from its logical operators and regular expressions, field names are case-sensiti
   with `400 INVALID_ARGUMENT`, as Cloud Logging does, and no entry is written. A `null` member counts as unset,
   an empty one as set. Over gRPC the protobuf parser keeps the last member on the wire.
 - Entries are returned ordered by `timestamp` (ascending by default; `order_by: "timestamp desc"`
-  reverses).
+  reverses), and entries with equal timestamps in order of their `insertId`.
+- `ListLogEntries` returns at most 50 entries when `pageSize` is unset or 0, and rejects a negative
+  `pageSize` with `INVALID_ARGUMENT`, as the
+  [entries.list reference](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/list) says.
 - `DeleteLog` removes all entries for a log name (`NOT_FOUND` if the log has no entries).
 
 ## Supported Operations
@@ -597,7 +600,8 @@ QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
 ```
 
 Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address of its own
-client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). With
+client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr` for REST through
+`proxy_pass`, and `grpc_set_header X-Forwarded-For $remote_addr` for gRPC through `grpc_pass`). With
 [TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
 peer is the loopback address.
 

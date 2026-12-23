@@ -105,9 +105,10 @@ public class CloudSqlController {
 
     @GET
     @Path("/operations")
-    public Response listOperations(@QueryParam("maxResults") @DefaultValue("0") int maxResults,
+    public Response listOperations(@QueryParam("instance") String instance,
+                                   @QueryParam("maxResults") @DefaultValue("0") int maxResults,
                                    @QueryParam("pageToken") String pageToken) {
-        return Response.ok(service.listOperations(maxResults, pageToken)).build();
+        return Response.ok(service.listOperations(instance, maxResults, pageToken)).build();
     }
 
     @POST

@@ -116,6 +116,18 @@ class IamAuthorizationRegistryServiceTest {
     }
 
     @Test
+    void orgPolicyReadComesFromTheBasicRolesAndWriteOnlyFromThePolicyAdminRole() {
+        IamRoleCatalog catalog = new IamRoleCatalog(new IamAuthorizationRegistry(adapters));
+        assertTrue(catalog.grants("roles/orgpolicy.policyViewer", "orgpolicy.policy.get"));
+        assertFalse(catalog.grants("roles/orgpolicy.policyViewer", "orgpolicy.policy.set"));
+        assertTrue(catalog.grants("roles/orgpolicy.policyAdmin", "orgpolicy.policy.set"));
+        for (String role : List.of("roles/viewer", "roles/editor", "roles/owner")) {
+            assertTrue(catalog.grants(role, "orgpolicy.policy.get"));
+            assertFalse(catalog.grants(role, "orgpolicy.policy.set"));
+        }
+    }
+
+    @Test
     void childEvaluationIncludesProjectButNeverSiblingPolicies() {
         IamAuthorizationRegistry registry = new IamAuthorizationRegistry(List.of(new ExampleAdapter()));
         IamResource resource = registry.resource("projects/p/examples/e").orElseThrow()

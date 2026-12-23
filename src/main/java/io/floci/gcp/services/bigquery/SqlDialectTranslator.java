@@ -283,6 +283,10 @@ final class SqlDialectTranslator {
 
     /** Decimal literals BigQuery types FLOAT64 here, rendered as DOUBLE; see {@link #typeDecimalLiterals}. */
     private final Set<Token> floatLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Integer literals in arithmetic, rendered as BIGINT so DuckDB does not evaluate them in 32 bits. */
+    private final Set<Token> bigintLiterals = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Unary minus signs rendered inside the BIGINT cast of the literal they negate. */
+    private final Set<Token> absorbedSigns = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean queryResult;
     private boolean scalarUdfBody;
     private boolean scalarUdfNamedTableSource;
@@ -1639,7 +1643,9 @@ final class SqlDialectTranslator {
         rejectScripts();
         collectCteNames();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
+        refuseParameterizedTypedLiterals("; failed to parse CREATE [TEMP] FUNCTION statement");
         rewriteTypedArrayLiterals();
         refuseParameterizedCasts();
         rewriteArraySubscripts();
@@ -3300,7 +3306,9 @@ final class SqlDialectTranslator {
         collectCteNames();
         coerceLowercaseTemporalParameters();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
+        refuseParameterizedTypedLiterals("");
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
@@ -4339,6 +4347,7 @@ final class SqlDialectTranslator {
         collectCteNames();
         coerceLowercaseTemporalParameters();
         typeDecimalLiterals();
+        typeIntegerLiterals();
         castNumericAverages();
         topLevelOutputNames = topLevelOutputNames();
         duplicateOutputNames = duplicateNames(topLevelOutputNames);
@@ -4351,6 +4360,7 @@ final class SqlDialectTranslator {
         rewriteUnpivotStars();
         augmentPivotStarExclusions();
         nameNestedDuplicateOutputs();
+        refuseParameterizedTypedLiterals("");
         rewriteTypedArrayLiterals();
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
@@ -4610,7 +4620,15 @@ final class SqlDialectTranslator {
             }
             Token only = item.getFirst();
             if (item.size() == 1 && only.kind == Kind.NUMBER && only.text.matches("\\d{1,9}")) {
-                items.add(new OrderByItem(Integer.parseInt(only.text), null, null));
+                int position = Integer.parseInt(only.text);
+                // A position counts output columns; a star up to it expands to an unknown number, so its select item
+                // is not known and the names are left out.
+                boolean mapped = position >= 1 && position <= selectList.size()
+                        && selectList.subList(0, position).stream().noneMatch(this::expandsStar);
+                Map<String, List<Token>> fields = !mapped ? null
+                        : selectItemStructFields(selectList.get(position - 1), structAliases, select, depth);
+                items.add(new OrderByItem(position, null, null,
+                        fields == null ? null : declaredNamesBelow(fields, List.of())));
                 continue;
             }
             String column = "_floci_order_" + (items.size() + 1);
@@ -4635,20 +4653,18 @@ final class SqlDialectTranslator {
                 fields = inlined.fields();
                 prefix = inlined.path();
             }
-            Map<List<String>, String> declared = null;
-            if (fields != null) {
-                // Paths below the item's value, as the engine walks its type.
-                declared = new HashMap<>();
-                for (Map.Entry<List<String>, String> entry
-                        : structDeclaredNames.getOrDefault(fields, Map.of()).entrySet()) {
-                    List<String> declaredPath = entry.getKey();
-                    if (declaredPath.size() > prefix.size() && declaredPath.subList(0, prefix.size()).equals(prefix)) {
-                        declared.put(List.copyOf(declaredPath.subList(prefix.size(), declaredPath.size())),
-                                entry.getValue());
+            if (fields == null && path != null) {
+                // An alias over a column, SELECT t.s AS s ... ORDER BY s, is named from the constructor it reads.
+                for (int[] selectItem : selectList) {
+                    if (path.getFirst().equalsIgnoreCase(selectItemAlias(selectItem))) {
+                        fields = selectItemStructFields(selectItem, structAliases, select, depth);
+                        prefix = path.subList(1, path.size()).stream()
+                                .map(segment -> segment.toLowerCase(Locale.ROOT)).toList();
+                        break;
                     }
                 }
             }
-            items.add(new OrderByItem(0, path, column, declared == null ? null : Map.copyOf(declared)));
+            items.add(new OrderByItem(0, path, column, fields == null ? null : declaredNamesBelow(fields, prefix)));
         }
         if (items.isEmpty()) {
             return null;
@@ -4661,6 +4677,61 @@ final class SqlDialectTranslator {
             typingSql = "SELECT *" + replacementStarExclusion + " FROM (" + typingSql + ") AS \"_floci_star_replace\"";
         }
         return new OrderByTypes(List.copyOf(items), typingSql);
+    }
+
+    /**
+     * The declared names of the fields of {@code fields} stored as {@code _field_N}, by path below {@code prefix}, as
+     * the engine walks the type of the value {@code prefix} reads; null when no field there is renamed.
+     */
+    private Map<List<String>, String> declaredNamesBelow(Map<String, List<Token>> fields, List<String> prefix) {
+        Map<List<String>, String> declared = new HashMap<>();
+        for (Map.Entry<List<String>, String> entry : structDeclaredNames.getOrDefault(fields, Map.of()).entrySet()) {
+            List<String> declaredPath = entry.getKey();
+            if (declaredPath.size() > prefix.size() && declaredPath.subList(0, prefix.size()).equals(prefix)) {
+                declared.put(List.copyOf(declaredPath.subList(prefix.size(), declaredPath.size())), entry.getValue());
+            }
+        }
+        return declared.isEmpty() ? null : Map.copyOf(declared);
+    }
+
+    /** The output name of a select item: its alias, or the last part of the path it is; null for any other. */
+    private String selectItemAlias(int[] item) {
+        int as = topLevelAs(item[0], item[1]);
+        int name = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
+        if (name >= 0 && isName(tokens.get(name))) {
+            return tokens.get(name).identifierText();
+        }
+        List<String> path = as >= 0 ? null : identifierPath(significant(item[0], item[1]));
+        return path == null ? null : path.getLast();
+    }
+
+    /**
+     * The fields of the STRUCT a select item returns: its own constructor (a STRUCT select alias), or the STRUCT
+     * column of a source it reads, {@code t.s} or {@code s}; null when neither is known.
+     */
+    private Map<String, List<Token>> selectItemStructFields(int[] item,
+                                                            Map<String, Map<String, List<Token>>> structAliases,
+                                                            int select, int depth) {
+        String alias = selectItemAlias(item);
+        Map<String, List<Token>> own = alias == null ? null : structAliases.get(alias.toLowerCase(Locale.ROOT));
+        if (own != null) {
+            return own;
+        }
+        int as = topLevelAs(item[0], item[1]);
+        List<String> path = identifierPath(significant(item[0], as >= 0 ? as : item[1]));
+        if (path == null || path.size() > 2) {
+            return null;
+        }
+        String column = path.getLast().toLowerCase(Locale.ROOT);
+        for (SourceStructColumns source : sourceStructColumns(select, depth)) {
+            if (path.size() == 1 || source.alias() != null && source.alias().equalsIgnoreCase(path.getFirst())) {
+                Map<String, List<Token>> fields = source.columns().get(column);
+                if (fields != null) {
+                    return fields;
+                }
+            }
+        }
+        return null;
     }
 
     /** The comma separated items of an ORDER BY clause, splitting only outside parentheses, brackets and braces. */
@@ -10113,7 +10184,8 @@ final class SqlDialectTranslator {
                 int head = expressionEnd < 0 ? -1 : nextSignificant(item[0], expressionEnd);
                 if (name < 0 || head < 0 || !isName(tokens.get(name))
                         || !(tokens.get(head).isKeyword("STRUCT") || tokens.get(head).isKeyword("CAST")
-                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("("))) {
+                        || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("(")
+                        || tokens.get(head).isPunct("{"))) {
                     continue;
                 }
                 Map<String, List<Token>> fields = nestedStructFields(significant(item[0], expressionEnd));
@@ -11833,6 +11905,106 @@ final class SqlDialectTranslator {
         }
     }
 
+    /**
+     * DuckDB types a bare integer literal that fits in 32 bits as INTEGER, so arithmetic among literals such as
+     * {@code 2147483647 + 1} overflows. Literals are typed BIGINT only where such arithmetic could leave 32 bits:
+     * a column operand is already BIGINT, and every other literal stays as written.
+     */
+    private void typeIntegerLiterals() {
+        Set<Token> analyzed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int i = 0; i < tokens.size(); i++) {
+            if (integerValue(tokens.get(i)) == null || analyzed.contains(tokens.get(i))) {
+                continue;
+            }
+            int[] group = literalGroup(i);
+            List<int[]> operands = new ArrayList<>();
+            List<String> operators = new ArrayList<>();
+            operandChain(group[0], group[1], operands, operators);
+            int from = 0;
+            for (int k = 0; k <= operators.size(); k++) {
+                if (k == operators.size() || COMPARISON_OPERATORS.contains(operators.get(k))) {
+                    if (k > from) {
+                        typeIfOverflowing(operands.subList(from, k + 1), operators.subList(from, k), analyzed);
+                    }
+                    from = k + 1;
+                }
+            }
+        }
+    }
+
+    /**
+     * Records the literal operands of an arithmetic chain for a BIGINT cast when the product of their magnitudes
+     * plus one, an upper bound of any result computed from them alone, does not fit in 32 bits.
+     */
+    private void typeIfOverflowing(List<int[]> operands, List<String> operators, Set<Token> analyzed) {
+        for (String operator : operators) {
+            if (!ADDITIVE.contains(operator) && !MULTIPLICATIVE.contains(operator)) {
+                return;
+            }
+        }
+        BigInteger limit = BigInteger.valueOf(Integer.MAX_VALUE);
+        List<Integer> literals = new ArrayList<>();
+        BigInteger bound = BigInteger.ONE;
+        for (int[] operand : operands) {
+            for (int position : literalsOfConstantOperand(operand)) {
+                analyzed.add(tokens.get(position));
+                literals.add(position);
+                if (bound.compareTo(limit) <= 0) {
+                    bound = bound.multiply(integerValue(tokens.get(position)).add(BigInteger.ONE));
+                }
+            }
+        }
+        if (bound.compareTo(limit) > 0) {
+            literals.forEach(this::typeAsBigint);
+        }
+    }
+
+    /** The integer literals of an operand made only of them, signs and parentheses; empty for any other operand. */
+    private List<Integer> literalsOfConstantOperand(int[] operand) {
+        List<Integer> literals = new ArrayList<>();
+        for (int position = nextSignificant(operand[0], operand[1] + 1); position >= 0;
+                position = nextSignificant(position + 1, operand[1] + 1)) {
+            Token token = tokens.get(position);
+            if (integerValue(token) != null) {
+                literals.add(position);
+            } else if (!token.isPunct("(") && !token.isPunct(")") && !token.isPunct("+")
+                    && !token.isPunct("-") && !token.isPunct("*") && !token.isPunct("/")) {
+                return List.of();
+            }
+        }
+        return literals;
+    }
+
+    /** The smallest INT64 has no positive BIGINT counterpart, so its minus sign goes inside the cast. */
+    private void typeAsBigint(int position) {
+        Token literal = tokens.get(position);
+        BigInteger value = integerValue(literal);
+        if (value.bitLength() < Long.SIZE) {
+            bigintLiterals.add(literal);
+            return;
+        }
+        int sign = signedStart(position);
+        if (sign != position && tokens.get(sign).isPunct("-")
+                && value.negate().equals(BigInteger.valueOf(Long.MIN_VALUE))) {
+            absorbedSigns.add(tokens.get(sign));
+            bigintLiterals.add(literal);
+        }
+    }
+
+    private BigInteger integerValue(Token token) {
+        if (token.kind != Kind.NUMBER || floatLiterals.contains(token)) {
+            return null;
+        }
+        String text = token.text.toLowerCase(Locale.ROOT);
+        boolean hex = text.startsWith("0x");
+        String digits = hex ? text.substring(2) : text;
+        int radix = hex ? 16 : 10;
+        if (digits.isEmpty() || !digits.chars().allMatch(c -> Character.digit(c, radix) >= 0)) {
+            return null;
+        }
+        return new BigInteger(digits, radix);
+    }
+
     private boolean keepsDecimal(int literal) {
         int next = nextSignificant(literal + 1, tokens.size());
         if (next >= 0 && tokens.get(next).isKeyword("PERCENT") || assignedValue(signedStart(literal), literal)) {
@@ -13144,6 +13316,36 @@ final class SqlDialectTranslator {
                 if (target.get(k).kind == Kind.IDENT && COERCION_TYPE_NAMES.containsKey(target.get(k).upper())
                         && target.get(k + 1).isPunct("(")) {
                     throw invalidQuery("Parameterized types are not allowed in CAST expressions.");
+                }
+            }
+        }
+    }
+
+    /**
+     * BigQuery refuses a parameterized type in a typed literal's declared type, {@code ARRAY<STRING(10)>['a']} or
+     * {@code STRUCT<a STRING(10)>('x')}, before it checks the values, while DuckDB would run it with the parameter
+     * dropped. A literal is recognized as {@link #rewriteTypedArrayLiterals} and
+     * {@link #rewriteTypedStructConstructors} recognize it, before they write it as a CAST, so
+     * {@link #refuseParameterizedCasts} sees only the casts the query wrote. {@code suffix} ends the message, as
+     * BigQuery ends it in a temporary function's body.
+     */
+    private void refuseParameterizedTypedLiterals(String suffix) {
+        for (int i = 0; i < tokens.size(); i++) {
+            boolean array = tokens.get(i).isKeyword("ARRAY");
+            if (!array && !tokens.get(i).isKeyword("STRUCT")) {
+                continue;
+            }
+            int openAngle = nextSignificant(i + 1, tokens.size());
+            int closeAngle = openAngle < 0 || !tokens.get(openAngle).isPunct("<") ? -1 : matchingTypeAngle(openAngle);
+            int value = closeAngle < 0 ? -1 : nextSignificant(closeAngle + 1, tokens.size());
+            if (value < 0 || !tokens.get(value).isPunct(array ? "[" : "(")) {
+                continue;
+            }
+            List<Token> type = significant(openAngle + 1, closeAngle);
+            for (int k = 0; k + 1 < type.size(); k++) {
+                if (type.get(k).kind == Kind.IDENT && COERCION_TYPE_NAMES.containsKey(type.get(k).upper())
+                        && type.get(k + 1).isPunct("(")) {
+                    throw invalidQuery("Parameterized types are not supported in literal value construction" + suffix);
                 }
             }
         }
@@ -15866,6 +16068,15 @@ final class SqlDialectTranslator {
                 remap.forEach((path, key) -> fields.put(path, stored.get(key)));
                 declaredFieldRenames.put(fields, remap);
             }
+            Set<List<String>> typedAnonymous = typedConstructorAnonymousFields.get(tokens.get(start));
+            if (typedAnonymous != null && !fields.isEmpty()) {
+                // A typed constructor's literal, read by a later pass: its _field_N keys and their declared names.
+                anonymousStructFields.put(fields, typedAnonymous);
+                Map<List<String>, String> typedDeclared = typedConstructorDeclaredNames.get(tokens.get(start));
+                if (typedDeclared != null) {
+                    structDeclaredNames.put(fields, typedDeclared);
+                }
+            }
         } else if (tokens.get(start).isKeyword("STRUCT")) {
             int open = nextSignificant(start + 1, last + 1);
             if (open >= 0 && tokens.get(open).isPunct("<")) {
@@ -17185,6 +17396,11 @@ final class SqlDialectTranslator {
                 }
             }
 
+            if (absorbedSigns.contains(t)) {
+                i++;
+                continue;
+            }
+
             if (t.kind == Kind.PUNCT) {
                 if (t.text.equals("(")) {
                     int close = matchingParen(i);
@@ -17246,7 +17462,14 @@ final class SqlDialectTranslator {
             }
 
             if (t.kind == Kind.NUMBER) {
-                out.append(floatLiterals.contains(t) ? "CAST(" + t.text + " AS DOUBLE)" : t.text);
+                if (floatLiterals.contains(t)) {
+                    out.append("CAST(").append(t.text).append(" AS DOUBLE)");
+                } else if (bigintLiterals.contains(t)) {
+                    String sign = integerValue(t).bitLength() < Long.SIZE ? "" : "-";
+                    out.append("CAST(").append(sign).append(t.text).append(" AS BIGINT)");
+                } else {
+                    out.append(t.text);
+                }
                 i++;
                 continue;
             }

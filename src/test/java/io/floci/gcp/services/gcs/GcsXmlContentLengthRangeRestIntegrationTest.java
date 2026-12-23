@@ -67,6 +67,19 @@ class GcsXmlContentLengthRangeRestIntegrationTest {
         given().get("/" + bucket + "/inside.txt").then().statusCode(200).body(equalTo("abc"));
     }
 
+    @Test
+    void spacesAroundTheBoundsDoNotStopAnOutOfRangeUploadFromBeingRefused() {
+        given().header(HEADER, " 0 , 5 ").contentType("text/plain").body("1234567890123")
+                .put("/" + bucket + "/spaced-over.txt")
+                .then().statusCode(400).body("Error.Code", equalTo("EntityTooLarge"));
+        given().header(HEADER, " 10 , 20 ").contentType("text/plain").body("abc")
+                .put("/" + bucket + "/spaced-under.txt")
+                .then().statusCode(400).body("Error.Code", equalTo("EntityTooSmall"));
+
+        given().get("/" + bucket + "/spaced-over.txt").then().statusCode(404);
+        given().get("/" + bucket + "/spaced-under.txt").then().statusCode(404);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"5", "a,b", "1,2,3", "-1,5", ","})
     void aValueThatIsNotAPairOfSizesIsNotEnforced(String range) {

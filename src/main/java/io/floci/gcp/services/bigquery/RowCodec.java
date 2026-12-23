@@ -11,6 +11,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,6 +19,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +57,56 @@ final class RowCodec {
         return new TableSchema(normalizeFields(schema.getFields()));
     }
 
+    /**
+     * A query result's schema as BigQuery names it: a STRUCT field whose declared name starts with
+     * {@code _field_} is output as {@code _field_<position>}. Only the reported schema changes, so the query and
+     * an outer query still read the field by its declared name.
+     */
+    static TableSchema resultSchema(TableSchema schema) {
+        if (schema == null || schema.getFields() == null) {
+            return schema;
+        }
+        return new TableSchema(schema.getFields().stream()
+                .map(field -> positionalStructNames(field, field.getName()))
+                .toList());
+    }
+
+    private static TableFieldSchema positionalStructNames(TableFieldSchema field, String name) {
+        TableFieldSchema copy = new TableFieldSchema();
+        copy.setName(name);
+        copy.setType(field.getType());
+        copy.setMode(field.getMode());
+        copy.setDescription(field.getDescription());
+        copy.setMaxLength(field.getMaxLength());
+        copy.setPrecision(field.getPrecision());
+        copy.setScale(field.getScale());
+        copy.setRoundingMode(field.getRoundingMode());
+        List<TableFieldSchema> children = field.getFields();
+        if (children != null) {
+            List<TableFieldSchema> named = new ArrayList<>(children.size());
+            for (int position = 0; position < children.size(); position++) {
+                named.add(positionalStructNames(children.get(position), positionalName(children, position)));
+            }
+            copy.setFields(named);
+        }
+        return copy;
+    }
+
+    /** A {@code _field_} name is reported by position, unless a sibling already has that name. */
+    private static String positionalName(List<TableFieldSchema> siblings, int position) {
+        String declared = siblings.get(position).getName();
+        if (!declared.startsWith("_field_")) {
+            return declared;
+        }
+        String positional = "_field_" + (position + 1);
+        for (int other = 0; other < siblings.size(); other++) {
+            if (other != position && siblings.get(other).getName().equalsIgnoreCase(positional)) {
+                return declared;
+            }
+        }
+        return positional;
+    }
+
     private static List<TableFieldSchema> normalizeFields(List<TableFieldSchema> fields) {
         List<TableFieldSchema> normalized = new ArrayList<>(fields.size());
         for (TableFieldSchema field : fields) {
@@ -71,9 +123,87 @@ final class RowCodec {
             if (field.getFields() != null) {
                 copy.setFields(normalizeFields(field.getFields()));
             }
+            normalizeConstraints(field, copy);
             normalized.add(copy);
         }
         return normalized;
+    }
+
+    /**
+     * Validates the parameterized-type attributes of a field ({@code maxLength}, {@code precision},
+     * {@code scale}, {@code roundingMode}) and stores them on {@code copy} as canonical int64 strings.
+     */
+    private static void normalizeConstraints(TableFieldSchema field, TableFieldSchema copy) {
+        String type = copy.getType();
+        String name = field.getName();
+        Long maxLength = constraintNumber(field.getMaxLength(), "maxLength", name);
+        Long precision = constraintNumber(field.getPrecision(), "precision", name);
+        Long scale = constraintNumber(field.getScale(), "scale", name);
+        String roundingMode = field.getRoundingMode() == null || field.getRoundingMode().isBlank()
+                || "ROUNDING_MODE_UNSPECIFIED".equals(field.getRoundingMode())
+                ? null : field.getRoundingMode();
+        boolean decimal = "NUMERIC".equals(type) || "BIGNUMERIC".equals(type);
+        if (maxLength != null) {
+            if (!"STRING".equals(type) && !"BYTES".equals(type)) {
+                throw invalidSchema("Field " + name + ": maxLength is only allowed for STRING and BYTES, not " + type);
+            }
+            if (maxLength < 1) {
+                throw invalidSchema("Field " + name + ": maxLength must be at least 1, got " + maxLength);
+            }
+            copy.setMaxLength(Long.toString(maxLength));
+        }
+        if (precision != null || scale != null || roundingMode != null) {
+            if (!decimal) {
+                String attribute = precision != null ? "precision" : scale != null ? "scale" : "roundingMode";
+                throw invalidSchema("Field " + name + ": " + attribute
+                        + " is only allowed for NUMERIC and BIGNUMERIC, not " + type);
+            }
+        }
+        if (scale != null && precision == null) {
+            throw invalidSchema("Field " + name + ": scale requires precision");
+        }
+        if (precision != null) {
+            boolean big = "BIGNUMERIC".equals(type);
+            long maxExtraDigits = big ? 38 : 29;
+            long maxScale = big ? 38 : 9;
+            long effectiveScale = scale == null ? 0 : scale;
+            if (scale != null && (scale < 0 || scale > maxScale)) {
+                throw invalidSchema("Field " + name + ": scale for " + type + " must be between 0 and " + maxScale
+                        + ", got " + scale);
+            }
+            long minPrecision = Math.max(1, effectiveScale);
+            long maxPrecision = effectiveScale + maxExtraDigits;
+            if (precision < minPrecision || precision > maxPrecision) {
+                throw invalidSchema("Field " + name + ": precision for " + type + " with scale " + effectiveScale
+                        + " must be between " + minPrecision + " and " + maxPrecision + ", got " + precision);
+            }
+            copy.setPrecision(Long.toString(precision));
+            if (scale != null) {
+                copy.setScale(Long.toString(scale));
+            }
+        }
+        if (roundingMode != null) {
+            if (!"ROUND_HALF_AWAY_FROM_ZERO".equals(roundingMode) && !"ROUND_HALF_EVEN".equals(roundingMode)) {
+                throw invalidSchema("Field " + name + ": roundingMode must be ROUND_HALF_AWAY_FROM_ZERO or "
+                        + "ROUND_HALF_EVEN, got " + roundingMode);
+            }
+            copy.setRoundingMode(roundingMode);
+        }
+    }
+
+    private static Long constraintNumber(String value, String attribute, String fieldName) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(value.trim()).longValueExact();
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw invalidSchema("Field " + fieldName + ": " + attribute + " must be an integer, got " + value);
+        }
+    }
+
+    private static GcpException invalidSchema(String message) {
+        return GcpException.invalidArgument(message).withReason("invalid");
     }
 
     /**
@@ -270,9 +400,109 @@ final class RowCodec {
                     throw new IllegalArgumentException("Cannot convert value to JSON (bad value): " + raw, e);
                 }
             }
+            case "STRING" -> {
+                String text = (String) storedAsText(type, raw);
+                if (field.getMaxLength() != null) {
+                    long limit = Long.parseLong(field.getMaxLength());
+                    long length = text.codePointCount(0, text.length());
+                    if (length > limit) {
+                        throw new IllegalArgumentException("Value too long for field " + field.getName()
+                                + ": STRING(" + limit + ") allows at most " + limit + " characters, got " + length);
+                    }
+                }
+                return text;
+            }
+            case "BYTES" -> {
+                String text = (String) storedAsText(type, raw);
+                if (field.getMaxLength() != null) {
+                    long limit = Long.parseLong(field.getMaxLength());
+                    int length;
+                    try {
+                        length = Base64.getDecoder().decode(text).length;
+                    } catch (IllegalArgumentException e) {
+                        throw new IllegalArgumentException("Field " + field.getName()
+                                + " is not valid base64: " + e.getMessage(), e);
+                    }
+                    if (length > limit) {
+                        throw new IllegalArgumentException("Value too long for field " + field.getName()
+                                + ": BYTES(" + limit + ") allows at most " + limit + " bytes, got " + length);
+                    }
+                }
+                return text;
+            }
+            case "NUMERIC", "BIGNUMERIC" -> {
+                String text = (String) storedAsText(type, raw);
+                if (field.getPrecision() == null && field.getRoundingMode() == null) {
+                    return text;
+                }
+                return constrainedDecimal(field, text);
+            }
             default -> {
                 return storedAsText(type, raw);
             }
+        }
+    }
+
+    /** BIGNUMERIC's range: 2^255 - 1 and -2^255, both with scale 38. */
+    private static final BigDecimal BIGNUMERIC_MAX = new BigDecimal(BigInteger.TWO.pow(255).subtract(BigInteger.ONE), 38);
+    private static final BigDecimal BIGNUMERIC_MIN = new BigDecimal(BigInteger.TWO.pow(255).negate(), 38);
+
+    /**
+     * Rounds to the declared scale and rejects a value with too many integer digits. Without a
+     * precision (only a roundingMode) the type's own scale (9 or 38) and integer-digit limit apply.
+     */
+    private static String constrainedDecimal(TableFieldSchema field, String text) {
+        boolean big = "BIGNUMERIC".equals(field.getType());
+        long scale;
+        long integerDigits;
+        if (field.getPrecision() == null) {
+            scale = big ? 38 : 9;
+            // BIGNUMERIC reaches 39 integer digits (5.78E+38); the exact bounds are checked after rounding.
+            integerDigits = big ? 39 : 29;
+        } else {
+            long precision = Long.parseLong(field.getPrecision());
+            scale = field.getScale() == null ? 0 : Long.parseLong(field.getScale());
+            integerDigits = precision - scale;
+        }
+        String declared = field.getPrecision() == null ? field.getType()
+                : field.getType() + "(" + field.getPrecision() + ", " + scale + ")";
+        BigDecimal value;
+        try {
+            value = new BigDecimal(text.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Cannot convert value to " + field.getType()
+                    + " (bad value): " + text, e);
+        }
+        boolean ownRange = big && field.getPrecision() == null;
+        IllegalArgumentException outOfRange = new IllegalArgumentException(ownRange
+                ? "Value out of range for field " + field.getName() + ": " + text + " is outside the BIGNUMERIC range"
+                : "Value out of range for field " + field.getName() + ": " + declared + " allows at most "
+                + integerDigits + " integer digits, got " + text);
+        try {
+            if (value.signum() == 0) {
+                return "0";
+            }
+            // Decided from precision and scale alone, so a crafted exponent never reaches setScale.
+            long valueIntegerDigits = (long) value.precision() - value.scale();
+            if (valueIntegerDigits > integerDigits) {
+                throw outOfRange;
+            }
+            if (valueIntegerDigits <= -(scale + 1)) {
+                return "0";
+            }
+            RoundingMode mode = "ROUND_HALF_EVEN".equals(field.getRoundingMode())
+                    ? RoundingMode.HALF_EVEN : RoundingMode.HALF_UP;
+            BigDecimal rounded = value.setScale((int) scale, mode);
+            boolean tooLarge = ownRange
+                    ? rounded.compareTo(BIGNUMERIC_MAX) > 0 || rounded.compareTo(BIGNUMERIC_MIN) < 0
+                    : rounded.abs().compareTo(BigDecimal.TEN.pow((int) integerDigits)) >= 0;
+            if (tooLarge) {
+                throw outOfRange;
+            }
+            return rounded.stripTrailingZeros().toPlainString();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("Cannot convert value to " + field.getType()
+                    + " (bad value): " + text, e);
         }
     }
 

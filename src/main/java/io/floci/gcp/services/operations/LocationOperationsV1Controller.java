@@ -38,7 +38,7 @@ import java.util.Optional;
 
 /**
  * The {@code google.longrunning.Operations} mixin at {@code /v1/projects/{p}/locations/{l}/operations},
- * shared by every v1 API that binds it there (Eventarc, Managed Kafka). On real GCP the host picks
+ * shared by every v1 API that binds it there (Eventarc, Managed Kafka, Cloud FTP). On real GCP the host picks
  * the API; here one route serves them all. Get, delete and cancel go to the API that owns the
  * operation name (names are unique). List answers for one API only, since an SDK client cannot read
  * another API's metadata types: the API named by a {@code *.googleapis.com} host, or Eventarc when the

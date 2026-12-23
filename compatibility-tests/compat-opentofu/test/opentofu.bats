@@ -515,6 +515,21 @@ setup() {
     assert_output --partial 'post_abbr'
 }
 
+@test "OpenTofu: Pub/Sub BigQuery subscription is ACTIVE" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/subscriptions/floci-compat-bq-sub-tofu"
+    assert_success
+    assert_output --partial '"state":"ACTIVE"'
+    assert_output --partial 'floci_compat.events'
+}
+
+@test "OpenTofu: Pub/Sub BigQuery subscription plans no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_pubsub_subscription.bigquery \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # Both google_pubsub_topic_iam_member grants must survive the provider's
 # read-modify-write; a frozen etag would let the second write clobber the first.
 @test "OpenTofu: Pub/Sub topic IAM policy holds both member grants" {

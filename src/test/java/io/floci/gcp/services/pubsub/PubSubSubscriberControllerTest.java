@@ -7,9 +7,15 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.GetSnapshotRequest;
 import com.google.pubsub.v1.GetSubscriptionRequest;
+import com.google.pubsub.v1.ListSnapshotsRequest;
+import com.google.pubsub.v1.ListSnapshotsResponse;
+import com.google.pubsub.v1.ListSubscriptionsRequest;
+import com.google.pubsub.v1.ListSubscriptionsResponse;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PubsubMessage;
@@ -20,6 +26,7 @@ import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.SeekResponse;
+import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
@@ -1014,7 +1021,7 @@ class PubSubSubscriberControllerTest {
         service.createTopic("projects/p1/topics/t1");
         service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
                 null, false, null, null, null,
-                Map.of("serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
+                Map.of("table", "p1.dataset.events", "serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
                 null, null, null, 0, false, false);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
@@ -2251,6 +2258,718 @@ class PubSubSubscriberControllerTest {
         StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
+    }
+
+    private static final String BQ_SUB = "projects/p1/subscriptions/bq";
+
+    /** A controller over a service whose BigQuery check answers {@code state}, or throws {@code failure}. */
+    private PubSubSubscriberController controllerWithBigQuery(BigQueryConfig.State state, GcpException failure) {
+        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), Duration.ofSeconds(10), null,
+                Duration.ZERO, (subscription, config) -> {
+                    if (failure != null) {
+                        throw failure;
+                    }
+                    return state;
+                });
+        service.createTopic("projects/p1/topics/t1");
+        return new PubSubSubscriberController(service);
+    }
+
+    private static Subscription bigQuerySubscription(BigQueryConfig.Builder config) {
+        return Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+                .setBigqueryConfig(config).build();
+    }
+
+    @Test
+    void aBigQuerySubscriptionIsReportedActiveOverGrpcOnCreateGetAndList() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()), created);
+        RecordingObserver<Subscription> fetched = new RecordingObserver<>();
+        bigQuery.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(BQ_SUB).build(), fetched);
+
+        assertNull(created.error.get());
+        assertEquals(BigQueryConfig.State.ACTIVE, created.values.get(0).getBigqueryConfig().getState());
+        assertEquals(Subscription.State.ACTIVE, created.values.get(0).getState());
+        assertEquals(created.values.get(0), fetched.values.get(0));
+    }
+
+    @Test
+    void aBigQuerySubscriptionWithoutBigQueryIsPermissionDeniedAndInResourceError() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.PERMISSION_DENIED, null);
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()), created);
+        RecordingObserver<Subscription> fetched = new RecordingObserver<>();
+        bigQuery.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(BQ_SUB).build(), fetched);
+        RecordingObserver<ListSubscriptionsResponse> listed = new RecordingObserver<>();
+        bigQuery.listSubscriptions(ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), listed);
+
+        assertNull(created.error.get());
+        for (Subscription subscription : List.of(created.values.get(0), fetched.values.get(0),
+                listed.values.get(0).getSubscriptions(0))) {
+            assertEquals(BigQueryConfig.State.PERMISSION_DENIED, subscription.getBigqueryConfig().getState());
+            assertEquals(Subscription.State.RESOURCE_ERROR, subscription.getState());
+            assertEquals("p1.dataset.table", subscription.getBigqueryConfig().getTable());
+        }
+    }
+
+    @Test
+    void aSubscriptionWithoutBigQueryIsActive() {
+        service.createTopic("projects/p1/topics/t1");
+
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/pull")
+                .setTopic("projects/p1/topics/t1").build(), created);
+
+        assertNull(created.error.get());
+        assertEquals(Subscription.State.ACTIVE, created.values.get(0).getState());
+        assertFalse(created.values.get(0).hasBigqueryConfig());
+    }
+
+    @Test
+    void updateOverGrpcStoresTheMaskedBigQueryConfigAndReportsItsState() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        bigQuery.createSubscription(Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+                .build(), created);
+
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        bigQuery.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName(BQ_SUB).setBigqueryConfig(
+                        table().setUseTopicSchema(true).setWriteMetadata(true)))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("bigquery_config")).build(), updated);
+
+        assertNull(updated.error.get());
+        assertEquals(Map.of("table", "p1.dataset.table", "useTopicSchema", true, "writeMetadata", true),
+                service.getSubscription(BQ_SUB).getBigQueryConfig());
+        BigQueryConfig config = updated.values.get(0).getBigqueryConfig();
+        assertEquals("p1.dataset.table", config.getTable());
+        assertTrue(config.getUseTopicSchema());
+        assertEquals(BigQueryConfig.State.ACTIVE, config.getState());
+        assertEquals(Subscription.State.ACTIVE, updated.values.get(0).getState());
+    }
+
+    @Test
+    void checksOfABigQueryConfigAreInvalidArgumentOrNotFoundOverGrpc() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+
+        RecordingObserver<Subscription> both = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table().setUseTopicSchema(true).setUseTableSchema(true)),
+                both);
+        RecordingObserver<Subscription> malformed = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(BigQueryConfig.newBuilder().setTable("dataset.table")),
+                malformed);
+        RecordingObserver<Subscription> withPush = new RecordingObserver<>();
+        bigQuery.createSubscription(bigQuerySubscription(table()).toBuilder().setPushConfig(pushed()).build(),
+                withPush);
+
+        assertInvalidArgument(both);
+        assertInvalidArgument(malformed);
+        assertRefused(withPush, "A subscription cannot have push config set with bigquery config configured.");
+
+        PubSubSubscriberController missing = controllerWithBigQuery(BigQueryConfig.State.ACTIVE,
+                GcpException.notFound("The BigQuery table or dataset specified cannot be found."));
+        RecordingObserver<Subscription> notFound = new RecordingObserver<>();
+        missing.createSubscription(bigQuerySubscription(table()), notFound);
+        Status status = Status.fromThrowable(notFound.error.get());
+        assertEquals(Status.Code.NOT_FOUND, status.getCode());
+        assertEquals("The BigQuery table or dataset specified cannot be found.", status.getDescription());
+    }
+
+    @Test
+    void modifyPushConfigWithAnEndpointOnABigQuerySubscriptionIsInvalidArgumentOverGrpc() {
+        PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
+        bigQuery.createSubscription(bigQuerySubscription(table()), new RecordingObserver<>());
+
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        bigQuery.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription(BQ_SUB)
+                .setPushConfig(pushed()).build(), modified);
+
+        assertRefused(modified, "A subscription cannot have push config set with bigquery config configured.");
+        assertFalse(service.getSubscription(BQ_SUB).hasPushEndpoint());
+    }
+
+    private static final String ONCE_SUB = "projects/p1/subscriptions/once";
+    private static final String PUSH_WITH_EXACTLY_ONCE =
+            "A subscription cannot have push config set with exactly once delivery configured.";
+    private static final String BIGQUERY_WITH_EXACTLY_ONCE =
+            "A subscription cannot have bigquery config set with exactly once delivery configured.";
+    private static final String BACKOFF_OUT_OF_BOUNDS = "The value for minimum_backoff is out of bounds. You passed"
+            + " 11m40s in the request, but the value must be between 0 and 10m.";
+    private static final String RETENTION_OUT_OF_BOUNDS = "The value for message retention duration is out of"
+            + " bounds. You passed 1s in the request, but the value must be between 10m and 744h.";
+
+    private static Subscription.Builder exactlyOnce() {
+        return Subscription.newBuilder().setEnableExactlyOnceDelivery(true);
+    }
+
+    private static PushConfig.Builder pushed() {
+        return PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook");
+    }
+
+    private static PushConfig.Builder pushedWithoutAccountAndWithAnUnknownVersion() {
+        return pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()).putAttributes(VERSION, "v9");
+    }
+
+    private static BigQueryConfig.Builder table() {
+        return BigQueryConfig.newBuilder().setTable("p1.dataset.table");
+    }
+
+    private static RetryPolicy.Builder backoffOfSevenHundredSeconds() {
+        return RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromSeconds(700));
+    }
+
+    private RecordingObserver<Subscription> createOnce(Subscription.Builder subscription) {
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        if (subscription.getTopic().isEmpty()) {
+            subscription.setTopic("projects/p1/topics/t1");
+        }
+        controller.createSubscription(subscription.setName(ONCE_SUB).build(), created);
+        return created;
+    }
+
+    private RecordingObserver<Subscription> updateOnce(Subscription.Builder subscription, String... paths) {
+        RecordingObserver<Subscription> updated = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription.setName(ONCE_SUB))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
+    }
+
+    private RecordingObserver<Empty> modifyPushConfig(String subscription, PushConfig.Builder pushConfig) {
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription(subscription).setPushConfig(pushConfig).build(), modified);
+        return modified;
+    }
+
+    @Test
+    void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOnCreate() {
+        service.createTopic("projects/p1/topics/t1");
+
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(createOnce(exactlyOnce().setBigqueryConfig(table())), BIGQUERY_WITH_EXACTLY_ONCE);
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed()).setBigqueryConfig(table())),
+                PUSH_WITH_EXACTLY_ONCE);
+        // Before the filter, the OIDC account, the endpoint version and the lookup of the topic.
+        assertRefused(createOnce(exactlyOnce().setTopic("projects/p1/topics/none").setFilter("bogus ::")
+                .setPushConfig(pushedWithoutAccountAndWithAnUnknownVersion())), PUSH_WITH_EXACTLY_ONCE);
+        // After the retention, the expiration policy and the retry policy.
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())
+                .setMessageRetentionDuration(Durations.fromSeconds(1))), RETENTION_OUT_OF_BOUNDS);
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed()).setExpirationPolicy(ttlSeconds(3600))),
+                "The value for expiration duration is too small. You passed 1h in the request, but the minimum"
+                        + " value is 24h.");
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())
+                .setRetryPolicy(backoffOfSevenHundredSeconds())), BACKOFF_OUT_OF_BOUNDS);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        // Attributes alone make no push subscription.
+        Subscription created = createOnce(exactlyOnce()
+                .setPushConfig(PushConfig.newBuilder().putAttributes(VERSION, "v1"))).values.get(0);
+        assertTrue(created.getEnableExactlyOnceDelivery());
+        // Before the lookup of the name.
+        assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+    }
+
+    @Test
+    void modifyPushConfigRefusesAnEndpointOnASubscriptionWithExactlyOnceDelivery() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(exactlyOnce());
+
+        assertRefused(modifyPushConfig(ONCE_SUB, pushed()), PUSH_WITH_EXACTLY_ONCE);
+        // Before the OIDC account and the endpoint version.
+        assertRefused(modifyPushConfig(ONCE_SUB, pushedWithoutAccountAndWithAnUnknownVersion()),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        assertNull(modifyPushConfig(ONCE_SUB, PushConfig.newBuilder()).error.get());
+        assertNull(modifyPushConfig(ONCE_SUB, PushConfig.newBuilder().putAttributes(VERSION, "v1")).error.get());
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(
+                modifyPushConfig("projects/p1/subscriptions/none", pushed()).error.get()).getCode());
+    }
+
+    @Test
+    void updateThatLeavesPushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefused() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(exactlyOnce());
+        Subscription.Builder push = Subscription.newBuilder().setPushConfig(pushed());
+
+        assertRefused(updateOnce(push.clone(), "push_config"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(push.clone(), "push_config.push_endpoint"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(Subscription.newBuilder().setBigqueryConfig(table()), "bigquery_config"),
+                BIGQUERY_WITH_EXACTLY_ONCE);
+        // Before the OIDC account and the endpoint version.
+        assertRefused(updateOnce(Subscription.newBuilder()
+                .setPushConfig(pushedWithoutAccountAndWithAnUnknownVersion()), "push_config"), PUSH_WITH_EXACTLY_ONCE);
+        // After the retry policy and the retention.
+        assertRefused(updateOnce(push.clone().setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "push_config", "retry_policy"), BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(updateOnce(push.clone().setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "push_config", "message_retention_duration"), RETENTION_OUT_OF_BOUNDS);
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        // A push config outside the mask is not read.
+        assertNull(updateOnce(push.clone().putLabels("a", "b"), "labels").error.get());
+        assertFalse(service.getSubscription(ONCE_SUB).hasPushEndpoint());
+
+        // One request can turn exactly-once delivery off and set an endpoint, and the other way round.
+        Subscription pushing = updateOnce(push.clone(), "enable_exactly_once_delivery", "push_config").values.get(0);
+        assertFalse(pushing.getEnableExactlyOnceDelivery());
+        assertEquals("http://127.0.0.1:1/hook", pushing.getPushConfig().getPushEndpoint());
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), PUSH_WITH_EXACTLY_ONCE);
+        assertRefused(updateOnce(exactlyOnce().setPushConfig(pushed()), "enable_exactly_once_delivery", "push_config"),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertNull(updateOnce(Subscription.newBuilder(), "enable_exactly_once_delivery").error.get());
+        Subscription pulling = updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "push_config").values.get(0);
+        assertTrue(pulling.getEnableExactlyOnceDelivery());
+        assertTrue(pulling.getPushConfig().getPushEndpoint().isEmpty());
+    }
+
+    @Test
+    void exactlyOnceDeliveryOutsideTheMaskIsNotReadWhenAnUpdateSetsAnEndpoint() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+
+        Subscription pushing = updateOnce(exactlyOnce().setPushConfig(pushed()), "push_config").values.get(0);
+
+        assertFalse(pushing.getEnableExactlyOnceDelivery());
+        assertEquals("http://127.0.0.1:1/hook", pushing.getPushConfig().getPushEndpoint());
+    }
+
+    @Test
+    void exactlyOnceDeliveryIsRefusedOnASubscriptionThatDeliversToBigQuery() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder().setBigqueryConfig(table()));
+
+        // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
+        assertRefused(updateOnce(exactlyOnce(), "enable_exactly_once_delivery"), BIGQUERY_WITH_EXACTLY_ONCE);
+        // A masked config that is sent keeps the subscription a BigQuery one.
+        assertRefused(updateOnce(exactlyOnce().setBigqueryConfig(table()), "enable_exactly_once_delivery",
+                "bigquery_config"), BIGQUERY_WITH_EXACTLY_ONCE);
+        assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertNotNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
+        // One that is masked and not sent clears it, as an update over REST does.
+        assertNull(updateOnce(exactlyOnce(), "enable_exactly_once_delivery", "bigquery_config").error.get());
+        assertTrue(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertNull(service.getSubscription(ONCE_SUB).getBigQueryConfig());
+    }
+
+    private static String badAckDeadline(int seconds) {
+        return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
+                + " 600 seconds.";
+    }
+
+    private static Subscription.Builder ackDeadline(int seconds) {
+        return Subscription.newBuilder().setAckDeadlineSeconds(seconds);
+    }
+
+    @Test
+    void createRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        for (int seconds : List.of(-1, 1, 9, 601, Integer.MAX_VALUE)) {
+            assertRefused(createOnce(ackDeadline(seconds)), badAckDeadline(seconds));
+        }
+        // Before the filter.
+        assertRefused(createOnce(ackDeadline(700).setFilter("bogus ::")), badAckDeadline(700));
+        // After the dead letter policy and the lookup of the topic.
+        assertRefused(createOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3))),
+                tooFewAttempts(3));
+        assertNotFound(createOnce(ackDeadline(700).setTopic("projects/p1/topics/none")),
+                "Topic not found: projects/p1/topics/none");
+        // After the retry policy and the check of exactly-once delivery.
+        assertRefused(createOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds())),
+                BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(createOnce(ackDeadline(5).setEnableExactlyOnceDelivery(true).setPushConfig(pushed())),
+                PUSH_WITH_EXACTLY_ONCE);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        assertEquals(600, createOnce(ackDeadline(600)).values.get(0).getAckDeadlineSeconds());
+        // After the lookup of the name.
+        assertEquals(Status.Code.ALREADY_EXISTS,
+                Status.fromThrowable(createOnce(ackDeadline(700)).error.get()).getCode());
+        service.deleteSubscription(ONCE_SUB);
+        assertEquals(10, createOnce(ackDeadline(10)).values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void createStoresTenSecondsForASubscriptionThatNamesNoAckDeadline() {
+        service.createTopic("projects/p1/topics/t1");
+
+        assertEquals(10, createOnce(Subscription.newBuilder()).values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(ackDeadline(45));
+
+        for (int seconds : List.of(-1, 9, 601)) {
+            assertRefused(updateOnce(ackDeadline(seconds), "ack_deadline_seconds"), badAckDeadline(seconds));
+        }
+        // Before the retention and the dead letter policy.
+        assertRefused(updateOnce(ackDeadline(5).setMessageRetentionDuration(Durations.fromSeconds(1)),
+                "ack_deadline_seconds", "message_retention_duration"), badAckDeadline(5));
+        assertRefused(updateOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3)),
+                "ack_deadline_seconds", "dead_letter_policy"), badAckDeadline(5));
+        // After the retry policy, the lookup of the subscription and the paths of the mask.
+        assertRefused(updateOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "ack_deadline_seconds"), BACKOFF_OUT_OF_BOUNDS);
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(ackDeadline(5).setName("projects/p1/subscriptions/none"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertRefused(updateOnce(ackDeadline(5), "ack_deadline_seconds", "dead_letter_policy.bogus"),
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        assertRefused(updateOnce(ackDeadline(5).setFilter("attributes:x"), "ack_deadline_seconds", "filter"),
+                "Invalid update_mask provided in the UpdateSubscriptionRequest: the 'filter' field in the"
+                        + " Subscription is not mutable.");
+        assertEquals(45, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+
+        // A deadline outside the mask is not read.
+        Subscription labelled = updateOnce(ackDeadline(700).putLabels("team", "a"), "labels").values.get(0);
+        assertEquals(Map.of("team", "a"), labelled.getLabelsMap());
+        assertEquals(45, labelled.getAckDeadlineSeconds());
+        assertEquals(600, updateOnce(ackDeadline(600), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, updateOnce(ackDeadline(10), "ack_deadline_seconds").values.get(0).getAckDeadlineSeconds());
+    }
+
+    @Test
+    void updateStoresTenSecondsForAnAckDeadlineThatTheMaskNamesAndTheRequestDoesNot() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(ackDeadline(45));
+
+        Subscription updated = updateOnce(Subscription.newBuilder(), "ack_deadline_seconds").values.get(0);
+
+        assertEquals(10, updated.getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+    }
+
+    private Subscription served(String name) {
+        RecordingObserver<Subscription> read = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(name).build(), read);
+        return read.values.get(0);
+    }
+
+    private static void assertActiveWithTopicRetention(Subscription subscription, long seconds) {
+        assertEquals(Subscription.State.ACTIVE, subscription.getState());
+        assertEquals(Durations.fromSeconds(seconds), subscription.getTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNow() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+
+        assertActiveWithTopicRetention(createOnce(Subscription.newBuilder()).values.get(0), 600);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+        RecordingObserver<ListSubscriptionsResponse> listed = new RecordingObserver<>();
+        controller.listSubscriptions(ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), listed);
+        assertActiveWithTopicRetention(listed.values.get(0).getSubscriptions(0), 600);
+        assertActiveWithTopicRetention(
+                updateOnce(Subscription.newBuilder().putLabels("team", "a"), "labels").values.get(0), 600);
+
+        service.updateTopic(topic, null, "1200s", null, List.of("message_retention_duration"));
+        assertActiveWithTopicRetention(served(ONCE_SUB), 1200);
+
+        service.updateTopic(topic, null, null, null, List.of("message_retention_duration"));
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWithoutRetentionIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionOfATopicWhoseStoredRetentionIsNotADurationIsServedWithoutATopicRetention() {
+        service.createTopic("projects/p1/topics/t1", null, "soon");
+
+        Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
+
+        assertEquals(Subscription.State.ACTIVE, created.getState());
+        assertFalse(created.hasTopicMessageRetentionDuration());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
+        String topic = "projects/p1/topics/t1";
+        service.createTopic(topic, null, "600s");
+        createOnce(Subscription.newBuilder());
+
+        service.detachSubscription(ONCE_SUB);
+        assertActiveWithTopicRetention(served(ONCE_SUB), 600);
+
+        service.deleteTopic(topic);
+        assertEquals(Subscription.State.ACTIVE, served(ONCE_SUB).getState());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+    }
+
+    @Test
+    void createSnapshotOverGrpcWithoutANameAnswersTheNameItGave() {
+        service.createTopic("projects/p1/topics/t1");
+        createOnce(Subscription.newBuilder());
+
+        RecordingObserver<Snapshot> created = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription(ONCE_SUB).putLabels("team", "a").build(), created);
+
+        Snapshot snapshot = created.values.get(0);
+        assertTrue(snapshot.getName().matches("projects/p1/snapshots/once-[0-9a-f]{16}"), snapshot.getName());
+        assertEquals("projects/p1/topics/t1", snapshot.getTopic());
+        assertEquals(Map.of("team", "a"), snapshot.getLabelsMap());
+        RecordingObserver<Snapshot> read = new RecordingObserver<>();
+        controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot.getName()).build(), read);
+        assertEquals(snapshot, read.values.get(0));
+
+        RecordingObserver<Snapshot> missing = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/none").build(), missing);
+        assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
+    }
+
+    @Test
+    void subscriptionAndSnapshotOfADeletedTopicAreServedWithTheDeletedTopicName() {
+        String topic = "projects/p1/topics/t1";
+        String snapshot = "projects/p1/snapshots/kept";
+        service.createTopic(topic, null, "600s");
+        createOnce(Subscription.newBuilder());
+        service.createSnapshot(snapshot, ONCE_SUB, null);
+
+        service.deleteTopic(topic);
+        // A topic with the same name is another topic.
+        service.createTopic(topic, null, "600s");
+
+        assertEquals("_deleted-topic_", served(ONCE_SUB).getTopic());
+        assertFalse(served(ONCE_SUB).hasTopicMessageRetentionDuration());
+        RecordingObserver<ListSubscriptionsResponse> subscriptions = new RecordingObserver<>();
+        controller.listSubscriptions(
+                ListSubscriptionsRequest.newBuilder().setProject("projects/p1").build(), subscriptions);
+        assertEquals("_deleted-topic_", subscriptions.values.get(0).getSubscriptions(0).getTopic());
+        assertEquals("_deleted-topic_",
+                updateOnce(Subscription.newBuilder().putLabels("team", "a"), "labels").values.get(0).getTopic());
+        RecordingObserver<Snapshot> read = new RecordingObserver<>();
+        controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot).build(), read);
+        assertEquals("_deleted-topic_", read.values.get(0).getTopic());
+        RecordingObserver<ListSnapshotsResponse> snapshots = new RecordingObserver<>();
+        controller.listSnapshots(ListSnapshotsRequest.newBuilder().setProject("projects/p1").build(), snapshots);
+        assertEquals("_deleted-topic_", snapshots.values.get(0).getSnapshots(0).getTopic());
+
+        RecordingObserver<Snapshot> refused = new RecordingObserver<>();
+        controller.createSnapshot(CreateSnapshotRequest.newBuilder()
+                .setName("projects/p1/snapshots/late").setSubscription(ONCE_SUB).build(), refused);
+        Status status = Status.fromThrowable(refused.error.get());
+        assertEquals(Status.Code.FAILED_PRECONDITION, status.getCode());
+        assertEquals("The operation could not be completed because the requested subscription is attached to a"
+                + " deleted topic.", status.getDescription());
+    }
+
+    private static final String DEAD_LETTER_TOPIC = "projects/p1/topics/dlq";
+    private static final String ATTEMPTS_PATH = "dead_letter_policy.max_delivery_attempts";
+    private static final String DEAD_LETTER_TOPIC_PATH = "dead_letter_policy.dead_letter_topic";
+
+    private static Subscription.Builder deadLettering(String topic, int maxDeliveryAttempts) {
+        return Subscription.newBuilder().setDeadLetterPolicy(deadLetterPolicy(topic, maxDeliveryAttempts));
+    }
+
+    private static DeadLetterPolicy.Builder deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return DeadLetterPolicy.newBuilder().setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts);
+    }
+
+    private static String tooFewAttempts(int attempts) {
+        return "The value for max_delivery_attempts is too small. You passed " + attempts
+                + " in the request, but the minimum value is 5.";
+    }
+
+    private static String tooManyAttempts(int attempts) {
+        return "The value for max_delivery_attempts is too large. You passed " + attempts
+                + " in the request, but the maximum value is 100.";
+    }
+
+    private static String badDeadLetterTopic(String name) {
+        return "Invalid resource name given (dead_letter_topic=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+    }
+
+    private static String unknownSubscriptionField(String path) {
+        return "Invalid update_mask provided in the UpdateSubscriptionRequest: '" + path + "' is not a known"
+                + " Subscription field. Note that field paths must be of the form 'push_config' rather than"
+                + " 'pushConfig'.";
+    }
+
+    private static void assertNotFound(RecordingObserver<?> observer, String description) {
+        Status status = Status.fromThrowable(observer.error.get());
+        assertEquals(Status.Code.NOT_FOUND, status.getCode());
+        assertEquals(description, status.getDescription());
+    }
+
+    @Test
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefusedOnCreate() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        for (int attempts : List.of(-1, 1, 4)) {
+            assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, attempts)), tooFewAttempts(attempts));
+        }
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 101)), tooManyAttempts(101));
+        // A policy without a topic.
+        assertRefused(createOnce(Subscription.newBuilder().setDeadLetterPolicy(DeadLetterPolicy.getDefaultInstance())),
+                badDeadLetterTopic(""));
+        assertRefused(createOnce(deadLettering("", 7)), badDeadLetterTopic(""));
+        // The name before the attempts, and the attempts before the lookup of the dead letter topic.
+        assertRefused(createOnce(deadLettering("bad", 3)), badDeadLetterTopic("bad"));
+        assertRefused(createOnce(deadLettering("projects/p1/topics/none", 3)), tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
+                "Topic not found: projects/p1/topics/none");
+        // Before the filter, the OIDC account and the lookup of the topic.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setTopic("projects/p1/topics/none")
+                .setFilter("bogus ::").setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()))),
+                tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5).setTopic("projects/p1/topics/gone")),
+                "Topic not found: projects/p1/topics/none");
+        // After the retry policy and the check of exactly-once delivery.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds())),
+                BACKOFF_OUT_OF_BOUNDS);
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setEnableExactlyOnceDelivery(true)
+                .setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
+        assertThrows(GcpException.class, () -> service.getSubscription(ONCE_SUB));
+
+        Subscription created = createOnce(deadLettering(DEAD_LETTER_TOPIC, 100)).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 100).build(), created.getDeadLetterPolicy());
+        // Before the lookup of the name.
+        assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3)), tooFewAttempts(3));
+        assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
+                "Topic not found: projects/p1/topics/none");
+    }
+
+    @Test
+    void createStoresFiveAttemptsForADeadLetterPolicyThatNamesNone() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+
+        Subscription created = createOnce(deadLettering(DEAD_LETTER_TOPIC, 0)).values.get(0);
+
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), created.getDeadLetterPolicy());
+    }
+
+    @Test
+    void updateRefusesADeadLetterPolicyWithABadTopicOrAttemptsOutOfRange() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(Subscription.newBuilder());
+
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3), "dead_letter_policy"), tooFewAttempts(3));
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 101), "dead_letter_policy"), tooManyAttempts(101));
+        assertRefused(updateOnce(Subscription.newBuilder()
+                .setDeadLetterPolicy(DeadLetterPolicy.getDefaultInstance()), "dead_letter_policy"),
+                badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering("bad", 3), "dead_letter_policy"), badDeadLetterTopic("bad"));
+        assertRefused(updateOnce(deadLettering("projects/p1/topics/none", 3), "dead_letter_policy"),
+                tooFewAttempts(3));
+        assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 5), "dead_letter_policy"),
+                "Topic not found: projects/p1/topics/none");
+        // The attempts alone leave a policy without a topic.
+        assertRefused(updateOnce(deadLettering("", 7), ATTEMPTS_PATH), badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "dead_letter_policy.bogus"),
+                unknownSubscriptionField("dead_letter_policy.bogus"));
+        // Over gRPC a path in JSON spelling names no field.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "deadLetterPolicy"),
+                unknownSubscriptionField("deadLetterPolicy"));
+        // Before the OIDC account.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3)
+                .setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance())),
+                "dead_letter_policy", "push_config"), tooFewAttempts(3));
+        // After the retry policy and the lookup of the subscription.
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds()),
+                "dead_letter_policy"), BACKOFF_OUT_OF_BOUNDS);
+        RecordingObserver<Subscription> missing = new RecordingObserver<>();
+        controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(deadLettering(DEAD_LETTER_TOPIC, 3).setName("projects/p1/subscriptions/none"))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("dead_letter_policy")).build(), missing);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missing.error.get()).getCode());
+        assertNull(service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        assertNull(service.getSubscription(ONCE_SUB).getPushEndpoint());
+
+        // A policy outside the mask is not read.
+        Subscription labelled = updateOnce(deadLettering("bad", 3).putLabels("team", "a"), "labels").values.get(0);
+        assertEquals(Map.of("team", "a"), labelled.getLabelsMap());
+        assertFalse(labelled.hasDeadLetterPolicy());
+    }
+
+    @Test
+    void updateAfterTheCheckOfExactlyOnceDeliveryChecksTheDeadLetterPolicy() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        createOnce(exactlyOnce());
+
+        assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setPushConfig(pushed()),
+                "dead_letter_policy", "push_config"), PUSH_WITH_EXACTLY_ONCE);
+    }
+
+    @Test
+    void updateChangesTheFieldOfTheDeadLetterPolicyThatAChildPathNames() {
+        service.createTopic("projects/p1/topics/t1");
+        service.createTopic(DEAD_LETTER_TOPIC);
+        service.createTopic("projects/p1/topics/other");
+        createOnce(Subscription.newBuilder());
+
+        // The topic alone gives a policy with the default attempts.
+        Subscription updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+
+        assertRefused(updateOnce(deadLettering("", 3), ATTEMPTS_PATH), tooFewAttempts(3));
+        assertRefused(updateOnce(deadLettering("", 101), ATTEMPTS_PATH), tooManyAttempts(101));
+        updated = updateOnce(deadLettering("projects/p1/topics/other", 9), ATTEMPTS_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 9).build(), updated.getDeadLetterPolicy());
+
+        assertRefused(updateOnce(Subscription.newBuilder(), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic(""));
+        assertRefused(updateOnce(deadLettering("bad", 50), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic("bad"));
+        assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 50), DEAD_LETTER_TOPIC_PATH),
+                "Topic not found: projects/p1/topics/none");
+        updated = updateOnce(deadLettering("projects/p1/topics/other", 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy("projects/p1/topics/other", 9).build(), updated.getDeadLetterPolicy());
+
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 14), ATTEMPTS_PATH, DEAD_LETTER_TOPIC_PATH)
+                .values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 14).build(), updated.getDeadLetterPolicy());
+        // Over gRPC a path in JSON spelling names no field, and the policy stays.
+        for (String path : List.of("deadLetterPolicy", "deadLetterPolicy.maxDeliveryAttempts",
+                "dead_letter_policy.maxDeliveryAttempts", "deadLetterPolicy.bogus")) {
+            assertRefused(updateOnce(deadLettering("projects/p1/topics/other", 30), "labels", path),
+                    unknownSubscriptionField(path));
+        }
+        assertEquals(DEAD_LETTER_TOPIC, service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        assertEquals(14, service.getSubscription(ONCE_SUB).getMaxDeliveryAttempts());
+        // A request without a policy has zero attempts, which stand for the default.
+        updated = updateOnce(Subscription.newBuilder(), ATTEMPTS_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 0), "dead_letter_policy").values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 100), "dead_letter_policy").values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 100).build(), updated.getDeadLetterPolicy());
+        // The whole policy wins over a child path, and without a policy in the request it goes.
+        updated = updateOnce(Subscription.newBuilder(), ATTEMPTS_PATH, "dead_letter_policy").values.get(0);
+        assertFalse(updated.hasDeadLetterPolicy());
+        assertNull(service.getSubscription(ONCE_SUB).getDeadLetterTopic());
+        // The attempts went with the policy.
+        updated = updateOnce(deadLettering(DEAD_LETTER_TOPIC, 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
+        assertEquals(deadLetterPolicy(DEAD_LETTER_TOPIC, 5).build(), updated.getDeadLetterPolicy());
     }
 
     private static final class RecordingObserver<T> implements StreamObserver<T> {

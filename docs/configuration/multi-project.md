@@ -18,7 +18,7 @@ floci-gcp keeps projects apart in one of two ways, depending on the service:
 - **By resource name.** Most services store each resource under a key that names its project,
   normally the full resource name, which starts with `projects/{project}/`. Pub/Sub, Firestore,
   Datastore, Secret Manager, Cloud KMS, Cloud Tasks, Cloud Scheduler, Cloud Run, GKE, Eventarc,
-  Managed Kafka, IAM and Cloud Logging work this way. GKE operations are the exception: they
+  Cloud FTP, Managed Kafka, IAM, Cloud Logging and Cloud Bigtable work this way. GKE operations are the exception: they
   are stored by operation ID and matched to a project through their `selfLink`.
 - **By request project.** BigQuery, Cloud SQL, Cloud Monitoring and Cloud Functions resolve the
   project of each request and prefix every stored key with it. BigQuery Storage Write API

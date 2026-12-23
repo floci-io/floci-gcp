@@ -8,8 +8,11 @@ Variable names follow the config path, uppercased with dots and dashes replaced 
 
 ## Global
 
+See [Shared Core Settings](shared-core.md) for canonical keys, legacy aliases and duration units.
+
 | Variable | Default | Description |
 |---|---|---|
+| `FLOCI_GCP_JACKSON_MAX_STRING_LENGTH` | `100000000` | JSON string-length limit for core-configured request mappers; ordinary standalone mappers keep their own limits. Separate from HTTP request-body limits. See [Shared Core Settings](shared-core.md#jackson-string-length) |
 | `FLOCI_GCP_PORT` | `4588` | Shared API port for gRPC and HTTP endpoints |
 | `FLOCI_GCP_BASE_URL` | `http://localhost:4588` | Base URL embedded in service responses (GCS object URLs, pre-signed URLs, etc.) |
 | `FLOCI_GCP_HOSTNAME` | _(none)_ | Overrides only the hostname part of `FLOCI_GCP_BASE_URL`. Set to the Compose/container service name so other containers can reach floci-gcp by DNS |
@@ -49,6 +52,8 @@ Fetch the active certificate (over plain HTTP) with `GET /_floci/tls-cert`.
 | `FLOCI_GCP_STORAGE_HOST_PERSISTENT_PATH` | `./data` | Host-side path that maps to the persistent directory. Used when floci-gcp spawns sidecar containers (Docker-in-Docker) that need to bind-mount the same data |
 | `FLOCI_GCP_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove the backing volume/data when a resource is deleted |
 | `FLOCI_GCP_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | How often (ms) WAL compaction runs. Only applies when `FLOCI_GCP_STORAGE_MODE=wal` |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE` | unset | Storage mode of Cloud Bigtable's stores; unset follows `FLOCI_GCP_STORAGE_MODE` |
+| `FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL` | unset | Flush interval of Cloud Bigtable's hybrid stores, as a duration (`PT5S`, `5s`, `500ms`); unset uses `FLOCI_GCP_STORAGE_HYBRID_FLUSH_INTERVAL` (5 seconds) |
 
 See [Storage Modes](./storage.md) for a full explanation of each mode.
 
@@ -76,7 +81,7 @@ See [Locations](../services/locations.md).
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_GCP_LOCATIONS_STRICT` | `false` | Reject unknown locations on regional create and list calls (Cloud Run resources, Cloud Functions, KMS, Cloud Tasks, Cloud Scheduler, Eventarc, Managed Kafka, GKE), and location combinations that cannot exist (such as a Cloud SQL `settings.locationPreference.zone` outside the instance region), with `INVALID_ARGUMENT`. Off by default: such requests are accepted as sent |
+| `FLOCI_GCP_LOCATIONS_STRICT` | `false` | Reject unknown locations on regional create and list calls (Cloud Run resources, Cloud Functions, KMS, Cloud Tasks, Cloud Scheduler, Eventarc, Cloud FTP, Managed Kafka, GKE), and location combinations that cannot exist (such as a Cloud SQL `settings.locationPreference.zone` outside the instance region), with `INVALID_ARGUMENT`. Off by default: such requests are accepted as sent |
 | `FLOCI_GCP_SERVICES_COMPUTE_REGIONS` | _(unset)_ | Optional comma-separated Compute Engine region allow-list. Unset serves every catalog region with its real zones |
 
 ---
@@ -137,6 +142,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_CLOUDBILLING_ENABLED` | `true` | Cloud Billing stub (project billing info) |
 | `FLOCI_GCP_SERVICES_BILLINGBUDGETS_ENABLED` | `true` | Cloud Billing Budget API (budgets under a billing account) |
 | `FLOCI_GCP_SERVICES_CLOUDDNS_ENABLED` | `true` | Cloud DNS API (managed zones, record sets and changes) |
+| `FLOCI_GCP_SERVICES_CLOUDFTP_ENABLED` | `true` | Cloud FTP API (SFTP servers and users, control plane only) |
 | `FLOCI_GCP_SERVICES_FIREBASEAUTH_ENABLED` | `true` | Firebase Auth (Identity Platform) |
 | `FLOCI_GCP_SERVICES_EVENTARC_ENABLED` | `true` | Eventarc |
 
@@ -175,7 +181,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` | `false` | When `true`, queries run on a built-in SQL subset and no floci-duck container is started |
-| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.1.0` | Image of the DuckDB sidecar that executes GoogleSQL queries |
+| `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Image of the DuckDB sidecar that executes GoogleSQL queries |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_URL` | _(none)_ | Use an already running floci-duck at this URL instead of starting a container |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_CALLBACK_URL` | _(derived)_ | Base URL the sidecar reads staged rows back from. Only needed when `DUCK_URL` points at a sidecar that cannot reach floci-gcp through the resolved docker host |
 | `FLOCI_GCP_SERVICES_BIGQUERY_DUCK_TOKEN` | _(none)_ | Bearer token for floci-duck's SQL endpoints. A managed sidecar gets it as `FLOCI_DUCK_TOKEN`; with `DUCK_URL`, set the same token on that sidecar. It travels over plain HTTP, so put a floci-duck at a remote `DUCK_URL` behind TLS or on a trusted network. Visible ASCII only, no spaces. |

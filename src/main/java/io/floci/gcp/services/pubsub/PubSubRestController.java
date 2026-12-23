@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
@@ -111,14 +112,8 @@ public class PubSubRestController {
                                @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredTopic> page = PageToken.paginate(
                 service.listTopics(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("topics", page.items().stream()
-                .map(PubSubRestController::topicResponse)
-                .toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("topics", page.items().stream().map(PubSubRestController::topicResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -180,7 +175,7 @@ public class PubSubRestController {
                 pushEndpoint(body),
                 pushOidcToken(body),
                 pushAttributes(body, "push_config"),
-                objectMap(body, "bigqueryConfig"),
+                bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
                 retryPolicy(body),
                 canonical(deadLetterTopic(body)),
@@ -205,14 +200,9 @@ public class PubSubRestController {
                                       @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredSubscription> page = PageToken.paginate(
                 service.listSubscriptions(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("subscriptions", page.items().stream()
-                .map(PubSubRestController::subscriptionResponse)
-                .toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("subscriptions",
+                page.items().stream().map(this::subscriptionResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -237,7 +227,7 @@ public class PubSubRestController {
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
                 pushAttributes,
-                objectMap(subscriptionBody, "bigqueryConfig"),
+                bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
@@ -360,12 +350,8 @@ public class PubSubRestController {
                                   @QueryParam("pageSize") @DefaultValue("0") int pageSize,
                                   @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredSnapshot> page = PageToken.paginate(service.listSnapshots(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("snapshots", page.items().stream().map(PubSubRestController::snapshotResponse).toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("snapshots", page.items().stream().map(this::snapshotResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -402,12 +388,7 @@ public class PubSubRestController {
                                        @QueryParam("pageToken") String pageToken) {
         PageToken.Page<String> page = PageToken.paginate(
                 service.listTopicSnapshots(topicName(project, topicId)), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("snapshots", page.items());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("snapshots", page.items(), page.nextPageToken());
     }
 
     @GET
@@ -418,12 +399,7 @@ public class PubSubRestController {
                                            @QueryParam("pageToken") String pageToken) {
         PageToken.Page<String> page = PageToken.paginate(
                 service.listTopicSubscriptions(topicName(project, topicId)), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("subscriptions", page.items());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("subscriptions", page.items(), page.nextPageToken());
     }
 
     // ── IAM policies (google.iam.v1.IAMPolicy mixin) ───────────────────────────
@@ -525,10 +501,10 @@ public class PubSubRestController {
         return "projects/" + project + "/subscriptions/" + subscriptionId;
     }
 
-    private static Map<String, Object> snapshotResponse(StoredSnapshot snapshot) {
+    private Map<String, Object> snapshotResponse(StoredSnapshot snapshot) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", snapshot.getName());
-        response.put("topic", snapshot.getTopic());
+        response.put("topic", service.servedTopic(snapshot));
         if (snapshot.getExpireTime() != null) {
             response.put("expireTime", snapshot.getExpireTime());
         }
@@ -551,6 +527,18 @@ public class PubSubRestController {
         return Instant.ofEpochSecond(parsed.getSeconds(), parsed.getNanos()).toString();
     }
 
+    // Pub/Sub leaves an empty list out of the answer.
+    private static Response listResponse(String field, List<?> items, String nextPageToken) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        if (!items.isEmpty()) {
+            response.put(field, items);
+        }
+        if (nextPageToken != null) {
+            response.put("nextPageToken", nextPageToken);
+        }
+        return Response.ok(response).build();
+    }
+
     private static Map<String, Object> topicResponse(StoredTopic topic) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", topic.getName());
@@ -566,15 +554,15 @@ public class PubSubRestController {
         return response;
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription) {
         return subscriptionResponse(subscription, null);
     }
 
-    private static Map<String, Object> subscriptionResponse(StoredSubscription subscription,
+    private Map<String, Object> subscriptionResponse(StoredSubscription subscription,
             Map<String, String> pushAttributes) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("name", subscription.getName());
-        response.put("topic", subscription.getTopic());
+        response.put("topic", service.servedTopic(subscription));
         response.put("ackDeadlineSeconds", subscription.getAckDeadlineSeconds());
         response.put("retainAckedMessages", subscription.isRetainAckedMessages());
         response.put("enableMessageOrdering", subscription.isEnableMessageOrdering());
@@ -606,10 +594,17 @@ public class PubSubRestController {
         } else if (subscription.getBigQueryConfig() == null) {
             response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
         }
+        String subscriptionState = "ACTIVE";
         if (subscription.getBigQueryConfig() != null) {
-            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(subscription.getBigQueryConfig());
-            bigQueryConfig.putIfAbsent("state", "ACTIVE");
+            // The state is the service's, never one a client sent.
+            BigQueryConfig.State state = service.bigQueryState(subscription);
+            Map<String, Object> bigQueryConfig = new LinkedHashMap<>(
+                    BigQueryExportConfig.fromRest(subscription.getBigQueryConfig()).toStored());
+            bigQueryConfig.put("state", state.name());
             response.put("bigqueryConfig", bigQueryConfig);
+            if (state != BigQueryConfig.State.ACTIVE) {
+                subscriptionState = "RESOURCE_ERROR";
+            }
         }
         response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {
@@ -620,6 +615,11 @@ public class PubSubRestController {
                     "deadLetterTopic", subscription.getDeadLetterTopic(),
                     "maxDeliveryAttempts", subscription.getMaxDeliveryAttempts()));
         }
+        String topicRetention = service.topicMessageRetention(subscription);
+        if (topicRetention != null) {
+            response.put("topicMessageRetentionDuration", topicRetention);
+        }
+        response.put("state", subscriptionState);
         return response;
     }
 
@@ -725,6 +725,15 @@ public class PubSubRestController {
                 stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
     }
 
+    // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.
+    private static Map<String, Object> bigQueryConfig(Map<String, Object> body, String configPath) {
+        Map<String, Object> config = objectMap(body, "bigqueryConfig");
+        if (config != null) {
+            BigQueryExportConfig.requireRestTypes(config, configPath);
+        }
+        return config;
+    }
+
     private static Map<String, Object> retryPolicy(Map<String, Object> body) {
         return value(body, "retryPolicy") instanceof Map<?, ?> policy
                 ? SubscriptionRetryPolicy.toStored(policy) : null;
@@ -744,9 +753,13 @@ public class PubSubRestController {
         return projects == null ? resource : projects.canonicalResourceName(resource);
     }
 
+    // Null without a policy. A policy without a topic gives an empty name, which the service refuses.
     private static String deadLetterTopic(Map<String, Object> body) {
-        Map<String, Object> deadLetterPolicy = objectMap(body, "deadLetterPolicy");
-        return deadLetterPolicy == null ? null : stringValue(deadLetterPolicy, "deadLetterTopic");
+        if (!(value(body, "deadLetterPolicy") instanceof Map<?, ?> deadLetterPolicy)) {
+            return null;
+        }
+        String topic = stringValue(deadLetterPolicy, "deadLetterTopic");
+        return topic == null ? "" : topic;
     }
 
     private static Map<String, String> stringMap(Map<?, ?> body, String key) {

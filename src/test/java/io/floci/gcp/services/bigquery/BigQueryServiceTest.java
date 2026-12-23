@@ -276,6 +276,144 @@ class BigQueryServiceTest {
         assertEquals(1, service.listTableData(PROJECT, DATASET, TABLE).rows().size());
     }
 
+    private static TableFieldSchema constrainedField(String name, String type, String maxLength, String precision,
+                                                     String scale) {
+        TableFieldSchema f = field(name, type, null);
+        f.setMaxLength(maxLength);
+        f.setPrecision(precision);
+        f.setScale(scale);
+        return f;
+    }
+
+    private Table constrainedTable() {
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(
+                constrainedField("label", "STRING", "10", null, null),
+                constrainedField("amount", "NUMERIC", null, "5", "2"))));
+        return table;
+    }
+
+    private static void assertConstraintsKept(Table table) {
+        List<TableFieldSchema> fields = table.getSchema().getFields();
+        assertEquals("10", fields.get(0).getMaxLength());
+        assertEquals("5", fields.get(1).getPrecision());
+        assertEquals("2", fields.get(1).getScale());
+    }
+
+    @Test
+    void createPatchAndUpdateKeepColumnConstraints() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        assertConstraintsKept(service.createTable(PROJECT, DATASET, constrainedTable()));
+        assertConstraintsKept(service.getTable(PROJECT, DATASET, TABLE));
+
+        Table patch = new Table();
+        patch.setSchema(constrainedTable().getSchema());
+        assertConstraintsKept(service.patchTable(PROJECT, DATASET, TABLE, patch));
+        assertConstraintsKept(service.getTable(PROJECT, DATASET, TABLE));
+
+        Table update = constrainedTable();
+        update.getSchema().getFields().get(0).setMaxLength("12");
+        Table updated = service.updateTable(PROJECT, DATASET, TABLE, update);
+        assertEquals("12", updated.getSchema().getFields().get(0).getMaxLength());
+        assertEquals("12", service.getTable(PROJECT, DATASET, TABLE).getSchema().getFields().get(0).getMaxLength());
+    }
+
+    @Test
+    void createTableRejectsInvalidColumnConstraints() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(constrainedField("n", "INT64", "5", null, null))));
+        GcpException e = assertThrows(GcpException.class, () -> service.createTable(PROJECT, DATASET, table));
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("invalid", e.getReason());
+    }
+
+    @Test
+    void tablesStoredWithoutColumnConstraintsStillLoad() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        service.createTable(PROJECT, DATASET, newTable(DATASET, TABLE));
+        Table loaded = service.getTable(PROJECT, DATASET, TABLE);
+        assertNull(loaded.getSchema().getFields().get(0).getMaxLength());
+        assertNull(loaded.getSchema().getFields().get(0).getPrecision());
+        assertEquals(List.of(), insertRows(Map.of("name", "a value of any length at all", "age", 1)));
+    }
+
+    @Test
+    void insertAllEnforcesAndRoundsColumnConstraints() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        service.createTable(PROJECT, DATASET, constrainedTable());
+
+        List<Map<String, Object>> errors = service.insertAll(PROJECT, DATASET, TABLE, List.of(
+                new BigQueryService.InsertRow(0, Map.of("label", "short", "amount", "1.125")),
+                new BigQueryService.InsertRow(1, Map.of("label", "far too long for ten", "amount", "1")),
+                new BigQueryService.InsertRow(2, Map.of("label", "ok", "amount", "1000"))), true, false);
+
+        assertEquals(2, errors.size());
+        assertEquals(1, errors.get(0).get("index"));
+        assertEquals(2, errors.get(1).get("index"));
+        List<TableRow> rows = service.listTableData(PROJECT, DATASET, TABLE).rows();
+        assertEquals(1, rows.size());
+        assertEquals("short", rows.get(0).getF().get(0).getV());
+        assertEquals("1.13", rows.get(0).getF().get(1).getV());
+    }
+
+    @Test
+    void createTableAcceptsPrecisionEqualToScale() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(
+                constrainedField("n", "NUMERIC", null, "2", "2"),
+                constrainedField("b", "BIGNUMERIC", null, "38", "38"))));
+        Table created = service.createTable(PROJECT, DATASET, table);
+        assertEquals("2", created.getSchema().getFields().get(0).getScale());
+        assertEquals("38", created.getSchema().getFields().get(1).getScale());
+    }
+
+    @Test
+    void insertAllEnforcesPrecisionEqualToScale() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(constrainedField("n", "NUMERIC", null, "2", "2"))));
+        service.createTable(PROJECT, DATASET, table);
+
+        List<Map<String, Object>> errors = service.insertAll(PROJECT, DATASET, TABLE, List.of(
+                new BigQueryService.InsertRow(0, Map.of("n", "0.99")),
+                new BigQueryService.InsertRow(1, Map.of("n", "1")),
+                new BigQueryService.InsertRow(2, Map.of("n", "0.995"))), true, false);
+
+        assertEquals(2, errors.size());
+        assertEquals(1, errors.get(0).get("index"));
+        assertEquals(2, errors.get(1).get("index"));
+        List<TableRow> rows = service.listTableData(PROJECT, DATASET, TABLE).rows();
+        assertEquals(1, rows.size());
+        assertEquals("0.99", rows.get(0).getF().get(0).getV());
+    }
+
+    @Test
+    void insertAllRoundsToTheTypeScaleWhenOnlyARoundingModeIsDeclared() {
+        service.createDataset(PROJECT, newDataset(DATASET));
+        TableFieldSchema halfEven = constrainedField("even", "NUMERIC", null, null, null);
+        halfEven.setRoundingMode("ROUND_HALF_EVEN");
+        TableFieldSchema halfAway = constrainedField("away", "NUMERIC", null, null, null);
+        halfAway.setRoundingMode("ROUND_HALF_AWAY_FROM_ZERO");
+        Table table = new Table();
+        table.setTableReference(new TableReference(null, DATASET, TABLE));
+        table.setSchema(new TableSchema(List.of(halfEven, halfAway)));
+        service.createTable(PROJECT, DATASET, table);
+
+        List<Map<String, Object>> errors = service.insertAll(PROJECT, DATASET, TABLE, List.of(
+                new BigQueryService.InsertRow(0, Map.of("even", "1.0000000005", "away", "1.0000000005"))), false, false);
+
+        assertEquals(List.of(), errors);
+        List<TableRow> rows = service.listTableData(PROJECT, DATASET, TABLE).rows();
+        assertEquals("1", rows.get(0).getF().get(0).getV());
+        assertEquals("1.000000001", rows.get(0).getF().get(1).getV());
+    }
+
     @Test
     void insertAllEnforcesRequiredFields() {
         service.createDataset(PROJECT, newDataset(DATASET));

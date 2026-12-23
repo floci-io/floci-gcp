@@ -2,6 +2,8 @@ package io.floci.gcp.core.common;
 
 import com.google.api.serviceusage.v1beta1.ServiceIdentity;
 import com.google.cloud.audit.AuditLog;
+import com.google.cloud.ftp.v1.Server;
+import com.google.cloud.ftp.v1.User;
 import com.google.cloud.kms.v1.LocationMetadata;
 import com.google.cloud.run.v2.Execution;
 import com.google.cloud.run.v2.Instance;
@@ -47,6 +49,9 @@ public final class ProtoJson {
             .add(LocationMetadata.getDescriptor())
             .add(com.google.cloud.eventarc.v1.Trigger.getDescriptor())
             .add(com.google.cloud.eventarc.v1.OperationMetadata.getDescriptor())
+            .add(Server.getDescriptor())
+            .add(User.getDescriptor())
+            .add(com.google.cloud.ftp.v1.OperationMetadata.getDescriptor())
             .add(com.google.api.serviceusage.v1.Service.getDescriptor())
             .add(com.google.api.serviceusage.v1.EnableServiceResponse.getDescriptor())
             .add(com.google.api.serviceusage.v1.DisableServiceResponse.getDescriptor())

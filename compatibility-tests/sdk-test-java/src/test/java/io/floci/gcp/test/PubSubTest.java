@@ -31,6 +31,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
 import com.google.pubsub.v1.ExpirationPolicy;
@@ -1538,6 +1539,276 @@ class PubSubTest {
         } finally {
             deleteQuietly(sub, topicName);
             deleteQuietly(other, topicName);
+        }
+    }
+
+    @Test
+    @Order(37)
+    void pushConfigWithExactlyOnceDeliveryIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("once-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("once-sub"));
+        PushConfig push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
+        String refusal = "A subscription cannot have push config set with exactly once delivery configured.";
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString()).setEnableExactlyOnceDelivery(true);
+        try {
+            topicAdminClient.createTopic(topicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setPushConfig(push).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+
+            subscriptionAdminClient.createSubscription(subscription.build());
+            assertThatThrownBy(() -> subscriptionAdminClient.modifyPushConfig(subName, push))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setPushConfig(push))
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("push_config"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+            assertThat(subscriptionAdminClient.getSubscription(subName).getPushConfig().getPushEndpoint()).isEmpty();
+
+            Subscription pushing = subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone().setEnableExactlyOnceDelivery(false).setPushConfig(push))
+                    .setUpdateMask(FieldMask.newBuilder()
+                            .addPaths("enable_exactly_once_delivery").addPaths("push_config"))
+                    .build());
+            assertThat(pushing.getEnableExactlyOnceDelivery()).isFalse();
+            assertThat(pushing.getPushConfig().getPushEndpoint()).isEqualTo(push.getPushEndpoint());
+            assertThatThrownBy(() -> subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                    .setSubscription(subscription.clone())
+                    .setUpdateMask(FieldMask.newBuilder().addPaths("enable_exactly_once_delivery"))
+                    .build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(refusal);
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(38)
+    void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-topic"));
+        String missingTopic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-missing")).toString();
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("dlp-sub"));
+        String noTopicName = "Invalid resource name given (dead_letter_topic=).";
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try {
+            topicAdminClient.createTopic(topicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 3)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too small. You passed 3 in the"
+                            + " request, but the minimum value is 5.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 101)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too large. You passed 101 in the"
+                            + " request, but the maximum value is 100.");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy("", 7)).build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(noTopicName);
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    subscription.clone().setDeadLetterPolicy(deadLetterPolicy(missingTopic, 5)).build()))
+                    .isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> subscriptionAdminClient.getSubscription(subName))
+                    .isInstanceOf(NotFoundException.class);
+
+            subscriptionAdminClient.createSubscription(subscription.build());
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 3)), "dead_letter_policy"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("The value for max_delivery_attempts is too small.");
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(missingTopic, 5)), "dead_letter_policy"))
+                    .isInstanceOf(NotFoundException.class);
+            // The attempts alone leave a policy without a topic.
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy("", 7)), "dead_letter_policy.max_delivery_attempts"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining(noTopicName);
+            assertThat(subscriptionAdminClient.getSubscription(subName).hasDeadLetterPolicy()).isFalse();
+
+            assertThat(updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 100)), "dead_letter_policy")
+                    .getDeadLetterPolicy()).isEqualTo(deadLetterPolicy(topicName.toString(), 100));
+            assertThat(updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy("", 7)), "dead_letter_policy.max_delivery_attempts")
+                    .getDeadLetterPolicy()).isEqualTo(deadLetterPolicy(topicName.toString(), 7));
+            // Over gRPC a path in JSON spelling names no field.
+            assertThatThrownBy(() -> updateDeadLetterPolicy(subscription.clone()
+                    .setDeadLetterPolicy(deadLetterPolicy(topicName.toString(), 50)), "deadLetterPolicy"))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("'deadLetterPolicy' is not a known Subscription field.");
+            assertThat(subscriptionAdminClient.getSubscription(subName).getDeadLetterPolicy())
+                    .isEqualTo(deadLetterPolicy(topicName.toString(), 7));
+            assertThat(updateDeadLetterPolicy(subscription.clone(), "dead_letter_policy").hasDeadLetterPolicy())
+                    .isFalse();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(39)
+    void ackDeadlineOutsideTenToSixHundredSecondsIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("ackr-sub"));
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try {
+            topicAdminClient.createTopic(topicName);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                        subscription.clone().setAckDeadlineSeconds(seconds).build()))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThatThrownBy(() -> subscriptionAdminClient.getSubscription(subName))
+                    .isInstanceOf(NotFoundException.class);
+
+            assertThat(subscriptionAdminClient.createSubscription(
+                    subscription.clone().setAckDeadlineSeconds(600).build()).getAckDeadlineSeconds()).isEqualTo(600);
+            for (int seconds : List.of(9, 601)) {
+                assertThatThrownBy(() -> updateAckDeadline(subscription.clone().setAckDeadlineSeconds(seconds)))
+                        .isInstanceOf(InvalidArgumentException.class)
+                        .hasMessageContaining("Invalid ack deadline given (ack_deadline=" + seconds
+                                + "). The ack deadline must be between 10 and 600 seconds.");
+            }
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(600);
+            assertThat(updateAckDeadline(subscription.clone().setAckDeadlineSeconds(45)).getAckDeadlineSeconds())
+                    .isEqualTo(45);
+            // The mask without a deadline stores ten seconds.
+            assertThat(updateAckDeadline(subscription.clone()).getAckDeadlineSeconds()).isEqualTo(10);
+            assertThat(subscriptionAdminClient.getSubscription(subName).getAckDeadlineSeconds()).isEqualTo(10);
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    private static Subscription updateAckDeadline(Subscription.Builder subscription) {
+        return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("ack_deadline_seconds")).build());
+    }
+
+    private static DeadLetterPolicy deadLetterPolicy(String topic, int maxDeliveryAttempts) {
+        return DeadLetterPolicy.newBuilder()
+                .setDeadLetterTopic(topic).setMaxDeliveryAttempts(maxDeliveryAttempts).build();
+    }
+
+    private static Subscription updateDeadLetterPolicy(Subscription.Builder subscription, String path) {
+        return subscriptionAdminClient.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(subscription).setUpdateMask(FieldMask.newBuilder().addPaths(path)).build());
+    }
+
+    @Test
+    @Order(40)
+    void subscriptionIsServedAsActiveWithTheRetentionOfItsTopic() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("state-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("state-sub"));
+        FieldMask retention = FieldMask.newBuilder().addPaths("message_retention_duration").build();
+        try {
+            topicAdminClient.createTopic(Topic.newBuilder().setName(topicName.toString())
+                    .setMessageRetentionDuration(Duration.newBuilder().setSeconds(600)).build());
+            Subscription created = subscriptionAdminClient.createSubscription(Subscription.newBuilder()
+                    .setName(subName.toString()).setTopic(topicName.toString()).build());
+            assertThat(created.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(created.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(600);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())
+                            .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1200)))
+                    .setUpdateMask(retention).build());
+            Subscription read = subscriptionAdminClient.getSubscription(subName);
+            assertThat(read.getState()).isEqualTo(Subscription.State.ACTIVE);
+            assertThat(read.getTopicMessageRetentionDuration().getSeconds()).isEqualTo(1200);
+
+            topicAdminClient.updateTopic(UpdateTopicRequest.newBuilder()
+                    .setTopic(Topic.newBuilder().setName(topicName.toString())).setUpdateMask(retention).build());
+            assertThat(subscriptionAdminClient.getSubscription(subName).hasTopicMessageRetentionDuration())
+                    .isFalse();
+        } finally {
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(41)
+    void snapshotCreatedWithoutANameIsNamedAfterItsSubscription() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-topic"));
+        ProjectSubscriptionName subName =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("unnamed-sub"));
+        List<String> snapshots = new ArrayList<>();
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            for (int i = 0; i < 2; i++) {
+                Snapshot snapshot = subscriptionAdminClient.createSnapshot(
+                        CreateSnapshotRequest.newBuilder().setSubscription(subName.toString()).build());
+                snapshots.add(snapshot.getName());
+                assertThat(snapshot.getName()).matches(
+                        "projects/" + PROJECT_ID + "/snapshots/" + subName.getSubscription() + "-[0-9a-f]{16}");
+                assertThat(snapshot.getTopic()).isEqualTo(topicName.toString());
+            }
+            assertThat(snapshots.get(0)).isNotEqualTo(snapshots.get(1));
+            assertThat(subscriptionAdminClient.getSnapshot(snapshots.get(0)).getName()).isEqualTo(snapshots.get(0));
+            subscriptionAdminClient.seek(SeekRequest.newBuilder()
+                    .setSubscription(subName.toString()).setSnapshot(snapshots.get(0)).build());
+        } finally {
+            for (String snapshot : snapshots) {
+                try {
+                    subscriptionAdminClient.deleteSnapshot(snapshot);
+                } catch (Exception ignored) {
+                    // Cleanup after the assertions; the names are unique per run.
+                }
+            }
+            deleteQuietly(subName, topicName);
+        }
+    }
+
+    @Test
+    @Order(42)
+    void subscriptionOfADeletedTopicIsNotOnATopicCreatedAgainWithItsName() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic"));
+        ProjectSubscriptionName oldSub =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic-old-sub"));
+        ProjectSubscriptionName newSub =
+                ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("deleted-topic-new-sub"));
+        try {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(oldSub, topicName, PushConfig.getDefaultInstance(), 60);
+
+            topicAdminClient.deleteTopic(topicName);
+            assertThat(subscriptionAdminClient.getSubscription(oldSub).getTopic()).isEqualTo("_deleted-topic_");
+
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(newSub, topicName, PushConfig.getDefaultInstance(), 60);
+            publishOne(topicName, "after");
+
+            assertThat(subscriptionAdminClient.getSubscription(oldSub).getTopic()).isEqualTo("_deleted-topic_");
+            assertThat(subscriptionAdminClient.getSubscription(newSub).getTopic()).isEqualTo(topicName.toString());
+            List<String> attached = new ArrayList<>();
+            topicAdminClient.listTopicSubscriptions(topicName).iterateAll().forEach(attached::add);
+            assertThat(attached).containsExactly(newSub.toString());
+            assertThat(subscriptionAdminClient.pull(newSub, 1).getReceivedMessagesList())
+                    .extracting(received -> received.getMessage().getData().toStringUtf8())
+                    .containsExactly("after");
+            assertThat(subscriptionAdminClient.pull(PullRequest.newBuilder().setSubscription(oldSub.toString())
+                    .setMaxMessages(1).setReturnImmediately(true).build()).getReceivedMessagesList()).isEmpty();
+        } finally {
+            try {
+                subscriptionAdminClient.deleteSubscription(newSub);
+            } catch (Exception ignored) {
+                // Cleanup after the assertions; the names are unique per run.
+            }
+            deleteQuietly(oldSub, topicName);
         }
     }
 

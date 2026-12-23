@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.3.0</floci-core.version>
+        <floci-core.version>0.4.0</floci-core.version>
     </properties>
 
     <dependencyManagement>
@@ -171,6 +171,12 @@
         <dependency>
             <groupId>com.google.api.grpc</groupId>
             <artifactId>proto-google-cloud-eventarc-v1</artifactId>
+        </dependency>
+
+        <!-- Cloud FTP v1 proto types for REST JSON control-plane emulation -->
+        <dependency>
+            <groupId>com.google.api.grpc</groupId>
+            <artifactId>proto-google-cloud-ftp-v1</artifactId>
         </dependency>
 
         <!-- Service Usage v1 proto types for REST JSON control-plane emulation -->

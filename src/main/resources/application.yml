@@ -86,6 +86,10 @@ floci-gcp:
     prune-volumes-on-delete: false
     wal:
       compaction-interval-ms: 30000
+    services:
+      bigtable:
+        # mode: wal                       # FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE; unset follows storage.mode
+        # flush-interval: PT5S            # FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL; hybrid only
   services:
     compute:
       enabled: true
@@ -182,7 +186,7 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800
       upload-session-sweep-interval-seconds: 3600
       duck:
-        default-image: "floci/floci-duck:1.1.0"
+        default-image: "floci/floci-duck:1.2.0"
         # Point at an already running floci-duck; empty starts one per emulator.
         url:
         # Bearer token for floci-duck's SQL endpoints; a managed container gets it as FLOCI_DUCK_TOKEN.
@@ -238,6 +242,8 @@ floci-gcp:
     billingbudgets:
       enabled: true
     clouddns:
+      enabled: true
+    cloudftp:
       enabled: true
     firebaseauth:
       enabled: true

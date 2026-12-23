@@ -6,7 +6,9 @@ import io.floci.core.config.CoreInitHooksConfig;
 import io.floci.core.config.CoreStorageConfig;
 import io.floci.core.config.CoreTlsConfig;
 import io.floci.core.config.FlociCoreConfig;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithConverter;
 import io.smallrye.config.WithDefault;
 
 import java.time.Duration;
@@ -104,6 +106,28 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @Override
         @WithDefault("./data")
         String hostPersistentPath();
+
+        StorageServicesConfig services();
+    }
+
+    /** Per-service overrides of the storage mode and hybrid flush interval. */
+    interface StorageServicesConfig {
+        ServiceStorageConfig bigtable();
+    }
+
+    interface ServiceStorageConfig {
+        /**
+         * Storage mode of the service's stores; empty follows {@code floci-gcp.storage.mode}.
+         * Supported modes: memory, persistent, hybrid, wal
+         */
+        Optional<String> mode();
+
+        /**
+         * Flush interval of the service's hybrid stores, as a duration ({@code PT5S}, {@code 5s}, {@code 500ms});
+         * empty uses {@code floci-gcp.storage.hybrid.flush-interval}.
+         */
+        @WithConverter(DurationConverter.class)
+        Optional<Duration> flushInterval();
     }
 
     interface ComputeServiceConfig {
@@ -223,6 +247,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         CloudDnsServiceConfig clouddns();
 
+        CloudFtpServiceConfig cloudftp();
+
         FirebaseAuthServiceConfig firebaseauth();
 
         BigQueryServiceConfig bigquery();
@@ -295,7 +321,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         Optional<String> token();
 
-        @WithDefault("floci/floci-duck:1.1.0")
+        @WithDefault("floci/floci-duck:1.2.0")
         String defaultImage();
     }
 
@@ -315,6 +341,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface CloudDnsServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface CloudFtpServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

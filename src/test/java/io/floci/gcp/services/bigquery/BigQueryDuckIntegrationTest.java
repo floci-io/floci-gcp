@@ -3846,6 +3846,23 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void integerLiteralArithmeticDoesNotOverflowAtThirtyTwoBits() {
+        query(Map.of("query", "SELECT 2147483647 + 1 AS v, 65536 * 65536 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("2147483648", "4294967296")));
+        query(Map.of("query", "SELECT 0x7FFFFFFF + 0x1 AS v, 0x10000 * 0x10000 AS w", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("2147483648", "4294967296")));
+        query(Map.of("query", "SELECT 65536 * 65536 + x AS v, -9223372036854775808 + 1 AS w FROM UNNEST([0]) x",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields.type", equalTo(List.of("INTEGER", "INTEGER")))
+                .body("rows[0].f.v", equalTo(List.of("4294967296", "-9223372036854775807")));
+    }
+
+    @Test
+    @Order(5)
     void aHexadecimalIntegerLiteralIsAnInt64LikeBigQuery() {
         query(Map.of("query", "SELECT 0x1E AS v, 0x1e + 1 AS w", "useLegacySql", false))
                 .then().statusCode(200)
@@ -3902,6 +3919,16 @@ class BigQueryDuckIntegrationTest {
                 {"SELECT STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m).m AS s" + unnest + "s", "STRUCT<INT64, INT64>"},
                 {"SELECT STRUCT([STRUCT(1 AS a, 2 AS a, STRUCT(3, 4) AS m)] AS arr) AS s" + unnest
                         + "s.arr[OFFSET(0)].m", "STRUCT<INT64, INT64>"},
+                {"SELECT STRUCT(x, x) AS s" + unnest + "1", "STRUCT<x INT64, x INT64>"},
+                {"SELECT t.*, STRUCT(1 AS a, 2 AS a) AS s FROM (SELECT 0 AS z, STRUCT(3, 4) AS q) t ORDER BY 2",
+                        "STRUCT<INT64, INT64>"},
+                {"SELECT STRUCT(1 AS a, 2 AS a) AS s, t.* FROM (SELECT 0 AS z) t ORDER BY 1",
+                        "STRUCT<a INT64, a INT64>"},
+                {"SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s" + unnest + "1", "STRUCT<a INT64, a STRING>"},
+                {"SELECT t.s AS s FROM (SELECT STRUCT(x, x) AS s FROM UNNEST([1, 2]) x) t ORDER BY s",
+                        "STRUCT<x INT64, x INT64>"},
+                {"SELECT t.s AS s FROM (SELECT STRUCT<a INT64, a STRING>(x, 'q') AS s FROM UNNEST([1, 2]) x) t"
+                        + " ORDER BY s", "STRUCT<a INT64, a STRING>"},
         }) {
             query(Map.of("query", c[0], "useLegacySql", false))
                     .then().statusCode(400)
@@ -3945,7 +3972,20 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT STRUCT(1 AS _FIELD_2, 2 AS _field_5, 3 AS a, 4 AS a) AS s",
                 "useLegacySql", false))
                 .then().statusCode(400);
-        // A lone _field_ name keeps its name, so an outer query reads it as BigQuery reads the declared name.
+        query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2")))
+                .body("rows[0].f[0].v.f.v", equalTo(List.of("1", "2")));
+        // The job's destination table names the field as the results do.
+        String jobId = query(Map.of("query", "SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s",
+                "useLegacySql", false)).then().statusCode(200).extract().path("jobReference.jobId");
+        Response job = given().when().get(BASE + "/jobs/" + jobId);
+        String destination = BASE + "/datasets/" + job.path("configuration.query.destinationTable.datasetId")
+                + "/tables/" + job.path("configuration.query.destinationTable.tableId");
+        given().when().get(destination)
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("a", "_field_2")));
+        // The result schema renames a lone _field_ name, and an outer query still reads the declared one.
         query(Map.of("query", "SELECT t.s._field_5 AS v FROM (SELECT STRUCT(1 AS a, 2 AS _field_5) AS s) t",
                 "useLegacySql", false))
                 .then().statusCode(200)
@@ -4067,6 +4107,29 @@ class BigQueryDuckIntegrationTest {
                 .then().statusCode(200)
                 .body("schema.fields[0].fields.name", equalTo(List.of("n")))
                 .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2", "3"));
+    }
+
+    @Test
+    @Order(5)
+    void aParameterizedTypeInATypedLiteralIsRefusedLikeBigQuery() {
+        String refused = "Parameterized types are not supported in literal value construction";
+        for (String sql : new String[] {
+                "SELECT ARRAY<STRUCT<a STRING(10)>>[STRUCT('x')] AS v",
+                "SELECT ARRAY<STRING(10)>['a'] AS v",
+                "SELECT STRUCT<a STRING(10)>('x') AS v",
+                "SELECT ARRAY<STRING(10)>[1] AS v",
+                "SELECT STRUCT<a STRING(10)>('x', 'y') AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo(refused));
+        }
+        query(Map.of("query", "CREATE TEMP FUNCTION f(x STRING) AS (ARRAY<STRING(10)>[x]); SELECT f('a') AS v",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo(refused + "; failed to parse CREATE [TEMP] FUNCTION statement"));
+        query(Map.of("query", "SELECT ARRAY<STRUCT<a STRING>>[STRUCT('x')] AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v[0].v.f[0].v", equalTo("x"));
     }
 
     @Test

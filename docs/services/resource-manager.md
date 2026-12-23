@@ -32,6 +32,10 @@ mode.
 | `POST` | `/v1/projects/{projectId}:getIamPolicy` | Project IAM policy |
 | `POST` | `/v1/projects/{projectId}:setIamPolicy` | |
 | `POST` | `/v1/projects/{projectId}:testIamPermissions` | |
+| `POST` | `/v1/projects/{projectId}:setOrgPolicy` | Stores an organization policy (see [Project organization policies](#project-organization-policies)) |
+| `POST` | `/v1/projects/{projectId}:getOrgPolicy` | |
+| `POST` | `/v1/projects/{projectId}:listOrgPolicies` | |
+| `POST` | `/v1/projects/{projectId}:clearOrgPolicy` | |
 
 ### Create
 
@@ -76,6 +80,31 @@ An `auditConfigs` entry with an unknown field or log type fails with `INVALID_AR
 resources (service accounts, topics, buckets) keep no `auditConfigs`. The configuration is stored only:
 the emulator writes no Data Access audit logs.
 
+## Project organization policies
+
+`setOrgPolicy`, `getOrgPolicy`, `listOrgPolicies` and `clearOrgPolicy` are the methods the Terraform
+`google_project_organization_policy` resource calls. A project holds one policy per constraint, stored as sent
+(`booleanPolicy`, `listPolicy` or `restoreDefault`) and persisted with the configured storage mode.
+
+- `setOrgPolicy` takes `{"policy": {...}}`, needs `policy.constraint`, and returns the policy with a server-set
+  `etag` and `updateTime`. A write replaces the earlier policy for that constraint. A supplied
+  `policy.etag` must be the stored policy's, otherwise the call fails with `409 ABORTED`; without one the write is
+  unconditional. `clearOrgPolicy` compares its `etag` the same way.
+- `getOrgPolicy` takes `{"constraint": "..."}`. A constraint with no policy set returns `200` with a policy that
+  names only the constraint, which is how the
+  [method reference](https://docs.cloud.google.com/resource-manager/reference/rest/v1/projects/getOrgPolicy) describes
+  a policy of type `POLICY_TYPE_NOT_SET`.
+- `listOrgPolicies` returns the project's policies ordered by constraint, and no `policies` field when there are none.
+  `pageSize` and `pageToken` are ignored, as the API documents.
+- `clearOrgPolicy` takes `{"constraint": "..."}` and returns an empty object, also for a constraint with no policy.
+- A request without a constraint returns `400 INVALID_ARGUMENT`.
+
+Policies are stored only. Constraints are not enforced, the constraint name is not checked against the catalog of
+available constraints, and `getEffectiveOrgPolicy` and `listAvailableOrgPolicyConstraints` are not implemented.
+Folder and organization policies are not modelled. With [IAM enforcement](#iam-enforcement), `getOrgPolicy`
+and `listOrgPolicies` check `orgpolicy.policy.get` and `setOrgPolicy` and `clearOrgPolicy` check
+`orgpolicy.policy.set`, the permissions the API reference documents.
+
 ## Projects you never created
 
 By default, every project ID that appears in a request is registered as an `ACTIVE`
@@ -116,7 +145,9 @@ IAM gRPC mixin. Project metadata has no gRPC endpoint.
 Update, delete and undelete check `resourcemanager.projects.update`, `.delete` and
 `.undelete`. `roles/owner` holds all three, `roles/editor` and
 `roles/resourcemanager.projectMover` hold update, and `roles/resourcemanager.projectDeleter`
-holds delete.
+holds delete. The organization policy read methods are granted by `roles/orgpolicy.policyViewer`,
+`roles/orgpolicy.policyAdmin`, and the basic roles `roles/viewer`, `roles/editor` and `roles/owner`.
+`setOrgPolicy` is granted only by `roles/orgpolicy.policyAdmin`.
 
 Service adapters can use the shared framework to inherit project policies.
 Pub/Sub resources, Cloud Run services, and Secret Manager secrets and versions
@@ -143,6 +174,7 @@ See [IAM enforcement and limitations](iam.md#opt-in-enforcement).
   [Multi-project: known gaps](../configuration/multi-project.md#known-gaps).
 - Deleted projects are never purged, so a deleted project ID cannot be reused, just as in
   GCP.
+- A deleted project keeps its organization policies.
 - `getAncestry` returns the project and its direct parent only. Folders and organizations
   are not modelled, so the chain above the parent is unknown.
 - The creation operation is rebuilt from the current project each time it is read, so it

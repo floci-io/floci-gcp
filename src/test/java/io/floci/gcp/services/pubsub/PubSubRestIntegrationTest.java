@@ -1876,7 +1876,7 @@ class PubSubRestIntegrationTest {
         given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
                 .body("subscriptions", equalTo(List.of("projects/" + project + "/subscriptions/later")));
         given().when().get(base + "/topics/events/snapshots").then().statusCode(200)
-                .body("snapshots", empty());
+                .body("$", anEmptyMap());
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"snapshot\": \"projects/" + project + "/snapshots/kept\"}")
                 .when().post(base + "/subscriptions/later:seek").then().statusCode(400)
@@ -2519,6 +2519,20 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void emptyListIsLeftOutOfTheAnswerOverRest() {
+        String base = "/v1/projects/pubsub-rest-empty-lists";
+        for (String list : List.of("/topics", "/subscriptions", "/snapshots")) {
+            given().when().get(base + list).then().statusCode(200).body("$", anEmptyMap());
+        }
+        given().when().put(base + "/topics/events").then().statusCode(200);
+        given().when().get(base + "/topics").then().statusCode(200).body("topics", hasSize(1));
+        for (String list : List.of("/subscriptions", "/snapshots", "/topics/events/subscriptions",
+                "/topics/events/snapshots")) {
+            given().when().get(base + list).then().statusCode(200).body("$", anEmptyMap());
+        }
+    }
+
+    @Test
     void topicSubscriptionsAreListedAndPagedOverRest() {
         String project = "pubsub-rest-topic-subs";
         String base = "/v1/projects/" + project;
@@ -2575,7 +2589,7 @@ class PubSubRestIntegrationTest {
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("detached", equalTo(true));
         given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
-                .body("subscriptions", empty());
+                .body("$", anEmptyMap());
         given().urlEncodingEnabled(false)
                 .when().post(base + "/subscriptions/missing:detach")
                 .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));

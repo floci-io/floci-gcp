@@ -112,14 +112,8 @@ public class PubSubRestController {
                                @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredTopic> page = PageToken.paginate(
                 service.listTopics(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("topics", page.items().stream()
-                .map(PubSubRestController::topicResponse)
-                .toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("topics", page.items().stream().map(PubSubRestController::topicResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -206,14 +200,9 @@ public class PubSubRestController {
                                       @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredSubscription> page = PageToken.paginate(
                 service.listSubscriptions(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("subscriptions", page.items().stream()
-                .map(this::subscriptionResponse)
-                .toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("subscriptions",
+                page.items().stream().map(this::subscriptionResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -361,12 +350,8 @@ public class PubSubRestController {
                                   @QueryParam("pageSize") @DefaultValue("0") int pageSize,
                                   @QueryParam("pageToken") String pageToken) {
         PageToken.Page<StoredSnapshot> page = PageToken.paginate(service.listSnapshots(project), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("snapshots", page.items().stream().map(this::snapshotResponse).toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("snapshots", page.items().stream().map(this::snapshotResponse).toList(),
+                page.nextPageToken());
     }
 
     @PATCH
@@ -403,12 +388,7 @@ public class PubSubRestController {
                                        @QueryParam("pageToken") String pageToken) {
         PageToken.Page<String> page = PageToken.paginate(
                 service.listTopicSnapshots(topicName(project, topicId)), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("snapshots", page.items());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("snapshots", page.items(), page.nextPageToken());
     }
 
     @GET
@@ -419,12 +399,7 @@ public class PubSubRestController {
                                            @QueryParam("pageToken") String pageToken) {
         PageToken.Page<String> page = PageToken.paginate(
                 service.listTopicSubscriptions(topicName(project, topicId)), pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("subscriptions", page.items());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return Response.ok(response).build();
+        return listResponse("subscriptions", page.items(), page.nextPageToken());
     }
 
     // ── IAM policies (google.iam.v1.IAMPolicy mixin) ───────────────────────────
@@ -550,6 +525,18 @@ public class PubSubRestController {
     private static String timestampInstant(String value, String field) {
         Timestamp parsed = timestamp(value, field);
         return Instant.ofEpochSecond(parsed.getSeconds(), parsed.getNanos()).toString();
+    }
+
+    // Pub/Sub leaves an empty list out of the answer.
+    private static Response listResponse(String field, List<?> items, String nextPageToken) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        if (!items.isEmpty()) {
+            response.put(field, items);
+        }
+        if (nextPageToken != null) {
+            response.put("nextPageToken", nextPageToken);
+        }
+        return Response.ok(response).build();
     }
 
     private static Map<String, Object> topicResponse(StoredTopic topic) {

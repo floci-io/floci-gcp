@@ -65,6 +65,13 @@ public class FirebaseAuthService {
             "iss", "aud", "sub", "iat", "exp", "nbf", "jti", "nonce", "azp", "acr", "amr",
             "cnf", "auth_time", "firebase", "at_hash", "c_hash");
 
+    private static final int LOCK_STRIPES = 256;
+
+    // Striped locks keyed by project, because an email, a phone number or a provider identity must be unique
+    // across all accounts of a project. Every operation that writes an account holds one lock from its first
+    // read to its last write and takes no other lock.
+    private final Object[] accountLocks = createLocks();
+
     private final StorageBackend<String, String> userStore;
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
@@ -100,6 +107,12 @@ public class FirebaseAuthService {
     // ── signUp ────────────────────────────────────────────────────────────────
 
     public Map<String, Object> signUp(String project, Map<String, Object> body, boolean privileged) {
+        synchronized (accountLock(project)) {
+            return signUpLocked(project, body, privileged);
+        }
+    }
+
+    private Map<String, Object> signUpLocked(String project, Map<String, Object> body, boolean privileged) {
         String email = str(body.get("email"));
         String password = str(body.get("password"));
         String idToken = str(body.get("idToken"));
@@ -197,6 +210,12 @@ public class FirebaseAuthService {
     // ── signInWithPassword ────────────────────────────────────────────────────
 
     public Map<String, Object> signInWithPassword(String project, Map<String, Object> body) {
+        synchronized (accountLock(project)) {
+            return signInWithPasswordLocked(project, body);
+        }
+    }
+
+    private Map<String, Object> signInWithPasswordLocked(String project, Map<String, Object> body) {
         String email = str(body.get("email"));
         String password = str(body.get("password"));
         check(email != null, "MISSING_EMAIL");
@@ -224,6 +243,12 @@ public class FirebaseAuthService {
     // ── signInWithCustomToken ─────────────────────────────────────────────────
 
     public Map<String, Object> signInWithCustomToken(String project, Map<String, Object> body) {
+        synchronized (accountLock(project)) {
+            return signInWithCustomTokenLocked(project, body);
+        }
+    }
+
+    private Map<String, Object> signInWithCustomTokenLocked(String project, Map<String, Object> body) {
         String token = str(body.get("token"));
         check(token != null && !token.isEmpty(), "MISSING_CUSTOM_TOKEN");
 
@@ -325,6 +350,13 @@ public class FirebaseAuthService {
     // ── update (setAccountInfo) ───────────────────────────────────────────────
 
     public Map<String, Object> update(String project, Map<String, Object> body, boolean privileged,
+            boolean redactPasswords) {
+        synchronized (accountLock(project)) {
+            return updateLocked(project, body, privileged, redactPasswords);
+        }
+    }
+
+    private Map<String, Object> updateLocked(String project, Map<String, Object> body, boolean privileged,
             boolean redactPasswords) {
         String idToken = str(body.get("idToken"));
         StoredUser user;
@@ -496,6 +528,12 @@ public class FirebaseAuthService {
     // ── delete ────────────────────────────────────────────────────────────────
 
     public Map<String, Object> delete(String project, Map<String, Object> body, boolean privileged) {
+        synchronized (accountLock(project)) {
+            return deleteLocked(project, body, privileged);
+        }
+    }
+
+    private Map<String, Object> deleteLocked(String project, Map<String, Object> body, boolean privileged) {
         StoredUser user;
         if (privileged && body.get("localId") != null) {
             user = getUser(project, str(body.get("localId")));
@@ -513,6 +551,12 @@ public class FirebaseAuthService {
     // ── batchCreate (uploadAccount) ───────────────────────────────────────────
 
     public Map<String, Object> batchCreate(String project, Map<String, Object> body) {
+        synchronized (accountLock(project)) {
+            return batchCreateLocked(project, body);
+        }
+    }
+
+    private Map<String, Object> batchCreateLocked(String project, Map<String, Object> body) {
         UploadAccountRequest request = parseUploadRequest(body);
         List<UploadAccountRequest.Account> uploads = request.users();
         check(!uploads.isEmpty(), "MISSING_USER_ACCOUNT");
@@ -716,6 +760,12 @@ public class FirebaseAuthService {
     }
 
     public Map<String, Object> batchDelete(String project, Map<String, Object> body) {
+        synchronized (accountLock(project)) {
+            return batchDeleteLocked(project, body);
+        }
+    }
+
+    private Map<String, Object> batchDeleteLocked(String project, Map<String, Object> body) {
         List<String> localIds = strList(body.get("localIds"));
         check(!localIds.isEmpty() && localIds.size() <= 1000, "LOCAL_ID_LIST_EXCEEDS_LIMIT");
         boolean force = Boolean.TRUE.equals(bool(body.get("force")));
@@ -777,6 +827,12 @@ public class FirebaseAuthService {
     // ── securetoken grantToken ────────────────────────────────────────────────
 
     public Map<String, Object> grantToken(String project, String grantType, String refreshToken) {
+        synchronized (accountLock(project)) {
+            return grantTokenLocked(project, grantType, refreshToken);
+        }
+    }
+
+    private Map<String, Object> grantTokenLocked(String project, String grantType, String refreshToken) {
         check(grantType != null && !grantType.isEmpty(), "MISSING_GRANT_TYPE");
         check("refresh_token".equals(grantType), "INVALID_GRANT_TYPE");
         check(refreshToken != null && !refreshToken.isEmpty(), "MISSING_REFRESH_TOKEN");
@@ -816,9 +872,11 @@ public class FirebaseAuthService {
 
     public void deleteAllAccounts(String project) {
         String prefix = "projects/" + project + "/users/";
-        for (String key : List.copyOf(userStore.keys())) {
-            if (key.startsWith(prefix)) {
-                userStore.delete(key);
+        synchronized (accountLock(project)) {
+            for (String key : List.copyOf(userStore.keys())) {
+                if (key.startsWith(prefix)) {
+                    userStore.delete(key);
+                }
             }
         }
     }
@@ -949,6 +1007,16 @@ public class FirebaseAuthService {
     }
 
     // ── user store helpers ────────────────────────────────────────────────────
+
+    private Object accountLock(String project) {
+        return accountLocks[Math.floorMod(project.hashCode(), accountLocks.length)];
+    }
+
+    private static Object[] createLocks() {
+        Object[] stripes = new Object[LOCK_STRIPES];
+        Arrays.setAll(stripes, ignored -> new Object());
+        return stripes;
+    }
 
     StoredUser getUser(String project, String localId) {
         if (localId == null) {

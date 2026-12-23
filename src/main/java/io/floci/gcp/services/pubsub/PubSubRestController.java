@@ -534,7 +534,7 @@ public class PubSubRestController {
     }
 
     // Pub/Sub leaves an empty list out of the answer.
-    private static Response listResponse(String field, List<?> items, String nextPageToken) {
+    static Response listResponse(String field, List<?> items, String nextPageToken) {
         Map<String, Object> response = new LinkedHashMap<>();
         if (!items.isEmpty()) {
             response.put(field, items);

@@ -45,7 +45,6 @@ import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
-import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
@@ -273,7 +272,7 @@ class PubSubSchemaIntegrationTest {
         rest().when().delete(base + "/states").then().statusCode(200).body("$", anEmptyMap());
         refusedOverRest(rest().when().delete(base + "/states"), 404, "NOT_FOUND",
                 "Resource not found (resource=" + name + ").");
-        rest().when().get(base).then().statusCode(200).body("schemas", hasSize(0));
+        rest().when().get(base).then().statusCode(200).body("$", anEmptyMap());
     }
 
     @Test

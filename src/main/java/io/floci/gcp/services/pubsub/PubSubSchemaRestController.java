@@ -89,7 +89,7 @@ public class PubSubSchemaRestController {
                                 @QueryParam("view") String view,
                                 @QueryParam("pageSize") @DefaultValue("0") int pageSize,
                                 @QueryParam("pageToken") String pageToken) {
-        return Response.ok(page(service.list("projects/" + project), view, pageSize, pageToken)).build();
+        return page(service.list("projects/" + project), view, pageSize, pageToken);
     }
 
     @GET
@@ -99,7 +99,7 @@ public class PubSubSchemaRestController {
                                         @QueryParam("view") String view,
                                         @QueryParam("pageSize") @DefaultValue("0") int pageSize,
                                         @QueryParam("pageToken") String pageToken) {
-        return Response.ok(page(service.listRevisions(name(project, schema)), view, pageSize, pageToken)).build();
+        return page(service.listRevisions(name(project, schema)), view, pageSize, pageToken);
     }
 
     @POST
@@ -166,15 +166,12 @@ public class PubSubSchemaRestController {
         return Response.ok(Map.of()).build();
     }
 
-    private static Map<String, Object> page(List<Revision> all, String view, int pageSize, String pageToken) {
+    private static Response page(List<Revision> all, String view, int pageSize, String pageToken) {
         boolean withDefinition = FULL.equals(view(view));
         PageToken.Page<Revision> page = PageToken.paginate(all, pageSize, pageToken);
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("schemas", page.items().stream().map(revision -> schema(revision, withDefinition)).toList());
-        if (page.nextPageToken() != null) {
-            response.put("nextPageToken", page.nextPageToken());
-        }
-        return response;
+        return PubSubRestController.listResponse("schemas",
+                page.items().stream().map(revision -> schema(revision, withDefinition)).toList(),
+                page.nextPageToken());
     }
 
     private static Map<String, Object> schema(Revision revision, boolean withDefinition) {

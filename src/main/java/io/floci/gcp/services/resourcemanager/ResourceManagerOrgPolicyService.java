@@ -16,13 +16,17 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Cloud Resource Manager v1 organization policies on projects: {@code setOrgPolicy},
- * {@code getOrgPolicy}, {@code listOrgPolicies} and {@code clearOrgPolicy}. A policy is stored
- * as sent and read back; constraints are not enforced, and no constraint catalog is checked.
+ * {@code getOrgPolicy}, {@code listOrgPolicies} and {@code clearOrgPolicy}. A policy is checked
+ * against the shape of the API's {@code Policy}, stored as sent and read back; constraints are not
+ * enforced, and no constraint catalog is checked.
  * One policy exists per project and constraint, keyed {@code projects/{projectId}/orgPolicies/{constraint}}:
  * a project ID never contains a slash, so the constraint is everything after the fixed prefix.
  */
@@ -32,6 +36,13 @@ public class ResourceManagerOrgPolicyService {
     private static final Logger LOG = Logger.getLogger(ResourceManagerOrgPolicyService.class);
 
     private static final String INVALID_ARGUMENT = "Request contains an invalid argument.";
+
+    private static final Set<String> POLICY_TYPES = Set.of("booleanPolicy", "listPolicy", "restoreDefault");
+    private static final Set<String> POLICY_FIELDS = Set.of("version", "constraint", "etag", "updateTime");
+    private static final Set<String> LIST_POLICY_FIELDS =
+            Set.of("allowedValues", "deniedValues", "allValues", "suggestedValue", "inheritFromParent");
+    private static final Set<String> ALL_VALUES = Set.of("ALL_VALUES_UNSPECIFIED", "ALLOW", "DENY");
+    private static final Pattern SNAKE_CASE = Pattern.compile("_([a-z])");
 
     private final StorageBackend<String, Map<String, Object>> policies;
     private final ProjectRegistry projects;
@@ -59,6 +70,7 @@ public class ResourceManagerOrgPolicyService {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
         String constraint = constraintOf((Map<String, Object>) policy);
+        requirePolicyShape(policy);
         Map<String, Object> stored = new LinkedHashMap<>((Map<String, Object>) policy);
         requireCurrentEtag(key(projectId, constraint), policy.get("etag"));
         stored.put("etag", newEtag());
@@ -132,6 +144,60 @@ public class ResourceManagerOrgPolicyService {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
         return name;
+    }
+
+    /** Exactly one policy type, holding only the fields the API defines for it. */
+    private static void requirePolicyShape(Map<?, ?> policy) {
+        Map<String, Object> types = new LinkedHashMap<>();
+        fieldsOf(policy).forEach((name, value) -> {
+            if (POLICY_TYPES.contains(name)) {
+                types.put(name, value);
+            } else {
+                requireValid(POLICY_FIELDS.contains(name));
+            }
+        });
+        requireValid(types.size() == 1);
+        types.forEach((name, value) -> {
+            requireValid(value instanceof Map<?, ?>);
+            Map<String, Object> fields = fieldsOf((Map<?, ?>) value);
+            switch (name) {
+                case "booleanPolicy" -> requireValid(fields.keySet().stream().allMatch("enforced"::equals)
+                        && fields.values().stream().allMatch(Boolean.class::isInstance));
+                case "listPolicy" -> requireListPolicyShape(fields);
+                default -> requireValid(fields.isEmpty());
+            }
+        });
+    }
+
+    private static void requireListPolicyShape(Map<String, Object> listPolicy) {
+        requireValid(LIST_POLICY_FIELDS.containsAll(listPolicy.keySet()));
+        Object allValues = listPolicy.getOrDefault("allValues", "ALL_VALUES_UNSPECIFIED");
+        requireValid(allValues instanceof String mode && ALL_VALUES.contains(mode));
+        for (String member : List.of("allowedValues", "deniedValues")) {
+            Object values = listPolicy.getOrDefault(member, List.of());
+            requireValid(values instanceof List<?> list && list.stream().allMatch(String.class::isInstance));
+            requireValid("ALL_VALUES_UNSPECIFIED".equals(allValues) || ((List<?>) values).isEmpty());
+        }
+        requireValid(listPolicy.getOrDefault("suggestedValue", "") instanceof String);
+        requireValid(listPolicy.getOrDefault("inheritFromParent", false) instanceof Boolean);
+    }
+
+    /** The fields that are set, under their JSON names: proto JSON also reads the snake case ones. */
+    private static Map<String, Object> fieldsOf(Map<?, ?> message) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        message.forEach((name, value) -> {
+            if (value != null) {
+                fields.put(SNAKE_CASE.matcher(String.valueOf(name))
+                        .replaceAll(match -> match.group(1).toUpperCase(Locale.ROOT)), value);
+            }
+        });
+        return fields;
+    }
+
+    private static void requireValid(boolean valid) {
+        if (!valid) {
+            throw GcpException.invalidArgument(INVALID_ARGUMENT);
+        }
     }
 
     private static String key(String projectId, String constraint) {

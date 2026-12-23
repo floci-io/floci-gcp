@@ -8,6 +8,7 @@ import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -124,7 +125,8 @@ class ResourceManagerOrgPolicyServiceTest {
     @Test
     void anEtagThatIsNotTheStoredPolicysAbortsTheWrite() {
         Map<String, Object> first = service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true));
-        Map<String, Object> stale = Map.of("constraint", SKIP_NETWORK, "etag", "c3RhbGU=");
+        Map<String, Object> stale = Map.of("constraint", SKIP_NETWORK, "etag", "c3RhbGU=",
+                "booleanPolicy", Map.of("enforced", false));
 
         assertEquals(409, assertThrows(GcpException.class,
                 () -> service.setOrgPolicy("proj-a", Map.of("policy", stale))).getHttpStatus());
@@ -198,6 +200,36 @@ class ResourceManagerOrgPolicyServiceTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void aPolicyThatDoesNotMatchTheApiShapeIsRejected() {
+        List<Map<String, Object>> bodies = List.of(
+                Map.of(),
+                Map.of("unknownField", true, "booleanPolicy", Map.of()),
+                Map.of("booleanPolicy", Map.of(), "listPolicy", Map.of()),
+                Map.of("booleanPolicy", true),
+                Map.of("booleanPolicy", Map.of("enforced", "yes")),
+                Map.of("listPolicy", Map.of("allowedValues", "projects/a")),
+                Map.of("listPolicy", Map.of("allValues", "ALLOW", "deniedValues", List.of("projects/a"))),
+                Map.of("restoreDefault", Map.of("enforced", true)));
+
+        for (Map<String, Object> body : bodies) {
+            Map<String, Object> policy = new LinkedHashMap<>(body);
+            policy.put("constraint", SKIP_NETWORK);
+            assertEquals(400, assertThrows(GcpException.class,
+                    () -> service.setOrgPolicy("proj-a", Map.of("policy", policy))).getHttpStatus(), body.toString());
+        }
+        assertEquals(Map.of("constraint", SKIP_NETWORK),
+                service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
+    }
+
+    @Test
+    void restoreDefaultAndSnakeCaseFieldsAreAccepted() {
+        service.setOrgPolicy("proj-a", Map.of("policy",
+                Map.of("constraint", SKIP_NETWORK, "restoreDefault", Map.of())));
+        service.setOrgPolicy("proj-a", Map.of("policy",
+                Map.of("constraint", SERIAL_PORT, "boolean_policy", Map.of("enforced", true))));
     }
 
     private static Map<String, Object> booleanPolicy(String constraint, boolean enforced, Object etag) {

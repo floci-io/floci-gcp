@@ -98,6 +98,10 @@ the emulator writes no Data Access audit logs.
   `pageSize` and `pageToken` are ignored, as the API documents.
 - `clearOrgPolicy` takes `{"constraint": "..."}` and returns an empty object, also for a constraint with no policy.
 - A request without a constraint returns `400 INVALID_ARGUMENT`.
+- `setOrgPolicy` also returns `400 INVALID_ARGUMENT` for a policy that does not match the
+  [`Policy`](https://docs.cloud.google.com/resource-manager/reference/rest/v1/Policy) shape: exactly one of
+  `booleanPolicy`, `listPolicy` and `restoreDefault`, no undefined field, and no listed values beside an
+  `allValues` of `ALLOW` or `DENY`.
 
 Policies are stored only. Constraints are not enforced, the constraint name is not checked against the catalog of
 available constraints, and `getEffectiveOrgPolicy` and `listAvailableOrgPolicyConstraints` are not implemented.

@@ -300,6 +300,7 @@ public class PubSubService {
                         PubSubSchemaController.class, PubSubRestController.class,
                         PubSubSchemaRestController.class)
                 .api("pubsub.googleapis.com", "Cloud Pub/Sub API")
+                .usageAdapter(new PubSubServiceUsageAdapter())
                 .build());
         grpcServerManager.bind(new PubSubPublisherController(this));
         grpcServerManager.bind(new PubSubSubscriberController(this));

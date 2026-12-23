@@ -17292,6 +17292,11 @@ final class SqlDialectTranslator {
                 }
             }
 
+            if (absorbedSigns.contains(t)) {
+                i++;
+                continue;
+            }
+
             if (t.kind == Kind.PUNCT) {
                 if (t.text.equals("(")) {
                     int close = matchingParen(i);
@@ -17348,11 +17353,6 @@ final class SqlDialectTranslator {
                     expectTable = true;
                 }
                 out.append(t.text);
-                i++;
-                continue;
-            }
-
-            if (absorbedSigns.contains(t)) {
                 i++;
                 continue;
             }

@@ -1670,7 +1670,7 @@ class PubSubSubscriberControllerTest {
         assertEquals(Durations.fromDays(3), updated.values.get(0).getMessageRetentionDuration());
 
         service.updateSubscription("projects/p1/subscriptions/rest", 0, null, null, null, null, null, null,
-                Map.of("ttl", "2678400s"), null, null, null, null, null, List.of("expirationPolicy"));
+                Map.of("ttl", "2678400s"), null, null, null, null, List.of("expirationPolicy"));
         assertEquals("259200s",
                 service.getSubscription("projects/p1/subscriptions/rest").getMessageRetentionDuration());
     }

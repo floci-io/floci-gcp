@@ -236,7 +236,6 @@ public class PubSubRestController {
                 retryPolicy(subscriptionBody),
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
-                optionalBooleanValue(subscriptionBody, "enableMessageOrdering"),
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
                 maskPaths);
         boolean attributesMasked = PushAttributes.masked(maskPaths);

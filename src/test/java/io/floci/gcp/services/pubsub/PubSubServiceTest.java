@@ -336,7 +336,7 @@ class PubSubServiceTest {
                 null, null, null, null, Map.of("ttl", "86400s"), null, null, 0, false, false);
 
         service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null, null, null, null,
-                Map.of(), null, null, null, null, null, List.of("expiration_policy"));
+                Map.of(), null, null, null, null, List.of("expiration_policy"));
 
         assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
     }
@@ -353,7 +353,7 @@ class PubSubServiceTest {
         subStore.put(name, saved);
 
         service.updateSubscription(name, 0, Map.of("env", "local"), null, null, null, null, null, null, null, null,
-                null, null, null, List.of("labels"));
+                null, null, List.of("labels"));
         assertEquals(Map.of("env", "local"), service.getSubscription(name).getLabels());
         service.updateSubscription(Subscription.newBuilder().setName(name).putLabels("env", "ci").build(),
                 FieldMask.newBuilder().addPaths("labels").build());
@@ -366,7 +366,7 @@ class PubSubServiceTest {
                         Subscription.newBuilder().setName(RACED_SUB).setEnableExactlyOnceDelivery(true).build(),
                         FieldMask.newBuilder().addPaths("enable_exactly_once_delivery").build())),
                 new SubscriptionChange("exactly-once by REST update", true, false, s -> s.updateSubscription(
-                        RACED_SUB, 0, null, null, null, null, null, null, null, null, null, null, null, true,
+                        RACED_SUB, 0, null, null, null, null, null, null, null, null, null, null, true,
                         List.of("enableExactlyOnceDelivery"))));
         List<SubscriptionChange> delivery = List.of(
                 new SubscriptionChange("push by gRPC update", false, false, s -> s.updateSubscription(
@@ -374,13 +374,13 @@ class PubSubServiceTest {
                                 .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(),
                         FieldMask.newBuilder().addPaths("push_config").build())),
                 new SubscriptionChange("push by REST update", false, false, s -> s.updateSubscription(
-                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null, null,
+                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null,
                         List.of("pushConfig"))),
                 new SubscriptionChange("push by ModifyPushConfig", false, false,
                         s -> s.modifyPushConfig(RACED_SUB, RACED_HOOK, null)),
                 new SubscriptionChange("BigQuery by REST update", false, true, s -> s.updateSubscription(
                         RACED_SUB, 0, null, null, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null,
-                        null, null, null, List.of("bigqueryConfig"))));
+                        null, null, List.of("bigqueryConfig"))));
         return exactlyOnce.stream().flatMap(on -> delivery.stream().flatMap(
                 to -> Stream.of(Arguments.of(on, to), Arguments.of(to, on))));
     }
@@ -436,7 +436,7 @@ class PubSubServiceTest {
 
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
-                        "attributes.event_type = \"b\"", null, null, null, null, null, null, null, null,
+                        "attributes.event_type = \"b\"", null, null, null, null, null, null, null,
                         List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("attributes.event_type = \"a\"",
@@ -451,7 +451,7 @@ class PubSubServiceTest {
 
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
-                        "", null, null, null, null, null, null, null, null, List.of("filter")));
+                        "", null, null, null, null, null, null, null, List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("attributes.event_type = \"a\"",
                 service.getSubscription("projects/p1/subscriptions/s1").getFilter());
@@ -464,7 +464,7 @@ class PubSubServiceTest {
 
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
-                        "attributes.event_type = \"a\"", null, null, null, null, null, null, null, null,
+                        "attributes.event_type = \"a\"", null, null, null, null, null, null, null,
                         List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertNull(service.getSubscription("projects/p1/subscriptions/s1").getFilter());
@@ -479,7 +479,7 @@ class PubSubServiceTest {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription("projects/p1/subscriptions/s1", 0,
                         Map.of("env", "local"), null, null, "attributes.event_type = \"a\"", null, null,
-                        null, null, null, null, null, null, List.of("filter", "labels")));
+                        null, null, null, null, null, List.of("filter", "labels")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
 
         StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/s1");
@@ -495,7 +495,7 @@ class PubSubServiceTest {
 
         StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
                 Map.of("env", "local"), null, null, "attributes.event_type = \"ignored\"", null, null,
-                null, null, null, null, null, null, List.of("labels"));
+                null, null, null, null, null, List.of("labels"));
 
         assertEquals("local", updated.getLabels().get("env"));
         assertEquals("attributes.event_type = \"a\"", updated.getFilter());
@@ -516,7 +516,7 @@ class PubSubServiceTest {
         assertBadLabel(() -> service.createSubscription(SUB, TOPIC + "x", 700, bad, false, "1s", "((", null, null,
                 null, null, null, null, null, 0, false, false));
         assertBadLabel(() -> service.updateSubscription(SUB + "x", 700, bad, null, "1s", null, null, null, null, null,
-                null, null, null, null, null, null, labelsLeftOut));
+                null, null, null, null, null, labelsLeftOut));
         assertBadLabel(() -> service.updateSubscription(Subscription.newBuilder().setName(SUB + "x")
                 .putAllLabels(bad).setRetryPolicy(RetryPolicy.newBuilder()
                         .setMinimumBackoff(Durations.fromSeconds(700))).build(), noPaths));
@@ -558,7 +558,7 @@ class PubSubServiceTest {
 
     private void updateLabels(String subscription, List<String> maskPaths) {
         service.updateSubscription(subscription, 0, Map.of("env", "b"), null, null, null, null, null, null, null,
-                null, null, null, null, maskPaths);
+                null, null, null, maskPaths);
     }
 
     private static void assertMaskRequired(String resource, Runnable update) {
@@ -637,7 +637,7 @@ class PubSubServiceTest {
         assertThrows(GcpException.class,
                 () -> service.updateSubscription("projects/p1/subscriptions/s1", 30,
                         Map.of("env", "local"), null, null, "attributes.event_type = \"a\"", null, null,
-                        null, null, null, null, null, null,
+                        null, null, null, null, null,
                         List.of("ackDeadlineSeconds", "labels", "filter")));
 
         StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/s1");
@@ -680,7 +680,7 @@ class PubSubServiceTest {
         subStore.put(corrupted.getName(), corrupted);
 
         StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
-                Map.of("env", "local"), null, null, null, null, null, null, null, null, null, null, null,
+                Map.of("env", "local"), null, null, null, null, null, null, null, null, null, null,
                 List.of("labels"));
 
         assertEquals("local", updated.getLabels().get("env"));
@@ -968,7 +968,7 @@ class PubSubServiceTest {
         service.pull("projects/p1/subscriptions/s1", 10);
 
         service.updateSubscription("projects/p1/subscriptions/s1", 60, null, null, null, null, null,
-                null, null, null, null, null, null, null, List.of("ackDeadlineSeconds"));
+                null, null, null, null, null, null, List.of("ackDeadlineSeconds"));
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
@@ -3606,7 +3606,7 @@ class PubSubServiceTest {
 
     private void restUpdate(String pushEndpoint, Map<String, Object> bigQueryConfig, String... paths) {
         service.updateSubscription(BQ_SUB, 0, null, null, null, null, pushEndpoint, bigQueryConfig, null, null, null,
-                null, null, null, List.of(paths));
+                null, null, List.of(paths));
     }
 
     private static GcpException refused(Executable call) {
@@ -4137,7 +4137,7 @@ class PubSubServiceTest {
                         FieldMask.newBuilder().addPaths("bigquery_config").build())),
                 new SubscriptionChange("BigQuery by REST update", false, true, s -> s.updateSubscription(
                         RACED_SUB, 0, null, null, null, null, null, Map.of("table", "p1.d1.t1"), null, null, null,
-                        null, null, null, List.of("bigqueryConfig"))));
+                        null, null, List.of("bigqueryConfig"))));
         List<SubscriptionChange> push = List.of(
                 new SubscriptionChange("push by ModifyPushConfig", false, false,
                         s -> s.modifyPushConfig(RACED_SUB, RACED_HOOK, null)),
@@ -4146,7 +4146,7 @@ class PubSubServiceTest {
                                 .setPushConfig(PushConfig.newBuilder().setPushEndpoint(RACED_HOOK)).build(),
                         FieldMask.newBuilder().addPaths("push_config").build())),
                 new SubscriptionChange("push by REST update", false, false, s -> s.updateSubscription(
-                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null, null,
+                        RACED_SUB, 0, null, null, null, null, RACED_HOOK, null, null, null, null, null, null,
                         List.of("pushConfig"))));
         return bigQuery.stream().flatMap(b -> push.stream().flatMap(
                 p -> Stream.of(Arguments.of(b, p), Arguments.of(p, b))));

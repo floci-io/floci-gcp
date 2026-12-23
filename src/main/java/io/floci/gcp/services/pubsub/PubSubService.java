@@ -726,12 +726,11 @@ public class PubSubService {
             Map<String, Object> retryPolicy,
             String deadLetterTopic,
             Integer maxDeliveryAttempts,
-            Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
                 messageRetentionDuration, filter, pushEndpoint, null, bigQueryConfig, expirationPolicy,
-                retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                retryPolicy, deadLetterTopic, maxDeliveryAttempts,
                 enableExactlyOnceDelivery, updateMaskPaths);
     }
 
@@ -748,12 +747,11 @@ public class PubSubService {
             Map<String, Object> retryPolicy,
             String deadLetterTopic,
             Integer maxDeliveryAttempts,
-            Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
                 messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
-                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
+                expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts,
                 enableExactlyOnceDelivery, updateMaskPaths);
     }
 
@@ -771,7 +769,6 @@ public class PubSubService {
             Map<String, Object> retryPolicy,
             String deadLetterTopic,
             Integer maxDeliveryAttempts,
-            Boolean enableMessageOrdering,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);

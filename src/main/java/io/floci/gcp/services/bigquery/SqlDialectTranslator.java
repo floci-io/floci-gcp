@@ -11920,6 +11920,7 @@ final class SqlDialectTranslator {
             List<int[]> operands = new ArrayList<>();
             List<String> operators = new ArrayList<>();
             operandChain(group[0], group[1], operands, operators);
+            markSingleLiteralOperands(operands, analyzed);
             int from = 0;
             for (int k = 0; k <= operators.size(); k++) {
                 if (k == operators.size() || COMPARISON_OPERATORS.contains(operators.get(k))) {
@@ -11928,6 +11929,19 @@ final class SqlDialectTranslator {
                     }
                     from = k + 1;
                 }
+            }
+        }
+    }
+
+    /**
+     * An operand holding one literal has this same chain around it, so the chain is not walked again for that
+     * literal. A group of several literals keeps its own chain, which is still to be analyzed.
+     */
+    private void markSingleLiteralOperands(List<int[]> operands, Set<Token> analyzed) {
+        for (int[] operand : operands) {
+            List<Integer> literals = literalsOfConstantOperand(operand);
+            if (literals.size() == 1) {
+                analyzed.add(tokens.get(literals.getFirst()));
             }
         }
     }

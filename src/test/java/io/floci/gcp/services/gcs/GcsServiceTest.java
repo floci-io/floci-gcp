@@ -921,6 +921,52 @@ class GcsServiceTest {
     }
 
     @Test
+    void restoreObject_keepsArchivedMediaLinkHostAndNamesNewGeneration() {
+        String metadataSelfLink = "https://metadata.example.test/storage/v1/b/links/o/dir%2Fa%20b.txt";
+        StorageBackend<String, GcsObjectMeta> metadata = new InMemoryStorage<>();
+        GcsService links = softDeletedObjectWithLinks(metadata, metadataSelfLink, true);
+        String generation = links.listSoftDeletedObjects("links", null).get(0).getGeneration();
+
+        GcsObjectMeta restored = links.restoreObject("links", "dir/a b.txt", generation);
+
+        assertEquals(BASE_URL + "/storage/v1/b/links/o/dir%2Fa%20b.txt?alt=media&generation="
+                + restored.getGeneration(), restored.getMediaLink());
+        assertEquals(metadataSelfLink, restored.getSelfLink());
+    }
+
+    @Test
+    void restoreObject_fallsBackToSelfLinkWithoutArchivedMediaLink() {
+        String selfLink = BASE_URL + "/storage/v1/b/links/o/dir%2Fa%20b.txt";
+        StorageBackend<String, GcsObjectMeta> metadata = new InMemoryStorage<>();
+        GcsService links = softDeletedObjectWithLinks(metadata, selfLink, false);
+        String generation = links.listSoftDeletedObjects("links", null).get(0).getGeneration();
+
+        GcsObjectMeta restored = links.restoreObject("links", "dir/a b.txt", generation);
+
+        assertEquals(selfLink + "?alt=media&generation=" + restored.getGeneration(), restored.getMediaLink());
+    }
+
+    private static GcsService softDeletedObjectWithLinks(StorageBackend<String, GcsObjectMeta> metadata,
+            String selfLink, boolean keepMediaLink) {
+        GcsService links = new GcsService(new InMemoryStorage<>(), metadata, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), "test-project");
+        links.createBucket("links", "p1", BASE_URL, Map.of());
+        links.putObject("links", "dir/a b.txt", "text/plain", new byte[]{1}, BASE_URL);
+        links.deleteObject("links", "dir/a b.txt");
+        for (String key : List.copyOf(metadata.keys())) {
+            GcsObjectMeta meta = metadata.get(key).orElseThrow();
+            if (meta.getSoftDeleteTime() != null) {
+                meta.setSelfLink(selfLink);
+                if (!keepMediaLink) {
+                    meta.setMediaLink(null);
+                }
+                metadata.put(key, meta);
+            }
+        }
+        return links;
+    }
+
+    @Test
     void anInvalidSoftDeleteRetentionLeavesTheBucketUnchanged() {
         GcsBucket created = service.createBucket("rejected-patch", "p1", BASE_URL, Map.of());
         String metageneration = created.getMetageneration();
@@ -1514,7 +1560,8 @@ class GcsServiceTest {
         assertTrue(Instant.parse(restored.getTimeCreated()).isAfter(Instant.parse(original.getTimeCreated())));
         assertEquals(restored.getTimeCreated(), restored.getUpdated());
         assertEquals("bucket/obj.txt/" + restored.getGeneration(), restored.getId());
-        assertTrue(restored.getMediaLink().endsWith("generation=" + restored.getGeneration()));
+        assertEquals(BASE_URL + "/storage/v1/b/bucket/o/obj.txt?alt=media&generation=" + restored.getGeneration(),
+                restored.getMediaLink());
         assertNull(restored.getSoftDeleteTime());
         assertNull(restored.getHardDeleteTime());
         assertNull(restored.getTimeDeleted());

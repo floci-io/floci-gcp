@@ -2871,6 +2871,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void firstStreamRequestWithoutASubscriptionEndsTheStream() {
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("", "projects/p1/topics/topic1", 10);
         RecordingObserver<StreamingPullResponse> responses = new RecordingObserver<>();
         controller.streamingPull(responses).onNext(
                 StreamingPullRequest.newBuilder().setStreamAckDeadlineSeconds(10).build());

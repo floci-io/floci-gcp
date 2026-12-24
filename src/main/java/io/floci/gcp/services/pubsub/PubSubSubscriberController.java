@@ -270,6 +270,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         }
                         if (streamRef.get() == null) {
                             String sub = request.getSubscription();
+                            if (sub.isEmpty()) {
+                                PubSubResourceName.SUBSCRIPTION.requireValid(sub);
+                            }
                             subscriptionRef.set(sub);
                             deliveryAuthorizationRef.set(IamGrpcDeliveryAuthorization.current());
                             PubSubService.MessageListener listener = () -> deliverStreamingMessages(

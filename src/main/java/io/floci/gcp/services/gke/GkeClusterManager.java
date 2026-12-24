@@ -22,6 +22,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +56,17 @@ public class GkeClusterManager {
     private static final String WEBHOOK_CONFIG_DIR = "/etc";
     private static final String WEBHOOK_CONFIG_FILE = "gke-token-webhook.yaml";
     private static final String WEBHOOK_CONFIG_PATH = WEBHOOK_CONFIG_DIR + "/" + WEBHOOK_CONFIG_FILE;
+
+    /** The k3s data dir, the mount point of the cluster's named volume. */
+    static final String K3S_DATA_DIR = "/var/lib/rancher/k3s";
+    /** k3s applies every manifest under its data dir's {@code server/manifests} at startup. */
+    static final String GKE_CRDS_MANIFEST = "server/manifests/floci-gke-crds.yaml";
+    static final String GKE_CRDS_RESOURCE = "gke/gke-crds.yaml";
+    /** The CRDs in {@link #GKE_CRDS_RESOURCE}, which GKE has in place by the time a cluster is RUNNING. */
+    static final List<String> GKE_CRD_NAMES = List.of(
+            "backendconfigs.cloud.google.com",
+            "frontendconfigs.networking.gke.io",
+            "serviceattachments.networking.gke.io");
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -144,7 +157,7 @@ public class GkeClusterManager {
                 .withName(containerName)
                 .withEnv("K3S_KUBECONFIG_MODE", "644")
                 .withPortBinding(K3S_API_SERVER_PORT, hostPort)
-                .withNamedVolume(volumeName, "/var/lib/rancher/k3s")
+                .withNamedVolume(volumeName, K3S_DATA_DIR)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "gke", cluster.getName(), cluster.getProject(), cluster.getLocation()))
                 .withDockerNetwork(config.services().gke().dockerNetwork())
@@ -158,12 +171,13 @@ public class GkeClusterManager {
         }
         ContainerSpec spec = specBuilder.withCmd(serverArgs).build();
 
-        // create -> inject webhook kubeconfig -> start, so the file exists before the API server boots.
+        // create -> inject webhook kubeconfig and GKE CRDs -> start, so both exist before k3s boots.
         String containerId = lifecycleManager.create(spec);
         cluster.setContainerId(containerId);
         if (webhookLocalFile != null) {
             copyWebhookIntoContainer(containerId, webhookLocalFile, cluster.getName());
         }
+        copyGkeCrdsIntoContainer(containerId);
         ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
 
         cluster.setEndpoint(resolvePublicEndpoint(
@@ -184,7 +198,10 @@ public class GkeClusterManager {
                 containerId, cluster.getName(), String.valueOf(hostPort));
     }
 
-    /** Polls the k3s API server's /livez endpoint to check readiness. */
+    /**
+     * Polls the k3s API server's /livez endpoint, then checks that k3s has established the GKE CRDs,
+     * which it applies a few seconds after the API server comes up.
+     */
     public boolean isReady(StoredCluster cluster) {
         String endpoint = cluster.getInternalEndpoint() != null
                 ? cluster.getInternalEndpoint()
@@ -201,10 +218,37 @@ public class GkeClusterManager {
                 disableSslVerification(https);
             }
             int code = conn.getResponseCode();
-            return code == 200 || code == 401 || code == 403;
+            if (code != 200 && code != 401 && code != 403) {
+                return false;
+            }
         } catch (Exception e) {
             return false;
         }
+        return gkeCrdsEstablished(cluster);
+    }
+
+    private boolean gkeCrdsEstablished(StoredCluster cluster) {
+        try {
+            return allGkeCrdsEstablished(execInContainer(cluster.getContainerId(), waitForGkeCrdsCommand()));
+        } catch (Exception e) {
+            LOG.debugf("Could not check the GKE CRDs of cluster %s yet: %s", cluster.getName(), e.getMessage());
+            return false;
+        }
+    }
+
+    /** {@code kubectl wait} with a zero timeout checks each CRD once and does not block. */
+    static String[] waitForGkeCrdsCommand() {
+        List<String> cmd = new ArrayList<>(List.of("kubectl", "wait", "--for=condition=established", "--timeout=0s"));
+        for (String name : GKE_CRD_NAMES) {
+            cmd.add("crd/" + name);
+        }
+        return cmd.toArray(String[]::new);
+    }
+
+    static boolean allGkeCrdsEstablished(String kubectlWaitOutput) {
+        List<String> lines = kubectlWaitOutput.lines().map(String::trim).toList();
+        return GKE_CRD_NAMES.stream().allMatch(name -> lines.contains(
+                "customresourcedefinition.apiextensions.k8s.io/" + name + " condition met"));
     }
 
     /**
@@ -343,6 +387,27 @@ public class GkeClusterManager {
         } catch (Exception e) {
             LOG.warnv("GKE token-webhook may not authenticate for cluster {0}: could not copy kubeconfig "
                     + "into the k3s container: {1}", clusterName, e.getMessage());
+        }
+    }
+
+    /**
+     * Writes the GKE CRDs (BackendConfig, FrontendConfig, ServiceAttachment) into k3s's auto-deploy
+     * manifests dir on the cluster's volume, so objects of those kinds apply as they do on GKE. Unlike
+     * the webhook copy, a failure fails the start: {@link #isReady} waits for these CRDs.
+     */
+    private void copyGkeCrdsIntoContainer(String containerId) {
+        RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, K3S_DATA_DIR,
+                GKE_CRDS_MANIFEST, gkeCrdsManifest(), 0644);
+    }
+
+    static byte[] gkeCrdsManifest() {
+        try (InputStream in = GkeClusterManager.class.getClassLoader().getResourceAsStream(GKE_CRDS_RESOURCE)) {
+            if (in == null) {
+                throw new IllegalStateException("Missing bundled resource " + GKE_CRDS_RESOURCE);
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read " + GKE_CRDS_RESOURCE, e);
         }
     }
 

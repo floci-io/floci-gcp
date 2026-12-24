@@ -318,11 +318,11 @@ public class PubSubService {
         }
     }
 
-    void requireTopicName(String name) {
+    public void requireTopicName(String name) {
         requireName(PubSubResourceName.TOPIC, topicStore, name);
     }
 
-    void requireSubscriptionName(String name) {
+    public void requireSubscriptionName(String name) {
         requireName(PubSubResourceName.SUBSCRIPTION, subStore, name);
     }
 

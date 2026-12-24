@@ -8,6 +8,8 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -100,6 +102,30 @@ class StartupSeederIntegrationTest {
         given().get("/v1/" + TOPIC).then().statusCode(200)
                 .body("labels.env", equalTo("local"));
         assertSubscription();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"t1, worker-of-bad-name, topics/t1", "topic-of-bad-name, s1, subscriptions/s1"})
+    void reseedingFailsWithoutMutationsWhenPubSubDoesNotAllowAName(String topic, String subscription, String refused,
+                                                                   @TempDir Path dir) throws IOException {
+        Path file = Files.writeString(dir.resolve("bad-name.yaml"), """
+                gcs:
+                  - name: bad-name-bucket
+                pubsubTopics:
+                  - project: startup-project
+                    name: first-topic-of-bad-name
+                  - project: startup-project
+                    name: %s
+                    subscriptions:
+                      - name: %s
+                """.formatted(topic, subscription));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> seeder.seed(file));
+
+        assertTrue(failure.getMessage().contains(file.toString()));
+        assertTrue(failure.getMessage().contains("declares projects/startup-project/" + refused));
+        given().get("/storage/v1/b/bad-name-bucket").then().statusCode(404);
+        given().get("/v1/projects/startup-project/topics/first-topic-of-bad-name").then().statusCode(404);
     }
 
     @Test

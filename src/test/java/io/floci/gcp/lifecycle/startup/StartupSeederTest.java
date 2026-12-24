@@ -662,6 +662,31 @@ class StartupSeederTest {
     }
 
     @Test
+    void keepsStoredTopicAndSubscriptionWithNamesThatPubSubDoesNotAllow() throws IOException {
+        Path file = writeStartup("""
+                pubsubTopics:
+                  - project: test-project
+                    name: t1
+                    subscriptions:
+                      - name: s1
+                """);
+        String topic = "projects/test-project/topics/t1";
+        String subscription = "projects/test-project/subscriptions/s1";
+        PubSubService pubsubService = mock(PubSubService.class);
+        when(pubsubService.getTopic(topic)).thenReturn(new StoredTopic(topic));
+        when(pubsubService.getSubscription(subscription)).thenReturn(new StoredSubscription(subscription, topic, 10));
+        StartupSeeder seeder = new StartupSeeder(startupConfig(file, "test-project"),
+                projectRegistry("test-project", false), serviceRegistry(true, true),
+                mockInstance(mock(GcsService.class)), mockInstance(pubsubService));
+
+        seeder.seed();
+
+        verify(pubsubService).requireTopicName(topic);
+        verify(pubsubService).requireSubscriptionName(subscription);
+        verify(pubsubService, never()).createTopic(anyString(), any(), any());
+    }
+
+    @Test
     void rejectsExistingSubscriptionAttachedToDifferentTopicBeforeAnyMutations() throws IOException {
         ProjectRegistry projects = projectRegistry("test-project", false);
         registerProject(projects, "alpha-project");

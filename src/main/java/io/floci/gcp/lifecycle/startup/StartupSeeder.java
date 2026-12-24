@@ -63,6 +63,7 @@ public class StartupSeeder {
         validateCanonicalPubSubResources(path, topics, implicitNumbers);
         validateStrictProjects(path, buckets, topics);
         Set<String> existingBuckets = validateExistingBuckets(path, buckets, implicitNumbers);
+        validatePubSubNames(path, topics, implicitNumbers);
         Set<String> existingSubscriptions = validateExistingSubscriptions(path, topics, implicitNumbers);
 
         for (StartupResources.Bucket bucket : buckets) {
@@ -147,6 +148,26 @@ public class StartupSeeder {
                     throw new IllegalStateException("Startup file " + path + " declares duplicate resource " + subName);
                 }
             }
+        }
+    }
+
+    private void validatePubSubNames(Path path, List<StartupResources.Topic> topics,
+                                     Map<String, String> implicitNumbers) {
+        for (StartupResources.Topic topic : topics) {
+            requirePubSubName(path, canonicalPubSubName(topic.name(), implicitNumbers),
+                    pubsub.get()::requireTopicName);
+            for (StartupResources.Subscription sub : topic.subscriptions()) {
+                requirePubSubName(path, canonicalPubSubName(sub.name(), implicitNumbers),
+                        pubsub.get()::requireSubscriptionName);
+            }
+        }
+    }
+
+    private static void requirePubSubName(Path path, String name, Consumer<String> check) {
+        try {
+            check.accept(name);
+        } catch (GcpException e) {
+            throw new IllegalStateException("Startup file " + path + " declares " + name + ": " + e.getMessage(), e);
         }
     }
 

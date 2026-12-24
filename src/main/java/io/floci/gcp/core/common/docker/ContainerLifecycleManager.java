@@ -14,6 +14,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.RestartPolicy;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.gcp.config.EmulatorConfig;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -591,7 +592,7 @@ public class ContainerLifecycleManager {
     public ExecResult exec(String containerId, List<String> env, List<String> command) {
         return dockerApi("exec in container " + containerId, () -> {
             // The Docker API timeout bounds this call, so the exec itself waits without its own limit.
-            ContainerExec.Result result = ContainerExec.run(dockerClient(), containerId, env,
+            ContainerExec.Result result = ContainerExec.runCheckedOutput(dockerClient(), containerId, env,
                     command.toArray(new String[0]), Integer.MAX_VALUE);
             return new ExecResult((int) result.exitCode(), result.stdout(), result.stderr());
         });
@@ -611,7 +612,7 @@ public class ContainerLifecycleManager {
     public ContainerExec.Result execStreaming(String containerId, String user, List<String> env, List<String> command,
                                               Duration timeout, OutputStream stdout, OutputStream stderr) {
         int seconds = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, timeout.toSeconds()));
-        return ContainerExec.run(dockerClient(), containerId, user, env, command.toArray(new String[0]), seconds,
+        return ContainerExec.runCheckedOutput(dockerClient(), containerId, user, env, command.toArray(new String[0]), seconds,
                 stdout, stderr);
     }
 

@@ -1,8 +1,8 @@
 package io.floci.gcp.services.compute;
 
-import io.floci.gcp.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
-import io.floci.gcp.core.common.docker.RetryingTarCopier;
 import io.floci.gcp.services.gcs.GcsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

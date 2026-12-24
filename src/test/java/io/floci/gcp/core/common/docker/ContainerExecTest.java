@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -72,7 +73,7 @@ class ContainerExecTest {
                 frame(StreamType.STDOUT, "out-2")));
         when(inspectResponse.getExitCodeLong()).thenReturn(3L);
 
-        ContainerExec.Result result = ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 5);
+        ContainerExec.Result result = ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5);
 
         assertEquals(3L, result.exitCode());
         assertEquals("out-1 out-2", result.stdout());
@@ -85,7 +86,7 @@ class ContainerExecTest {
         completeWith(List.of(frame(StreamType.STDOUT, "a\n"), frame(StreamType.STDERR, "b\n"),
                 frame(StreamType.STDOUT, "c\n")));
 
-        ContainerExec.Result result = ContainerExec.runMerged(dockerClient, CONTAINER_ID, CMD, 5);
+        ContainerExec.Result result = ContainerExec.runMergedCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5);
 
         assertEquals("a\nb\nc\n", result.stdout());
         assertEquals("", result.stderr());
@@ -98,7 +99,7 @@ class ContainerExecTest {
         completeWith(List.of(new Frame(StreamType.STDOUT, new byte[]{euro[0]}),
                 new Frame(StreamType.STDOUT, new byte[]{euro[1], euro[2]})));
 
-        assertEquals("€", ContainerExec.runMerged(dockerClient, CONTAINER_ID, CMD, 5).stdout());
+        assertEquals("€", ContainerExec.runMergedCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5).stdout());
     }
 
     @Test
@@ -106,7 +107,7 @@ class ContainerExecTest {
         completeWith(List.of());
         when(inspectResponse.getExitCodeLong()).thenReturn(null);
 
-        assertEquals(-1L, ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 5).exitCode());
+        assertEquals(-1L, ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5).exitCode());
     }
 
     @Test
@@ -118,7 +119,7 @@ class ContainerExecTest {
             callback.onNext(frame(StreamType.STDERR, "warning"));
         });
 
-        ContainerExec.Result result = ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 0);
+        ContainerExec.Result result = ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 0);
 
         assertTrue(result.timedOut());
         assertEquals(-1L, result.exitCode());
@@ -133,7 +134,7 @@ class ContainerExecTest {
         startWith(callback -> {
         });
 
-        ContainerExec.Result result = ContainerExec.runMerged(dockerClient, CONTAINER_ID, CMD, 0);
+        ContainerExec.Result result = ContainerExec.runMergedCheckedOutput(dockerClient, CONTAINER_ID, CMD, 0);
 
         assertTrue(result.timedOut());
         assertEquals("Timed out after 0s", result.summary());
@@ -144,7 +145,7 @@ class ContainerExecTest {
         startWith(callback -> {
         });
 
-        ContainerExec.Result result = ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 0);
+        ContainerExec.Result result = ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 0);
 
         RuntimeException error = assertThrows(RuntimeException.class, () -> result.throwIfTimedOut(CONTAINER_ID));
         assertEquals("exec timed out in container " + CONTAINER_ID, error.getMessage());
@@ -155,7 +156,7 @@ class ContainerExecTest {
         completeWith(List.of());
         when(inspectResponse.getExitCodeLong()).thenReturn(1L);
 
-        ContainerExec.Result result = ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 5);
+        ContainerExec.Result result = ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5);
 
         assertSame(result, result.throwIfTimedOut(CONTAINER_ID));
     }
@@ -164,7 +165,7 @@ class ContainerExecTest {
     void anEmptyRunSummarisesAsNoOutput() {
         completeWith(List.of());
 
-        assertEquals("(no output)", ContainerExec.runMerged(dockerClient, CONTAINER_ID, CMD, 5).summary());
+        assertEquals("(no output)", ContainerExec.runMergedCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5).summary());
     }
 
     @Test
@@ -172,7 +173,7 @@ class ContainerExecTest {
         startWith(callback -> callback.onError(new IllegalStateException("attach stream broke")));
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 5));
+                () -> ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5));
 
         assertEquals("attach stream broke", error.getMessage());
         verify(dockerClient, never()).inspectExecCmd(EXEC_ID);
@@ -184,7 +185,7 @@ class ContainerExecTest {
         startWith(callback -> callback.onStart(attach));
         Thread.currentThread().interrupt();
         try {
-            assertThrows(IllegalStateException.class, () -> ContainerExec.run(dockerClient, CONTAINER_ID, CMD, 5));
+            assertThrows(IllegalStateException.class, () -> ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, CMD, 5));
             assertTrue(Thread.currentThread().isInterrupted());
             verify(attach).close();
         } finally {
@@ -203,7 +204,7 @@ class ContainerExecTest {
         };
 
         UncheckedIOException failure = assertThrows(UncheckedIOException.class,
-                () -> ContainerExec.run(dockerClient, CONTAINER_ID, List.of(), CMD, 5, full, full));
+                () -> ContainerExec.runCheckedOutput(dockerClient, CONTAINER_ID, List.of(), CMD, 5, full, full));
         assertEquals("No space left on device", failure.getCause().getMessage());
     }
 

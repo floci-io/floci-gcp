@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(GrpcMessageSizeIntegrationTest.LargeMessagesProfile.class)
 class GrpcMessageSizeIntegrationTest {
 
-    private static final String TOPIC = "projects/grpc-size/topics/t1";
+    private static final String TOPIC = "projects/grpc-size/topics/topic1";
 
     @TestHTTPResource
     URI endpoint;

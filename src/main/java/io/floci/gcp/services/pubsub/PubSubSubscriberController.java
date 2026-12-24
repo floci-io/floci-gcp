@@ -72,6 +72,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
     public void createSubscription(Subscription request, StreamObserver<Subscription> responseObserver) {
         LOG.infof("createSubscription name=%s topic=%s", request.getName(), request.getTopic());
         try {
+            service.requireNamesOfNewSubscription(request.getName(), request.getTopic());
             ResourceLabels.requireValid(request.getLabelsMap());
             if (request.getExpirationPolicy().hasTtl()) {
                 SubscriptionExpiration.requireTtl(request.getExpirationPolicy().getTtl());
@@ -267,7 +268,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         if (request.getStreamAckDeadlineSeconds() > 0) {
                             streamAckDeadlineSeconds.set(request.getStreamAckDeadlineSeconds());
                         }
-                        if (!request.getSubscription().isEmpty()) {
+                        if (streamRef.get() == null) {
                             String sub = request.getSubscription();
                             subscriptionRef.set(sub);
                             deliveryAuthorizationRef.set(IamGrpcDeliveryAuthorization.current());
@@ -282,9 +283,6 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                         }
                     }
                     String sub = subscriptionRef.get();
-                    if (sub == null) {
-                        return;
-                    }
                     deliverStreamingMessages(sub, responseObserver, unregisterRef, closed, deliveryLock,
                             deliveryAuthorizationRef.get(), request, streamAckDeadlineSeconds.get(), streamRef.get());
                 } catch (Exception e) {

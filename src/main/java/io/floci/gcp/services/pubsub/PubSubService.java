@@ -309,6 +309,35 @@ public class PubSubService {
         iamService.registerPolicyResourceResolver("projects/*/snapshots/*", this::getSnapshot);
     }
 
+    // ── Names ──────────────────────────────────────────────────────────────────
+
+    // Releases before this check stored any name. A resource saved under one of those stays usable.
+    private static void requireName(PubSubResourceName kind, StorageBackend<String, ?> store, String name) {
+        if (!kind.matches(name) && (name == null || store.get(name).isEmpty())) {
+            kind.requireValid(name);
+        }
+    }
+
+    void requireTopicName(String name) {
+        requireName(PubSubResourceName.TOPIC, topicStore, name);
+    }
+
+    void requireSubscriptionName(String name) {
+        requireName(PubSubResourceName.SUBSCRIPTION, subStore, name);
+    }
+
+    private void requireSnapshotName(String name) {
+        requireName(PubSubResourceName.SNAPSHOT, snapshotStore, name);
+    }
+
+    // Pub/Sub checks the topic first. It gives a subscription without a name a name of its own, so an empty one passes.
+    void requireNamesOfNewSubscription(String name, String topicName) {
+        requireTopicName(topicName);
+        if (!name.isEmpty()) {
+            PubSubResourceName.SUBSCRIPTION.requireValid(name);
+        }
+    }
+
     // ── Topics ─────────────────────────────────────────────────────────────────
 
     public StoredTopic createTopic(String name) {
@@ -322,6 +351,7 @@ public class PubSubService {
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
             Map<String, Object> messageStoragePolicy) {
         LOG.infof("createTopic name=%s", name);
+        PubSubResourceName.TOPIC.requireValid(name);
         ResourceLabels.requireValid(labels);
         MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         synchronized (topicLock(name)) {
@@ -342,6 +372,7 @@ public class PubSubService {
 
     public StoredTopic getTopic(String name) {
         LOG.debugf("getTopic name=%s", name);
+        requireTopicName(name);
         return topicStore.get(name)
                 .orElseThrow(() -> GcpException.notFound("Topic not found: " + name));
     }
@@ -357,6 +388,7 @@ public class PubSubService {
     public StoredTopic updateTopic(String name, com.google.pubsub.v1.Topic topicProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateTopic name=%s", name);
+        requireTopicName(name);
         ResourceLabels.requireValid(topicProto.getLabelsMap());
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
@@ -389,6 +421,7 @@ public class PubSubService {
             String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
             List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
+        requireTopicName(name);
         ResourceLabels.requireValid(labels);
         synchronized (topicLock(name)) {
             StoredTopic stored = getTopic(name);
@@ -419,6 +452,7 @@ public class PubSubService {
 
     public void deleteTopic(String name) {
         LOG.infof("deleteTopic name=%s", name);
+        requireTopicName(name);
         synchronized (topicLock(name)) {
             if (topicStore.get(name).isEmpty()) {
                 LOG.warnf("deleteTopic failed: topic not found name=%s", name);
@@ -501,6 +535,7 @@ public class PubSubService {
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
+        requireNamesOfNewSubscription(name, topicName);
         ResourceLabels.requireValid(labels);
         String retention = blankToNull(messageRetentionDuration);
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
@@ -550,6 +585,7 @@ public class PubSubService {
 
     public StoredSubscription getSubscription(String name) {
         LOG.debugf("getSubscription name=%s", name);
+        requireSubscriptionName(name);
         return subStore.get(name)
                 .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
     }
@@ -595,6 +631,7 @@ public class PubSubService {
     public StoredSubscription updateSubscription(com.google.pubsub.v1.Subscription subProto,
             com.google.protobuf.FieldMask updateMask) {
         LOG.infof("updateSubscription name=%s", subProto.getName());
+        requireSubscriptionName(subProto.getName());
         ResourceLabels.requireValid(subProto.getLabelsMap());
         // Pub/Sub checks a retry policy in the request before it looks for the subscription,
         // whether or not the mask names it.
@@ -772,6 +809,7 @@ public class PubSubService {
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
+        requireSubscriptionName(name);
         ResourceLabels.requireValid(labels);
         synchronized (subscriptionLock(name)) {
             StoredSubscription stored = getSubscription(name);
@@ -1116,6 +1154,7 @@ public class PubSubService {
 
     public void deleteSubscription(String name) {
         LOG.infof("deleteSubscription name=%s", name);
+        requireSubscriptionName(name);
         Optional<StoredSubscription> existing = subStore.get(name);
         if (existing.isEmpty()) {
             LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
@@ -1132,6 +1171,7 @@ public class PubSubService {
 
     public void detachSubscription(String name) {
         LOG.infof("detachSubscription name=%s", name);
+        requireSubscriptionName(name);
         StoredSubscription sub = subStore.get(name)
                 .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
         if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
@@ -1416,8 +1456,9 @@ public class PubSubService {
         if (policy == null) {
             return;
         }
-        policy.requireValid();
-        if (topicStore.get(policy.topic()).isEmpty()) {
+        boolean topicExists = topicStore.get(policy.topic()).isPresent();
+        policy.requireValid(topicExists);
+        if (!topicExists) {
             throw GcpException.notFound("Topic not found: " + policy.topic());
         }
     }
@@ -1448,6 +1489,7 @@ public class PubSubService {
     // ── Pull ───────────────────────────────────────────────────────────────────
 
     public List<ReceivedMessage> pull(String subName, int maxMessages) {
+        requireSubscriptionName(subName);
         // Pub/Sub reports this before a missing subscription.
         if (maxMessages <= 0) {
             throw GcpException.invalidArgument(
@@ -1635,6 +1677,7 @@ public class PubSubService {
 
     // The returned follow-up lets streams send what the acks made room for. Run it once no lock is held.
     Runnable acknowledgeWithoutNotification(String subName, List<String> ackIds) {
+        requireSubscriptionName(subName);
         requireAckIds(ackIds);
         getSubscription(subName);
         AckId.requireOf(subName, ackIds);
@@ -1667,6 +1710,7 @@ public class PubSubService {
     // ── ModifyAckDeadline ──────────────────────────────────────────────────────
 
     public void modifyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
+        requireSubscriptionName(subName);
         requireAckIds(ackIds);
         getSubscription(subName);
         requireAckDeadlineInRange(ackDeadlineSeconds);
@@ -1979,8 +2023,12 @@ public class PubSubService {
     public StoredSnapshot createSnapshot(String snapshotName, String subscriptionName,
             Map<String, String> labels) {
         LOG.infof("createSnapshot name=%s subscription=%s", snapshotName, subscriptionName);
-        ResourceLabels.requireValid(labels);
+        requireSubscriptionName(subscriptionName);
         boolean named = snapshotName != null && !snapshotName.isEmpty();
+        if (named) {
+            PubSubResourceName.SNAPSHOT.requireValid(snapshotName);
+        }
+        ResourceLabels.requireValid(labels);
         if (named && snapshotStore.get(snapshotName).isPresent()) {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
         }
@@ -2042,6 +2090,7 @@ public class PubSubService {
 
     public StoredSnapshot getSnapshot(String snapshotName) {
         LOG.debugf("getSnapshot name=%s", snapshotName);
+        requireSnapshotName(snapshotName);
         return snapshotStore.get(snapshotName)
                 .orElseThrow(() -> GcpException.notFound("Snapshot not found: " + snapshotName));
     }
@@ -2055,6 +2104,7 @@ public class PubSubService {
     public StoredSnapshot updateSnapshot(String snapshotName, Map<String, String> labels,
             String expireTime, List<String> updateMaskPaths) {
         LOG.infof("updateSnapshot name=%s", snapshotName);
+        requireSnapshotName(snapshotName);
         ResourceLabels.requireValid(labels);
         StoredSnapshot stored = getSnapshot(snapshotName);
         for (String path : updateMaskPaths) {
@@ -2073,6 +2123,7 @@ public class PubSubService {
 
     public void deleteSnapshot(String snapshotName) {
         LOG.infof("deleteSnapshot name=%s", snapshotName);
+        requireSnapshotName(snapshotName);
         snapshotStore.get(snapshotName)
                 .orElseThrow(() -> GcpException.notFound("Snapshot not found: " + snapshotName));
         // Read before the metadata goes: a snapshot recreated under this name afterwards has a new backlog,

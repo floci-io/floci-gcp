@@ -130,18 +130,119 @@ class PubSubServiceTest {
 
     @Test
     void createTopicStoredAndRetrievable() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
-        StoredTopic topic = service.getTopic("projects/p1/topics/t1");
-        assertEquals("projects/p1/topics/t1", topic.getName());
+        StoredTopic topic = service.getTopic("projects/p1/topics/topic1");
+        assertEquals("projects/p1/topics/topic1", topic.getName());
+    }
+
+    @Test
+    void badResourceNameIsRefusedByEveryMethod() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        String topic = "projects/p1/topics/ab";
+        String sub = "projects/p1/subscriptions/ab";
+        String snapshot = "projects/p1/snapshots/ab";
+        Map<String, String> badLabels = Map.of("BAD", "x");
+        FieldMask noMask = FieldMask.getDefaultInstance();
+
+        assertBadName(topic, () -> service.createTopic(topic, badLabels, "1s"));
+        assertBadName(topic, () -> service.getTopic(topic));
+        assertBadName(topic, () -> service.updateTopic(topic, badLabels, null, null, List.of()));
+        assertBadName(topic, () -> service.updateTopic(topic,
+                Topic.newBuilder().putAllLabels(badLabels).build(), noMask));
+        assertBadName(topic, () -> service.deleteTopic(topic));
+        assertBadName(topic, () -> service.publishRequest(topic, List.of()));
+        assertBadName(topic, () -> service.listTopicSubscriptions(topic));
+        assertBadName(topic, () -> service.listTopicSnapshots(topic));
+
+        assertBadName(sub, () -> service.createSubscription(sub, "projects/p1/topics/missing", 1));
+        assertBadName(topic, () -> service.createSubscription(sub, topic, 1));
+        assertBadName(sub, () -> service.getSubscription(sub));
+        assertBadName(sub, () -> service.updateSubscription(
+                Subscription.newBuilder().setName(sub).putAllLabels(badLabels).build(), noMask));
+        assertBadName(sub, () -> service.updateSubscription(sub, 0, badLabels, null, null, null, null, null, null, null,
+                null, null, null, null, null, List.of()));
+        assertBadName(sub, () -> service.deleteSubscription(sub));
+        assertBadName(sub, () -> service.detachSubscription(sub));
+        assertBadName(sub, () -> service.modifyPushConfig(sub, "", null));
+        assertBadName(sub, () -> service.pull(sub, 0));
+        assertBadName(sub, () -> service.acknowledge(sub, List.of()));
+        assertBadName(sub, () -> service.modifyAckDeadline(sub, List.of(), 9999));
+        assertBadName(sub, () -> service.seek(sub, null, null));
+
+        assertBadName(sub, () -> service.createSnapshot(snapshot, sub, badLabels));
+        assertBadName(snapshot, () -> service.createSnapshot(snapshot, SUB, badLabels));
+        assertBadName(snapshot, () -> service.getSnapshot(snapshot));
+        assertBadName(snapshot, () -> service.updateSnapshot(snapshot, badLabels, null, List.of()));
+        assertBadName(snapshot, () -> service.deleteSnapshot(snapshot));
+
+        assertEquals(1, service.listTopics("p1").size());
+        assertEquals(1, service.listSubscriptions("p1").size());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+    }
+
+    @Test
+    void emptyNameOfANewSubscriptionIsNotReportedAsBad() {
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.createSubscription("", "projects/p1/topics/missing", 10));
+
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+    }
+
+    private static void assertBadName(String name, Executable call) {
+        GcpException refused = assertThrows(GcpException.class, call);
+        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
+        assertEquals("Invalid resource name given (name=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.",
+                refused.getMessage());
+    }
+
+    @Test
+    void resourcesSavedUnderABadNameStayUsable() {
+        String oldTopic = "projects/p1/topics/t1";
+        String oldSub = "projects/p1/subscriptions/s1";
+        topicStore.put(oldTopic, new StoredTopic(oldTopic));
+        subStore.put(oldSub, new StoredSubscription(oldSub, oldTopic, 10));
+
+        assertBadName(oldTopic, () -> service.createTopic(oldTopic));
+        assertBadName(oldSub, () -> service.createSubscription(oldSub, oldTopic, 10));
+        service.createSubscription(SUB, oldTopic, 10);
+        service.createTopic(TOPIC);
+        createSubscriptionWithDeadLetterTopic("projects/p1/subscriptions/worker", TOPIC, oldTopic);
+        service.publishRequest(oldTopic, List.of(PubsubMessage.newBuilder()
+                .setData(ByteString.copyFromUtf8("a")).build()));
+
+        String ackId = service.pull(oldSub, 1).getFirst().getAckId();
+        service.modifyAckDeadline(oldSub, List.of(ackId), 20);
+        service.acknowledge(oldSub, List.of(ackId));
+        service.createSnapshot("projects/p1/snapshots/backup", oldSub, null);
+        service.updateTopic(oldTopic, Map.of("team", "a"), null, null, List.of("labels"));
+        assertEquals(Map.of("team", "a"), service.getTopic(oldTopic).getLabels());
+        service.deleteSubscription(oldSub);
+        service.deleteTopic(oldTopic);
+
+        assertBadName(oldSub, () -> service.getSubscription(oldSub));
+        assertBadName(oldTopic, () -> service.getTopic(oldTopic));
+    }
+
+    private void saveSubscriptionNamed(String name) {
+        StoredSubscription saved = new StoredSubscription(name, TOPIC, 10);
+        saved.setTopicCreationId(service.getTopic(TOPIC).getCreationId());
+        subStore.put(name, saved);
+    }
+
+    private void createSubscriptionWithDeadLetterTopic(String name, String topic, String deadLetterTopic) {
+        service.createSubscription(name, topic, 10, null, false, null, null, null, null, null, null, null, null,
+                deadLetterTopic, 5, false, false);
     }
 
     @Test
     void createTopicDuplicateThrowsAlreadyExists() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.createTopic("projects/p1/topics/t1"));
+                () -> service.createTopic("projects/p1/topics/topic1"));
         assertEquals("ALREADY_EXISTS", ex.getGcpStatus());
     }
 
@@ -154,9 +255,9 @@ class PubSubServiceTest {
 
     @Test
     void listTopicsFiltersByProject() {
-        service.createTopic("projects/p1/topics/a");
-        service.createTopic("projects/p1/topics/b");
-        service.createTopic("projects/p2/topics/c");
+        service.createTopic("projects/p1/topics/topic-a");
+        service.createTopic("projects/p1/topics/topic-b");
+        service.createTopic("projects/p2/topics/topic-c");
 
         List<StoredTopic> topics = service.listTopics("p1");
         assertEquals(2, topics.size());
@@ -165,20 +266,20 @@ class PubSubServiceTest {
 
     @Test
     void deleteTopicCascadesSubscriptions() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        service.deleteTopic("projects/p1/topics/t1");
+        service.deleteTopic("projects/p1/topics/topic1");
 
-        assertThrows(GcpException.class, () -> service.getTopic("projects/p1/topics/t1"));
+        assertThrows(GcpException.class, () -> service.getTopic("projects/p1/topics/topic1"));
         List<StoredSubscription> subs = service.listSubscriptions("projects/p1");
-        assertTrue(subs.stream().noneMatch(s -> s.getName().equals("projects/p1/subscriptions/s1")));
+        assertTrue(subs.stream().noneMatch(s -> s.getName().equals("projects/p1/subscriptions/sub1")));
     }
 
     @Test
     void createSubscriptionOnMissingTopicThrowsNotFound() {
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.createSubscription("projects/p1/subscriptions/s1",
+                () -> service.createSubscription("projects/p1/subscriptions/sub1",
                         "projects/p1/topics/missing", 10));
         assertEquals("NOT_FOUND", ex.getGcpStatus());
     }
@@ -193,65 +294,65 @@ class PubSubServiceTest {
 
     @Test
     void pullReturnsPublishedMessages() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        List<String> ids = service.publish("projects/p1/topics/t1",
+        List<String> ids = service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("hello")).build()));
         assertFalse(ids.isEmpty());
 
-        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, messages.size());
         assertEquals("hello", messages.get(0).getMessage().getData().toStringUtf8());
     }
 
     @Test
     void publishSkipsSubscriptionWhoseFilterDoesNotMatch() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"match\"");
 
-        service.publish("projects/p1/topics/t1", List.of(message("body", "event_type", "nomatch")));
+        service.publish("projects/p1/topics/topic1", List.of(message("body", "event_type", "nomatch")));
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void publishDeliversToSubscriptionWhoseFilterMatches() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"match\"");
 
-        service.publish("projects/p1/topics/t1", List.of(message("body", "event_type", "match")));
+        service.publish("projects/p1/topics/topic1", List.of(message("body", "event_type", "match")));
 
-        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, messages.size());
         assertEquals("body", messages.get(0).getMessage().getData().toStringUtf8());
     }
 
     @Test
     void publishDeliversEveryMessageToSubscriptionWithoutFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        service.publish("projects/p1/topics/t1", List.of(
+        service.publish("projects/p1/topics/topic1", List.of(
                 message("first", "event_type", "a"),
                 message("second", "event_type", "b"),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("third")).build()));
 
-        assertEquals(3, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(3, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void publishFansOutIndependentlyPerSubscriptionFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/matching", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/matching", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
-        createFilteredSubscription("projects/p1/subscriptions/other", "projects/p1/topics/t1",
+        createFilteredSubscription("projects/p1/subscriptions/other", "projects/p1/topics/topic1",
                 "attributes.event_type = \"b\"");
-        service.createSubscription("projects/p1/subscriptions/unfiltered", "projects/p1/topics/t1", 10);
+        service.createSubscription("projects/p1/subscriptions/unfiltered", "projects/p1/topics/topic1", 10);
 
-        service.publish("projects/p1/topics/t1", List.of(message("body", "event_type", "a")));
+        service.publish("projects/p1/topics/topic1", List.of(message("body", "event_type", "a")));
 
         assertEquals(1, service.pull("projects/p1/subscriptions/matching", 10).size());
         assertTrue(service.pull("projects/p1/subscriptions/other", 10).isEmpty());
@@ -260,92 +361,92 @@ class PubSubServiceTest {
 
     @Test
     void createSubscriptionRejectsUnparseableFilter() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> createFilteredSubscription("projects/p1/subscriptions/s1",
-                        "projects/p1/topics/t1", "this is not a filter ((("));
+                () -> createFilteredSubscription("projects/p1/subscriptions/sub1",
+                        "projects/p1/topics/topic1", "this is not a filter ((("));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
-        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
     }
 
     @Test
     void createSubscriptionRejectsFilterOverTheByteLimit() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         String filter = "attributes.name = \"" + "x".repeat(300) + "\"";
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> createFilteredSubscription("projects/p1/subscriptions/s1",
-                        "projects/p1/topics/t1", filter));
+                () -> createFilteredSubscription("projects/p1/subscriptions/sub1",
+                        "projects/p1/topics/topic1", filter));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
     }
 
     @Test
     void createSubscriptionStoresValidFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         assertEquals("attributes.event_type = \"a\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+                service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void createSubscriptionKeepsAnEmptyExpirationPolicy() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
-        StoredSubscription created = service.createSubscription("projects/p1/subscriptions/s1",
-                "projects/p1/topics/t1", 10, null, false, null, null, null, null, Map.of(), null, null, 0,
+        StoredSubscription created = service.createSubscription("projects/p1/subscriptions/sub1",
+                "projects/p1/topics/topic1", 10, null, false, null, null, null, null, Map.of(), null, null, 0,
                 false, false);
 
         assertEquals(Map.of(), created.getExpirationPolicy());
-        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/sub1").getExpirationPolicy());
     }
 
     @Test
     void createSubscriptionRefusesATtlUnderADayAndARetentionAboveTheTtl() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         GcpException tooSmall = assertThrows(GcpException.class, () -> service.createSubscription(
-                "projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false, null, null, null, null,
+                "projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10, null, false, null, null, null, null,
                 Map.of("ttl", "3600s"), null, null, 0, false, false));
         assertEquals("The value for expiration duration is too small. You passed 1h in the request, but the"
                 + " minimum value is 24h.", tooSmall.getMessage());
         GcpException aboveTheTtl = assertThrows(GcpException.class, () -> service.createSubscription(
-                "projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false, "172800s", null, null,
+                "projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10, null, false, "172800s", null, null,
                 null, Map.of("ttl", "86400s"), null, null, 0, false, false));
         assertEquals("The subscription's message retention duration (172800 seconds) cannot be greater than the"
                 + " TTL in the subscription's expiration policy (86400 seconds), since messages cannot be retained"
                 + " past subscription expiration.", aboveTheTtl.getMessage());
-        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
     }
 
     @Test
     void createSubscriptionWithoutAnExpirationPolicyKeepsNone() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getExpirationPolicy());
     }
 
     @Test
     void updateSubscriptionToAnEmptyExpirationPolicyKeepsItEmpty() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10, null, false,
                 null, null, null, null, Map.of("ttl", "86400s"), null, null, 0, false, false);
 
-        service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null, null, null, null,
+        service.updateSubscription("projects/p1/subscriptions/sub1", 0, null, null, null, null, null, null,
                 Map.of(), null, null, null, null, List.of("expiration_policy"));
 
-        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/sub1").getExpirationPolicy());
     }
 
     @Test
     void subscriptionStoredWithAPushEndpointAndExactlyOnceDeliveryCanStillChangeOtherFields() {
-        String name = "projects/p1/subscriptions/s1";
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription(name, "projects/p1/topics/t1", 10);
+        String name = "projects/p1/subscriptions/sub1";
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription(name, "projects/p1/topics/topic1", 10);
         // A version without the check could store this.
         StoredSubscription saved = subStore.get(name).orElseThrow();
         saved.setPushEndpoint("http://127.0.0.1:1/hook");
@@ -393,8 +494,8 @@ class PubSubServiceTest {
         service.shutdownExecutors();
         subStore = store;
         service = newService(PUSH_TIMEOUT);
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription(RACED_SUB, "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription(RACED_SUB, "projects/p1/topics/topic1", 10);
         store.armPause();
 
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
@@ -430,70 +531,70 @@ class PubSubServiceTest {
 
     @Test
     void updateSubscriptionRejectsChangingTheFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
+                () -> service.updateSubscription("projects/p1/subscriptions/sub1", 0, null, null, null,
                         "attributes.event_type = \"b\"", null, null, null, null, null, null, null,
                         List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("attributes.event_type = \"a\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+                service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void updateSubscriptionRejectsRemovingTheFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
+                () -> service.updateSubscription("projects/p1/subscriptions/sub1", 0, null, null, null,
                         "", null, null, null, null, null, null, null, List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("attributes.event_type = \"a\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+                service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void updateSubscriptionRejectsAddingAFilterToAnUnfilteredSubscription() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 0, null, null, null,
+                () -> service.updateSubscription("projects/p1/subscriptions/sub1", 0, null, null, null,
                         "attributes.event_type = \"a\"", null, null, null, null, null, null, null,
                         List.of("filter")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void updateSubscriptionRejectsTheFilterInTheMaskEvenWhenTheValueIsUnchanged() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 0,
+                () -> service.updateSubscription("projects/p1/subscriptions/sub1", 0,
                         Map.of("env", "local"), null, null, "attributes.event_type = \"a\"", null, null,
                         null, null, null, null, null, List.of("filter", "labels")));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
 
-        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals("attributes.event_type = \"a\"", unchanged.getFilter());
         assertNull(unchanged.getLabels());
     }
 
     @Test
     void updateSubscriptionIgnoresAFilterOutsideTheUpdateMask() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
-        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
+        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/sub1", 0,
                 Map.of("env", "local"), null, null, "attributes.event_type = \"ignored\"", null, null,
                 null, null, null, null, null, List.of("labels"));
 
@@ -574,13 +675,13 @@ class PubSubServiceTest {
 
     @Test
     void updateSubscriptionViaFieldMaskIgnoresAFilterOutsideTheUpdateMask() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         StoredSubscription updated = service.updateSubscription(
                 com.google.pubsub.v1.Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setFilter("attributes.event_type = \"ignored\"")
                         .putLabels("env", "local")
                         .build(),
@@ -592,32 +693,32 @@ class PubSubServiceTest {
 
     @Test
     void updateSubscriptionViaFieldMaskRejectsChangingTheFilter() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription(
                         com.google.pubsub.v1.Subscription.newBuilder()
-                                .setName("projects/p1/subscriptions/s1")
+                                .setName("projects/p1/subscriptions/sub1")
                                 .setFilter("attributes.event_type = \"b\"")
                                 .build(),
                         com.google.protobuf.FieldMask.newBuilder().addPaths("filter").build()));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("attributes.event_type = \"a\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+                service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void updateSubscriptionViaFieldMaskRejectsTheFilterInTheMaskEvenWhenTheValueIsUnchanged() {
-        service.createTopic("projects/p1/topics/t1");
-        createFilteredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        createFilteredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1",
                 "attributes.event_type = \"a\"");
 
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.updateSubscription(
                         com.google.pubsub.v1.Subscription.newBuilder()
-                                .setName("projects/p1/subscriptions/s1")
+                                .setName("projects/p1/subscriptions/sub1")
                                 .setFilter("attributes.event_type = \"a\"")
                                 .setAckDeadlineSeconds(30)
                                 .build(),
@@ -626,21 +727,21 @@ class PubSubServiceTest {
                                 .addPaths("ack_deadline_seconds")
                                 .build()));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
-        assertEquals(10, service.getSubscription("projects/p1/subscriptions/s1").getAckDeadlineSeconds());
+        assertEquals(10, service.getSubscription("projects/p1/subscriptions/sub1").getAckDeadlineSeconds());
     }
 
     @Test
     void rejectedUpdateLeavesEarlierFieldsUnchanged() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         assertThrows(GcpException.class,
-                () -> service.updateSubscription("projects/p1/subscriptions/s1", 30,
+                () -> service.updateSubscription("projects/p1/subscriptions/sub1", 30,
                         Map.of("env", "local"), null, null, "attributes.event_type = \"a\"", null, null,
                         null, null, null, null, null,
                         List.of("ackDeadlineSeconds", "labels", "filter")));
 
-        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals(10, unchanged.getAckDeadlineSeconds());
         assertNull(unchanged.getLabels());
         assertNull(unchanged.getFilter());
@@ -648,13 +749,13 @@ class PubSubServiceTest {
 
     @Test
     void rejectedUpdateViaFieldMaskLeavesEarlierFieldsUnchanged() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         assertThrows(GcpException.class,
                 () -> service.updateSubscription(
                         com.google.pubsub.v1.Subscription.newBuilder()
-                                .setName("projects/p1/subscriptions/s1")
+                                .setName("projects/p1/subscriptions/sub1")
                                 .setAckDeadlineSeconds(30)
                                 .putLabels("env", "local")
                                 .setFilter("attributes.event_type = \"a\"")
@@ -665,7 +766,7 @@ class PubSubServiceTest {
                                 .addPaths("filter")
                                 .build()));
 
-        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription unchanged = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals(10, unchanged.getAckDeadlineSeconds());
         assertNull(unchanged.getLabels());
         assertNull(unchanged.getFilter());
@@ -673,13 +774,13 @@ class PubSubServiceTest {
 
     @Test
     void updateSubscriptionDoesNotValidateFilterOutsideTheUpdateMask() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         StoredSubscription corrupted =
-                new StoredSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+                new StoredSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         corrupted.setFilter("this is not a filter (((");
         subStore.put(corrupted.getName(), corrupted);
 
-        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/s1", 0,
+        StoredSubscription updated = service.updateSubscription("projects/p1/subscriptions/sub1", 0,
                 Map.of("env", "local"), null, null, null, null, null, null, null, null, null, null,
                 List.of("labels"));
 
@@ -689,16 +790,16 @@ class PubSubServiceTest {
 
     @Test
     void publishTreatsPersistedUnparseableFilterAsNoMatchWithoutFailing() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/healthy", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/healthy", "projects/p1/topics/topic1", 10);
 
         StoredSubscription corrupted =
-                new StoredSubscription("projects/p1/subscriptions/corrupted", "projects/p1/topics/t1", 10);
-        corrupted.setTopicCreationId(service.getTopic("projects/p1/topics/t1").getCreationId());
+                new StoredSubscription("projects/p1/subscriptions/corrupted", "projects/p1/topics/topic1", 10);
+        corrupted.setTopicCreationId(service.getTopic("projects/p1/topics/topic1").getCreationId());
         corrupted.setFilter("this is not a filter (((");
         subStore.put(corrupted.getName(), corrupted);
 
-        service.publish("projects/p1/topics/t1", List.of(message("body", "event_type", "a")));
+        service.publish("projects/p1/topics/topic1", List.of(message("body", "event_type", "a")));
 
         assertEquals(1, service.pull("projects/p1/subscriptions/healthy", 10).size());
         assertTrue(service.pull("projects/p1/subscriptions/corrupted", 10).isEmpty());
@@ -706,18 +807,18 @@ class PubSubServiceTest {
 
     @Test
     void acknowledgeRemovesMessageFromQueue() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
 
-        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/sub1", 10);
         assertFalse(first.isEmpty());
 
-        service.acknowledge("projects/p1/subscriptions/s1",
+        service.acknowledge("projects/p1/subscriptions/sub1",
                 List.of(first.get(0).getAckId()));
 
-        List<ReceivedMessage> second = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> second = service.pull("projects/p1/subscriptions/sub1", 10);
         assertTrue(second.isEmpty());
     }
 
@@ -725,103 +826,103 @@ class PubSubServiceTest {
 
     @Test
     void modifyAckDeadlineWithZeroRequeuesTheMessageForTheNextPull() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, first.size());
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(first.get(0).getAckId()), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(first.get(0).getAckId()), 0);
 
-        List<ReceivedMessage> redelivered = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> redelivered = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, redelivered.size());
         assertEquals(first.get(0).getMessage().getMessageId(), redelivered.get(0).getMessage().getMessageId());
         assertNotEquals(first.get(0).getAckId(), redelivered.get(0).getAckId());
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void modifyAckDeadlineWithPositiveDeadlineKeepsTheMessageOutstanding() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 600);
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 600);
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 0);
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 0);
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void modifyAckDeadlineRequeuesNackedMessagesInPublishOrderAheadOfTheBacklog() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1", List.of(
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1", List.of(
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m1")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m2")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m3")).build()));
-        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 2);
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/sub1", 2);
         assertEquals(List.of("m1", "m2"), first.stream()
                 .map(m -> m.getMessage().getData().toStringUtf8()).toList());
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1",
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1",
                 List.of(first.get(1).getAckId(), first.get(0).getAckId()), 0);
 
-        assertEquals(List.of("m1", "m2", "m3"), service.pull("projects/p1/subscriptions/s1", 10).stream()
+        assertEquals(List.of("m1", "m2", "m3"), service.pull("projects/p1/subscriptions/sub1", 10).stream()
                 .map(m -> m.getMessage().getData().toStringUtf8()).toList());
     }
 
     @Test
     void modifyAckDeadlineRequeuesSeparateNacksInPublishOrder() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1", List.of(
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1", List.of(
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m1")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m2")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m3")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m4")).build()));
-        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 3);
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/sub1", 3);
         assertEquals(List.of("m1", "m2", "m3"), dataOf(first));
 
         // Clients can nack the messages of one pull in separate requests.
         for (ReceivedMessage message : first) {
-            service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(message.getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(message.getAckId()), 0);
         }
 
         assertEquals(List.of("m1", "m2", "m3", "m4"),
-                dataOf(service.pull("projects/p1/subscriptions/s1", 10)));
+                dataOf(service.pull("projects/p1/subscriptions/sub1", 10)));
     }
 
     @Test
     void modifyAckDeadlineIgnoresAcknowledgedAndUnknownAckIds() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(ackId));
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(ackId));
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                List.of(ackId, AckId.create("projects/p1/subscriptions/s1")), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                List.of(ackId, AckId.create("projects/p1/subscriptions/sub1")), 0);
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void listTopicSubscriptionsSkipsDetachedSubscriptionsAndRejectsAMissingTopic() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.createSubscription("projects/p1/subscriptions/s2", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.createSubscription("projects/p1/subscriptions/sub2", "projects/p1/topics/topic1", 10);
 
-        service.detachSubscription("projects/p1/subscriptions/s1");
+        service.detachSubscription("projects/p1/subscriptions/sub1");
 
-        assertEquals(List.of("projects/p1/subscriptions/s2"),
-                service.listTopicSubscriptions("projects/p1/topics/t1"));
+        assertEquals(List.of("projects/p1/subscriptions/sub2"),
+                service.listTopicSubscriptions("projects/p1/topics/topic1"));
         GcpException missing = assertThrows(GcpException.class,
                 () -> service.listTopicSubscriptions("projects/p1/topics/missing"));
         assertEquals("NOT_FOUND", missing.getGcpStatus());
@@ -829,35 +930,35 @@ class PubSubServiceTest {
 
     @Test
     void modifyAckDeadlineAfterDetachDoesNotResurrectTheMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
-        service.detachSubscription("projects/p1/subscriptions/s1");
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
+        service.detachSubscription("projects/p1/subscriptions/sub1");
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 0);
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     // ── Ack deadline expiry ────────────────────────────────────────────────────
 
     @Test
     void unackedMessageIsRedeliveredOnceTheAckDeadlinePasses() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        ReceivedMessage first = service.pull("projects/p1/subscriptions/s1", 10).get(0);
+        ReceivedMessage first = service.pull("projects/p1/subscriptions/sub1", 10).get(0);
 
         clock.advance(Duration.ofSeconds(9));
         service.expireLeases();
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
 
         clock.advance(Duration.ofSeconds(1));
         service.expireLeases();
-        List<ReceivedMessage> redelivered = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> redelivered = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, redelivered.size());
         assertEquals(first.getMessage().getMessageId(), redelivered.get(0).getMessage().getMessageId());
         assertNotEquals(first.getAckId(), redelivered.get(0).getAckId());
@@ -865,173 +966,174 @@ class PubSubServiceTest {
 
     @Test
     void ackedMessageIsNotRedeliveredAfterTheAckDeadline() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(ackId));
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(ackId));
 
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void acknowledgeWithAnExpiredAckIdStillRedeliversTheMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
         clock.advance(Duration.ofSeconds(10));
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(ackId));
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(ackId));
         service.expireLeases();
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void acknowledgeWithTheFirstAckIdDoesNotDropTheRedeliveredMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String firstAckId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String firstAckId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
-        String secondAckId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String secondAckId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(firstAckId));
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(secondAckId), 0);
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(firstAckId));
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(secondAckId), 0);
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void modifyAckDeadlineExtendsTheLeaseFromNow() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
         clock.advance(Duration.ofSeconds(5));
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 30);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 30);
 
         clock.advance(Duration.ofSeconds(29));
         service.expireLeases();
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
 
         clock.advance(Duration.ofSeconds(1));
         service.expireLeases();
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void modifyAckDeadlineCanShortenTheLease() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 60);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 60);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 3);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 3);
         clock.advance(Duration.ofSeconds(3));
         service.expireLeases();
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void modifyAckDeadlineDoesNotReviveAnExpiredLease() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        String ackId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
         clock.advance(Duration.ofSeconds(10));
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(ackId), 600);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 600);
         service.expireLeases();
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void changingTheSubscriptionAckDeadlineKeepsTheDeadlineOfMessagesAlreadyPulled() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
 
-        service.updateSubscription("projects/p1/subscriptions/s1", 60, null, null, null, null, null,
+        service.updateSubscription("projects/p1/subscriptions/sub1", 60, null, null, null, null, null,
                 null, null, null, null, null, null, List.of("ackDeadlineSeconds"));
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void streamAckDeadlineReplacesTheSubscriptionAckDeadline() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 60);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 60);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10, 20);
+        service.pull("projects/p1/subscriptions/sub1", 10, 20);
 
         clock.advance(Duration.ofSeconds(20));
         service.expireLeases();
 
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void streamAckDeadlineUnderTenSecondsIsTreatedAsTen() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 60);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 60);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10, 5);
+        service.pull("projects/p1/subscriptions/sub1", 10, 5);
 
         clock.advance(Duration.ofSeconds(9));
         service.expireLeases();
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
 
         clock.advance(Duration.ofSeconds(1));
         service.expireLeases();
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void expiredMessagesAreRedeliveredInPublishOrderAheadOfTheBacklog() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1", List.of(
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1", List.of(
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m1")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m2")).build(),
                 PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m3")).build()));
-        service.pull("projects/p1/subscriptions/s1", 2);
+        service.pull("projects/p1/subscriptions/sub1", 2);
 
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertEquals(List.of("m1", "m2", "m3"), service.pull("projects/p1/subscriptions/s1", 10).stream()
+        assertEquals(List.of("m1", "m2", "m3"), service.pull("projects/p1/subscriptions/sub1", 10).stream()
                 .map(m -> m.getMessage().getData().toStringUtf8()).toList());
     }
 
     @Test
     void leaseExpiryWakesStreamingListenersOnlyWhenSomethingExpired() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
         AtomicInteger wakeups = new AtomicInteger();
-        Runnable unregister = service.registerMessageListener("projects/p1/subscriptions/s1", wakeups::incrementAndGet);
+        Runnable unregister = service.registerMessageListener("projects/p1/subscriptions/sub1",
+                wakeups::incrementAndGet);
 
         service.expireLeases();
         assertEquals(0, wakeups.get());
@@ -1047,87 +1149,87 @@ class PubSubServiceTest {
 
     @Test
     void leaseExpiryAfterDeleteAndRecreateDoesNotLeakIntoTheNewSubscription() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("old")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
-        service.deleteSubscription("projects/p1/subscriptions/s1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
+        service.deleteSubscription("projects/p1/subscriptions/sub1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void leaseExpiryAfterDetachDoesNotResurrectTheMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
-        service.detachSubscription("projects/p1/subscriptions/s1");
+        service.pull("projects/p1/subscriptions/sub1", 10);
+        service.detachSubscription("projects/p1/subscriptions/sub1");
 
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void deliveryAttemptCountsNacksAndExpiredDeadlines() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 10);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 10);
         publish("msg");
 
-        ReceivedMessage first = pullOne("projects/p1/subscriptions/s1");
+        ReceivedMessage first = pullOne("projects/p1/subscriptions/sub1");
         assertEquals(1, first.getDeliveryAttempt());
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(first.getAckId()), 0);
-        assertEquals(2, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(first.getAckId()), 0);
+        assertEquals(2, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
         clock.advance(Duration.ofSeconds(60));
         service.expireLeases();
-        assertEquals(3, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        assertEquals(3, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
     }
 
     @Test
     void deliveryAttemptStaysZeroWithoutADeadLetterPolicy() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 60);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 60);
         publish("msg");
 
-        ReceivedMessage first = pullOne("projects/p1/subscriptions/s1");
+        ReceivedMessage first = pullOne("projects/p1/subscriptions/sub1");
         assertEquals(0, first.getDeliveryAttempt());
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(first.getAckId()), 0);
-        assertEquals(0, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(first.getAckId()), 0);
+        assertEquals(0, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
     }
 
     @Test
     void deliveryAttemptIsCountedPerSubscription() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
-        createDeadLetterSubscription("projects/p1/subscriptions/s2", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub2", "projects/p1/topics/dlq", 5);
         publish("msg");
 
         for (int i = 0; i < 2; i++) {
-            service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                    List.of(pullOne("projects/p1/subscriptions/s1").getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                    List.of(pullOne("projects/p1/subscriptions/sub1").getAckId()), 0);
         }
 
-        assertEquals(3, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
-        assertEquals(1, pullOne("projects/p1/subscriptions/s2").getDeliveryAttempt());
+        assertEquals(3, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
+        assertEquals(1, pullOne("projects/p1/subscriptions/sub2").getDeliveryAttempt());
     }
 
     @Test
     void nackedMessageMovesToTheDeadLetterTopicAfterMaxDeliveryAttempts() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
-        service.publish("projects/p1/topics/t1", List.of(PubsubMessage.newBuilder()
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
+        service.publish("projects/p1/topics/topic1", List.of(PubsubMessage.newBuilder()
                 .setData(ByteString.copyFromUtf8("msg"))
                 .putAttributes("k", "v")
                 .setOrderingKey("key1")
@@ -1135,13 +1237,13 @@ class PubSubServiceTest {
 
         PubsubMessage original = null;
         for (int attempt = 1; attempt <= 5; attempt++) {
-            ReceivedMessage received = pullOne("projects/p1/subscriptions/s1");
+            ReceivedMessage received = pullOne("projects/p1/subscriptions/sub1");
             assertEquals(attempt, received.getDeliveryAttempt());
             original = received.getMessage();
-            service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(received.getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(received.getAckId()), 0);
         }
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
         List<ReceivedMessage> dead = service.pull("projects/p1/subscriptions/dlq-sub", 10);
         assertEquals(1, dead.size());
         assertEquals(0, dead.get(0).getDeliveryAttempt());
@@ -1153,7 +1255,7 @@ class PubSubServiceTest {
         assertEquals(5, attributes.size());
         assertEquals("v", attributes.get("k"));
         assertEquals("5", attributes.get("CloudPubSubDeadLetterSourceDeliveryCount"));
-        assertEquals("s1", attributes.get("CloudPubSubDeadLetterSourceSubscription"));
+        assertEquals("sub1", attributes.get("CloudPubSubDeadLetterSourceSubscription"));
         assertEquals("p1", attributes.get("CloudPubSubDeadLetterSourceSubscriptionProject"));
         String sourcePublishTime = attributes.get("CloudPubSubDeadLetterSourceTopicPublishTime");
         assertTrue(sourcePublishTime.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\+00:00"),
@@ -1165,19 +1267,19 @@ class PubSubServiceTest {
 
     @Test
     void expiredMessageMovesToTheDeadLetterTopicAfterMaxDeliveryAttempts() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
         publish("msg");
 
         for (int attempt = 1; attempt <= 5; attempt++) {
-            assertEquals(attempt, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+            assertEquals(attempt, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
             clock.advance(Duration.ofSeconds(60));
             service.expireLeases();
         }
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
         List<ReceivedMessage> dead = service.pull("projects/p1/subscriptions/dlq-sub", 10);
         assertEquals(1, dead.size());
         assertEquals("5", dead.get(0).getMessage().getAttributesMap().get("CloudPubSubDeadLetterSourceDeliveryCount"));
@@ -1185,16 +1287,16 @@ class PubSubServiceTest {
 
     @Test
     void deliveryAttemptKeepsCountingWhileTheDeadLetterTopicIsMissing() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
         service.deleteTopic("projects/p1/topics/dlq");
         publish("msg");
 
         for (int attempt = 1; attempt <= 7; attempt++) {
-            ReceivedMessage received = pullOne("projects/p1/subscriptions/s1");
+            ReceivedMessage received = pullOne("projects/p1/subscriptions/sub1");
             assertEquals(attempt, received.getDeliveryAttempt());
-            service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(received.getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(received.getAckId()), 0);
         }
     }
 
@@ -1214,53 +1316,53 @@ class PubSubServiceTest {
         };
         service.shutdownExecutors();
         service = new PubSubService(topicStore, subStore, new InMemoryStorage<>(), iamService, clock);
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
         publish("msg");
         for (int attempt = 1; attempt <= 4; attempt++) {
-            service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                    List.of(pullOne("projects/p1/subscriptions/s1").getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                    List.of(pullOne("projects/p1/subscriptions/sub1").getAckId()), 0);
         }
-        ReceivedMessage last = pullOne("projects/p1/subscriptions/s1");
+        ReceivedMessage last = pullOne("projects/p1/subscriptions/sub1");
         assertEquals(5, last.getDeliveryAttempt());
 
         // The threshold check still sees the topic, and the publish after it does not.
         deleteOnNextGet.set("projects/p1/topics/dlq");
-        service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(last.getAckId()), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(last.getAckId()), 0);
 
         assertNull(deleteOnNextGet.get());
         assertTrue(topicStore.get("projects/p1/topics/dlq").isEmpty());
-        ReceivedMessage redelivered = pullOne("projects/p1/subscriptions/s1");
+        ReceivedMessage redelivered = pullOne("projects/p1/subscriptions/sub1");
         assertEquals("msg", redelivered.getMessage().getData().toStringUtf8());
         assertEquals(6, redelivered.getDeliveryAttempt());
     }
 
     @Test
     void seekKeepsTheDeliveryAttempt() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
         publish("msg");
-        service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                List.of(pullOne("projects/p1/subscriptions/s1").getAckId()), 0);
-        assertEquals(2, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                List.of(pullOne("projects/p1/subscriptions/sub1").getAckId()), 0);
+        assertEquals(2, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
 
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
 
-        assertEquals(3, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        assertEquals(3, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
     }
 
     @Test
     void maxDeliveryAttemptsDefaultsToFive() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 0);
-        assertEquals(5, service.getSubscription("projects/p1/subscriptions/s1").getMaxDeliveryAttempts());
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 0);
+        assertEquals(5, service.getSubscription("projects/p1/subscriptions/sub1").getMaxDeliveryAttempts());
 
-        service.createSubscription("projects/p1/subscriptions/s2", "projects/p1/topics/t1", 60);
+        service.createSubscription("projects/p1/subscriptions/sub2", "projects/p1/topics/topic1", 60);
         StoredSubscription updated = service.updateSubscription(com.google.pubsub.v1.Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s2")
+                        .setName("projects/p1/subscriptions/sub2")
                         .setDeadLetterPolicy(com.google.pubsub.v1.DeadLetterPolicy.newBuilder()
                                 .setDeadLetterTopic("projects/p1/topics/dlq"))
                         .build(),
@@ -1271,50 +1373,50 @@ class PubSubServiceTest {
 
     @Test
     void updateWithoutADeadLetterPolicyInTheMaskRemovesIt() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
-        createDeadLetterSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/dlq", 5);
+        createDeadLetterSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/dlq", 5);
 
         StoredSubscription updated = service.updateSubscription(com.google.pubsub.v1.Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .build(),
                 com.google.protobuf.FieldMask.newBuilder().addPaths("dead_letter_policy").build());
 
         assertNull(updated.getDeadLetterTopic());
         publish("msg");
-        assertEquals(0, pullOne("projects/p1/subscriptions/s1").getDeliveryAttempt());
+        assertEquals(0, pullOne("projects/p1/subscriptions/sub1").getDeliveryAttempt());
     }
 
     @Test
     void subscriptionSavedWithZeroMaxDeliveryAttemptsDeadLettersAfterFive() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 60);
-        StoredSubscription saved = subStore.get("projects/p1/subscriptions/s1").orElseThrow();
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 60);
+        StoredSubscription saved = subStore.get("projects/p1/subscriptions/sub1").orElseThrow();
         saved.setDeadLetterTopic("projects/p1/topics/dlq");
         saved.setMaxDeliveryAttempts(0);
-        subStore.put("projects/p1/subscriptions/s1", saved);
+        subStore.put("projects/p1/subscriptions/sub1", saved);
         publish("msg");
 
         for (int attempt = 1; attempt <= 4; attempt++) {
-            service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                    List.of(pullOne("projects/p1/subscriptions/s1").getAckId()), 0);
+            service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                    List.of(pullOne("projects/p1/subscriptions/sub1").getAckId()), 0);
             assertTrue(service.pull("projects/p1/subscriptions/dlq-sub", 10).isEmpty());
         }
-        service.modifyAckDeadline("projects/p1/subscriptions/s1",
-                List.of(pullOne("projects/p1/subscriptions/s1").getAckId()), 0);
+        service.modifyAckDeadline("projects/p1/subscriptions/sub1",
+                List.of(pullOne("projects/p1/subscriptions/sub1").getAckId()), 0);
 
         assertEquals(1, service.pull("projects/p1/subscriptions/dlq-sub", 10).size());
     }
 
     private void createDeadLetterSubscription(String name, String deadLetterTopic, int maxDeliveryAttempts) {
-        service.createSubscription(name, "projects/p1/topics/t1", 60, null, false, null, null, null,
+        service.createSubscription(name, "projects/p1/topics/topic1", 60, null, false, null, null, null,
                 null, null, null, deadLetterTopic, maxDeliveryAttempts, false, false);
     }
 
     private void publish(String data) {
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8(data)).build()));
     }
 
@@ -1326,17 +1428,17 @@ class PubSubServiceTest {
 
     @Test
     void modifyAckDeadlineRejectsADeadlineOutsideZeroToSixHundredSeconds() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         GcpException tooLong = assertThrows(GcpException.class,
-                () -> service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of("ack"), 601));
+                () -> service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of("ack"), 601));
         assertEquals("INVALID_ARGUMENT", tooLong.getGcpStatus());
         assertEquals("Invalid ack deadline given (ack_deadline=601). "
                 + "The ack deadline must be between 0 and 600 seconds.", tooLong.getMessage());
 
         GcpException negative = assertThrows(GcpException.class,
-                () -> service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of("ack"), -1));
+                () -> service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of("ack"), -1));
         assertEquals("INVALID_ARGUMENT", negative.getGcpStatus());
         assertEquals("Invalid ack deadline given (ack_deadline=-1). "
                 + "The ack deadline must be between 0 and 600 seconds.", negative.getMessage());
@@ -1344,11 +1446,11 @@ class PubSubServiceTest {
 
     @Test
     void modifyAckDeadlineRejectsAnEmptyAckIdList() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         GcpException ex = assertThrows(GcpException.class,
-                () -> service.modifyAckDeadline("projects/p1/subscriptions/s1", List.of(), 10));
+                () -> service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(), 10));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
         assertEquals("You have not specified an ack ID in the request.", ex.getMessage());
     }
@@ -1362,10 +1464,10 @@ class PubSubServiceTest {
 
     @Test
     void ackRequestsAreCheckedForIdsThenTheSubscriptionThenTheDeadlineThenEachId() {
-        String subscription = "projects/p1/subscriptions/s1";
+        String subscription = "projects/p1/subscriptions/sub1";
         String missing = "projects/p1/subscriptions/missing";
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription(subscription, "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription(subscription, "projects/p1/topics/topic1", 10);
         String noIds = "You have not specified an ack ID in the request.";
         String notFound = "Subscription not found: " + missing;
         String malformed = "You have passed an invalid ack ID to the service (ack_id=x).";
@@ -1383,12 +1485,12 @@ class PubSubServiceTest {
 
     @Test
     void ackRequestWithOneBadIdChangesNoLease() {
-        String subscription = "projects/p1/subscriptions/s1";
-        String other = "projects/p1/subscriptions/s2";
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription(subscription, "projects/p1/topics/t1", 10);
-        service.createSubscription(other, "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        String subscription = "projects/p1/subscriptions/sub1";
+        String other = "projects/p1/subscriptions/sub2";
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription(subscription, "projects/p1/topics/topic1", 10);
+        service.createSubscription(other, "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("msg")).build()));
         String ackId = pullOne(subscription).getAckId();
         String foreign = pullOne(other).getAckId();
@@ -1420,15 +1522,15 @@ class PubSubServiceTest {
 
     @Test
     void topicPolicyRoundTripsWithBindingOrderPreserved() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         StoredPolicy policy = new StoredPolicy();
         policy.setBindings(List.of(
                 Map.of("role", "roles/pubsub.publisher", "members", List.of("serviceAccount:a@p1.iam.gserviceaccount.com")),
                 Map.of("role", "roles/pubsub.viewer", "members", List.of("user:b@example.com", "user:c@example.com"))));
-        iamService.setPolicy("projects/p1/topics/t1", policy);
+        iamService.setPolicy("projects/p1/topics/topic1", policy);
 
-        StoredPolicy read = iamService.getPolicy("projects/p1/topics/t1");
+        StoredPolicy read = iamService.getPolicy("projects/p1/topics/topic1");
         assertEquals(2, read.getBindings().size());
         assertEquals("roles/pubsub.publisher", read.getBindings().get(0).get("role"));
         assertEquals("roles/pubsub.viewer", read.getBindings().get(1).get("role"));
@@ -1450,9 +1552,9 @@ class PubSubServiceTest {
 
     @Test
     void unsetPolicyOnExistingTopicReturnsEmptyNotError() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
-        StoredPolicy policy = iamService.getPolicy("projects/p1/topics/t1");
+        StoredPolicy policy = iamService.getPolicy("projects/p1/topics/topic1");
         assertTrue(policy.getBindings().isEmpty());
         assertEquals("ACAB", policy.getEtag());
     }
@@ -1470,47 +1572,47 @@ class PubSubServiceTest {
 
     @Test
     void policiesAreProjectScoped() {
-        service.createTopic("projects/p1/topics/t");
-        service.createTopic("projects/p2/topics/t");
+        service.createTopic("projects/p1/topics/topic");
+        service.createTopic("projects/p2/topics/topic");
 
         StoredPolicy policy = new StoredPolicy();
         policy.setBindings(List.of(Map.of("role", "roles/pubsub.publisher", "members", List.of("user:p1@example.com"))));
-        iamService.setPolicy("projects/p1/topics/t", policy);
+        iamService.setPolicy("projects/p1/topics/topic", policy);
 
-        assertEquals(1, iamService.getPolicy("projects/p1/topics/t").getBindings().size());
-        assertTrue(iamService.getPolicy("projects/p2/topics/t").getBindings().isEmpty());
+        assertEquals(1, iamService.getPolicy("projects/p1/topics/topic").getBindings().size());
+        assertTrue(iamService.getPolicy("projects/p2/topics/topic").getBindings().isEmpty());
     }
 
     @Test
     void deletingTopicClearsPolicySoRecreateStartsEmpty() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         StoredPolicy policy = new StoredPolicy();
         policy.setBindings(List.of(Map.of("role", "roles/pubsub.publisher", "members", List.of("user:x@example.com"))));
-        iamService.setPolicy("projects/p1/topics/t1", policy);
+        iamService.setPolicy("projects/p1/topics/topic1", policy);
 
-        service.deleteTopic("projects/p1/topics/t1");
-        service.createTopic("projects/p1/topics/t1");
+        service.deleteTopic("projects/p1/topics/topic1");
+        service.createTopic("projects/p1/topics/topic1");
 
-        assertTrue(iamService.getPolicy("projects/p1/topics/t1").getBindings().isEmpty());
+        assertTrue(iamService.getPolicy("projects/p1/topics/topic1").getBindings().isEmpty());
     }
 
     @Test
     void deletingSubscriptionClearsPolicy() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         StoredPolicy policy = new StoredPolicy();
         policy.setBindings(List.of(Map.of("role", "roles/pubsub.subscriber", "members", List.of("user:x@example.com"))));
-        iamService.setPolicy("projects/p1/subscriptions/s1", policy);
+        iamService.setPolicy("projects/p1/subscriptions/sub1", policy);
 
-        service.deleteSubscription("projects/p1/subscriptions/s1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.deleteSubscription("projects/p1/subscriptions/sub1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        assertTrue(iamService.getPolicy("projects/p1/subscriptions/s1").getBindings().isEmpty());
+        assertTrue(iamService.getPolicy("projects/p1/subscriptions/sub1").getBindings().isEmpty());
     }
 
     @Test
     void conditionBlockRoundTripsUnchanged() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         Map<String, Object> condition = Map.of(
                 "expression", "request.time < timestamp('2030-01-01T00:00:00Z')",
@@ -1522,9 +1624,9 @@ class PubSubServiceTest {
                 "role", "roles/pubsub.publisher",
                 "members", List.of("user:x@example.com"),
                 "condition", condition)));
-        iamService.setPolicy("projects/p1/topics/t1", policy);
+        iamService.setPolicy("projects/p1/topics/topic1", policy);
 
-        StoredPolicy read = iamService.getPolicy("projects/p1/topics/t1");
+        StoredPolicy read = iamService.getPolicy("projects/p1/topics/topic1");
         assertEquals(condition, read.getBindings().get(0).get("condition"));
     }
 
@@ -2005,10 +2107,10 @@ class PubSubServiceTest {
         try {
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/hook";
             endpointUsed.set(endpoint);
-            withCredentials.createTopic("projects/p/topics/t");
-            withCredentials.createSubscription("projects/p/subscriptions/s", "projects/p/topics/t", 10, null, false,
-                    null, null, endpoint, oidcToken, null, null, null, null, 0, false, false);
-            withCredentials.publish("projects/p/topics/t",
+            withCredentials.createTopic("projects/p/topics/topic");
+            withCredentials.createSubscription("projects/p/subscriptions/sub", "projects/p/topics/topic", 10, null,
+                    false, null, null, endpoint, oidcToken, null, null, null, null, 0, false, false);
+            withCredentials.publish("projects/p/topics/topic",
                     List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build()));
             assertTrue(delivered.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
         } finally {
@@ -2104,7 +2206,7 @@ class PubSubServiceTest {
     private void createPushSubscription(HttpServer server, Map<String, Object> retryPolicy,
             String deadLetterTopic, int maxDeliveryAttempts) {
         boolean belowMinimum = maxDeliveryAttempts > 0 && maxDeliveryAttempts < 5;
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 10, null, false,
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/topic1", 10, null, false,
                 null, null, "http://localhost:" + server.getAddress().getPort() + "/hook", null, null, retryPolicy,
                 deadLetterTopic, belowMinimum ? 5 : maxDeliveryAttempts, false, false);
         if (belowMinimum) {
@@ -2133,7 +2235,7 @@ class PubSubServiceTest {
     }
 
     private String publishAndGetId(String data) {
-        return service.publish("projects/p1/topics/t1",
+        return service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8(data)).build())).get(0);
     }
 
@@ -2164,7 +2266,7 @@ class PubSubServiceTest {
 
     @Test
     void pushRetryUsesRetryPolicyBackoff() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         AtomicInteger hits = new AtomicInteger();
         HttpServer server = failingPushServer(hits, 0);
         try {
@@ -2184,7 +2286,7 @@ class PubSubServiceTest {
 
     @Test
     void pushRetryWithoutRetryPolicyUsesPushBackoff() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         AtomicInteger hits = new AtomicInteger();
         HttpServer server = failingPushServer(hits, 0);
         try {
@@ -2202,7 +2304,7 @@ class PubSubServiceTest {
 
     @Test
     void pushRetryWithZeroMinimumBackoffUsesPushBackoff() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         AtomicInteger hits = new AtomicInteger();
         HttpServer server = failingPushServer(hits, 0);
         try {
@@ -2220,7 +2322,7 @@ class PubSubServiceTest {
 
     @Test
     void pushFailureDeadLettersAfterMaxDeliveryAttempts() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
         AtomicInteger hits = new AtomicInteger();
@@ -2246,7 +2348,7 @@ class PubSubServiceTest {
 
     @Test
     void pushSubscriptionDeletedDuringFinalAttemptIsNotDeadLettered() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
         HttpServer server = failingPushServer(new AtomicInteger(), 30_000);
@@ -2268,7 +2370,7 @@ class PubSubServiceTest {
 
     @Test
     void pushSubscriptionDetachedDuringFinalAttemptIsNotDeadLettered() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
         HttpServer server = failingPushServer(new AtomicInteger(), 30_000);
@@ -2313,7 +2415,7 @@ class PubSubServiceTest {
     void pushTimeoutCountsAsFailedAttempt() throws Exception {
         service.shutdownExecutors();
         service = newService(Duration.ofMillis(200));
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         service.createSubscription("projects/p1/subscriptions/dlq-sub", "projects/p1/topics/dlq", 60);
         AtomicInteger hits = new AtomicInteger();
@@ -2342,8 +2444,8 @@ class PubSubServiceTest {
     void pushRequestTimeoutFollowsTheSubscriptionAckDeadline() {
         service.shutdownExecutors();
         service = newService(null);
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 45, null, false,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/topic1", 45, null, false,
                 null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
 
         StoredSubscription subscription = service.getSubscription("projects/p1/subscriptions/push");
@@ -2355,8 +2457,8 @@ class PubSubServiceTest {
     void pushRequestTimeoutStaysWithinTheAckDeadlineRange() {
         service.shutdownExecutors();
         service = newService(null);
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/t1", 600, null, false,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/push", "projects/p1/topics/topic1", 600, null, false,
                 null, null, "http://localhost:1/hook", null, null, null, null, 0, false, false);
 
         // No request stores this deadline. A subscription saved before the range was checked can have it.
@@ -2368,7 +2470,7 @@ class PubSubServiceTest {
 
     @Test
     void pushSettlesOnTheStatusWithoutWaitingForAStalledBody() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         pushServerExecutor = Executors.newCachedThreadPool();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(pushServerExecutor);
@@ -2398,7 +2500,7 @@ class PubSubServiceTest {
 
     @Test
     void pushBodyCarriesDeliveryAttemptWithDeadLetterPolicy() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         HttpServer server = failingPushServer(new AtomicInteger(), 0);
         try {
@@ -2419,7 +2521,7 @@ class PubSubServiceTest {
 
     @Test
     void pushBodyOmitsDeliveryAttemptWithoutDeadLetterPolicy() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         HttpServer server = failingPushServer(new AtomicInteger(), 0);
         try {
             createPushSubscription(server, null, null, 0);
@@ -2437,7 +2539,7 @@ class PubSubServiceTest {
 
     @Test
     void pushDeadLetterToTopicWithoutSubscriptionDropsMessage() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
         AtomicInteger hits = new AtomicInteger();
         HttpServer server = failingPushServer(hits, 0);
@@ -2475,15 +2577,15 @@ class PubSubServiceTest {
         server.start();
 
         try {
-            service.createTopic("projects/p/topics/t");
+            service.createTopic("projects/p/topics/topic");
 
             String endpoint = "http" + "://" + "localhost:"
                     + server.getAddress().getPort()
                     + "/hook";
 
             service.createSubscription(
-                    "projects/p/subscriptions/s",
-                    "projects/p/topics/t",
+                    "projects/p/subscriptions/sub",
+                    "projects/p/topics/topic",
                     10,
                     null,
                     false,
@@ -2504,7 +2606,7 @@ class PubSubServiceTest {
                     .setOrderingKey("orders")
                     .build();
 
-            service.publish("projects/p/topics/t", List.of(message));
+            service.publish("projects/p/topics/topic", List.of(message));
 
             assertTrue(
                     deliveryLatch.await(5, java.util.concurrent.TimeUnit.SECONDS),
@@ -2523,7 +2625,7 @@ class PubSubServiceTest {
                             .get("key")
                             .asString());
             assertEquals(
-                    "projects/p/subscriptions/s",
+                    "projects/p/subscriptions/sub",
                     envelope.get("subscription").asString());
             assertTrue(envelope.get("message").has("messageId"));
             assertTrue(envelope.get("message").has("publishTime"));
@@ -2534,7 +2636,7 @@ class PubSubServiceTest {
             assertEquals(
                     0,
                     service.pull(
-                            "projects/p/subscriptions/s",
+                            "projects/p/subscriptions/sub",
                             10).size());
         } finally {
             server.stop(0);
@@ -2543,128 +2645,129 @@ class PubSubServiceTest {
 
     @Test
     void seekToTimePurgesMessagesPublishedBeforeIt() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("old")).build()));
 
         Timestamp seekTime = Timestamp.newBuilder()
                 .setSeconds(clock.instant().getEpochSecond() + 60)
                 .build();
-        service.seek("projects/p1/subscriptions/s1", null, seekTime);
+        service.seek("projects/p1/subscriptions/sub1", null, seekTime);
 
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("new")).build()));
 
-        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, messages.size());
         assertEquals("new", messages.get(0).getMessage().getData().toStringUtf8());
     }
 
     @Test
     void seekToPastTimeRedeliversUnackedMessagesPublishedAfterIt() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         Timestamp seekTime = Timestamp.newBuilder()
                 .setSeconds(clock.instant().getEpochSecond() - 60)
                 .build();
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("in-flight")).build()));
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
 
-        service.seek("projects/p1/subscriptions/s1", null, seekTime);
+        service.seek("projects/p1/subscriptions/sub1", null, seekTime);
 
-        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, messages.size());
         assertEquals("in-flight", messages.get(0).getMessage().getData().toStringUtf8());
     }
 
     @Test
     void ackBeforeSeekKeepsMessageAcknowledged() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("acked")).build()));
-        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/s1", 10);
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(first.get(0).getAckId()));
+        List<ReceivedMessage> first = service.pull("projects/p1/subscriptions/sub1", 10);
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(first.get(0).getAckId()));
 
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
 
-        assertEquals(0, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(0, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void ackAfterSeekWithOldAckIdDoesNotDropRedeliveredMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m")).build()));
-        String oldAckId = service.pull("projects/p1/subscriptions/s1", 10).get(0).getAckId();
+        String oldAckId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
 
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
-        service.acknowledge("projects/p1/subscriptions/s1", List.of(oldAckId));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
+        service.acknowledge("projects/p1/subscriptions/sub1", List.of(oldAckId));
 
-        List<ReceivedMessage> again = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> again = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, again.size());
         assertNotEquals(oldAckId, again.get(0).getAckId());
     }
 
     @Test
     void seekThatRequeuesMessagesWakesStreamingListeners() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
         AtomicInteger wakeups = new AtomicInteger();
-        Runnable unregister = service.registerMessageListener("projects/p1/subscriptions/s1", wakeups::incrementAndGet);
+        Runnable unregister = service.registerMessageListener("projects/p1/subscriptions/sub1",
+                wakeups::incrementAndGet);
 
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(60));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(60));
         assertEquals(0, wakeups.get());
 
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("n")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
         wakeups.set(0);
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
         assertEquals(1, wakeups.get());
         unregister.run();
     }
 
     @Test
     void seekWithOutOfRangeTimeIsRejectedAndKeepsInFlightMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("m")).build()));
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
 
         Timestamp invalid = Timestamp.newBuilder().setSeconds(Long.MAX_VALUE).build();
-        assertThrows(GcpException.class, () -> service.seek("projects/p1/subscriptions/s1", null, invalid));
+        assertThrows(GcpException.class, () -> service.seek("projects/p1/subscriptions/sub1", null, invalid));
 
-        assertEquals(0, service.pull("projects/p1/subscriptions/s1", 10).size());
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
-        assertEquals(1, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(0, service.pull("projects/p1/subscriptions/sub1", 10).size());
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
+        assertEquals(1, service.pull("projects/p1/subscriptions/sub1", 10).size());
     }
 
     @Test
     void seekToPastTimeRedeliversInPublishOrder() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         List<PubsubMessage> batch = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
             batch.add(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("o" + i)).build());
         }
-        service.publish("projects/p1/topics/t1", batch);
-        service.publish("projects/p1/topics/t1",
+        service.publish("projects/p1/topics/topic1", batch);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("o8")).build()));
-        assertEquals(9, service.pull("projects/p1/subscriptions/s1", 10).size());
+        assertEquals(9, service.pull("projects/p1/subscriptions/sub1", 10).size());
 
-        service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(-60));
+        service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(-60));
 
-        List<String> redelivered = service.pull("projects/p1/subscriptions/s1", 10).stream()
+        List<String> redelivered = service.pull("projects/p1/subscriptions/sub1", 10).stream()
                 .map(m -> m.getMessage().getData().toStringUtf8())
                 .toList();
         assertEquals(List.of("o0", "o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"), redelivered);
@@ -2672,24 +2775,24 @@ class PubSubServiceTest {
 
     @Test
     void seekToExactPublishTimeKeepsTheMessage() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("at")).build()));
-        Timestamp publishTime = service.pull("projects/p1/subscriptions/s1", 10).get(0).getMessage().getPublishTime();
+        Timestamp publishTime = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getMessage().getPublishTime();
 
-        service.seek("projects/p1/subscriptions/s1", null, publishTime);
+        service.seek("projects/p1/subscriptions/sub1", null, publishTime);
 
-        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/s1", 10);
+        List<ReceivedMessage> messages = service.pull("projects/p1/subscriptions/sub1", 10);
         assertEquals(1, messages.size());
         assertEquals("at", messages.get(0).getMessage().getData().toStringUtf8());
     }
 
     @Test
     void seekDuringAPullStillDropsTheMessageThePullTookFromTheQueue() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("old")).build()));
         CountDownLatch pullTookTheMessage = new CountDownLatch(1);
         CountDownLatch releasePull = new CountDownLatch(1);
@@ -2703,11 +2806,11 @@ class PubSubServiceTest {
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             try {
                 Future<List<ReceivedMessage>> pull =
-                        executor.submit(() -> service.pull("projects/p1/subscriptions/s1", 10));
+                        executor.submit(() -> service.pull("projects/p1/subscriptions/sub1", 10));
                 assertTrue(pullTookTheMessage.await(5, TimeUnit.SECONDS));
                 Future<?> seek = executor.submit(() -> {
                     seekThread.set(Thread.currentThread());
-                    service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(60));
+                    service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(60));
                 });
                 awaitSeekDoneOrBlocked(seekThread, seek);
                 releasePull.countDown();
@@ -2720,16 +2823,16 @@ class PubSubServiceTest {
 
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     @Test
     void seekWaitsForALeaseExpiryInProgressAndDropsWhatItRequeued() throws Exception {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1",
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
                 List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("old")).build()));
-        service.pull("projects/p1/subscriptions/s1", 10);
+        service.pull("projects/p1/subscriptions/sub1", 10);
         clock.advance(Duration.ofSeconds(10));
         CountDownLatch expiryStarted = new CountDownLatch(1);
         CountDownLatch releaseExpiry = new CountDownLatch(1);
@@ -2745,7 +2848,7 @@ class PubSubServiceTest {
                 assertTrue(expiryStarted.await(5, TimeUnit.SECONDS));
                 Future<?> seek = executor.submit(() -> {
                     seekThread.set(Thread.currentThread());
-                    service.seek("projects/p1/subscriptions/s1", null, secondsFromNow(60));
+                    service.seek("projects/p1/subscriptions/sub1", null, secondsFromNow(60));
                 });
                 awaitSeekDoneOrBlocked(seekThread, seek);
                 assertFalse(seek.isDone(), "seek ran while the expiry sweep was moving leases");
@@ -2757,12 +2860,12 @@ class PubSubServiceTest {
             }
         }
 
-        assertTrue(service.pull("projects/p1/subscriptions/s1", 10).isEmpty());
+        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
     }
 
     // ── Deleted topic ──────────────────────────────────────────────────────────
 
-    private static final String NEW_SUB = "projects/p1/subscriptions/s2";
+    private static final String NEW_SUB = "projects/p1/subscriptions/sub2";
     private static final String ON_DELETED_TOPIC = "The operation could not be completed because the requested"
             + " subscription is attached to a deleted topic.";
 
@@ -3118,8 +3221,8 @@ class PubSubServiceTest {
 
     // ── Seek to a snapshot ─────────────────────────────────────────────────────
 
-    private static final String TOPIC = "projects/p1/topics/t1";
-    private static final String SUB = "projects/p1/subscriptions/s1";
+    private static final String TOPIC = "projects/p1/topics/topic1";
+    private static final String SUB = "projects/p1/subscriptions/sub1";
     private static final String SNAP = "projects/p1/snapshots/label-checks";
     private static final String SNAPSHOT = "projects/p1/snapshots/snap";
 
@@ -3132,8 +3235,8 @@ class PubSubServiceTest {
         StoredSnapshot unnamed = service.createSnapshot("", SUB, Map.of("team", "a"));
         StoredSnapshot other = service.createSnapshot(null, SUB, null);
 
-        assertTrue(unnamed.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), unnamed.getName());
-        assertTrue(other.getName().matches("projects/p1/snapshots/s1-[0-9a-f]{16}"), other.getName());
+        assertTrue(unnamed.getName().matches("projects/p1/snapshots/sub1-[0-9a-f]{16}"), unnamed.getName());
+        assertTrue(other.getName().matches("projects/p1/snapshots/sub1-[0-9a-f]{16}"), other.getName());
         assertNotEquals(unnamed.getName(), other.getName());
         assertEquals(TOPIC, unnamed.getTopic());
         assertEquals(Map.of("team", "a"), service.getSnapshot(unnamed.getName()).getLabels());
@@ -3157,15 +3260,15 @@ class PubSubServiceTest {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
 
-        assertEquals("projects/p1/snapshots/s1-0000000000000001", service.createSnapshot("", SUB, null).getName());
-        assertEquals("projects/p1/snapshots/s1-0000000000000002", service.createSnapshot("", SUB, null).getName());
+        assertEquals("projects/p1/snapshots/sub1-0000000000000001", service.createSnapshot("", SUB, null).getName());
+        assertEquals("projects/p1/snapshots/sub1-0000000000000002", service.createSnapshot("", SUB, null).getName());
         assertFalse(suffixes.hasNext());
     }
 
     @Test
     void snapshotWithoutANameNeedsASubscriptionThatExistsInAProject() {
         service.createTopic(TOPIC);
-        service.createSubscription("odd", TOPIC, 10);
+        saveSubscriptionNamed("odd");
 
         GcpException missing = assertThrows(GcpException.class,
                 () -> service.createSnapshot("", "projects/p1/subscriptions/none", null));
@@ -3480,8 +3583,8 @@ class PubSubServiceTest {
     void listTopicSnapshotsOverGrpcPages() {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
-        service.createSnapshot("projects/p1/snapshots/a", SUB, null);
-        service.createSnapshot("projects/p1/snapshots/b", SUB, null);
+        service.createSnapshot("projects/p1/snapshots/snap-a", SUB, null);
+        service.createSnapshot("projects/p1/snapshots/snap-b", SUB, null);
         PubSubPublisherController controller = new PubSubPublisherController(service);
         List<ListTopicSnapshotsResponse> responses = new ArrayList<>();
         StreamObserver<ListTopicSnapshotsResponse> observer = new StreamObserver<>() {
@@ -3554,8 +3657,8 @@ class PubSubServiceTest {
                 && stack[0].getMethodName().equals("seek");
     }
 
-    private static final String BQ_SUB = "projects/p1/subscriptions/bq";
-    private static final String BQ_TOPIC = "projects/p1/topics/t1";
+    private static final String BQ_SUB = "projects/p1/subscriptions/sub-bq";
+    private static final String BQ_TOPIC = "projects/p1/topics/topic1";
     private static final String PUSH_WITH_BIGQUERY =
             "A subscription cannot have push config set with bigquery config configured.";
 
@@ -4160,8 +4263,8 @@ class PubSubServiceTest {
         service.shutdownExecutors();
         subStore = store;
         service = newService(PUSH_TIMEOUT);
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription(RACED_SUB, "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription(RACED_SUB, "projects/p1/topics/topic1", 10);
         store.armPause();
 
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {

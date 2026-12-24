@@ -42,13 +42,13 @@ class RestProjectNumberPathIntegrationTest {
         given().when().get("/v1/projects/" + project + "/topics").then().statusCode(200);
 
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + number + "/topics/t")
+                .when().put("/v1/projects/" + number + "/topics/topic")
                 .then().statusCode(200)
-                .body("name", equalTo("projects/" + project + "/topics/t"));
+                .body("name", equalTo("projects/" + project + "/topics/topic"));
 
-        given().when().get("/v1/projects/" + project + "/topics/t")
+        given().when().get("/v1/projects/" + project + "/topics/topic")
                 .then().statusCode(200)
-                .body("name", equalTo("projects/" + project + "/topics/t"));
+                .body("name", equalTo("projects/" + project + "/topics/topic"));
     }
 
     @Test

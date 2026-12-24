@@ -164,6 +164,7 @@ public class PubSubRestController {
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
+        service.requireNamesOfNewSubscription(name, topic);
         ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
         String messageRetention = messageRetention(body, "message_retention_duration");
@@ -221,6 +222,7 @@ public class PubSubRestController {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
+        service.requireSubscriptionName(subscriptionName(project, subscriptionId));
         ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
@@ -336,9 +338,6 @@ public class PubSubRestController {
                                    Map<String, Object> body) {
         Map<String, String> labels = snapshotLabels(body, "", CreateSnapshotRequest.getDescriptor());
         String subscription = canonical(stringValue(body, "subscription"));
-        if (subscription == null || subscription.isBlank()) {
-            throw GcpException.invalidArgument("subscription is required");
-        }
         return Response.ok(snapshotResponse(service.createSnapshot(snapshotName(project, snapshotId),
                 subscription, labels))).build();
     }

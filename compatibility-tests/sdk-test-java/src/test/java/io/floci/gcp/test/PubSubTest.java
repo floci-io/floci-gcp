@@ -1878,6 +1878,32 @@ class PubSubTest {
         }
     }
 
+    @Test
+    @Order(45)
+    void resourceNameThatPubSubDoesNotAllowIsRefused() {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("name-topic"));
+        ProjectTopicName badTopic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("google-topic"));
+        ProjectSubscriptionName badSub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("1-sub"));
+        try {
+            topicAdminClient.createTopic(topicName);
+
+            assertThatThrownBy(() -> topicAdminClient.createTopic(badTopic))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+            assertThatThrownBy(() -> topicAdminClient.getTopic(badTopic))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+            assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(
+                    badSub, topicName, PushConfig.getDefaultInstance(), 10))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+        } finally {
+            deleteQuietly(badSub, topicName);
+            try {
+                topicAdminClient.deleteTopic(badTopic);
+            } catch (Exception ignored) {
+                // Only there when the create was not refused.
+            }
+        }
+    }
+
     private static void assertPushConfigAndPullDelivery(ProjectTopicName topic, ProjectSubscriptionName sub,
             boolean explicitConfig) throws Exception {
         Subscription stored = subscriptionAdminClient.getSubscription(sub);

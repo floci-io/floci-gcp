@@ -29,7 +29,7 @@ class SubscriptionDeadLetterPolicyTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 5, 6, 99, 100})
     void attemptsFromFiveToOneHundredAndZeroPass(int attempts) {
-        assertDoesNotThrow(() -> new SubscriptionDeadLetterPolicy(TOPIC, attempts).requireValid());
+        assertDoesNotThrow(() -> new SubscriptionDeadLetterPolicy(TOPIC, attempts).requireValid(false));
     }
 
     @ParameterizedTest
@@ -111,7 +111,7 @@ class SubscriptionDeadLetterPolicyTest {
     }
 
     private static void assertRefused(String message, SubscriptionDeadLetterPolicy policy) {
-        GcpException refused = assertThrows(GcpException.class, policy::requireValid);
+        GcpException refused = assertThrows(GcpException.class, () -> policy.requireValid(false));
         assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
         assertEquals(message, refused.getMessage());
     }

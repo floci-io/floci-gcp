@@ -136,6 +136,7 @@ Some requests act on a project they do not name, and are checked against that pr
 | Firestore requests that name documents (`BatchGetDocuments`, the writes of `Commit`, `Write` and `BatchWrite`, a `Listen` target) | The project of every document named, as well as the `database`'s. |
 | IAM `projects/-/serviceAccounts/{EMAIL_ADDRESS\|UNIQUE_ID}` | The project that owns the service account. |
 | Cloud Logging `entries:write` and `entries:list`, and gRPC `WriteLogEntries` | The projects named in the body: every entry's `logName`, and the `resourceNames`. |
+| Pub/Sub REST `schemas/{schema}:commit` and `schemas:validateMessage` | The project of the schema named in the body, as well as the one in the path. |
 | Firebase Auth client endpoints (`accounts:signUp`, the secure token endpoint) | `floci-gcp.default-project-id`. |
 
 The rejection uses the format of the route: Datastore's HTTP transport answers a

@@ -507,6 +507,14 @@ setup() {
     assert_output --partial 'floci-compat-sub-tofu'
 }
 
+@test "OpenTofu: Pub/Sub schema created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema-tofu"
+    assert_success
+    assert_output --partial 'floci-compat-schema-tofu'
+    assert_output --partial '"type":"AVRO"'
+    assert_output --partial 'post_abbr'
+}
+
 @test "OpenTofu: Pub/Sub BigQuery subscription is ACTIVE" {
     run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/subscriptions/floci-compat-bq-sub-tofu"
     assert_success

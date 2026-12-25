@@ -238,6 +238,19 @@ resource "google_pubsub_subscription_iam_member" "subscriber" {
   member       = "serviceAccount:${google_service_account.compat.email}"
 }
 
+resource "google_pubsub_schema" "compat" {
+  name = "floci-compat-schema-tofu"
+  type = "AVRO"
+  definition = jsonencode({
+    type = "record"
+    name = "State"
+    fields = [
+      { name = "name", type = "string" },
+      { name = "post_abbr", type = "string" },
+    ]
+  })
+}
+
 # ── Outputs ───────────────────────────────────────────────────────────────────
 output "key_ring_name" {
   value = google_kms_key_ring.compat.name

@@ -1,0 +1,3266 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Free, open-source local GCP emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-gcp/services/pubsub/">
+      
+      
+        <link rel="prev" href="../gcs/">
+      
+      
+        <link rel="next" href="../firestore/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Pub/Sub - floci-gcp</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#pubsub" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-gcp" class="md-header__button md-logo" aria-label="floci-gcp" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-gcp
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Pub/Sub
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-gcp" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-gcp
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/shared-core/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../contributing/" class="md-tabs__link">
+          
+  
+  
+  Contributing
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-gcp" class="md-nav__button md-logo" aria-label="floci-gcp" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-gcp
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-gcp" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-gcp
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/gcp-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GCP CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/shared-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Shared Core Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-compose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Compose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/startup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Startup Resources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/multi-project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-Project Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/control-plane/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Plane Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_8" id="__nav_3_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/application-yml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    application.yml Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS / HTTPS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../locations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Locations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gcs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Storage (GCS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pub/Sub
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pub/Sub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-variable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator Variable
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-enforcement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM enforcement
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rest-terraform-endpoint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        REST / Terraform Endpoint
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick Start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-filters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Filters
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Subscription Filters">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#supported-syntax" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported syntax
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-filter-is-immutable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The filter is immutable
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#push-subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push Subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bigquery-subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BigQuery Subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Labels
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-masks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update Masks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-state-and-topic-retention" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription State And Topic Retention
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deleted-topics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deleted Topics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-expiration-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Expiration Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-dead-letter-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Dead-Letter Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-ack-deadline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Ack Deadline
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#snapshots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Snapshots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#topic-message-storage-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Topic Message Storage Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publish-request-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish Request Checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publish-request-size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish Request Size
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#streamingpull-flow-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        StreamingPull Flow Control
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ack-ids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ack IDs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-policies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM Policies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firestore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Firestore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../datastore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Datastore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secret-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secret Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud KMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam-credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Credentials
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security Token Service (STS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-kafka/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Kafka
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gke/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GKE (Kubernetes Engine)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-sql-postgres/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud SQL (PostgreSQL, MySQL)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-run/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-tasks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Tasks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventarc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Eventarc
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-billing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Billing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../billing-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Billing Budgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-ftp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud FTP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firebase-auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Firebase Auth
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bigquery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BigQuery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contributing
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../iam-enforcement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Enforcement Adapters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-variable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator Variable
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-enforcement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM enforcement
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rest-terraform-endpoint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        REST / Terraform Endpoint
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick Start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-filters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Filters
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Subscription Filters">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#supported-syntax" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported syntax
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-filter-is-immutable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The filter is immutable
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#push-subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Push Subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bigquery-subscriptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        BigQuery Subscriptions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Labels
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-masks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update Masks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-state-and-topic-retention" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription State And Topic Retention
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deleted-topics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deleted Topics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-expiration-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Expiration Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-dead-letter-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Dead-Letter Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#subscription-ack-deadline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subscription Ack Deadline
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#snapshots" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Snapshots
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#topic-message-storage-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Topic Message Storage Policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publish-request-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish Request Checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publish-request-size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish Request Size
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#streamingpull-flow-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        StreamingPull Flow Control
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ack-ids" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ack IDs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-policies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM Policies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="pubsub">Pub/Sub</h1>
+<p>floci-gcp emulates Google Cloud Pub/Sub over gRPC using the real <code>google.pubsub.v1</code> protocol.
+It also exposes the Pub/Sub REST v1 JSON surface used by tools such as Terraform.</p>
+<h2 id="configuration">Configuration</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_GCP_SERVICES_PUBSUB_ENABLED</code></td>
+<td><code>true</code></td>
+<td>Enable/disable Pub/Sub</td>
+</tr>
+<tr>
+<td><code>FLOCI_GCP_SERVICES_PUBSUB_STREAM_DELIVERY_DELAY</code></td>
+<td><code>10ms</code></td>
+<td>How long after Publish a message stays out of StreamingPull. <code>0</code> delivers it at once</td>
+</tr>
+</tbody>
+</table>
+<h2 id="emulator-variable">Emulator Variable</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PUBSUB_EMULATOR_HOST</span><span class="o">=</span>localhost:4588
+</code></pre></div>
+<p>GCP Pub/Sub SDK clients use this variable to route requests to floci-gcp instead of <code>pubsub.googleapis.com</code>.</p>
+<h2 id="iam-enforcement">IAM enforcement</h2>
+<p>With <code>FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce</code>, Floci-issued
+service-account credentials are checked against topic, subscription, snapshot,
+and inherited project policies. Anonymous and external credentials retain the
+emulator's setup bypass. The default <code>disabled</code> mode leaves operations permissive.</p>
+<p>REST JSON and gRPC topic and subscription data methods check the corresponding
+<code>pubsub.topics.*</code> or <code>pubsub.subscriptions.*</code> permission. Policy reads and writes
+check the resource's <code>getIamPolicy</code> or <code>setIamPolicy</code> permission; <code>testIamPermissions</code>
+filters its response. Both transports check the snapshot methods, <code>Seek</code>,
+<code>ListTopicSubscriptions</code>, <code>DetachSubscription</code>, <code>ModifyPushConfig</code>, and
+<code>ModifyAckDeadline</code>. The gRPC transport also checks <code>StreamingPull</code>. Topic creation checks
+<code>pubsub.topics.create</code> using the proposed topic name and its inherited project
+policy, so a condition on <code>resource.name</code> can scope creation. Subscription creation checks
+<code>pubsub.subscriptions.create</code> on the containing project and
+<code>pubsub.topics.attachSubscription</code> on its topic. Snapshot creation checks
+<code>pubsub.snapshots.create</code> on the containing project and
+<code>pubsub.subscriptions.consume</code> on its subscription. A snapshot created without a
+name is contained in the project of its subscription. Seek requires
+<code>pubsub.subscriptions.consume</code> and, when seeking to a snapshot,
+<code>pubsub.snapshots.seek</code>. <code>ListTopicSubscriptions</code> and <code>ListTopicSnapshots</code> require
+<code>pubsub.topics.get</code>; <code>DetachSubscription</code> requires
+<code>pubsub.topics.detachSubscription</code> on the subscription's topic. <code>StreamingPull</code>
+requires <code>pubsub.subscriptions.consume</code> on the subscription named in its first
+message. Later messages must omit the subscription name. Floci checks active
+streams again before delivering newly available messages and closes a stream
+if its grant has been revoked. This stream-closing behavior is an emulator
+choice, not a verified behavior of Google Cloud Pub/Sub.</p>
+<p>Supported predefined roles are <code>roles/pubsub.admin</code>, <code>roles/pubsub.editor</code>,
+<code>roles/pubsub.viewer</code>, <code>roles/pubsub.publisher</code>, and <code>roles/pubsub.subscriber</code>.
+Admin grants the implemented Pub/Sub permissions. Editor excludes IAM policy
+read and write; viewer grants implemented metadata reads and lists; publisher
+grants topic publish; subscriber grants subscription consume, topic attachment,
+and snapshot seek. Project basic roles contribute corresponding supported
+Pub/Sub permissions.</p>
+<p>Version 3 policy conditions can use the shared restricted profile: <code>resource.name</code>,
+<code>resource.type</code>, <code>resource.service</code>, and <code>request.time</code>, with supported string,
+logical, and time comparisons. Pub/Sub resource names are
+<code>projects/{project}/topics/{topic}</code>, <code>projects/{project}/subscriptions/{subscription}</code>,
+and <code>projects/{project}/snapshots/{snapshot}</code>. Types are
+<code>pubsub.googleapis.com/Topic</code>, <code>pubsub.googleapis.com/Subscription</code>, and
+<code>pubsub.googleapis.com/Snapshot</code>. A list call evaluates its project resource,
+so a condition limited to one child name does not grant listing.</p>
+<p>Permission names and multi-resource checks follow Google's
+<a href="https://cloud.google.com/pubsub/docs/access-control">Pub/Sub access-control reference</a>.
+Role slices follow the <a href="https://cloud.google.com/iam/docs/roles-permissions/pubsub">Pub/Sub predefined-role catalog</a>.
+Request fields and StreamingPull's first-message rule follow the
+<a href="https://github.com/googleapis/googleapis/blob/aa87617d67/google/pubsub/v1/pubsub.proto#L2248-L2250">Pub/Sub v1 proto</a>.</p>
+<h2 id="rest-terraform-endpoint">REST / Terraform Endpoint</h2>
+<p>Terraform's Google provider can use the REST endpoint with:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kr">provider</span><span class="w"> </span><span class="nv">"google"</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="na">pubsub_custom_endpoint</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"http://localhost:4588/v1/"</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="p">}</span>
+</code></pre></div>
+<p>The REST surface supports topic, subscription and snapshot create/read/list/update/delete, publish, pull, acknowledge, modifyAckDeadline, modifyPushConfig, seek, and detach:</p>
+<ul>
+<li><code>PUT /v1/projects/{project}/topics/{topic}</code></li>
+<li><code>GET /v1/projects/{project}/topics/{topic}</code></li>
+<li><code>GET /v1/projects/{project}/topics</code></li>
+<li><code>PATCH /v1/projects/{project}/topics/{topic}?updateMask=...</code></li>
+<li><code>DELETE /v1/projects/{project}/topics/{topic}</code></li>
+<li><code>POST /v1/projects/{project}/topics/{topic}:publish</code></li>
+<li><code>GET /v1/projects/{project}/topics/{topic}/subscriptions</code></li>
+<li><code>PUT /v1/projects/{project}/subscriptions/{subscription}</code></li>
+<li><code>GET /v1/projects/{project}/subscriptions/{subscription}</code></li>
+<li><code>GET /v1/projects/{project}/subscriptions</code></li>
+<li><code>PATCH /v1/projects/{project}/subscriptions/{subscription}?updateMask=...</code></li>
+<li><code>DELETE /v1/projects/{project}/subscriptions/{subscription}</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:pull</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:acknowledge</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:modifyAckDeadline</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:modifyPushConfig</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:seek</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:detach</code></li>
+<li><code>PUT /v1/projects/{project}/snapshots/{snapshot}</code></li>
+<li><code>GET /v1/projects/{project}/snapshots/{snapshot}</code></li>
+<li><code>GET /v1/projects/{project}/snapshots</code></li>
+<li><code>GET /v1/projects/{project}/topics/{topic}/snapshots</code></li>
+<li><code>PATCH /v1/projects/{project}/snapshots/{snapshot}?updateMask=...</code></li>
+<li><code>DELETE /v1/projects/{project}/snapshots/{snapshot}</code></li>
+</ul>
+<p>REST subscription responses include <code>"pushConfig": {}</code> for pull subscriptions, including those
+created over gRPC with the push configuration omitted.</p>
+<p>IAM policy methods are served for topics, subscriptions, and snapshots:</p>
+<ul>
+<li><code>GET /v1/projects/{project}/topics/{topic}:getIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/topics/{topic}:setIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/topics/{topic}:testIamPermissions</code></li>
+<li><code>GET /v1/projects/{project}/subscriptions/{subscription}:getIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:setIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/subscriptions/{subscription}:testIamPermissions</code></li>
+<li><code>GET /v1/projects/{project}/snapshots/{snapshot}:getIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/snapshots/{snapshot}:setIamPolicy</code></li>
+<li><code>POST /v1/projects/{project}/snapshots/{snapshot}:testIamPermissions</code></li>
+</ul>
+<h2 id="quick-start">Quick Start</h2>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">gcloud CLI</label><label for="__tabbed_1_2">Java</label><label for="__tabbed_1_3">Python</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PUBSUB_EMULATOR_HOST</span><span class="o">=</span>localhost:4588
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>gcloud<span class="w"> </span>config<span class="w"> </span><span class="nb">set</span><span class="w"> </span>project<span class="w"> </span>floci-local
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="c1"># Create topic and subscription</span>
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>gcloud<span class="w"> </span>pubsub<span class="w"> </span>topics<span class="w"> </span>create<span class="w"> </span>my-topic
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>gcloud<span class="w"> </span>pubsub<span class="w"> </span>subscriptions<span class="w"> </span>create<span class="w"> </span>my-sub<span class="w"> </span>--topic<span class="o">=</span>my-topic
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># Publish a message</span>
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>gcloud<span class="w"> </span>pubsub<span class="w"> </span>topics<span class="w"> </span>publish<span class="w"> </span>my-topic<span class="w"> </span>--message<span class="o">=</span><span class="s2">"hello from floci-gcp"</span>
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="c1"># Pull messages</span>
+<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>gcloud<span class="w"> </span>pubsub<span class="w"> </span>subscriptions<span class="w"> </span>pull<span class="w"> </span>my-sub<span class="w"> </span>--auto-ack<span class="w"> </span>--limit<span class="o">=</span><span class="m">10</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">ManagedChannel</span><span class="w"> </span><span class="n">channel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ManagedChannelBuilder</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="p">.</span><span class="na">forTarget</span><span class="p">(</span><span class="s">"localhost:4588"</span><span class="p">)</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="p">.</span><span class="na">usePlaintext</span><span class="p">()</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">TransportChannelProvider</span><span class="w"> </span><span class="n">channelProvider</span><span class="w"> </span><span class="o">=</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="n">FixedTransportChannelProvider</span><span class="p">.</span><span class="na">create</span><span class="p">(</span><span class="n">GrpcTransportChannel</span><span class="p">.</span><span class="na">create</span><span class="p">(</span><span class="n">channel</span><span class="p">));</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="n">CredentialsProvider</span><span class="w"> </span><span class="n">credentialsProvider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">NoCredentialsProvider</span><span class="p">.</span><span class="na">create</span><span class="p">();</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="c1">// Create topic</span>
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">TopicAdminClient</span><span class="w"> </span><span class="n">topicAdminClient</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">TopicAdminClient</span><span class="p">.</span><span class="na">create</span><span class="p">(</span>
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">    </span><span class="n">TopicAdminSettings</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">        </span><span class="p">.</span><span class="na">setTransportChannelProvider</span><span class="p">(</span><span class="n">channelProvider</span><span class="p">)</span>
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="w">        </span><span class="p">.</span><span class="na">setCredentialsProvider</span><span class="p">(</span><span class="n">credentialsProvider</span><span class="p">)</span>
+<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">());</span>
+<a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>
+<a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="n">topicAdminClient</span><span class="p">.</span><span class="na">createTopic</span><span class="p">(</span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-topic"</span><span class="p">));</span>
+<a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>
+<a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="c1">// Create subscription</span>
+<a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="n">SubscriptionAdminClient</span><span class="w"> </span><span class="n">subscriptionAdminClient</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SubscriptionAdminClient</span><span class="p">.</span><span class="na">create</span><span class="p">(</span>
+<a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">    </span><span class="n">SubscriptionAdminSettings</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">        </span><span class="p">.</span><span class="na">setTransportChannelProvider</span><span class="p">(</span><span class="n">channelProvider</span><span class="p">)</span>
+<a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">        </span><span class="p">.</span><span class="na">setCredentialsProvider</span><span class="p">(</span><span class="n">credentialsProvider</span><span class="p">)</span>
+<a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">());</span>
+<a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a>
+<a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a><span class="n">subscriptionAdminClient</span><span class="p">.</span><span class="na">createSubscription</span><span class="p">(</span>
+<a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a><span class="w">    </span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-sub"</span><span class="p">),</span>
+<a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a><span class="w">    </span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-topic"</span><span class="p">),</span>
+<a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a><span class="w">    </span><span class="n">PushConfig</span><span class="p">.</span><span class="na">getDefaultInstance</span><span class="p">(),</span>
+<a id="__codelineno-3-30" name="__codelineno-3-30" href="#__codelineno-3-30"></a><span class="w">    </span><span class="mi">10</span><span class="p">);</span>
+<a id="__codelineno-3-31" name="__codelineno-3-31" href="#__codelineno-3-31"></a>
+<a id="__codelineno-3-32" name="__codelineno-3-32" href="#__codelineno-3-32"></a><span class="c1">// Publish</span>
+<a id="__codelineno-3-33" name="__codelineno-3-33" href="#__codelineno-3-33"></a><span class="n">Publisher</span><span class="w"> </span><span class="n">publisher</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Publisher</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">(</span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-topic"</span><span class="p">))</span>
+<a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a><span class="w">    </span><span class="p">.</span><span class="na">setChannelProvider</span><span class="p">(</span><span class="n">channelProvider</span><span class="p">)</span>
+<a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="w">    </span><span class="p">.</span><span class="na">setCredentialsProvider</span><span class="p">(</span><span class="n">credentialsProvider</span><span class="p">)</span>
+<a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+<a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a>
+<a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="n">PubsubMessage</span><span class="w"> </span><span class="n">message</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PubsubMessage</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a><span class="w">    </span><span class="p">.</span><span class="na">setData</span><span class="p">(</span><span class="n">ByteString</span><span class="p">.</span><span class="na">copyFromUtf8</span><span class="p">(</span><span class="s">"hello from floci-gcp"</span><span class="p">))</span>
+<a id="__codelineno-3-40" name="__codelineno-3-40" href="#__codelineno-3-40"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+<a id="__codelineno-3-41" name="__codelineno-3-41" href="#__codelineno-3-41"></a>
+<a id="__codelineno-3-42" name="__codelineno-3-42" href="#__codelineno-3-42"></a><span class="n">publisher</span><span class="p">.</span><span class="na">publish</span><span class="p">(</span><span class="n">message</span><span class="p">).</span><span class="na">get</span><span class="p">();</span>
+<a id="__codelineno-3-43" name="__codelineno-3-43" href="#__codelineno-3-43"></a>
+<a id="__codelineno-3-44" name="__codelineno-3-44" href="#__codelineno-3-44"></a><span class="c1">// Pull</span>
+<a id="__codelineno-3-45" name="__codelineno-3-45" href="#__codelineno-3-45"></a><span class="n">SubscriberStubSettings</span><span class="w"> </span><span class="n">subscriberSettings</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SubscriberStubSettings</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-3-46" name="__codelineno-3-46" href="#__codelineno-3-46"></a><span class="w">    </span><span class="p">.</span><span class="na">setTransportChannelProvider</span><span class="p">(</span><span class="n">channelProvider</span><span class="p">)</span>
+<a id="__codelineno-3-47" name="__codelineno-3-47" href="#__codelineno-3-47"></a><span class="w">    </span><span class="p">.</span><span class="na">setCredentialsProvider</span><span class="p">(</span><span class="n">credentialsProvider</span><span class="p">)</span>
+<a id="__codelineno-3-48" name="__codelineno-3-48" href="#__codelineno-3-48"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+<a id="__codelineno-3-49" name="__codelineno-3-49" href="#__codelineno-3-49"></a>
+<a id="__codelineno-3-50" name="__codelineno-3-50" href="#__codelineno-3-50"></a><span class="k">try</span><span class="w"> </span><span class="p">(</span><span class="n">SubscriberStub</span><span class="w"> </span><span class="n">subscriber</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">GrpcSubscriberStub</span><span class="p">.</span><span class="na">create</span><span class="p">(</span><span class="n">subscriberSettings</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-3-51" name="__codelineno-3-51" href="#__codelineno-3-51"></a><span class="w">    </span><span class="n">PullRequest</span><span class="w"> </span><span class="n">pullRequest</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PullRequest</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a><span class="w">        </span><span class="p">.</span><span class="na">setMaxMessages</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+<a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a><span class="w">        </span><span class="p">.</span><span class="na">setSubscription</span><span class="p">(</span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-sub"</span><span class="p">).</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+<a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a>
+<a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="w">    </span><span class="n">PullResponse</span><span class="w"> </span><span class="n">response</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">subscriber</span><span class="p">.</span><span class="na">pullCallable</span><span class="p">().</span><span class="na">call</span><span class="p">(</span><span class="n">pullRequest</span><span class="p">);</span>
+<a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="w">    </span><span class="n">response</span><span class="p">.</span><span class="na">getReceivedMessagesList</span><span class="p">().</span><span class="na">forEach</span><span class="p">(</span><span class="n">msg</span><span class="w"> </span><span class="o">-&gt;</span>
+<a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="w">        </span><span class="n">System</span><span class="p">.</span><span class="na">out</span><span class="p">.</span><span class="na">println</span><span class="p">(</span><span class="n">msg</span><span class="p">.</span><span class="na">getMessage</span><span class="p">().</span><span class="na">getData</span><span class="p">().</span><span class="na">toStringUtf8</span><span class="p">()));</span>
+<a id="__codelineno-3-59" name="__codelineno-3-59" href="#__codelineno-3-59"></a><span class="p">}</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"PUBSUB_EMULATOR_HOST"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"localhost:4588"</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">google.cloud</span><span class="w"> </span><span class="kn">import</span> <span class="n">pubsub_v1</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">project_id</span> <span class="o">=</span> <span class="s2">"floci-local"</span>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="c1"># Create topic</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="n">publisher</span> <span class="o">=</span> <span class="n">pubsub_v1</span><span class="o">.</span><span class="n">PublisherClient</span><span class="p">()</span>
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="n">topic_path</span> <span class="o">=</span> <span class="n">publisher</span><span class="o">.</span><span class="n">topic_path</span><span class="p">(</span><span class="n">project_id</span><span class="p">,</span> <span class="s2">"my-topic"</span><span class="p">)</span>
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="n">publisher</span><span class="o">.</span><span class="n">create_topic</span><span class="p">(</span><span class="n">request</span><span class="o">=</span><span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="n">topic_path</span><span class="p">})</span>
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="c1"># Create subscription</span>
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="n">subscriber</span> <span class="o">=</span> <span class="n">pubsub_v1</span><span class="o">.</span><span class="n">SubscriberClient</span><span class="p">()</span>
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="n">sub_path</span> <span class="o">=</span> <span class="n">subscriber</span><span class="o">.</span><span class="n">subscription_path</span><span class="p">(</span><span class="n">project_id</span><span class="p">,</span> <span class="s2">"my-sub"</span><span class="p">)</span>
+<a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="n">subscriber</span><span class="o">.</span><span class="n">create_subscription</span><span class="p">(</span><span class="n">request</span><span class="o">=</span><span class="p">{</span>
+<a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>    <span class="s2">"name"</span><span class="p">:</span> <span class="n">sub_path</span><span class="p">,</span>
+<a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>    <span class="s2">"topic"</span><span class="p">:</span> <span class="n">topic_path</span><span class="p">,</span>
+<a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="p">})</span>
+<a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>
+<a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a><span class="c1"># Publish</span>
+<a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a><span class="n">future</span> <span class="o">=</span> <span class="n">publisher</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">topic_path</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"hello from floci-gcp"</span><span class="p">)</span>
+<a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a><span class="n">future</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>
+<a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>
+<a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a><span class="c1"># Pull</span>
+<a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a><span class="n">response</span> <span class="o">=</span> <span class="n">subscriber</span><span class="o">.</span><span class="n">pull</span><span class="p">(</span><span class="n">request</span><span class="o">=</span><span class="p">{</span><span class="s2">"subscription"</span><span class="p">:</span> <span class="n">sub_path</span><span class="p">,</span> <span class="s2">"max_messages"</span><span class="p">:</span> <span class="mi">10</span><span class="p">})</span>
+<a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a><span class="k">for</span> <span class="n">msg</span> <span class="ow">in</span> <span class="n">response</span><span class="o">.</span><span class="n">received_messages</span><span class="p">:</span>
+<a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a>    <span class="nb">print</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">message</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">decode</span><span class="p">())</span>
+</code></pre></div>
+</div>
+</div>
+</div>
+<h2 id="subscription-filters">Subscription Filters</h2>
+<p>A subscription can declare a <code>filter</code> so it only receives messages whose attributes match it.
+Non-matching messages are never delivered to that subscription. As in GCP, the service acknowledges
+them automatically on your behalf. Subscriptions without a filter receive every message published
+to the topic.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">subscriptionAdminClient</span><span class="p">.</span><span class="na">createSubscription</span><span class="p">(</span><span class="n">Subscription</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">    </span><span class="p">.</span><span class="na">setName</span><span class="p">(</span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"invoices"</span><span class="p">).</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="p">.</span><span class="na">setTopic</span><span class="p">(</span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"events"</span><span class="p">).</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="p">.</span><span class="na">setAckDeadlineSeconds</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="p">.</span><span class="na">setFilter</span><span class="p">(</span><span class="s">"attributes.event_type = \"ocr-invoice\""</span><span class="p">)</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">());</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">subscriber</span><span class="o">.</span><span class="n">create_subscription</span><span class="p">(</span><span class="n">request</span><span class="o">=</span><span class="p">{</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="s2">"name"</span><span class="p">:</span> <span class="n">sub_path</span><span class="p">,</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="s2">"topic"</span><span class="p">:</span> <span class="n">topic_path</span><span class="p">,</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>    <span class="s2">"filter"</span><span class="p">:</span> <span class="s1">'attributes.event_type = "ocr-invoice"'</span><span class="p">,</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="p">})</span>
+</code></pre></div>
+<h3 id="supported-syntax">Supported syntax</h3>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Example</th>
+<th>Matches</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Attribute exists</td>
+<td><code>attributes:name</code></td>
+<td>messages that carry a <code>name</code> attribute</td>
+</tr>
+<tr>
+<td>Quoted key</td>
+<td><code>attributes:"iana.org/language_tag"</code></td>
+<td>keys with characters other than hyphens, underscores or alphanumerics</td>
+</tr>
+<tr>
+<td>Equality</td>
+<td><code>attributes.name = "com"</code></td>
+<td><code>name</code> is exactly <code>com</code></td>
+</tr>
+<tr>
+<td>Inequality</td>
+<td><code>attributes.name != "com"</code></td>
+<td><code>name</code> differs from <code>com</code>, <strong>including when the attribute is absent</strong></td>
+</tr>
+<tr>
+<td>Prefix</td>
+<td><code>hasPrefix(attributes.name, "co")</code></td>
+<td><code>name</code> starts with <code>co</code></td>
+</tr>
+<tr>
+<td>Conjunction</td>
+<td><code>attributes:a AND attributes.b = "1"</code></td>
+<td>both operands match</td>
+</tr>
+<tr>
+<td>Disjunction</td>
+<td><code>attributes.a = "1" OR attributes.a = "2"</code></td>
+<td>either operand matches</td>
+</tr>
+<tr>
+<td>Negation</td>
+<td><code>NOT attributes:a</code> / <code>-attributes:a</code></td>
+<td>operand does not match</td>
+</tr>
+</tbody>
+</table>
+<p>Rules that mirror GCP:</p>
+<ul>
+<li>Keys and values are <strong>case-sensitive</strong>; <code>AND</code>, <code>OR</code> and <code>NOT</code> must be <strong>uppercase</strong>.</li>
+<li><code>NOT</code> has the highest precedence; <code>-</code> is a unary alias for it.</li>
+<li><code>AND</code> and <code>OR</code> <strong>cannot be combined without parentheses</strong>. <code>a AND b OR c</code> is a syntax error;
+  write <code>a AND (b OR c)</code>.</li>
+<li><code>hasPrefix</code> is the only function: there is no regular-expression support.</li>
+<li>String literals may contain unicode, hexadecimal and octal escape sequences, for example
+  <code>attributes:"みんな"</code>. Escapes outside a string literal are invalid.</li>
+<li>A filter must be at most <strong>256 bytes</strong>.</li>
+</ul>
+<p>An unparseable filter, or one over the byte limit, is rejected with <code>INVALID_ARGUMENT</code> at creation
+time, rather than being accepted and silently ignored.</p>
+<h3 id="the-filter-is-immutable">The filter is immutable</h3>
+<p>As in GCP, the filter is a property of the subscription that cannot change after creation. A
+<code>subscriptions.patch</code> that names <code>filter</code> in its update mask is rejected with <code>INVALID_ARGUMENT</code>,
+whatever value it carries. GCP rejects on the presence of the field in the mask, not on whether the
+value differs, so restating the current filter fails too. A patch that does not name <code>filter</code> in its
+mask succeeds and leaves the filter untouched, even when the request body carries one. The update
+mask governs, so clients that echo a whole subscription back keep working.</p>
+<p>To change a filter, follow the same path as in GCP: snapshot the subscription, create a new one with
+the desired filter, <code>Seek</code> to the snapshot, move subscribers over, then delete the old subscription.</p>
+<h2 id="push-subscriptions">Push Subscriptions</h2>
+<p>floci-gcp supports push subscriptions: it delivers messages to an HTTP endpoint you configure:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">subscriptionAdminClient</span><span class="p">.</span><span class="na">createSubscription</span><span class="p">(</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">    </span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-sub"</span><span class="p">),</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-topic"</span><span class="p">),</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="n">PushConfig</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">        </span><span class="p">.</span><span class="na">setPushEndpoint</span><span class="p">(</span><span class="s">"http://my-app:8080/pubsub/push"</span><span class="p">)</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">(),</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span><span class="mi">0</span><span class="p">);</span>
+</code></pre></div>
+<p>Messages are delivered as HTTP POST requests to the configured endpoint. Any response other than
+102, 200, 201, 202 or 204, and a request not answered within the subscription's ack deadline
+(<code>ackDeadlineSeconds</code>, 10 seconds by default), is a failed attempt.</p>
+<p>A failed push is retried after Pub/Sub's push backoff: 100 milliseconds, doubling on each attempt up to
+60 seconds. With a <code>retryPolicy</code>, each retry waits the larger of the push backoff and the policy's own
+backoff, whose minimum (10 seconds by default) doubles on each attempt up to the maximum (600 seconds by
+default), so a <code>minimumBackoff</code> of <code>0s</code> still waits the push backoff. With a dead-letter policy, the
+message is forwarded to the dead-letter topic once it has failed <code>maxDeliveryAttempts</code> times, exactly as
+for pull subscriptions. The request body then also carries <code>deliveryAttempt</code>, the number of this attempt
+starting from one, beside <code>message</code> and <code>subscription</code>.</p>
+<p>With <code>PushConfig.oidc_token</code> set, each request carries <code>Authorization: Bearer &lt;ID token&gt;</code>. The token
+is an RS256 JWT with <code>iss</code> <code>https://accounts.google.com</code>, <code>aud</code> from <code>oidc_token.audience</code> (the push
+endpoint when unset), <code>email</code> set to <code>oidc_token.service_account_email</code> with <code>email_verified</code> true, and
+<code>sub</code> and <code>azp</code> set to the account's numeric unique ID; it expires after one hour. For an account floci IAM
+does not know, the ID is derived from the email, so it is the same on every token. The service account does not have to exist in floci
+IAM, and IAM enforcement does not apply. The token is signed with a key of floci's own; floci does not
+publish its public key, so a receiver has to skip signature verification locally.
+floci does not check <code>iam.serviceAccounts.actAs</code> when a push <code>oidcToken</code> is configured, unlike Scheduler, which
+rejects restricted callers configuring OIDC targets in enforce mode.</p>
+<p><code>PushConfig.attributes</code> can name the endpoint version as <code>x-goog-version</code>: <code>v1</code>, <code>v1beta1</code> or <code>v1beta2</code>. Any
+other value is <code>INVALID_ARGUMENT</code> on <code>CreateSubscription</code>, on <code>ModifyPushConfig</code> and on an <code>UpdateSubscription</code>
+whose mask names <code>push_config</code> or <code>push_config.attributes</code>. Another update does not read the version of the
+request and answers with the one the subscription has. As in Pub/Sub, a push subscription keeps its version, the responses of
+<code>CreateSubscription</code> and <code>UpdateSubscription</code> show it in <code>push_config.attributes</code>, and a get or a list
+leaves the attributes out. An update whose mask names <code>push_config.attributes</code> also returns the attributes of
+the request, for a pull subscription too. floci-gcp sends the same request body for every version.</p>
+<p>A subscription with exactly-once delivery can only be pulled. A push endpoint or a BigQuery config together
+with <code>enable_exactly_once_delivery</code> is <code>INVALID_ARGUMENT</code> on <code>CreateSubscription</code>, on <code>ModifyPushConfig</code> and on
+an <code>UpdateSubscription</code> whose mask names one of them. One update can turn exactly-once delivery off and set a
+push endpoint.</p>
+<h2 id="bigquery-subscriptions">BigQuery Subscriptions</h2>
+<p>A subscription with a <code>bigquery_config</code> is checked when it is created or updated, over gRPC and over REST.
+floci-gcp does <strong>not</strong> write messages to BigQuery yet; that comes with a follow-up change. Until then a message
+published to a BigQuery subscription behaves as it did before: it is queued for pull.</p>
+<p>What is checked, in this order:</p>
+<ol>
+<li>Exactly-once delivery next to a BigQuery config is <code>INVALID_ARGUMENT</code> (see above).</li>
+<li><code>use_topic_schema</code> and <code>use_table_schema</code> together, or a <code>table</code> that is not <code>{project}.{dataset}.{table}</code>
+   (also read: <code>{project}:{dataset}.{table}</code>, and a domain-scoped project such as <code>example.com:p.d.t</code>), are
+   <code>INVALID_ARGUMENT</code>. A project has a dot only in the domain-scoped form <code>{domain}:{project}</code>, so <code>p.d.t.extra</code>
+   or <code>a.b.d.t</code> is malformed, not read as project <code>p.d</code>, and is refused before BigQuery is asked.</li>
+<li>A push endpoint together with a BigQuery config is <code>INVALID_ARGUMENT</code>. On an update, the config and the endpoint
+   the update leaves are checked, so one update can switch a push subscription to BigQuery by clearing the
+   endpoint. <code>ModifyPushConfig</code> with an endpoint on a BigQuery subscription is <code>INVALID_ARGUMENT</code>.</li>
+<li>The table has to exist, in the project of the table string (which can be another project than the
+   subscription's): a missing table or dataset is <code>NOT_FOUND</code> ("The BigQuery table or dataset specified cannot be
+   found.").</li>
+<li>The table has to be a table: a view, materialized view, external table or snapshot is <code>INVALID_ARGUMENT</code>
+   ("The BigQuery table {table} is a VIEW, not a table.").</li>
+<li>The schema has to fit, otherwise <code>INVALID_ARGUMENT</code>. Without a table schema (<code>use_topic_schema</code> is the same,
+   as floci-gcp has no topic schemas) the table needs a <code>data</code> column of type <code>BYTES</code>, <code>STRING</code> or <code>JSON</code> that is
+   not <code>REPEATED</code>, and no other <code>REQUIRED</code> column. With <code>write_metadata</code>, the table must have all four metadata
+   columns, each not <code>REPEATED</code>: <code>subscription_name</code> (<code>STRING</code>), <code>message_id</code> (<code>STRING</code>), <code>publish_time</code>
+   (<code>TIMESTAMP</code>) and <code>attributes</code> (<code>STRING</code> or <code>JSON</code>); a missing one is an error. With <code>use_table_schema</code>, column
+   names can only use letters, numbers and underscores. Names are matched without regard to case.</li>
+</ol>
+<p><code>UpdateSubscription</code> stores a <code>bigquery_config</code> its mask names, over gRPC and over REST (where the mask paths are
+read in camelCase or snake_case):</p>
+<ul>
+<li>The root mask <code>bigquery_config</code> replaces the whole config, and a root mask without a config in the request
+  removes it, as <code>PATCH</code> over REST does.</li>
+<li>A mask that names children (<code>bigquery_config.write_metadata</code>) changes only the named fields among <code>table</code>,
+  <code>use_topic_schema</code>, <code>use_table_schema</code>, <code>write_metadata</code>, <code>drop_unknown_fields</code> and <code>service_account_email</code>, and
+  keeps the rest of the stored config. The merged config is checked as a whole, so one that has no valid table is
+  <code>INVALID_ARGUMENT</code>; on a subscription without a config the children merge onto an empty one.</li>
+<li>A mask that names only <code>bigquery_config.state</code> (output only) changes nothing.</li>
+</ul>
+<p>The table is looked up again only when the mask names <code>bigquery_config</code> or one of its writable children.</p>
+<p>Over REST a request body is read strictly: a <code>bigqueryConfig</code> flag has to be a JSON boolean (the strings <code>"true"</code>
+and <code>"false"</code> also pass), and <code>table</code> and <code>serviceAccountEmail</code> have to be strings. Anything else is
+<code>INVALID_ARGUMENT</code> with the text of Pub/Sub, for example
+<code>Invalid value at 'bigquery_config.write_metadata' (TYPE_BOOL), "yes"</code> (<code>subscription.bigquery_config...</code> on an
+update). The config of a subscription that is already stored is read as it is.</p>
+<p><code>state</code> is output only: a value a client sends is dropped. It is <code>ACTIVE</code> once the checks pass, and
+<code>PERMISSION_DENIED</code> when the BigQuery service is disabled (<code>floci-gcp.services.bigquery.enabled=false</code>), in which
+case the table is not looked up and the schema is not checked. On a BigQuery subscription the subscription's own
+<code>state</code> is <code>RESOURCE_ERROR</code> when the BigQuery state is not <code>ACTIVE</code>, otherwise <code>ACTIVE</code>; other subscriptions
+are <code>ACTIVE</code>. The state is kept in memory, so a subscription that was <code>PERMISSION_DENIED</code> reads <code>ACTIVE</code> after a
+restart until it is updated.</p>
+<p>The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
+not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).</p>
+<h2 id="labels">Labels</h2>
+<p>A topic, a subscription and a snapshot take at most 64 labels. A key has 1 to 63 characters and starts with a
+lowercase letter or a letter without case. The other characters, and those of a value of up to 63 characters, can also
+be numbers, <code>_</code> and <code>-</code>. A key or a value has at most 128 bytes in UTF-8. Other labels are <code>INVALID_ARGUMENT</code>, also in
+an update whose mask does not name <code>labels</code>.</p>
+<h2 id="update-masks">Update Masks</h2>
+<p><code>UpdateTopic</code> and <code>UpdateSubscription</code> need an update mask, over gRPC and REST. A request without one is
+<code>INVALID_ARGUMENT</code> and changes nothing. So is a mask with a path that names no field, or a field that cannot
+change: <code>name</code> and <code>satisfies_pzs</code> of a topic, and <code>name</code>, <code>topic</code>, <code>filter</code>, <code>enable_message_ordering</code>, <code>detached</code>,
+<code>state</code> and <code>analytics_hub_subscription_info</code> of a subscription.</p>
+<h2 id="subscription-state-and-topic-retention">Subscription State And Topic Retention</h2>
+<p>A subscription is served with <code>state</code> <code>ACTIVE</code>, except a BigQuery subscription whose BigQuery state is not
+<code>ACTIVE</code>, which is <code>RESOURCE_ERROR</code> (see BigQuery Subscriptions). It is served with
+<code>topicMessageRetentionDuration</code> while its topic has a <code>messageRetentionDuration</code>, and the value follows the topic.
+A value for either field in a request is not read.</p>
+<h2 id="deleted-topics">Deleted Topics</h2>
+<p>Deleting a topic keeps its subscriptions and snapshots. They are served with the topic <code>_deleted-topic_</code>,
+and a subscription keeps the messages it had not acknowledged.</p>
+<p>A topic created again with the same name is another topic. The old subscriptions and snapshots stay on
+<code>_deleted-topic_</code>, get nothing published to the new topic, and are not in its subscription and snapshot
+lists. Seeking a subscription of the new topic to an old snapshot is <code>FAILED_PRECONDITION</code>.</p>
+<p>On a subscription of a deleted topic, <code>CreateSnapshot</code> is <code>FAILED_PRECONDITION</code> and <code>DetachSubscription</code> is
+<code>NOT_FOUND</code>. Pull, acknowledge, update, seek and delete still work.</p>
+<p>A subscription that an older release stored stays on the topic with its name until that topic is deleted.</p>
+<h2 id="subscription-expiration-policy">Subscription Expiration Policy</h2>
+<p>A subscription created without an <code>expirationPolicy</code> gets a TTL of 31 days, and get and list return it.
+An empty policy means the subscription never expires. A TTL under 24 hours is <code>INVALID_ARGUMENT</code>, and so
+is a message retention longer than the TTL. An update checks these only when its mask names the policy
+or the retention. The mask <code>expiration_policy.ttl</code> changes the TTL alone, and without a TTL in the
+request it leaves a policy that never expires.</p>
+<p>floci does not delete a subscription when its TTL passes.</p>
+<h2 id="subscription-dead-letter-policy">Subscription Dead-Letter Policy</h2>
+<p>A <code>deadLetterPolicy</code> names a <code>deadLetterTopic</code> of the form <code>projects/{project}/topics/{topic}</code> that exists.
+<code>maxDeliveryAttempts</code> is 5 to 100, and 0 or unset stores 5. <code>CreateSubscription</code>, and an <code>UpdateSubscription</code>
+whose mask names the policy, answer <code>INVALID_ARGUMENT</code> for a policy without a topic, another form of name or a
+value out of range, and <code>NOT_FOUND</code> for a topic that does not exist. Pub/Sub's rules for the topic ID itself
+are not checked.</p>
+<p>The mask <code>dead_letter_policy.dead_letter_topic</code> or <code>dead_letter_policy.max_delivery_attempts</code> changes that
+field of the policy the subscription has. The mask <code>dead_letter_policy</code> without a policy in the request
+removes the policy. Over gRPC a path in JSON spelling, such as <code>deadLetterPolicy</code>, is <code>INVALID_ARGUMENT</code>.</p>
+<p>A dead-letter topic that is deleted later stays in the policy. A message that reaches <code>maxDeliveryAttempts</code>
+is then redelivered and not forwarded.</p>
+<h2 id="subscription-ack-deadline">Subscription Ack Deadline</h2>
+<p><code>ackDeadlineSeconds</code> is 10 to 600, and 0 or unset stores 10. <code>CreateSubscription</code>, and an <code>UpdateSubscription</code>
+whose mask names it, answer <code>INVALID_ARGUMENT</code> for a value out of range. An update whose mask names it
+stores 10 when the request has no value.</p>
+<h2 id="snapshots">Snapshots</h2>
+<p>A snapshot keeps what its subscription had not acknowledged when it was created, plus every message
+published to the topic afterwards. Seeking a subscription on the same topic to it makes exactly those
+messages unacknowledged again, through the seeking subscription's filter; a push subscription gets them
+pushed again. A message still waiting in the subscription keeps its delivery attempt count; a push
+redelivery after a seek starts counting its attempts again from one.</p>
+<p>A snapshot expires 7 days after the oldest unacknowledged message it captured (7 days after creation
+when there was none), and <code>CreateSnapshot</code> fails with <code>FAILED_PRECONDITION</code> when that is less than an
+hour away. Seeking to an expired snapshot returns <code>NOT_FOUND</code>, to a snapshot of another topic
+<code>FAILED_PRECONDITION</code>, and seeking a detached subscription <code>FAILED_PRECONDITION</code>.</p>
+<p><code>CreateSnapshot</code> over gRPC without a name creates the snapshot in the project of its subscription and
+names it <code>{subscription ID}-{16 hex digits}</code>.</p>
+<p>The retained messages are kept in memory, like the subscription queues: after a restart a snapshot
+still exists but seeking to it restores nothing.</p>
+<p>Create and restore snapshots to replay messages:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1">// Create snapshot</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">snapshotAdminClient</span><span class="p">.</span><span class="na">createSnapshot</span><span class="p">(</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">    </span><span class="n">SnapshotName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-snapshot"</span><span class="p">),</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">    </span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-sub"</span><span class="p">));</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="c1">// Seek to snapshot (replay messages from snapshot point)</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="n">subscriptionAdminClient</span><span class="p">.</span><span class="na">seek</span><span class="p">(</span><span class="n">SeekRequest</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="w">    </span><span class="p">.</span><span class="na">setSubscription</span><span class="p">(</span><span class="n">SubscriptionName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-sub"</span><span class="p">).</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="w">    </span><span class="p">.</span><span class="na">setSnapshot</span><span class="p">(</span><span class="n">SnapshotName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-snapshot"</span><span class="p">).</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">());</span>
+</code></pre></div>
+<h2 id="topic-message-storage-policy">Topic Message Storage Policy</h2>
+<p>A topic keeps the <code>messageStoragePolicy</code> it is given. Create, get, list and update return it, with the
+regions sorted and without duplicates. A topic created without a policy has none. The policy does not
+change where floci keeps messages.</p>
+<p>Region names are not checked, so a name that Pub/Sub does not support is accepted. A policy that allows
+no region is <code>INVALID_ARGUMENT</code>.</p>
+<p>An update whose mask names <code>message_storage_policy</code> or one of its fields replaces the whole policy. When
+the request has no policy, such an update removes the stored one.
+<code>gcloud pubsub topics update --recompute-message-storage-policy</code> sends that request, so against floci it
+removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
+organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.</p>
+<h2 id="publish-request-checks">Publish Request Checks</h2>
+<p><code>Publish</code> answers <code>INVALID_ARGUMENT</code> over gRPC and REST for a request that Pub/Sub refuses, and stores
+none of its messages:</p>
+<ul>
+<li>no message, or more than 1000 messages</li>
+<li>a message without data and without attributes</li>
+<li>an attribute key that is empty, or that starts with <code>goog</code> in any case. The <code>googclient_</code> keys that the
+  client libraries send for tracing and schemas are accepted</li>
+<li>an attribute key over 256 bytes, an attribute value over 1024 bytes, or more than 100 attributes on a
+  message</li>
+<li>an ordering key over 1024 bytes</li>
+</ul>
+<p>Messages that floci publishes itself, such as dead letters, Cloud Storage notifications and Cloud Scheduler
+jobs, are not checked.</p>
+<h2 id="publish-request-size">Publish Request Size</h2>
+<p>gRPC <code>Publish</code> accepts a request of up to 10,000,000 bytes and answers <code>INVALID_ARGUMENT</code> for a larger
+one, like Pub/Sub. Past the gRPC request limit (10 MiB by default, <code>FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE</code>)
+the gRPC server refuses the request with <code>RESOURCE_EXHAUSTED</code>, where Pub/Sub answers
+<code>INVALID_ARGUMENT</code>. REST <code>publish</code> has no such check.</p>
+<h2 id="streamingpull-flow-control">StreamingPull Flow Control</h2>
+<p>A stream holds no more unacknowledged messages than the <code>max_outstanding_messages</code> and
+<code>max_outstanding_bytes</code> of its first request allow. Zero or less means no limit. A stream gets
+messages while it holds fewer bytes than <code>max_outstanding_bytes</code>, so the message that reaches the
+limit is still sent. The stream gets more once its messages are acknowledged, nacked, expired or
+dropped by a seek. Setting either field or the subscription on a later request ends the stream
+with <code>INVALID_ARGUMENT</code>.</p>
+<p>The byte count is the size of the data, the attributes and the ordering key. Pub/Sub counts a
+different size, so it can stop a few messages earlier or later than the emulator does.</p>
+<p>On a subscription with message ordering, the oldest open stream receives every message. Pub/Sub
+spreads the ordering keys over the open streams.</p>
+<p>A stream gets a message <code>stream-delivery-delay</code> after its <code>Publish</code> call has ended, 10 ms by default, so
+a client that publishes and subscribes has the message ID before the message arrives. Pub/Sub does not
+promise that order. Unary <code>Pull</code> and redeliveries are not delayed.</p>
+<h2 id="ack-ids">Ack IDs</h2>
+<p><code>Acknowledge</code> and <code>ModifyAckDeadline</code> answer <code>INVALID_ARGUMENT</code> for a request without an ack ID, with
+a malformed one or with one of another subscription, and change nothing. An ack ID that expired or was
+already acknowledged is accepted.</p>
+<p>A malformed ack ID on <code>StreamingPull</code> ends the stream with <code>INVALID_ARGUMENT</code>, and nothing of that
+request is applied. An ack ID of another subscription is ignored on a stream. Pub/Sub does not refuse
+it either, but was seen to acknowledge the same message in the subscription of the stream.</p>
+<h2 id="iam-policies">IAM Policies</h2>
+<p>IAM policies on topics, subscriptions, and snapshots are stored and returned.
+In <code>enforce</code> mode, supported Pub/Sub methods evaluate them for Floci-issued
+service-account credentials, including supported version 3 conditions.</p>
+<p>Policy semantics:</p>
+<ul>
+<li><code>getIamPolicy</code> on an existing resource with no policy returns an empty policy
+  with the well-known etag <code>ACAB</code>, matching GCP.</li>
+<li><code>getIamPolicy</code> / <code>setIamPolicy</code> against a resource that does not exist fail
+  with <code>NOT_FOUND</code>.</li>
+<li>The etag rotates on every write. A <code>setIamPolicy</code> carrying a stale etag fails
+  with <code>ABORTED</code> (HTTP 409), so read-modify-write flows such as Terraform's
+  <code>google_pubsub_topic_iam_member</code> behave as they do against real GCP. Omitting
+  the etag performs a blind write.</li>
+<li>Deleting a resource deletes its policy; recreating the same name starts empty.</li>
+<li><code>testIamPermissions</code> returns the caller's granted permissions in <code>enforce</code>
+  mode. In <code>disabled</code> mode and for bypass callers, it echoes the requested
+  permissions. A missing resource returns an empty permission set.</li>
+<li>Schemas are not implemented, so schema IAM paths are not served.</li>
+</ul>
+<p>Over gRPC these methods are served by the standalone <code>google.iam.v1.IAMPolicy</code>
+service (Pub/Sub declares IAM as a service-config mixin), which the Pub/Sub
+SDKs call transparently via <code>TopicAdminClient</code> / <code>SubscriptionAdminClient</code>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1">// Grant a worker publish access to a topic, then read it back</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">TopicName</span><span class="w"> </span><span class="n">topic</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">TopicName</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">,</span><span class="w"> </span><span class="s">"my-topic"</span><span class="p">);</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="n">Policy</span><span class="w"> </span><span class="n">policy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">topicAdminClient</span><span class="p">.</span><span class="na">getIamPolicy</span><span class="p">(</span><span class="n">GetIamPolicyRequest</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="p">.</span><span class="na">setResource</span><span class="p">(</span><span class="n">topic</span><span class="p">.</span><span class="na">toString</span><span class="p">()).</span><span class="na">build</span><span class="p">());</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="n">Policy</span><span class="w"> </span><span class="n">updated</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">topicAdminClient</span><span class="p">.</span><span class="na">setIamPolicy</span><span class="p">(</span><span class="n">SetIamPolicyRequest</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">    </span><span class="p">.</span><span class="na">setResource</span><span class="p">(</span><span class="n">topic</span><span class="p">.</span><span class="na">toString</span><span class="p">())</span>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">    </span><span class="p">.</span><span class="na">setPolicy</span><span class="p">(</span><span class="n">policy</span><span class="p">.</span><span class="na">toBuilder</span><span class="p">()</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">        </span><span class="p">.</span><span class="na">addBindings</span><span class="p">(</span><span class="n">Binding</span><span class="p">.</span><span class="na">newBuilder</span><span class="p">()</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">            </span><span class="p">.</span><span class="na">setRole</span><span class="p">(</span><span class="s">"roles/pubsub.publisher"</span><span class="p">)</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">            </span><span class="p">.</span><span class="na">addMembers</span><span class="p">(</span><span class="s">"serviceAccount:worker@floci-local.iam.gserviceaccount.com"</span><span class="p">))</span>
+<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">())</span>
+<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">());</span>
+</code></pre></div>
+<h2 id="supported-operations">Supported Operations</h2>
+<p><strong>Publisher:</strong></p>
+<ul>
+<li><code>CreateTopic</code></li>
+<li><code>UpdateTopic</code></li>
+<li><code>DeleteTopic</code></li>
+<li><code>GetTopic</code></li>
+<li><code>ListTopics</code></li>
+<li><code>ListTopicSubscriptions</code></li>
+<li><code>ListTopicSnapshots</code></li>
+<li><code>DetachSubscription</code></li>
+<li><code>Publish</code></li>
+</ul>
+<p><strong>Subscriber:</strong></p>
+<ul>
+<li><code>CreateSubscription</code></li>
+<li><code>UpdateSubscription</code></li>
+<li><code>DeleteSubscription</code></li>
+<li><code>GetSubscription</code></li>
+<li><code>ListSubscriptions</code></li>
+<li><code>Pull</code></li>
+<li><code>StreamingPull</code></li>
+<li><code>Acknowledge</code></li>
+<li><code>ModifyAckDeadline</code></li>
+<li><code>ModifyPushConfig</code></li>
+<li><code>CreateSnapshot</code></li>
+<li><code>GetSnapshot</code></li>
+<li><code>ListSnapshots</code></li>
+<li><code>UpdateSnapshot</code></li>
+<li><code>DeleteSnapshot</code></li>
+<li><code>Seek</code> (a seek to a time only affects unacknowledged messages, because acknowledged messages are not retained here even with <code>retain_acked_messages</code>; see <a href="#snapshots">Snapshots</a> for a seek to a snapshot)</li>
+</ul>
+<p><strong>IAM (<code>google.iam.v1.IAMPolicy</code> mixin):</strong></p>
+<ul>
+<li><code>GetIamPolicy</code></li>
+<li><code>SetIamPolicy</code></li>
+<li><code>TestIamPermissions</code> (filters granted permissions in <code>enforce</code> mode; empty set for missing resources)</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

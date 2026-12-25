@@ -67,7 +67,7 @@ class GrpcProjectStrictIntegrationTest {
 
     @Test
     void pubSubRejectsAnUnknownProjectIdAndKeepsNothing() {
-        Topic topic = Topic.newBuilder().setName("projects/" + UNKNOWN + "/topics/t").build();
+        Topic topic = Topic.newBuilder().setName("projects/" + UNKNOWN + "/topics/topic").build();
 
         assertPermissionDenied(assertThrows(StatusRuntimeException.class, () -> publisher().createTopic(topic)));
         given().when().get("/v1/projects/" + UNKNOWN).then().statusCode(403);
@@ -75,7 +75,7 @@ class GrpcProjectStrictIntegrationTest {
 
     @Test
     void pubSubRejectsAnUnknownProjectNumber() {
-        Topic topic = Topic.newBuilder().setName("projects/990000000149/topics/t").build();
+        Topic topic = Topic.newBuilder().setName("projects/990000000149/topics/topic").build();
 
         assertPermissionDenied(assertThrows(StatusRuntimeException.class, () -> publisher().createTopic(topic)));
     }
@@ -111,7 +111,7 @@ class GrpcProjectStrictIntegrationTest {
                     }
                 });
         requests.onNext(StreamingPullRequest.newBuilder()
-                .setSubscription("projects/" + UNKNOWN + "/subscriptions/s")
+                .setSubscription("projects/" + UNKNOWN + "/subscriptions/sub")
                 .setStreamAckDeadlineSeconds(10)
                 .build());
 
@@ -138,11 +138,11 @@ class GrpcProjectStrictIntegrationTest {
                 .when().post("/v1/projects")
                 .then().statusCode(200);
 
-        String name = "projects/" + project + "/topics/t";
+        String name = "projects/" + project + "/topics/topic";
         assertEquals(name, publisher().createTopic(Topic.newBuilder().setName(name).build()).getName());
 
         assertEquals(name, publisher().getTopic(GetTopicRequest.newBuilder()
-                .setTopic("projects/" + ProjectNumbers.of(project) + "/topics/t").build()).getName());
+                .setTopic("projects/" + ProjectNumbers.of(project) + "/topics/topic").build()).getName());
     }
 
     @Test

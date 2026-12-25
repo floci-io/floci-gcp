@@ -113,7 +113,7 @@ class ServiceUsageEnforcementIntegrationTest {
     void disabledApiIsRejectedWithServiceDisabledErrorInfo() {
         String project = "su-enforce-rest";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t1")
+                .when().put("/v1/projects/" + project + "/topics/topic1")
                 .then().statusCode(403)
                 .body("error.code", equalTo(403))
                 .body("error.status", equalTo("PERMISSION_DENIED"))
@@ -133,16 +133,16 @@ class ServiceUsageEnforcementIntegrationTest {
         enable(project, "pubsub.googleapis.com");
 
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t1")
+                .when().put("/v1/projects/" + project + "/topics/topic1")
                 .then().statusCode(200);
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/su-enforce-other/topics/t1")
+                .when().put("/v1/projects/su-enforce-other/topics/topic1")
                 .then().statusCode(403);
 
         given().urlEncodingEnabled(false).contentType("application/json").body("{}")
                 .when().post("/v1/projects/" + project + "/services/pubsub.googleapis.com:disable")
                 .then().statusCode(200);
-        given().when().get("/v1/projects/" + project + "/topics/t1")
+        given().when().get("/v1/projects/" + project + "/topics/topic1")
                 .then().statusCode(403)
                 .body("error.details[0].reason", equalTo("SERVICE_DISABLED"));
     }
@@ -232,13 +232,13 @@ class ServiceUsageEnforcementIntegrationTest {
                 .then().statusCode(200);
         PublisherGrpc.PublisherBlockingStub publisher = PublisherGrpc.newBlockingStub(channel)
                 .withDeadlineAfter(10, TimeUnit.SECONDS);
-        Topic topic = Topic.newBuilder().setName("projects/" + number + "/topics/n1").build();
+        Topic topic = Topic.newBuilder().setName("projects/" + number + "/topics/topic-n1").build();
 
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> publisher.createTopic(topic));
         assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
 
         enable(project, "pubsub.googleapis.com");
-        assertEquals("projects/" + project + "/topics/n1", publisher.createTopic(topic).getName());
+        assertEquals("projects/" + project + "/topics/topic-n1", publisher.createTopic(topic).getName());
     }
 
     @Test
@@ -246,7 +246,7 @@ class ServiceUsageEnforcementIntegrationTest {
         String project = "su-enforce-grpc";
         PublisherGrpc.PublisherBlockingStub publisher = PublisherGrpc.newBlockingStub(channel)
                 .withDeadlineAfter(10, TimeUnit.SECONDS);
-        Topic topic = Topic.newBuilder().setName("projects/" + project + "/topics/g1").build();
+        Topic topic = Topic.newBuilder().setName("projects/" + project + "/topics/topic-g1").build();
 
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> publisher.createTopic(topic));
         assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
@@ -357,7 +357,7 @@ class ServiceUsageEnforcementIntegrationTest {
                 .withDeadlineAfter(10, TimeUnit.SECONDS);
 
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> publisher.createTopic(
-                Topic.newBuilder().setName("projects/su-enforce-header-off/topics/h1").build()));
+                Topic.newBuilder().setName("projects/su-enforce-header-off/topics/topic-h1").build()));
         assertEquals(Status.Code.PERMISSION_DENIED, error.getStatus().getCode());
         assertEquals("projects/su-enforce-header-off", errorInfo(error).getMetadataOrThrow("consumer"));
     }
@@ -373,7 +373,7 @@ class ServiceUsageEnforcementIntegrationTest {
         PublisherGrpc.PublisherBlockingStub routed = PublisherGrpc.newBlockingStub(channel)
                 .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers))
                 .withDeadlineAfter(10, TimeUnit.SECONDS);
-        String topic = "projects/" + disabled + "/topics/c1";
+        String topic = "projects/" + disabled + "/topics/topic-c1";
 
         StatusRuntimeException error = assertThrows(StatusRuntimeException.class,
                 () -> routed.createTopic(Topic.newBuilder().setName(topic).build()));

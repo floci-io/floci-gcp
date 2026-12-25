@@ -55,7 +55,7 @@ class PubSubStreamingPullIntegrationTest {
 
     @Test
     void tcpDisconnectRemovesListenerAndReplacementStreamReceivesMessages() throws Exception {
-        String suffix = UUID.randomUUID().toString();
+        String suffix = "stream-" + UUID.randomUUID();
         String topic = "projects/stream-disconnect/topics/" + suffix;
         String subscription = "projects/stream-disconnect/subscriptions/" + suffix;
         service.createTopic(topic);
@@ -131,7 +131,7 @@ class PubSubStreamingPullIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void messageBatchesReportSubscriptionOrdering(boolean ordered) throws Exception {
-        String suffix = UUID.randomUUID().toString();
+        String suffix = "stream-" + UUID.randomUUID();
         String topic = "projects/stream-ordering/topics/" + suffix;
         String subscription = "projects/stream-ordering/subscriptions/" + suffix;
         service.createTopic(topic);

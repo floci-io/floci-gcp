@@ -42,8 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PubSubStreamingPullFlowControlTest {
 
-    private static final String TOPIC = "projects/p1/topics/t1";
-    private static final String SUBSCRIPTION = "projects/p1/subscriptions/s1";
+    private static final String TOPIC = "projects/p1/topics/topic1";
+    private static final String SUBSCRIPTION = "projects/p1/subscriptions/sub1";
     private static final String ORDERED_SUBSCRIPTION = "projects/p1/subscriptions/ordered";
     private static final String SNAPSHOT = "projects/p1/snapshots/snap";
     private static final int MAX_RESPONSE_BYTES = 4096;

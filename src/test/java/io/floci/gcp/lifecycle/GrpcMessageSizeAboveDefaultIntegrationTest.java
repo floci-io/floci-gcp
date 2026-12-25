@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(GrpcMessageSizeAboveDefaultIntegrationTest.RaisedLimitProfile.class)
 class GrpcMessageSizeAboveDefaultIntegrationTest {
 
-    private static final String TOPIC = "projects/grpc-size/topics/t2";
+    private static final String TOPIC = "projects/grpc-size/topics/topic2";
 
     @TestHTTPResource
     URI endpoint;

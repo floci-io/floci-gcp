@@ -1,7 +1,7 @@
 package io.floci.gcp.services.compute;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.gcp.core.common.docker.ContainerExec;
+import io.floci.core.docker.ContainerExec;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.gcs.GcsService;
 import org.junit.jupiter.api.BeforeEach;

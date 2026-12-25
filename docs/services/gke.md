@@ -124,6 +124,24 @@ resolves correctly.
 
 This flow requires a real cluster: it does not apply in mock mode, where no API server is started.
 
+### GKE custom resources
+
+Real clusters come with the CustomResourceDefinitions that GKE installs for Ingress and Private
+Service Connect, so manifests and Helm charts that use them apply unchanged:
+
+| Kind | API versions | Short name |
+|---|---|---|
+| `BackendConfig` | `cloud.google.com/v1`, `cloud.google.com/v1beta1` | `bc` |
+| `FrontendConfig` | `networking.gke.io/v1beta1` | |
+| `ServiceAttachment` | `networking.gke.io/v1`, `networking.gke.io/v1beta1` (deprecated) | |
+
+The schemas are those of the GKE Ingress controller
+([kubernetes/ingress-gce](https://github.com/kubernetes/ingress-gce)), so the API server refuses
+unknown fields and wrong types as GKE does. No controller acts on these objects: a
+`BackendConfig` does not change a load balancer and a `ServiceAttachment` publishes nothing. The
+CRDs are installed when a cluster is created, so clusters created by an earlier floci-gcp version
+do not have them.
+
 ## Mock Mode
 
 Set `FLOCI_GCP_SERVICES_GKE_MOCK=true` to create clusters in memory that report `RUNNING`

@@ -609,6 +609,9 @@ public class CloudKmsHttpController {
         if (v.getDestroyTime() != null) {
             json.put("destroyTime", v.getDestroyTime());
         }
+        if (v.getDestroyEventTime() != null) {
+            json.put("destroyEventTime", v.getDestroyEventTime());
+        }
         if (v.getImportJob() != null) {
             json.put("importJob", v.getImportJob());
         }

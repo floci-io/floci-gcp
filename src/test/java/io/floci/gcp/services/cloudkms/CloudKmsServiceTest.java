@@ -6,6 +6,7 @@ import io.floci.gcp.services.cloudkms.model.StoredCryptoKey;
 import io.floci.gcp.services.cloudkms.model.StoredCryptoKeyVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -155,7 +156,110 @@ class CloudKmsServiceTest {
         StoredCryptoKey key = symmetricKey("k1");
         String versionName = key.getName() + "/cryptoKeyVersions/1";
         assertEquals("DESTROY_SCHEDULED", service.destroyCryptoKeyVersion(versionName).getState());
-        assertEquals("DISABLED", service.restoreCryptoKeyVersion(versionName).getState());
+        StoredCryptoKeyVersion restored = service.restoreCryptoKeyVersion(versionName);
+        assertEquals("DISABLED", restored.getState());
+        assertNull(restored.getDestroyTime());
+    }
+
+    @Test
+    void onlyARestoreTakesAVersionOutOfItsScheduledDestruction() {
+        service.createKeyRing(LOCATION, "kr");
+        String versionName = keyDestroyedAfter("scheduled", Duration.ofDays(7)).getName() + "/cryptoKeyVersions/1";
+        String destroyTime = service.destroyCryptoKeyVersion(versionName).getDestroyTime();
+
+        assertFailsPrecondition(() -> service.updateCryptoKeyVersionState(versionName, "ENABLED"));
+        assertFailsPrecondition(() -> service.updateCryptoKeyVersionState(versionName, "DISABLED"));
+        assertFailsPrecondition(() -> service.destroyCryptoKeyVersion(versionName));
+
+        StoredCryptoKeyVersion version = service.getCryptoKeyVersion(versionName);
+        assertEquals("DESTROY_SCHEDULED", version.getState());
+        assertEquals(destroyTime, version.getDestroyTime());
+    }
+
+    @Test
+    void aDestroyedVersionCanBecomePrimaryButCannotEncrypt() {
+        service.createKeyRing(LOCATION, "kr");
+        String key = keyDestroyedAfter("rotated", Duration.ZERO).getName();
+        String second = service.createCryptoKeyVersion(key).getName();
+        service.destroyCryptoKeyVersion(second);
+
+        service.updateCryptoKeyPrimaryVersion(key, "2");
+
+        assertEquals("DESTROYED", service.getCryptoKeyVersion(second).getState());
+        assertEquals(2, service.getCryptoKey(key).getPrimaryVersion());
+        assertFailsPrecondition(() -> service.encrypt(key, new byte[] {1}, new byte[0]));
+    }
+
+    @Test
+    void aDestroyWaitsForAStateUpdateOfTheVersionAndBothLand() throws Exception {
+        CountDownLatch updateReadTheVersion = new CountDownLatch(1);
+        CountDownLatch releaseUpdate = new CountDownLatch(1);
+        service = new CloudKmsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>() {
+                    @Override
+                    public void put(String name, StoredCryptoKeyVersion version) {
+                        if ("DISABLED".equals(version.getState())) {
+                            updateReadTheVersion.countDown();
+                            awaitLatch(releaseUpdate);
+                        }
+                        super.put(name, version);
+                    }
+                }, new InMemoryStorage<>());
+        String version = symmetricKey("raced").getName() + "/cryptoKeyVersions/1";
+
+        CompletableFuture<StoredCryptoKeyVersion> update = CompletableFuture.supplyAsync(() ->
+                service.updateCryptoKeyVersionState(version, "DISABLED"));
+        assertTrue(updateReadTheVersion.await(10, TimeUnit.SECONDS));
+        runWhileHeld(update, releaseUpdate, () -> service.destroyCryptoKeyVersion(version));
+
+        assertEquals("DESTROY_SCHEDULED", service.getCryptoKeyVersion(version).getState());
+    }
+
+    private static void assertFailsPrecondition(Executable call) {
+        assertEquals("FAILED_PRECONDITION", assertThrows(GcpException.class, call).getGcpStatus());
+    }
+
+    @Test
+    void destroySchedulesTheVersionForTheDestroyScheduledDurationOfItsKey() {
+        assertDestroyTimeIsIn(Duration.ofDays(30), symmetricKey("default"));
+        assertDestroyTimeIsIn(Duration.ofDays(7), keyDestroyedAfter("seven-days", Duration.ofDays(7)));
+    }
+
+    private void assertDestroyTimeIsIn(Duration scheduled, StoredCryptoKey key) {
+        Instant before = Instant.now();
+        StoredCryptoKeyVersion version = service.destroyCryptoKeyVersion(key.getName() + "/cryptoKeyVersions/1");
+        Instant after = Instant.now();
+
+        Instant destroyTime = Instant.parse(version.getDestroyTime());
+        assertFalse(destroyTime.isBefore(before.plus(scheduled)), version.getDestroyTime());
+        assertFalse(destroyTime.isAfter(after.plus(scheduled)), version.getDestroyTime());
+    }
+
+    private StoredCryptoKey keyDestroyedAfter(String id, Duration scheduled) {
+        return service.createCryptoKey(LOCATION + "/keyRings/kr", id, "ENCRYPT_DECRYPT", null, false,
+                new CloudKmsService.CryptoKeyFields(null, null, scheduled, null), false);
+    }
+
+    @Test
+    void aVersionIsDestroyedForGoodOnceItsDestroyTimePasses() {
+        service.createKeyRing(LOCATION, "kr");
+        StoredCryptoKey key = keyDestroyedAfter("now", Duration.ZERO);
+        String versionName = key.getName() + "/cryptoKeyVersions/1";
+        byte[] ciphertext = service.encrypt(key.getName(), new byte[] {1}, new byte[0]).ciphertext();
+        String destroyTime = service.destroyCryptoKeyVersion(versionName).getDestroyTime();
+
+        StoredCryptoKeyVersion listed = service.listCryptoKeyVersions(key.getName()).getFirst();
+        assertEquals("DESTROYED", listed.getState());
+        StoredCryptoKeyVersion destroyed = service.getCryptoKeyVersion(versionName);
+        assertEquals("DESTROYED", destroyed.getState());
+        assertEquals(destroyTime, destroyed.getDestroyEventTime());
+        assertNull(destroyed.getDestroyTime());
+        assertNull(destroyed.getKeyMaterialBase64());
+
+        assertDecryptFailsPrecondition(key, ciphertext);
+        assertFailsPrecondition(() -> service.restoreCryptoKeyVersion(versionName));
+        assertFailsPrecondition(() -> service.updateCryptoKeyVersionState(versionName, "ENABLED"));
+        assertFailsPrecondition(() -> service.destroyCryptoKeyVersion(versionName));
     }
 
     @Test
@@ -390,12 +494,7 @@ class CloudKmsServiceTest {
             @Override
             public boolean isEmpty() {
                 labelsUpdateReadTheKey.countDown();
-                try {
-                    assertTrue(releaseLabelsUpdate.await(10, TimeUnit.SECONDS));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(e);
-                }
+                awaitLatch(releaseLabelsUpdate);
                 return super.isEmpty();
             }
         };
@@ -403,7 +502,21 @@ class CloudKmsServiceTest {
                 service.updateCryptoKey(name,
                         new CloudKmsService.CryptoKeyFields(null, null, null, labels), null, Set.of("labels")));
         assertTrue(labelsUpdateReadTheKey.await(10, TimeUnit.SECONDS));
+        runWhileHeld(labelsUpdate, releaseLabelsUpdate, otherUpdate);
+    }
 
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Requires {@code otherUpdate} to block on a second thread until {@code held} is released. */
+    private static void runWhileHeld(CompletableFuture<?> held, CountDownLatch release, Runnable otherUpdate)
+            throws Exception {
         FutureTask<Void> other = new FutureTask<>(otherUpdate, null);
         Thread otherThread = new Thread(other, "other-update");
         otherThread.start();
@@ -414,11 +527,11 @@ class CloudKmsServiceTest {
                 Thread.onSpinWait();
             }
             assertEquals(Thread.State.BLOCKED, otherThread.getState(),
-                    "the other update must wait for the labels update to release the key");
+                    "the other update must wait for the held one to release the lock");
         } finally {
-            releaseLabelsUpdate.countDown();
+            release.countDown();
         }
-        labelsUpdate.get(10, TimeUnit.SECONDS);
+        held.get(10, TimeUnit.SECONDS);
         other.get(10, TimeUnit.SECONDS);
     }
 

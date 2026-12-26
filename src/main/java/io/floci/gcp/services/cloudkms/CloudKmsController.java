@@ -579,6 +579,9 @@ public class CloudKmsController extends KeyManagementServiceGrpc.KeyManagementSe
         if (stored.getDestroyTime() != null) {
             builder.setDestroyTime(toTimestamp(stored.getDestroyTime()));
         }
+        if (stored.getDestroyEventTime() != null) {
+            builder.setDestroyEventTime(toTimestamp(stored.getDestroyEventTime()));
+        }
         if (stored.getImportJob() != null) {
             builder.setImportJob(stored.getImportJob());
         }

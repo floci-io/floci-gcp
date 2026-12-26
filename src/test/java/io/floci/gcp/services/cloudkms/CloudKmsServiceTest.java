@@ -126,6 +126,31 @@ class CloudKmsServiceTest {
     }
 
     @Test
+    void decryptNeedsTheVersionThatEncryptedToBeEnabled() {
+        StoredCryptoKey key = symmetricKey("k1");
+        String versionName = key.getName() + "/cryptoKeyVersions/1";
+        byte[] plaintext = "x".getBytes(StandardCharsets.UTF_8);
+        byte[] ciphertext = service.encrypt(key.getName(), plaintext, new byte[0]).ciphertext();
+        StoredCryptoKeyVersion v2 = service.createCryptoKeyVersion(key.getName());
+        service.updateCryptoKeyPrimaryVersion(key.getName(), String.valueOf(v2.getVersionNumber()));
+
+        service.updateCryptoKeyVersionState(versionName, "DISABLED");
+        assertDecryptFailsPrecondition(key, ciphertext);
+        service.destroyCryptoKeyVersion(versionName);
+        assertDecryptFailsPrecondition(key, ciphertext);
+
+        service.restoreCryptoKeyVersion(versionName);
+        service.updateCryptoKeyVersionState(versionName, "ENABLED");
+        assertArrayEquals(plaintext, service.decrypt(key.getName(), ciphertext, new byte[0]).plaintext());
+    }
+
+    private void assertDecryptFailsPrecondition(StoredCryptoKey key, byte[] ciphertext) {
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.decrypt(key.getName(), ciphertext, new byte[0]));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+    }
+
+    @Test
     void destroyThenRestoreVersion() {
         StoredCryptoKey key = symmetricKey("k1");
         String versionName = key.getName() + "/cryptoKeyVersions/1";

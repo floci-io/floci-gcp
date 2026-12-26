@@ -8,9 +8,12 @@ import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsResponse;
 import com.google.longrunning.Operation;
+import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Message;
+import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.Value;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -36,6 +39,7 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -45,9 +49,9 @@ import java.util.regex.Pattern;
  * Artifact Registry API v1 ({@code artifactregistry.googleapis.com}): Docker-format standard repositories. Control
  * plane only: no registry serves images, so every operation is already done when it is returned.
  *
- * <p>Invariant: an IAM policy exists only for an existing repository. Every repository mutation runs under this
- * object's monitor. A policy write checks the repository under IAM's lock for that policy, which a repository
- * delete also holds; delete takes the monitor first, and nothing takes the monitor under a policy lock.
+ * <p>Invariant: a repository starts without an IAM policy, and none outlives it. Every repository mutation runs
+ * under this object's monitor. A policy write checks the repository under IAM's lock for that policy, which create
+ * and delete also take, after the monitor; nothing takes the monitor under a policy lock.
  */
 @ApplicationScoped
 public class ArtifactRegistryService {
@@ -64,6 +68,8 @@ public class ArtifactRegistryService {
     private static final Pattern NAME_FILTER =
             Pattern.compile("\\s*name\\s*=\\s*\"([^\"]*)\"\\s*", Pattern.CASE_INSENSITIVE);
 
+    /** No enum value has this number, so it reads as {@code UNRECOGNIZED}. */
+    private static final int UNKNOWN_ENUM_VALUE = -1;
     private static final int MAX_LABELS = 64;
     private static final int MAX_CLEANUP_POLICIES = 10;
     private static final int MAX_CLEANUP_POLICY_ID_LENGTH = 127;
@@ -116,12 +122,14 @@ public class ArtifactRegistryService {
     public synchronized Operation createRepository(String project, String location, String repositoryId, String body) {
         locations.requireLocation(location, LocationCatalog.Kind.REGION, LocationCatalog.Kind.KMS_MULTI_REGION);
         requireRepositoryId(repositoryId, location);
-        Repository.Builder repository = ProtoJson.merge(body, Repository.newBuilder());
+        Repository.Builder repository = parseRequest(body);
         requireSupported(repository);
         String name = "projects/" + project + "/locations/" + location + "/repositories/" + repositoryId;
         if (repositories.get(name).isPresent()) {
             throw GcpException.alreadyExists("Repository already exists: " + name);
         }
+        // One may be left from a version that accepted policies for repositories it did not know.
+        iamService.deletePolicy(name);
         Repository saved = save(repository, name, now());
         // The live API leaves the times and the registry URI out of the operation's response.
         return done(name, "create", saved.toBuilder().clearCreateTime().clearUpdateTime().build());
@@ -157,7 +165,7 @@ public class ArtifactRegistryService {
     public synchronized Repository updateRepository(String name, String body, String updateMask) {
         Repository existing = requireRepository(name);
         Repository.Builder repository = existing.toBuilder();
-        ProtoFieldMasks.merge(ProtoJson.merge(body, Repository.newBuilder()).build(), updateMask, repository);
+        ProtoFieldMasks.merge(parseRequest(body).build(), updateMask, repository);
         requireFixed(repository.getFormat() == Repository.Format.FORMAT_UNSPECIFIED
                 || repository.getFormat() == existing.getFormat(), "format");
         requireFixed(repository.getMode() == Repository.Mode.MODE_UNSPECIFIED
@@ -196,6 +204,23 @@ public class ArtifactRegistryService {
 
     // ── Validation ────────────────────────────────────────────────────────────
 
+    /** The parser drops an enum name its proto classes do not know, so a format or mode it dropped is marked here. */
+    private static Repository.Builder parseRequest(String body) {
+        Repository.Builder repository = ProtoJson.merge(body, Repository.newBuilder());
+        Map<String, Value> sent = ProtoJson.merge(body, Struct.newBuilder()).getFieldsMap();
+        if (isUnknown(sent.get("format"), Repository.Format.getDescriptor())) {
+            repository.setFormatValue(UNKNOWN_ENUM_VALUE);
+        }
+        if (isUnknown(sent.get("mode"), Repository.Mode.getDescriptor())) {
+            repository.setModeValue(UNKNOWN_ENUM_VALUE);
+        }
+        return repository;
+    }
+
+    private static boolean isUnknown(Value sent, EnumDescriptor type) {
+        return sent != null && sent.hasStringValue() && type.findValueByName(sent.getStringValue()) == null;
+    }
+
     private static void requireRepositoryId(String repositoryId, String location) {
         String gcrLocation = repositoryId == null ? null : GCR_REPOSITORY_LOCATIONS.get(repositoryId);
         if (gcrLocation != null) {
@@ -209,19 +234,16 @@ public class ArtifactRegistryService {
 
     /** Sets the default mode, and refuses the formats and modes that floci-gcp does not serve. */
     private static void requireSupported(Repository.Builder repository) {
-        require(repository.getFormat() != Repository.Format.FORMAT_UNSPECIFIED
-                && repository.getFormat() != Repository.Format.UNRECOGNIZED, "repository.format is missing or unknown");
+        require(repository.getFormat() != Repository.Format.FORMAT_UNSPECIFIED, "repository.format is required");
         if (repository.getFormat() != Repository.Format.DOCKER) {
-            throw GcpException.unimplemented(
-                    "Only DOCKER repositories are supported, not " + repository.getFormat());
+            throw GcpException.unimplemented("Only repositories of the format DOCKER are supported");
         }
         if (repository.getMode() == Repository.Mode.MODE_UNSPECIFIED) {
             require(!repository.getDisallowUnspecifiedMode(), "repository.mode is required");
             repository.setMode(Repository.Mode.STANDARD_REPOSITORY);
         }
         if (repository.getMode() != Repository.Mode.STANDARD_REPOSITORY) {
-            throw GcpException.unimplemented(
-                    "Only STANDARD_REPOSITORY repositories are supported, not " + repository.getMode());
+            throw GcpException.unimplemented("Only repositories of the mode STANDARD_REPOSITORY are supported");
         }
     }
 
@@ -257,9 +279,29 @@ public class ArtifactRegistryService {
         }
         Matcher expression = NAME_FILTER.matcher(filter);
         require(expression.matches(), "Invalid filter, only name=\"...\" is supported: " + filter);
-        Pattern pattern = Pattern.compile(
-                Pattern.quote(expression.group(1)).replaceAll("\\*+", "\\\\E.*\\\\Q"), Pattern.CASE_INSENSITIVE);
-        return name -> pattern.matcher(name).matches();
+        String[] parts = expression.group(1).toLowerCase(Locale.ROOT).split("\\*+", -1);
+        return name -> isJoined(name.toLowerCase(Locale.ROOT), parts);
+    }
+
+    /** Whether the name is these parts with anything between them. A regular expression could backtrack for hours. */
+    private static boolean isJoined(String name, String[] parts) {
+        String first = parts[0];
+        String last = parts[parts.length - 1];
+        if (parts.length == 1) {
+            return name.equals(first);
+        }
+        if (!name.startsWith(first)) {
+            return false;
+        }
+        int end = first.length();
+        for (int i = 1; i < parts.length - 1; i++) {
+            int start = name.indexOf(parts[i], end);
+            if (start < 0) {
+                return false;
+            }
+            end = start + parts[i].length();
+        }
+        return name.length() - end >= last.length() && name.endsWith(last);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -297,9 +339,11 @@ public class ArtifactRegistryService {
 
     private static Repository withRegistryUri(Repository repository) {
         String name = repository.getName();
+        // Docker names cannot hold the colon of a domain-scoped project ID, so Google writes it as a slash.
+        String project = GcpResourceNames.parseProject(name).replace(':', '/');
         return repository.toBuilder()
-                .setRegistryUri(GcpResourceNames.parseLocation(name) + "-docker.pkg.dev/"
-                        + GcpResourceNames.parseProject(name) + "/" + GcpResourceNames.lastSegment(name))
+                .setRegistryUri(GcpResourceNames.parseLocation(name) + "-docker.pkg.dev/" + project + "/"
+                        + GcpResourceNames.lastSegment(name))
                 .build();
     }
 

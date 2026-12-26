@@ -18,7 +18,8 @@ class ArtifactRegistryRestIntegrationTest {
     private static final String REPOSITORY = """
             {"format":"DOCKER","mode":"STANDARD_REPOSITORY","description":"one","labels":{"env":"test"},
              "dockerConfig":{"immutableTags":true},
-             "cleanupPolicies":{"old":{"id":"old","action":"DELETE","condition":{"tagState":"ANY","olderThan":"2592000s"}}}}""";
+             "cleanupPolicies":{"old":{"id":"old","action":"DELETE",
+                                       "condition":{"tagState":"ANY","olderThan":"2592000s"}}}}""";
 
     @Test
     void repositoryLifecycle() {
@@ -132,17 +133,20 @@ class ArtifactRegistryRestIntegrationTest {
                 .then().statusCode(200).body("bindings", nullValue());
     }
 
-    /** The live API has no operation list. */
+    /** The live API can only get and cancel an operation. */
     @Test
-    void operationsAreReadButNotListed() {
+    void operationsAreNeitherListedNorDeleted() {
         String parent = parent("ar-operations");
         String operation = createRepository(parent, "app");
 
+        given().header("Host", "artifactregistry.googleapis.com").when().get("/v1/" + parent + "/operations")
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
+        given().header("Host", "eventarc.googleapis.com").when().get("/v1/" + parent + "/operations")
+                .then().statusCode(200).body("operations", nullValue());
+        given().when().delete("/v1/" + operation)
+                .then().statusCode(501).body("error.status", equalTo("UNIMPLEMENTED"));
         given().when().get("/v1/" + operation).then().statusCode(200).body("done", equalTo(true));
-        for (String host : new String[] {"artifactregistry.googleapis.com", "eventarc.googleapis.com"}) {
-            given().header("Host", host).when().get("/v1/" + parent + "/operations")
-                    .then().statusCode(200).body("operations", nullValue());
-        }
+        given().urlEncodingEnabled(false).when().post("/v1/" + operation + ":cancel").then().statusCode(200);
     }
 
     private static String createRepository(String parent, String id) {

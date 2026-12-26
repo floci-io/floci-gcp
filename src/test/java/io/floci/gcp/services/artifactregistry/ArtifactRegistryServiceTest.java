@@ -4,6 +4,9 @@ import com.google.devtools.artifactregistry.v1.ListRepositoriesResponse;
 import com.google.devtools.artifactregistry.v1.Repository;
 import com.google.devtools.artifactregistry.v1.Repository.VulnerabilityScanningConfig.EnablementConfig;
 import com.google.devtools.artifactregistry.v1.Repository.VulnerabilityScanningConfig.EnablementState;
+import com.google.iam.v1.Binding;
+import com.google.iam.v1.Policy;
+import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.longrunning.Operation;
 import com.google.protobuf.Any;
 import com.google.protobuf.Message;
@@ -11,7 +14,10 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
+import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServices;
+import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.operations.LongRunningOperationsService;
 import io.floci.gcp.testing.Gate;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +28,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -34,10 +41,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -49,6 +56,11 @@ class ArtifactRegistryServiceTest {
             {"format":"DOCKER","description":"one","labels":{"env":"test"},"dockerConfig":{"immutableTags":true},
              "kmsKeyName":"projects/p1/locations/us-central1/keyRings/r/cryptoKeys/k"}""";
 
+    private static final SetIamPolicyRequest READER = SetIamPolicyRequest.newBuilder()
+            .setPolicy(Policy.newBuilder().addBindings(Binding.newBuilder()
+                    .setRole("roles/artifactregistry.reader").addMembers("user:a@example.com")))
+            .build();
+
     private ArtifactRegistryService service;
 
     @BeforeEach
@@ -59,8 +71,10 @@ class ArtifactRegistryServiceTest {
     @Test
     void createSetsTheModeAndOutputOnlyFieldsWhateverTheRequestSends() {
         service.createRepository("p1", "us-central1", "app", """
-                {"name":"other","format":"DOCKER","registryUri":"mine","sizeBytes":"5","createTime":"2001-01-01T00:00:00Z",
-                 "vulnerabilityScanningConfig":{"enablementConfig":"INHERITED","enablementState":"SCANNING_ACTIVE"}}""");
+                {"name":"other","format":"DOCKER","registryUri":"mine","sizeBytes":"5",
+                 "createTime":"2001-01-01T00:00:00Z",
+                 "vulnerabilityScanningConfig":{"enablementConfig":"INHERITED",
+                                                "enablementState":"SCANNING_ACTIVE"}}""");
 
         Repository repository = service.getRepository(APP);
         assertEquals(APP, repository.getName());
@@ -103,6 +117,10 @@ class ArtifactRegistryServiceTest {
         assertStatus("INVALID_ARGUMENT",
                 () -> service.updateRepository(APP, "{\"mode\":\"REMOTE_REPOSITORY\"}", null));
         assertStatus("INVALID_ARGUMENT", () -> service.updateRepository(APP, "{\"kmsKeyName\":\"other\"}", "*"));
+        // Values Google has and the published proto classes do not.
+        assertStatus("INVALID_ARGUMENT", () -> service.updateRepository(APP, "{\"format\":\"CONDA\"}", "format"));
+        assertStatus("INVALID_ARGUMENT",
+                () -> service.updateRepository(APP, "{\"mode\":\"AOSS_REPOSITORY\"}", null));
         assertEquals(before, service.getRepository(APP));
 
         // A client may send back what it read, and a full replacement may leave these fields out.
@@ -139,6 +157,9 @@ class ArtifactRegistryServiceTest {
             "{\"format\":\"MAVEN\"}|UNIMPLEMENTED",
             "{\"format\":\"DOCKER\",\"mode\":\"REMOTE_REPOSITORY\"}|UNIMPLEMENTED",
             "{\"format\":\"DOCKER\",\"mode\":\"VIRTUAL_REPOSITORY\"}|UNIMPLEMENTED",
+            "{\"format\":\"CONDA\"}|UNIMPLEMENTED",
+            "{\"format\":\"DOCKER\",\"mode\":\"AOSS_REPOSITORY\"}|UNIMPLEMENTED",
+            "{\"format\":\"DOCKER\",\"mode\":\"VIRTUAL\"}|UNIMPLEMENTED",
             "{}|INVALID_ARGUMENT",
             "{\"format\":\"DOCKER\",\"disallowUnspecifiedMode\":true}|INVALID_ARGUMENT",
             "{\"format\":\"DOCKER\",\"remoteRepositoryConfig\":{\"description\":\"hub\"}}|INVALID_ARGUMENT",
@@ -186,6 +207,15 @@ class ArtifactRegistryServiceTest {
     }
 
     @Test
+    void theRegistryUriOfADomainScopedProjectHasNoColon() {
+        service.createRepository("example.com:p1", "us-central1", "app", DOCKER);
+
+        assertEquals("us-central1-docker.pkg.dev/example.com/p1/app",
+                service.getRepository("projects/example.com:p1/locations/us-central1/repositories/app")
+                        .getRegistryUri());
+    }
+
+    @Test
     void listsStayInTheirProjectAndLocationAndPageInOrder() {
         for (String id : List.of("c", "a", "b")) {
             service.createRepository("p1", "us-central1", id, DOCKER);
@@ -214,9 +244,23 @@ class ArtifactRegistryServiceTest {
         assertEquals(List.of(), filtered("name=\"web\""));
         // A pattern character of the filter is matched as itself.
         assertEquals(List.of(), filtered("name=\"" + PARENT + "/repositories/we.\""));
+        // The parts around a wildcard cannot share characters.
+        assertEquals(List.of("my-app"), filtered("name=\"*/my*-*app\""));
+        assertEquals(List.of(), filtered("name=\"*/my-app*app\""));
         assertStatus("INVALID_ARGUMENT", () -> filtered("format=DOCKER"));
         assertStatus("INVALID_ARGUMENT",
                 () -> service.listRepositories("p1", "us-central1", 0, null, null, "create_time"));
+    }
+
+    @Test
+    void aFilterWithManyWildcardsCannotStallTheRequest() {
+        service.createRepository("p1", "us-central1", "a".repeat(63), DOCKER);
+        String wildcards = "*a".repeat(30);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            assertEquals(List.of("a".repeat(63)), filtered("name=\"" + wildcards + "*\""));
+            assertEquals(List.of(), filtered("name=\"" + wildcards + "*b\""));
+        });
     }
 
     @Test
@@ -264,6 +308,62 @@ class ArtifactRegistryServiceTest {
         assertTrue(repositories.isEmpty());
     }
 
+    @Test
+    void aPolicyCannotBeSetOnARepositoryBeingDeleted() throws Exception {
+        Gate gate = new Gate();
+        StorageBackend<String, StoredPolicy> policies = new InMemoryStorage<>();
+        service = service(new InMemoryStorage<>() {
+            @Override
+            public void delete(String key) {
+                gate.pass();
+                super.delete(key);
+            }
+        }, policies);
+        service.createRepository("p1", "us-central1", "app", DOCKER);
+
+        FutureTask<Operation> delete = new FutureTask<>(() -> service.deleteRepository(APP));
+        FutureTask<Policy> write = new FutureTask<>(() -> service.setIamPolicy(APP, READER));
+        gate.runSecondWhileFirstIsInside(delete, write);
+
+        delete.get(10, TimeUnit.SECONDS);
+        assertFailed("NOT_FOUND", write);
+        assertTrue(policies.isEmpty());
+    }
+
+    @Test
+    void aDeleteRemovesThePolicyBeingSet() throws Exception {
+        Gate gate = new Gate();
+        StorageBackend<String, StoredPolicy> policies = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, StoredPolicy value) {
+                gate.pass();
+                super.put(key, value);
+            }
+        };
+        service = service(new InMemoryStorage<>(), policies);
+        service.createRepository("p1", "us-central1", "app", DOCKER);
+
+        FutureTask<Policy> write = new FutureTask<>(() -> service.setIamPolicy(APP, READER));
+        FutureTask<Operation> delete = new FutureTask<>(() -> service.deleteRepository(APP));
+        gate.runSecondWhileFirstIsInside(write, delete);
+
+        assertEquals(1, write.get(10, TimeUnit.SECONDS).getBindingsCount());
+        delete.get(10, TimeUnit.SECONDS);
+        assertTrue(policies.isEmpty());
+    }
+
+    @Test
+    void aNewRepositoryDoesNotGetAPolicyLeftUnderItsName() {
+        IamService iam = IamServices.inMemory();
+        // As a version without Artifact Registry stored it, with nothing to check the resource.
+        iam.setPolicy(APP, IamPolicyCodec.toStoredPolicy(READER.getPolicy()));
+        service = service(new InMemoryStorage<>(), iam);
+
+        service.createRepository("p1", "us-central1", "app", DOCKER);
+
+        assertEquals(0, service.getIamPolicy(APP).getBindingsCount());
+    }
+
     private void create(String id, String mapField, int entries, String value) {
         String map = IntStream.range(0, entries).mapToObj(i -> "\"k" + i + "\":" + value)
                 .collect(Collectors.joining(",", "{", "}"));
@@ -281,18 +381,26 @@ class ArtifactRegistryServiceTest {
     }
 
     private static ArtifactRegistryService service(StorageBackend<String, String> repositories) {
+        return service(repositories, IamServices.inMemory());
+    }
+
+    private static ArtifactRegistryService service(StorageBackend<String, String> repositories,
+                                                   StorageBackend<String, StoredPolicy> policies) {
+        return service(repositories,
+                IamServices.withStores(new InMemoryStorage<>(), new InMemoryStorage<>(), policies));
+    }
+
+    private static ArtifactRegistryService service(StorageBackend<String, String> repositories, IamService iam) {
         LongRunningOperationsService operations = mock(LongRunningOperationsService.class);
         when(operations.done(anyString(), any(Message.class), any(Message.class)))
                 .thenAnswer(call -> Operation.newBuilder()
                         .setDone(true)
                         .setResponse(Any.pack(call.getArgument(1, Message.class)))
                         .build());
-        IamService iam = mock(IamService.class);
-        doAnswer(call -> {
-            call.getArgument(1, Runnable.class).run();
-            return null;
-        }).when(iam).deleteResourceAndPolicy(anyString(), any());
-        return new ArtifactRegistryService(repositories, operations, iam, LocationCatalog.lenient(), null, null);
+        ArtifactRegistryService service =
+                new ArtifactRegistryService(repositories, operations, iam, LocationCatalog.lenient(), null, null);
+        service.registerPolicyResolver();
+        return service;
     }
 
     private static void assertStatus(String status, Executable call) {

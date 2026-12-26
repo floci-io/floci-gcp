@@ -20,7 +20,10 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-/** The Artifact Registry v1 REST routes. The ID and mask are read by their JSON name or, as Terraform sends the ID, their proto name. */
+/**
+ * The Artifact Registry v1 REST routes. The ID and mask are read by their JSON name or, as Terraform sends the ID,
+ * their proto name.
+ */
 @Path("/v1/projects/{project}/locations/{location}/repositories")
 @ApplicationScoped
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)

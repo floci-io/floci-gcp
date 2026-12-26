@@ -12,7 +12,7 @@ import java.util.Optional;
 
 /**
  * Artifact Registry's operations on the shared v1 route: those whose metadata is its {@code OperationMetadata}.
- * Its API can get and cancel an operation but not list them, so none are listed.
+ * Its API can get and cancel an operation, but neither list nor delete one.
  */
 @ApplicationScoped
 public class ArtifactRegistryOperationsProvider implements LocationOperationsV1Provider {
@@ -37,11 +37,6 @@ public class ArtifactRegistryOperationsProvider implements LocationOperationsV1P
     @Override
     public Optional<String> find(String name) {
         return operations.find(name).filter(ArtifactRegistryOperationsProvider::isOwn).map(ProtoJson::print);
-    }
-
-    @Override
-    public void delete(String name) {
-        operations.delete(name);
     }
 
     @Override

@@ -1,5 +1,7 @@
 package io.floci.gcp.services.operations;
 
+import io.floci.gcp.core.common.GcpException;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -30,15 +32,17 @@ public interface LocationOperationsV1Provider {
     Optional<String> find(String name);
 
     /**
-     * Every operation this API owns under {@code projects/{project}/locations/{location}}; none for an API
-     * that has no operation list.
+     * Every operation this API owns under {@code projects/{project}/locations/{location}}. An API without this
+     * method keeps the default, the answer operations.proto gives for it.
      */
     default List<Entry> list(String project, String location) {
-        return List.of();
+        throw GcpException.unimplemented("The " + api() + " API cannot list operations");
     }
 
-    /** Called only for an operation {@link #find} returned. */
-    void delete(String name);
+    /** Called only for an operation {@link #find} returned. The default is for an API without this method. */
+    default void delete(String name) {
+        throw GcpException.unimplemented("The " + api() + " API cannot delete operations");
+    }
 
     /** Called only for an operation {@link #find} returned; cancellation is best effort (operations.proto). */
     void cancel(String name);

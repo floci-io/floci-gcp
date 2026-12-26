@@ -132,15 +132,17 @@ class ArtifactRegistryRestIntegrationTest {
                 .then().statusCode(200).body("bindings", nullValue());
     }
 
+    /** The live API has no operation list. */
     @Test
-    void operationsAreListedForTheArtifactRegistryHostOnly() {
+    void operationsAreReadButNotListed() {
         String parent = parent("ar-operations");
         String operation = createRepository(parent, "app");
 
-        given().header("Host", "artifactregistry.googleapis.com").when().get("/v1/" + parent + "/operations")
-                .then().statusCode(200).body("operations.name", contains(operation));
-        given().header("Host", "eventarc.googleapis.com").when().get("/v1/" + parent + "/operations")
-                .then().statusCode(200).body("operations", nullValue());
+        given().when().get("/v1/" + operation).then().statusCode(200).body("done", equalTo(true));
+        for (String host : new String[] {"artifactregistry.googleapis.com", "eventarc.googleapis.com"}) {
+            given().header("Host", host).when().get("/v1/" + parent + "/operations")
+                    .then().statusCode(200).body("operations", nullValue());
+        }
     }
 
     private static String createRepository(String parent, String id) {

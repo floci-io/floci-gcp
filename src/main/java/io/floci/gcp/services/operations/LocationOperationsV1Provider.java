@@ -29,8 +29,13 @@ public interface LocationOperationsV1Provider {
     /** The operation as REST JSON, when this API owns it. */
     Optional<String> find(String name);
 
-    /** Every operation this API owns under {@code projects/{project}/locations/{location}}. */
-    List<Entry> list(String project, String location);
+    /**
+     * Every operation this API owns under {@code projects/{project}/locations/{location}}; none for an API
+     * that has no operation list.
+     */
+    default List<Entry> list(String project, String location) {
+        return List.of();
+    }
 
     /** Called only for an operation {@link #find} returned. */
     void delete(String name);

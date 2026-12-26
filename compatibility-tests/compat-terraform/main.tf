@@ -143,6 +143,42 @@ resource "google_cloud_run_v2_service" "compat" {
   ]
 }
 
+# ── Artifact Registry ─────────────────────────────────────────────────────────
+resource "google_artifact_registry_repository" "compat" {
+  repository_id = "floci-compat-images"
+  location      = var.region
+  format        = "DOCKER"
+  description   = "floci-gcp compat repository"
+
+  labels = {
+    env = "compat-test"
+  }
+
+  docker_config {
+    immutable_tags = true
+  }
+
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      tag_state  = "ANY"
+      older_than = "30d"
+    }
+  }
+}
+
+resource "google_artifact_registry_repository_iam_member" "reader" {
+  repository = google_artifact_registry_repository.compat.name
+  location   = google_artifact_registry_repository.compat.location
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.compat.email}"
+}
+
+output "artifact_registry_uri" {
+  value = google_artifact_registry_repository.compat.registry_uri
+}
+
 # ── Cloud SQL for PostgreSQL ─────────────────────────────────────────────────
 resource "google_sql_database_instance" "compat" {
   name             = "floci-compat-postgres"

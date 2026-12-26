@@ -323,6 +323,33 @@ setup() {
     assert_output '{}'
 }
 
+# ── Artifact Registry Spot Checks ────────────────────────────────────────────
+
+@test "OpenTofu: Artifact Registry repository created with its registry URI" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/locations/us-central1/repositories/floci-compat-images-tofu"
+    assert_success
+    assert_output --partial '"format":"DOCKER"'
+    assert_output --partial '"immutableTags":true'
+    assert_output --partial '"olderThan":"2592000s"'
+    assert_equal "$(tofu output -raw artifact_registry_uri)" \
+        "us-central1-docker.pkg.dev/${FLOCI_PROJECT}/floci-compat-images-tofu"
+}
+
+@test "OpenTofu: Artifact Registry IAM policy holds reader grant" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/locations/us-central1/repositories/floci-compat-images-tofu:getIamPolicy")
+    [[ "$result" == *'roles/artifactregistry.reader'* ]]
+    [[ "$result" == *'floci-compat-sa-tofu@'* ]]
+}
+
+@test "OpenTofu: Artifact Registry plans no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_artifact_registry_repository.compat \
+        -target=google_artifact_registry_repository_iam_member.reader \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # ── Cloud SQL Spot Checks ────────────────────────────────────────────────────
 
 @test "OpenTofu: Cloud SQL PostgreSQL instance created" {

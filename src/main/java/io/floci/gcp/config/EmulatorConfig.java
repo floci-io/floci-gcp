@@ -251,6 +251,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         CloudFtpServiceConfig cloudftp();
 
+        ArtifactRegistryServiceConfig artifactregistry();
+
         FirebaseAuthServiceConfig firebaseauth();
 
         BigQueryServiceConfig bigquery();
@@ -353,6 +355,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface CloudFtpServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ArtifactRegistryServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

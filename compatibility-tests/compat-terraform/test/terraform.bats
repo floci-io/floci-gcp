@@ -325,6 +325,33 @@ setup() {
     assert_output '{}'
 }
 
+# ── Artifact Registry Spot Checks ────────────────────────────────────────────
+
+@test "Terraform: Artifact Registry repository created with its registry URI" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/locations/us-central1/repositories/floci-compat-images"
+    assert_success
+    assert_output --partial '"format":"DOCKER"'
+    assert_output --partial '"immutableTags":true'
+    assert_output --partial '"olderThan":"2592000s"'
+    assert_equal "$(terraform output -raw artifact_registry_uri)" \
+        "us-central1-docker.pkg.dev/${FLOCI_PROJECT}/floci-compat-images"
+}
+
+@test "Terraform: Artifact Registry IAM policy holds reader grant" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/locations/us-central1/repositories/floci-compat-images:getIamPolicy")
+    [[ "$result" == *'roles/artifactregistry.reader'* ]]
+    [[ "$result" == *'floci-compat-sa@'* ]]
+}
+
+@test "Terraform: Artifact Registry plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_artifact_registry_repository.compat \
+        -target=google_artifact_registry_repository_iam_member.reader \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 # ── Cloud SQL Spot Checks ────────────────────────────────────────────────────
 
 @test "Terraform: Cloud SQL PostgreSQL instance created" {

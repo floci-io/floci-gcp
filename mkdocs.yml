@@ -101,6 +101,7 @@ nav:
     - Service Networking: services/service-networking.md
     - Cloud DNS: services/cloud-dns.md
     - Cloud FTP: services/cloud-ftp.md
+    - Artifact Registry: services/artifact-registry.md
     - Firebase Auth: services/firebase-auth.md
     - BigQuery: services/bigquery.md
   - Contributing:

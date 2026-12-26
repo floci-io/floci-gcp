@@ -219,6 +219,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | Observability | Cloud Logging, Cloud Monitoring |
 | DNS | Cloud DNS managed zones, record sets and changes |
 | File transfer | Cloud FTP servers and users (control plane only) |
+| Artifact management | Artifact Registry Docker repositories (control plane only) |
 | API management | Service Usage, Cloud Resource Manager v1 projects (create/get/list/update/delete, IAM policy mixins), Cloud Billing project billing info, Cloud Billing budgets |
 
 <details>
@@ -242,6 +243,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | **[Cloud Run](docs/services/cloud-run.md)** | REST JSON | Services and revisions, Jobs with executions and tasks, Worker Pools with revisions, Instances with `:start`/`:stop`; IAM policies, long-running operations; Docker-backed invocation, job runs, worker replicas and instances on by default (set `FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true` for control plane only) |
 | **Eventarc** | REST JSON | Trigger CRUD (`eventarc.googleapis.com` v1); delivers CloudEvents from Pub/Sub publishes and GCS object events to Cloud Run and HTTP endpoint destinations |
 | **[Cloud FTP](docs/services/cloud-ftp.md)** | REST JSON | SFTP servers and users (`ftp.googleapis.com` v1): masked updates, `:start`/`:stop`, long-running operations; backs Terraform `google_storage_ftp_server` and `google_storage_ftp_user`; control plane only, no SFTP endpoint |
+| **[Artifact Registry](docs/services/artifact-registry.md)** | REST JSON | Docker repositories (`artifactregistry.googleapis.com` v1): masked updates, name filter, IAM policies, long-running operations; backs Terraform `google_artifact_registry_repository`; control plane only, no push or pull |
 | **Cloud Functions** | REST JSON | Functions (including masked updates), IAM policies, source upload URL generation, long-running operations; control plane only, no runtime invocation |
 | **Cloud SQL for PostgreSQL and MySQL** | REST JSON | Instance, database, and user lifecycle (PostgreSQL 15 to 18, MySQL 8.0 and 8.4); long-running operations; Docker-backed data plane by default, with mock mode for control-plane-only use |
 | **Cloud Tasks** | gRPC + REST JSON | Queues (rate limits, retry config, logging config, HTTP target and App Engine routing override, masked updates, pause/resume/purge), tasks (HTTP and App Engine targets, schedule time), `RunTask`; control plane only, tasks are tracked but not dispatched |

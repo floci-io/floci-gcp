@@ -21,9 +21,9 @@ import java.util.Set;
 /**
  * The {@code google.cloud.location.Locations} mixin shared by every regional API. On a single
  * port the API is only known from the request host. Service-specific {@code LocationMetadata}
- * (KMS, Cloud Functions) is added only when the first host label names that API; KMS's
- * {@code global} and multi-region locations are also listed when no API can be identified, so
- * SDKs pointed at the emulator, and gRPC callers, can resolve them.
+ * (KMS, Cloud Functions) is added only when the first host label names that API; the
+ * {@code global} (KMS) and multi-region (KMS, Artifact Registry) locations are also listed when no
+ * API can be identified, so SDKs pointed at the emulator, and gRPC callers, can resolve them.
  */
 @ApplicationScoped
 public class LocationsService {
@@ -31,10 +31,11 @@ public class LocationsService {
     static final String REGION_LABEL = "cloud.googleapis.com/region";
     static final String KMS_API = "cloudkms";
     static final String FUNCTIONS_API = "cloudfunctions";
+    static final String ARTIFACT_REGISTRY_API = "artifactregistry";
     // First host labels of the APIs that serve this mixin. Any other host (an emulator endpoint
     // such as localhost) and every gRPC call identify no API, so they get the union of locations.
     static final Set<String> MIXIN_APIS = Set.of("cloudkms", "cloudfunctions", "cloudtasks",
-            "cloudscheduler", "secretmanager", "eventarc", "managedkafka", "run", "ftp");
+            "cloudscheduler", "secretmanager", "eventarc", "managedkafka", "run", "ftp", "artifactregistry");
 
     private final LocationCatalog catalog;
     private final GrpcServerManager grpcServerManager;
@@ -93,8 +94,11 @@ public class LocationsService {
 
     private List<String> locationIds(String api) {
         List<String> ids = new ArrayList<>(catalog.regions());
-        if (KMS_API.equals(api) || api == null || !MIXIN_APIS.contains(api)) {
+        boolean kmsOrUnknown = KMS_API.equals(api) || api == null || !MIXIN_APIS.contains(api);
+        if (kmsOrUnknown) {
             ids.add(LocationCatalog.GLOBAL);
+        }
+        if (kmsOrUnknown || ARTIFACT_REGISTRY_API.equals(api)) {
             ids.addAll(List.of("asia", "europe", "us"));
         }
         return ids;

@@ -96,4 +96,6 @@ provider "google" {
 
   # Cloud DNS keeps its real /dns/v1/ base path.
   dns_custom_endpoint = "${var.endpoint}/dns/v1/"
+
+  artifact_registry_custom_endpoint = "${var.endpoint}/v1/"
 }

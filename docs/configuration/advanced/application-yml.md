@@ -164,6 +164,8 @@ floci-gcp:
       enabled: true
     cloudftp:
       enabled: true
+    artifactregistry:
+      enabled: true
     firebaseauth:
       enabled: true
     # docker-network:                 # shared Docker network for all spawned sidecars (FLOCI_GCP_DOCKER_NETWORK)

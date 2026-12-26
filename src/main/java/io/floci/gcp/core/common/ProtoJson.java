@@ -9,6 +9,7 @@ import com.google.cloud.run.v2.Execution;
 import com.google.cloud.run.v2.Instance;
 import com.google.cloud.run.v2.Job;
 import com.google.cloud.run.v2.WorkerPool;
+import com.google.devtools.artifactregistry.v1.Repository;
 import com.google.iam.v1.logging.AuditData;
 import com.google.longrunning.ListOperationsResponse;
 import com.google.longrunning.Operation;
@@ -52,6 +53,8 @@ public final class ProtoJson {
             .add(Server.getDescriptor())
             .add(User.getDescriptor())
             .add(com.google.cloud.ftp.v1.OperationMetadata.getDescriptor())
+            .add(Repository.getDescriptor())
+            .add(com.google.devtools.artifactregistry.v1.OperationMetadata.getDescriptor())
             .add(com.google.api.serviceusage.v1.Service.getDescriptor())
             .add(com.google.api.serviceusage.v1.EnableServiceResponse.getDescriptor())
             .add(com.google.api.serviceusage.v1.DisableServiceResponse.getDescriptor())

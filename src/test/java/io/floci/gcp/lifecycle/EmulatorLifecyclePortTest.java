@@ -12,7 +12,13 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,6 +66,45 @@ class EmulatorLifecyclePortTest {
         assertEquals(InitLifecycleState.StartupSeedingState.FAILED, state.getStartupSeedingState());
         assertFalse(state.isStartCompleted());
         assertFalse(state.isReadyCompleted());
+    }
+
+    @Test
+    void failedStartupLogsTheReason() {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        IllegalStateException failure = new IllegalStateException("Invalid startup file");
+        StartupSeeder seeder = mock(StartupSeeder.class);
+        doThrow(failure).when(seeder).seed();
+        EmulatorLifecycle lifecycle = new EmulatorLifecycle(mock(StorageFactory.class), null, config,
+                mock(InitializationHooksRunner.class), new InitLifecycleState(),
+                mock(PersistentPathValidator.class), null, null, seeder);
+
+        List<Throwable> logged = new CopyOnWriteArrayList<>();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.SEVERE.intValue()) {
+                    logged.add(record.getThrown());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(EmulatorLifecycle.class.getName());
+        logger.addHandler(capture);
+        try {
+            assertThrows(IllegalStateException.class, () -> lifecycle.onStart(null));
+        } finally {
+            logger.removeHandler(capture);
+        }
+
+        assertEquals(List.of(failure), logged);
     }
 
     private static EmulatorLifecycle lifecycleWith(boolean tlsEnabled, int publicPort) {

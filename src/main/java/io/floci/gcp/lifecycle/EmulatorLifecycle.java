@@ -78,6 +78,8 @@ public class EmulatorLifecycle {
         } catch (RuntimeException | Error failure) {
             initLifecycleState.markStartupSeedingFailed();
             resourcesLoaded.completeExceptionally(failure);
+            // Quarkus reports the rethrown failure after logging has shut down, so it can get lost.
+            LOG.error("Startup failed, shutting down", failure);
             throw failure;
         }
 

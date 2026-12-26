@@ -65,7 +65,9 @@ provider "google" {
   `asia`.
 - A repository holds at most 64 labels and 10 cleanup policies. Cleanup policies are stored and never run.
 - `registryUri` is the address the live API gives, such as `us-central1-docker.pkg.dev/my-project/app`. Nothing
-  in floci-gcp answers there.
+  in floci-gcp answers there. For the `gcr.io` names it has the same form, such as
+  `us-docker.pkg.dev/my-project/gcr.io`. That is how gcloud builds the address, not a captured answer of the live
+  API.
 - Output-only fields sent in a request are ignored. `vulnerabilityScanningConfig.enablementState` is always
   `SCANNING_DISABLED`, with the reason the live API gives when the Container Scanning API is not enabled.
 - As in the live API, the response of a create operation has no `createTime`, `updateTime` or `registryUri`, and

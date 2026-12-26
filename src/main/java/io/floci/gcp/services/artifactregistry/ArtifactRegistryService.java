@@ -54,7 +54,8 @@ public class ArtifactRegistryService {
 
     private static final Logger LOG = Logger.getLogger(ArtifactRegistryService.class);
 
-    private static final Pattern REPOSITORY_ID = Pattern.compile("[a-z]([a-z0-9-]*[a-z0-9])?");
+    /** The characters are gcloud's rule. The limit of 63 is AIP-122's: Artifact Registry documents none. */
+    private static final Pattern REPOSITORY_ID = Pattern.compile("[a-z]([a-z0-9-]{0,61}[a-z0-9])?");
     /** The repositories that host gcr.io names, each allowed in one multi-region only. */
     private static final Map<String, String> GCR_REPOSITORY_LOCATIONS = Map.of(
             "gcr.io", "us", "us.gcr.io", "us", "eu.gcr.io", "europe", "asia.gcr.io", "asia");
@@ -225,6 +226,9 @@ public class ArtifactRegistryService {
     }
 
     private static void validate(Repository.Builder repository) {
+        require(!repository.hasRemoteRepositoryConfig() && !repository.hasVirtualRepositoryConfig(),
+                "A standard repository cannot have a remote_repository_config or a virtual_repository_config");
+        require(!repository.hasMavenConfig(), "A DOCKER repository cannot have a maven_config");
         require(repository.getLabelsCount() <= MAX_LABELS, "A repository can have at most " + MAX_LABELS + " labels");
         repository.getLabelsMap().forEach((key, value) ->
                 require(LABEL_KEY.matcher(key).matches() && LABEL_VALUE.matcher(value).matches(),

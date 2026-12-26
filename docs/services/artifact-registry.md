@@ -24,8 +24,7 @@ Under `/v1/projects/{project}/locations/{location}`:
 | `DELETE` | `/repositories/{repository}` | Returns an operation |
 | `GET` | `/repositories/{repository}:getIamPolicy` | |
 | `POST` | `/repositories/{repository}:setIamPolicy`, `:testIamPermissions` | |
-| `GET`, `DELETE` | `/operations/{operation}` | Also `POST /operations/{operation}:cancel` |
-| `GET` | `/operations` | Lists Artifact Registry's operations when the host is `artifactregistry.googleapis.com` |
+| `GET` | `/operations/{operation}` | Also `POST /operations/{operation}:cancel` |
 
 `updateMask=*` replaces the whole resource, as [AIP-134](https://google.aip.dev/134) requires.
 `repositoryId` and `updateMask` are also read as `repository_id` (which Terraform sends) and `update_mask`.
@@ -58,9 +57,12 @@ provider "google" {
 
 - `format` must be `DOCKER`, and `mode` must be `STANDARD_REPOSITORY`, which is also the default. Other formats
   and modes answer `UNIMPLEMENTED`. With `disallowUnspecifiedMode`, a create without a mode is refused.
+- The settings of another mode or format, `remoteRepositoryConfig`, `virtualRepositoryConfig` and `mavenConfig`,
+  are refused on create and update.
 - `format`, `mode` and `kmsKeyName` cannot change after creation.
-- A repository ID has lowercase letters, digits and hyphens, starts with a letter and ends with a letter or
-  digit. `gcr.io` and `us.gcr.io` are allowed in `us`, `eu.gcr.io` in `europe` and `asia.gcr.io` in `asia`.
+- A repository ID has at most 63 lowercase letters, digits and hyphens, starts with a letter and ends with a
+  letter or digit. `gcr.io` and `us.gcr.io` are allowed in `us`, `eu.gcr.io` in `europe` and `asia.gcr.io` in
+  `asia`.
 - A repository holds at most 64 labels and 10 cleanup policies. Cleanup policies are stored and never run.
 - `registryUri` is the address the live API gives, such as `us-central1-docker.pkg.dev/my-project/app`. Nothing
   in floci-gcp answers there.
@@ -80,7 +82,9 @@ provider "google" {
 - `platformLogsConfig` and `maxSizeBytes` are dropped on create. Google's published protobuf classes, which
   floci-gcp builds on, do not have the fields yet.
 - The messages of validation errors are floci-gcp's own, and so is the `INVALID_ARGUMENT` status for changing a
-  fixed field and for going over a limit: Google documents the rules, not the errors.
+  fixed field, for going over a limit and for the settings of another mode or format: Google does not document
+  these errors. The limit of 63 characters for a repository ID is the general one of
+  [AIP-122](https://google.aip.dev/122), since Artifact Registry documents none.
 - The Cloud KMS key is stored as given and not checked for existence.
 - IAM is not evaluated for Artifact Registry calls with
   `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`.

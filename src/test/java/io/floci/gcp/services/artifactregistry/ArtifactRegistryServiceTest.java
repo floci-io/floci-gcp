@@ -117,6 +117,18 @@ class ArtifactRegistryServiceTest {
     }
 
     @Test
+    void anUpdateCannotAddSettingsOfAnotherModeOrFormat() {
+        service.createRepository("p1", "us-central1", "app", DOCKER);
+        Repository before = service.getRepository(APP);
+
+        for (String setting : List.of("remoteRepositoryConfig", "virtualRepositoryConfig", "mavenConfig")) {
+            assertStatus("INVALID_ARGUMENT",
+                    () -> service.updateRepository(APP, "{\"" + setting + "\":{}}", setting));
+        }
+        assertEquals(before, service.getRepository(APP));
+    }
+
+    @Test
     void anUnknownMaskPathIsRefused() {
         service.createRepository("p1", "us-central1", "app", DOCKER);
         assertStatus("INVALID_ARGUMENT", () -> service.updateRepository(APP, "{}", "noSuchField"));
@@ -129,6 +141,9 @@ class ArtifactRegistryServiceTest {
             "{\"format\":\"DOCKER\",\"mode\":\"VIRTUAL_REPOSITORY\"}|UNIMPLEMENTED",
             "{}|INVALID_ARGUMENT",
             "{\"format\":\"DOCKER\",\"disallowUnspecifiedMode\":true}|INVALID_ARGUMENT",
+            "{\"format\":\"DOCKER\",\"remoteRepositoryConfig\":{\"description\":\"hub\"}}|INVALID_ARGUMENT",
+            "{\"format\":\"DOCKER\",\"virtualRepositoryConfig\":{}}|INVALID_ARGUMENT",
+            "{\"format\":\"DOCKER\",\"mavenConfig\":{\"versionPolicy\":\"RELEASE\"}}|INVALID_ARGUMENT",
             "{\"format\":\"DOCKER\",\"labels\":{\"Upper\":\"x\"}}|INVALID_ARGUMENT",
             "{\"format\":\"DOCKER\",\"labels\":{\"key\":\"has space\"}}|INVALID_ARGUMENT"})
     void unsupportedAndInvalidRepositoriesAreRefused(String body, String status) {
@@ -151,6 +166,13 @@ class ArtifactRegistryServiceTest {
     @ValueSource(strings = {"", "App", "1app", "app-", "my_app", "my.app", "gcr.io"})
     void invalidRepositoryIdsAreRefused(String id) {
         assertStatus("INVALID_ARGUMENT", () -> service.createRepository("p1", "us-central1", id, DOCKER));
+    }
+
+    @Test
+    void repositoryIdsHaveAtMost63Characters() {
+        service.createRepository("p1", "us-central1", "a".repeat(63), DOCKER);
+        assertStatus("INVALID_ARGUMENT",
+                () -> service.createRepository("p1", "us-central1", "a".repeat(64), DOCKER));
     }
 
     @Test

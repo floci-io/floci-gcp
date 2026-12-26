@@ -7,9 +7,11 @@ import com.google.cloud.kms.v1.CryptoKey;
 import com.google.cloud.kms.v1.CryptoKeyVersion;
 import com.google.cloud.kms.v1.CryptoKeyVersionTemplate;
 import com.google.cloud.kms.v1.DecryptRequest;
+import com.google.cloud.kms.v1.DestroyCryptoKeyVersionRequest;
 import com.google.cloud.kms.v1.Digest;
 import com.google.cloud.kms.v1.EncryptRequest;
 import com.google.cloud.kms.v1.GetCryptoKeyRequest;
+import com.google.cloud.kms.v1.GetCryptoKeyVersionRequest;
 import com.google.cloud.kms.v1.GetPublicKeyRequest;
 import com.google.cloud.kms.v1.KeyManagementServiceGrpc;
 import com.google.cloud.kms.v1.MacSignRequest;
@@ -267,6 +269,28 @@ class CloudKmsGrpcIntegrationTest {
         assertEquals(Durations.fromDays(30), plain.getDestroyScheduledDuration());
         assertFalse(plain.hasRotationPeriod());
         assertFalse(plain.hasNextRotationTime());
+    }
+
+    @Test
+    void aDestroyedVersionReportsItsDestroyEventTimeInsteadOfItsDestroyTime() {
+        kms.createKeyRing(CreateKeyRingRequest.newBuilder().setParent(LOCATION).setKeyRingId("destroy-ring").build());
+        String version = kms.createCryptoKey(CreateCryptoKeyRequest.newBuilder()
+                .setParent(LOCATION + "/keyRings/destroy-ring").setCryptoKeyId("now")
+                .setCryptoKey(CryptoKey.newBuilder().setPurpose(CryptoKey.CryptoKeyPurpose.ENCRYPT_DECRYPT)
+                        .setDestroyScheduledDuration(Durations.ZERO))
+                .build()).getPrimary().getName();
+
+        CryptoKeyVersion scheduled = kms.destroyCryptoKeyVersion(
+                DestroyCryptoKeyVersionRequest.newBuilder().setName(version).build());
+        assertEquals(CryptoKeyVersion.CryptoKeyVersionState.DESTROY_SCHEDULED, scheduled.getState());
+        assertTrue(scheduled.hasDestroyTime());
+        assertFalse(scheduled.hasDestroyEventTime());
+
+        CryptoKeyVersion destroyed = kms.getCryptoKeyVersion(
+                GetCryptoKeyVersionRequest.newBuilder().setName(version).build());
+        assertEquals(CryptoKeyVersion.CryptoKeyVersionState.DESTROYED, destroyed.getState());
+        assertEquals(scheduled.getDestroyTime(), destroyed.getDestroyEventTime());
+        assertFalse(destroyed.hasDestroyTime());
     }
 
     @Test

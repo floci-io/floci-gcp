@@ -12,6 +12,7 @@ public class StoredCryptoKeyVersion {
     private String createTime;
     private String generateTime;
     private String destroyTime;
+    private String destroyEventTime;
     private String importJob;
     private String importTime;
     private String importFailureReason;
@@ -53,6 +54,9 @@ public class StoredCryptoKeyVersion {
 
     public String getDestroyTime() { return destroyTime; }
     public void setDestroyTime(String destroyTime) { this.destroyTime = destroyTime; }
+
+    public String getDestroyEventTime() { return destroyEventTime; }
+    public void setDestroyEventTime(String destroyEventTime) { this.destroyEventTime = destroyEventTime; }
 
     public String getImportJob() { return importJob; }
     public void setImportJob(String importJob) { this.importJob = importJob; }

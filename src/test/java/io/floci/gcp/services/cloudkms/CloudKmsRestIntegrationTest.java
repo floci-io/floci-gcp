@@ -85,6 +85,50 @@ class CloudKmsRestIntegrationTest {
     }
 
     @Test
+    void decryptWithADisabledVersionFailsWithoutThePlaintext() {
+        String key = createKey("decrypt-disabled", "ENCRYPT_DECRYPT", null);
+        String ciphertext = json()
+                .body("{\"plaintext\": \"aGVsbG8=\"}")
+                .when().post(key + ":encrypt")
+                .then().statusCode(200)
+                .extract().path("ciphertext");
+        json().queryParam("updateMask", "state").body("{\"state\": \"DISABLED\"}")
+                .when().patch(key + "/cryptoKeyVersions/1")
+                .then().statusCode(200)
+                .body("state", equalTo("DISABLED"));
+
+        json()
+                .body("{\"ciphertext\": \"" + ciphertext + "\"}")
+                .when().post(key + ":decrypt")
+                .then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"))
+                .body("plaintext", nullValue());
+    }
+
+    @Test
+    void aDestroyedVersionReportsItsDestroyEventTimeInsteadOfItsDestroyTime() {
+        createKey("ring-owner", "ENCRYPT_DECRYPT", null);
+        json().queryParam("cryptoKeyId", "destroy-now")
+                .body("{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"0s\"}")
+                .when().post(KEY_RING + "/cryptoKeys")
+                .then().statusCode(200);
+        String version = KEY_RING + "/cryptoKeys/destroy-now/cryptoKeyVersions/1";
+
+        String destroyTime = json().body("{}")
+                .when().post(version + ":destroy")
+                .then().statusCode(200)
+                .body("state", equalTo("DESTROY_SCHEDULED"))
+                .body("destroyEventTime", nullValue())
+                .extract().path("destroyTime");
+
+        json().when().get(version)
+                .then().statusCode(200)
+                .body("state", equalTo("DESTROYED"))
+                .body("destroyEventTime", equalTo(destroyTime))
+                .body("destroyTime", nullValue());
+    }
+
+    @Test
     void encryptAcceptsEveryProto3JsonFormOfTheChecksum() {
         String key = createKey("encrypt-number", "ENCRYPT_DECRYPT", null);
         for (String crc : List.of("2591144780", "2.59114478e9", "\"2.59114478e9\"", "2591144780.0")) {

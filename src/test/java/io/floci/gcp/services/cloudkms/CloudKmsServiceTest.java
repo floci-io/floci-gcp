@@ -126,11 +126,84 @@ class CloudKmsServiceTest {
     }
 
     @Test
+    void decryptNeedsTheVersionThatEncryptedToBeEnabled() {
+        StoredCryptoKey key = symmetricKey("k1");
+        String versionName = key.getName() + "/cryptoKeyVersions/1";
+        byte[] plaintext = "x".getBytes(StandardCharsets.UTF_8);
+        byte[] ciphertext = service.encrypt(key.getName(), plaintext, new byte[0]).ciphertext();
+        StoredCryptoKeyVersion v2 = service.createCryptoKeyVersion(key.getName());
+        service.updateCryptoKeyPrimaryVersion(key.getName(), String.valueOf(v2.getVersionNumber()));
+
+        service.updateCryptoKeyVersionState(versionName, "DISABLED");
+        assertDecryptFailsPrecondition(key, ciphertext);
+        service.destroyCryptoKeyVersion(versionName);
+        assertDecryptFailsPrecondition(key, ciphertext);
+
+        service.restoreCryptoKeyVersion(versionName);
+        service.updateCryptoKeyVersionState(versionName, "ENABLED");
+        assertArrayEquals(plaintext, service.decrypt(key.getName(), ciphertext, new byte[0]).plaintext());
+    }
+
+    private void assertDecryptFailsPrecondition(StoredCryptoKey key, byte[] ciphertext) {
+        GcpException ex = assertThrows(GcpException.class,
+                () -> service.decrypt(key.getName(), ciphertext, new byte[0]));
+        assertEquals("FAILED_PRECONDITION", ex.getGcpStatus());
+    }
+
+    @Test
     void destroyThenRestoreVersion() {
         StoredCryptoKey key = symmetricKey("k1");
         String versionName = key.getName() + "/cryptoKeyVersions/1";
         assertEquals("DESTROY_SCHEDULED", service.destroyCryptoKeyVersion(versionName).getState());
-        assertEquals("DISABLED", service.restoreCryptoKeyVersion(versionName).getState());
+        StoredCryptoKeyVersion restored = service.restoreCryptoKeyVersion(versionName);
+        assertEquals("DISABLED", restored.getState());
+        assertNull(restored.getDestroyTime());
+    }
+
+    @Test
+    void destroySchedulesTheVersionForTheDestroyScheduledDurationOfItsKey() {
+        assertDestroyTimeIsIn(Duration.ofDays(30), symmetricKey("default"));
+        assertDestroyTimeIsIn(Duration.ofDays(7), keyDestroyedAfter("seven-days", Duration.ofDays(7)));
+    }
+
+    private void assertDestroyTimeIsIn(Duration scheduled, StoredCryptoKey key) {
+        Instant before = Instant.now();
+        StoredCryptoKeyVersion version = service.destroyCryptoKeyVersion(key.getName() + "/cryptoKeyVersions/1");
+        Instant after = Instant.now();
+
+        Instant destroyTime = Instant.parse(version.getDestroyTime());
+        assertFalse(destroyTime.isBefore(before.plus(scheduled)), version.getDestroyTime());
+        assertFalse(destroyTime.isAfter(after.plus(scheduled)), version.getDestroyTime());
+    }
+
+    private StoredCryptoKey keyDestroyedAfter(String id, Duration scheduled) {
+        return service.createCryptoKey(LOCATION + "/keyRings/kr", id, "ENCRYPT_DECRYPT", null, false,
+                new CloudKmsService.CryptoKeyFields(null, null, scheduled, null), false);
+    }
+
+    @Test
+    void aVersionIsDestroyedForGoodOnceItsDestroyTimePasses() {
+        service.createKeyRing(LOCATION, "kr");
+        StoredCryptoKey key = keyDestroyedAfter("now", Duration.ZERO);
+        String versionName = key.getName() + "/cryptoKeyVersions/1";
+        byte[] ciphertext = service.encrypt(key.getName(), new byte[] {1}, new byte[0]).ciphertext();
+        String destroyTime = service.destroyCryptoKeyVersion(versionName).getDestroyTime();
+
+        StoredCryptoKeyVersion listed = service.listCryptoKeyVersions(key.getName()).getFirst();
+        assertEquals("DESTROYED", listed.getState());
+        StoredCryptoKeyVersion destroyed = service.getCryptoKeyVersion(versionName);
+        assertEquals("DESTROYED", destroyed.getState());
+        assertEquals(destroyTime, destroyed.getDestroyEventTime());
+        assertNull(destroyed.getDestroyTime());
+        assertNull(destroyed.getKeyMaterialBase64());
+
+        assertDecryptFailsPrecondition(key, ciphertext);
+        assertEquals("FAILED_PRECONDITION", assertThrows(GcpException.class,
+                () -> service.restoreCryptoKeyVersion(versionName)).getGcpStatus());
+        assertEquals("FAILED_PRECONDITION", assertThrows(GcpException.class,
+                () -> service.updateCryptoKeyVersionState(versionName, "ENABLED")).getGcpStatus());
+        assertEquals("FAILED_PRECONDITION", assertThrows(GcpException.class,
+                () -> service.destroyCryptoKeyVersion(versionName)).getGcpStatus());
     }
 
     @Test

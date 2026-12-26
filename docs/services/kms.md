@@ -155,8 +155,10 @@ selects the version that produced the ciphertext. Rotate by calling `CreateCrypt
 `UpdateCryptoKeyPrimaryVersion`. Version state transitions:
 
 - Enable/disable via `UpdateCryptoKeyVersion` (`state` = `ENABLED` / `DISABLED`).
-- `DestroyCryptoKeyVersion` moves a version to `DESTROY_SCHEDULED`; `RestoreCryptoKeyVersion`
-  returns it to `DISABLED`. Crypto operations on a non-`ENABLED` version fail with
+- `DestroyCryptoKeyVersion` moves a version to `DESTROY_SCHEDULED`, with a `destroy_time` the key's
+  `destroy_scheduled_duration` from now; until then `RestoreCryptoKeyVersion` returns it to `DISABLED`.
+  Once `destroy_time` passes, the version is `DESTROYED`: its key material is gone, it reports
+  `destroy_event_time` instead, and it can no longer be restored. Crypto operations on a non-`ENABLED` version fail with
   `FAILED_PRECONDITION`.
 
 ## Key Settings
@@ -176,8 +178,8 @@ Deviations:
 
 - Keys are never rotated automatically: `next_rotation_time` is stored and returned, but no
   version is created when it passes.
-- `destroy_scheduled_duration` is not validated against a range, and `DestroyCryptoKeyVersion`
-  does not use it yet: `destroy_time` is still the time of the call.
+- `destroy_scheduled_duration` is not validated against a range, so a short one can be used to see a
+  version reach `DESTROYED`.
 - Update mask paths floci does not support, including immutable fields such as
   `destroy_scheduled_duration` and `purpose`, are ignored rather than rejected.
 - The `INVALID_ARGUMENT` messages are floci's own; production's wording was not verified.

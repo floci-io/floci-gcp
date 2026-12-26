@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -337,48 +338,85 @@ public class CloudKmsService {
     }
 
     public StoredCryptoKeyVersion getCryptoKeyVersion(String name) {
-        return versionStore.get(name)
+        return getCryptoKeyVersionOptional(name)
                 .orElseThrow(() -> GcpException.notFound("CryptoKeyVersion not found: " + name));
     }
 
-    public java.util.Optional<StoredCryptoKeyVersion> getCryptoKeyVersionOptional(String name) {
-        return versionStore.get(name);
+    public Optional<StoredCryptoKeyVersion> getCryptoKeyVersionOptional(String name) {
+        return versionStore.get(name).map(this::destroyedWhenDue);
     }
 
     public List<StoredCryptoKeyVersion> listCryptoKeyVersions(String parent) {
         String prefix = parent + "/cryptoKeyVersions/";
-        return versionStore.scan(k -> k.startsWith(prefix));
+        return versionStore.scan(k -> k.startsWith(prefix)).stream().map(this::destroyedWhenDue).toList();
     }
 
     public StoredCryptoKeyVersion updateCryptoKeyVersionState(String name, String state) {
-        StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
-        requireKeyMaterial(version);
-        if (!"ENABLED".equals(state) && !"DISABLED".equals(state)) {
-            throw GcpException.invalidArgument("Unsupported state transition to: " + state);
+        synchronized (lock(name)) {
+            StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
+            requireKeyMaterial(version);
+            if (!"ENABLED".equals(state) && !"DISABLED".equals(state)) {
+                throw GcpException.invalidArgument("Unsupported state transition to: " + state);
+            }
+            version.setState(state);
+            versionStore.put(name, version);
+            return version;
         }
-        version.setState(state);
-        versionStore.put(name, version);
-        return version;
     }
 
+    /**
+     * Schedules a version for destruction once the key's destroy scheduled duration has passed. Nothing runs
+     * at that time: the first read after it moves the version to {@code DESTROYED}.
+     */
     public StoredCryptoKeyVersion destroyCryptoKeyVersion(String name) {
-        StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
-        requireKeyMaterial(version);
-        version.setState("DESTROY_SCHEDULED");
-        version.setDestroyTime(Instant.now().toString());
-        versionStore.put(name, version);
-        return version;
+        synchronized (lock(name)) {
+            StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
+            requireKeyMaterial(version);
+            Duration scheduled = parseStoredDuration(destroyScheduledDurationOf(getCryptoKey(cryptoKeyOf(name))));
+            version.setState("DESTROY_SCHEDULED");
+            version.setDestroyTime(Instant.now().plus(scheduled).toString());
+            versionStore.put(name, version);
+            return version;
+        }
     }
 
     public StoredCryptoKeyVersion restoreCryptoKeyVersion(String name) {
-        StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
-        if (!"DESTROY_SCHEDULED".equals(version.getState())) {
-            throw GcpException.failedPrecondition("CryptoKeyVersion is not scheduled for destruction: " + name);
+        synchronized (lock(name)) {
+            StoredCryptoKeyVersion version = getCryptoKeyVersion(name);
+            if (!"DESTROY_SCHEDULED".equals(version.getState())) {
+                throw GcpException.failedPrecondition("CryptoKeyVersion is not scheduled for destruction: " + name);
+            }
+            version.setState("DISABLED");
+            version.setDestroyTime(null);
+            versionStore.put(name, version);
+            return version;
         }
-        version.setState("DISABLED");
-        version.setDestroyTime(null);
-        versionStore.put(name, version);
-        return version;
+    }
+
+    /** Moves a version whose destroy time has passed to {@code DESTROYED}, dropping its key material. */
+    private StoredCryptoKeyVersion destroyedWhenDue(StoredCryptoKeyVersion read) {
+        if (!isDestroyDue(read)) {
+            return read;
+        }
+        String name = read.getName();
+        synchronized (lock(name)) {
+            StoredCryptoKeyVersion version = versionStore.get(name).orElse(read);
+            if (isDestroyDue(version)) {
+                LOG.infof("CryptoKeyVersion destroyed name=%s", name);
+                version.setState("DESTROYED");
+                version.setDestroyEventTime(version.getDestroyTime());
+                version.setDestroyTime(null);
+                version.setKeyMaterialBase64(null);
+                version.setPublicKeyBase64(null);
+                versionStore.put(name, version);
+            }
+            return version;
+        }
+    }
+
+    private static boolean isDestroyDue(StoredCryptoKeyVersion version) {
+        return "DESTROY_SCHEDULED".equals(version.getState()) && version.getDestroyTime() != null
+                && !Instant.now().isBefore(Instant.parse(version.getDestroyTime()));
     }
 
     // ── ImportJobs ───────────────────────────────────────────────────────────
@@ -517,8 +555,9 @@ public class CloudKmsService {
         requirePurpose(key, "ENCRYPT_DECRYPT");
         int versionNumber = KmsCrypto.versionFromCiphertext(ciphertext);
         String versionName = cryptoKeyName + "/cryptoKeyVersions/" + versionNumber;
-        StoredCryptoKeyVersion version = versionStore.get(versionName)
+        StoredCryptoKeyVersion version = getCryptoKeyVersionOptional(versionName)
                 .orElseThrow(() -> GcpException.invalidArgument("Decryption failed: the ciphertext is invalid"));
+        requireEnabled(version);
         byte[] plaintext = KmsCrypto.decrypt(version.getKeyMaterialBase64(), ciphertext, aad);
         boolean usedPrimary = Integer.valueOf(versionNumber).equals(key.getPrimaryVersion());
         return new DecryptResult(plaintext, usedPrimary);

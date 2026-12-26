@@ -6,6 +6,7 @@ import com.google.cloud.bigquery.storage.v1.DataFormat;
 import com.google.cloud.bigquery.storage.v1.ReadRowsRequest;
 import com.google.cloud.bigquery.storage.v1.ReadRowsResponse;
 import com.google.cloud.bigquery.storage.v1.ReadSession;
+import io.floci.core.json.CoreJackson;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -14,6 +15,8 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import org.apache.arrow.flatbuf.Message;
+import org.apache.arrow.flatbuf.Schema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
@@ -21,8 +24,11 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIf;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -149,13 +155,42 @@ class BigQueryDuckStorageReadIntegrationTest {
     @Test
     @Order(4)
     void queryResultTablesAreReadable() {
-        String jobId = given().contentType("application/json")
-                .body(Map.of("query", "SELECT COUNT(*) AS n FROM shop.items", "useLegacySql", false))
-                .when().post(BASE + "/queries").then().statusCode(200)
-                .extract().jsonPath().getString("jobReference.jobId");
-        String destination = given().when().get(BASE + "/jobs/" + jobId).then().statusCode(200)
-                .extract().jsonPath().getString("configuration.query.destinationTable.tableId");
+        String destination = destinationTable("SELECT COUNT(*) AS n FROM shop.items");
         ReadSession session = arrowSession("_floci_anon/tables/" + destination, List.of(), null);
         assertEquals(1, session.getEstimatedRowCount());
+    }
+
+    @Test
+    @Order(5)
+    void queryResultSessionsReportPositionalStructNames() {
+        String table = "_floci_anon/tables/"
+                + destinationTable("SELECT STRUCT<a INT64, _field_5 INT64>(1, 2) AS s");
+
+        byte[] arrow = arrowSession(table, List.of(), null).getArrowSchema().getSerializedSchema().toByteArray();
+        assertEquals("_field_2", arrowSchema(arrow).fields(0).children(1).name());
+
+        ReadSession avro = read.createReadSession(CreateReadSessionRequest.newBuilder()
+                .setParent("projects/" + PROJECT)
+                .setReadSession(ReadSession.newBuilder()
+                        .setTable("projects/" + PROJECT + "/datasets/" + table).setDataFormat(DataFormat.AVRO))
+                .build());
+        JsonNode struct = CoreJackson.jsonMapper().readTree(avro.getAvroSchema().getSchema())
+                .path("fields").path(0).path("type").path(1);
+        assertEquals("_field_2", struct.path("fields").path(1).path("name").asString());
+    }
+
+    private static String destinationTable(String sql) {
+        String jobId = given().contentType("application/json")
+                .body(Map.of("query", sql, "useLegacySql", false))
+                .when().post(BASE + "/queries").then().statusCode(200)
+                .extract().jsonPath().getString("jobReference.jobId");
+        return given().when().get(BASE + "/jobs/" + jobId).then().statusCode(200)
+                .extract().jsonPath().getString("configuration.query.destinationTable.tableId");
+    }
+
+    private static Schema arrowSchema(byte[] message) {
+        ByteBuffer buffer = ByteBuffer.wrap(message).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer metadata = ByteBuffer.wrap(message, 8, buffer.getInt(4)).slice().order(ByteOrder.LITTLE_ENDIAN);
+        return (Schema) Message.getRootAsMessage(metadata).header(new Schema());
     }
 }

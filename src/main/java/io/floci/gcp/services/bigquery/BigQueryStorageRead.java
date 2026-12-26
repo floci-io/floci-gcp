@@ -20,6 +20,7 @@ import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.bigquery.model.Dataset;
 import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
+import io.floci.gcp.services.bigquery.model.TableSchema;
 import io.grpc.stub.StreamObserver;
 import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
@@ -135,6 +136,9 @@ public class BigQueryStorageRead {
                 requested.getReadOptions().getSelectedFieldsCount() > 0,
                 requested.getReadOptions().getRowRestriction());
 
+        List<TableFieldSchema> reported = BigQueryService.ANON_DATASET.equals(datasetId)
+                ? RowCodec.resultSchema(new TableSchema(fields)).getFields() : fields;
+
         String location = location(projectId, datasetId);
         String sessionName = "projects/" + projectId + "/locations/" + location + "/sessions/"
                 + UUID.randomUUID().toString().replace("-", "");
@@ -160,12 +164,13 @@ public class BigQueryStorageRead {
                 totalBytes += batch.data().length;
             }
             totalRows = arrowBlocks.stream().mapToLong(Block::rowCount).sum();
-            resource.setArrowSchema(ArrowSchema.newBuilder().setSerializedSchema(ByteString.copyFrom(arrow.schema())));
+            resource.setArrowSchema(ArrowSchema.newBuilder()
+                    .setSerializedSchema(ByteString.copyFrom(BigQueryArrowNames.rename(arrow.schema(), reported))));
         } else {
             avroRows = service.readRows(projectId, sql);
             totalRows = avroRows.size();
             totalBytes = BigQueryAvro.encode(fields, avroRows).length;
-            resource.setAvroSchema(AvroSchema.newBuilder().setSchema(BigQueryAvro.schema(fields)));
+            resource.setAvroSchema(AvroSchema.newBuilder().setSchema(BigQueryAvro.schema(reported)));
         }
         resource.setEstimatedRowCount(totalRows).setEstimatedTotalBytesScanned(totalBytes);
         ReadSession session = resource.build();

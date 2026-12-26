@@ -4130,6 +4130,16 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT ARRAY<STRUCT<a STRING>>[STRUCT('x')] AS v", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v[0].v.f[0].v", equalTo("x"));
+        // The DML pipeline refuses one too.
+        query(Map.of("query", "CREATE TABLE shop.typed_literal_dml AS SELECT ['a'] AS a", "useLegacySql", false))
+                .then().statusCode(200);
+        query(Map.of("query", "INSERT INTO shop.typed_literal_dml (a) VALUES (ARRAY<STRING(10)>['a'])",
+                "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo(refused));
+        query(Map.of("query", "INSERT INTO shop.typed_literal_dml (a) VALUES (ARRAY<STRING>['b'])",
+                "useLegacySql", false))
+                .then().statusCode(200);
     }
 
     @Test

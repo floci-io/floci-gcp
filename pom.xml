@@ -278,6 +278,12 @@
             <groupId>com.google.api.grpc</groupId>
             <artifactId>grpc-google-cloud-bigtable-admin-v2</artifactId>
         </dependency>
+        <!-- RE2 regular expressions for Bigtable row filters, linear time like the real service -->
+        <dependency>
+            <groupId>com.google.re2j</groupId>
+            <artifactId>re2j</artifactId>
+            <version>1.9</version>
+        </dependency>
 
         <!-- cron-utils for Cloud Scheduler unix-cron schedule parsing -->
         <dependency>

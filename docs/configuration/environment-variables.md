@@ -101,6 +101,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_FIRESTORE_ENABLED` | `true` | Firestore |
 | `FLOCI_GCP_SERVICES_DATASTORE_ENABLED` | `true` | Datastore |
 | `FLOCI_GCP_SERVICES_BIGTABLE_ENABLED` | `true` | Cloud Bigtable |
+| `FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS` | `60` | How often Bigtable column-family GC rules are applied to rows nobody writes; `0` disables the sweep |
 | `FLOCI_GCP_SERVICES_SECRETMANAGER_ENABLED` | `true` | Secret Manager |
 | `FLOCI_GCP_SERVICES_IAM_ENABLED` | `true` | IAM |
 | `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE` | `disabled` | `enforce` evaluates stored policies for supported Resource Manager and GCS bucket/object operations. Default `disabled` keeps permissive behavior. [Coverage and limits](../services/iam.md#opt-in-enforcement) |

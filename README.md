@@ -144,6 +144,7 @@ GCP's official emulators are fragmented: each service ships its own binary, runs
 | Pub/Sub | ✅ | ✅ |
 | Firestore | ✅ | ✅ |
 | Datastore | ✅ | ✅ |
+| Cloud Bigtable | ✅ | ✅ |
 | Cloud Storage (GCS) | ✅ | ⚠️ Limited |
 | Secret Manager | ✅ | ❌ |
 | Cloud Logging | ✅ | ❌ |
@@ -175,7 +176,7 @@ flowchart LR
         Router["HTTP/2 Router\nALPN negotiation"]
 
         subgraph GRPC ["gRPC services"]
-            A["Pub/Sub\nFirestore\nDatastore\nCloud Storage v2\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Tasks\nCloud Scheduler\nCloud Monitoring\nIAM policy mixins"]
+            A["Pub/Sub\nFirestore\nDatastore\nCloud Storage v2\nSecret Manager\nCloud Logging\nCloud KMS\nCloud Tasks\nCloud Scheduler\nCloud Monitoring\nCloud Bigtable\nIAM policy mixins"]
         end
 
         subgraph REST ["HTTP API services"]
@@ -214,7 +215,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | Virtual machine control plane | Compute Engine, VPC networking, global external application load-balancer configuration |
 | Serverless control planes | Cloud Run, Cloud Functions |
 | Task scheduling | Cloud Tasks, Cloud Scheduler |
-| Databases | Cloud SQL for PostgreSQL and MySQL |
+| Databases | Cloud SQL for PostgreSQL and MySQL, Cloud Bigtable |
 | Analytics | BigQuery |
 | Observability | Cloud Logging, Cloud Monitoring |
 | DNS | Cloud DNS managed zones, record sets and changes |
@@ -253,6 +254,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | **Cloud Billing Budgets** | REST JSON | Budget create, get, list, update and delete under a billing account; no spend tracking or threshold notifications |
 | **Cloud DNS** | REST JSON | Managed zones (by name or numeric ID), resource record sets, atomic changes and the per-record `rrsets` API; records are stored, not served over DNS |
 | **Firebase Auth (Identity Platform)** | REST JSON | Identity Toolkit v1 wire-compatible with the official Auth emulator: email/password, anonymous and custom-token sign-in, unsigned emulator JWTs `firebase-admin` verifies, token refresh + revocation, admin user CRUD/list/import via `FIREBASE_AUTH_EMULATOR_HOST` |
+| **[Cloud Bigtable](docs/services/bigtable.md)** | gRPC | Table admin (create/get/list/update/delete, column families with GC rules, `DropRowRange`, consistency tokens) and data API (`MutateRow(s)`, `ReadRows` with all row filters and reverse scans, `CheckAndMutateRow`, `ReadModifyWriteRow`, `SampleRowKeys`), authorized views, table and view IAM policies with opt-in enforcement; GC rules applied on write and by a background sweep; tables and rows can persist across restarts |
 | **BigQuery** | REST JSON | Datasets and tables CRUD with schema normalization, schema-validated `tabledata.insertAll`/`tabledata.list`, query jobs (`jobs.query`, `jobs.insert`, `getQueryResults`) running GoogleSQL (joins, aggregation, window functions, CTEs, `UNNEST`, parameters, dry runs) on a DuckDB sidecar |
 
 </details>

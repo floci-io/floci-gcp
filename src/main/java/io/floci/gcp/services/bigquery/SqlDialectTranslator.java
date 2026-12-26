@@ -3313,6 +3313,8 @@ final class SqlDialectTranslator {
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
         refuseParameterizedCasts();
+        // After the typed constructors, whose literals carry the renames an outer path follows.
+        readDeclaredFieldsThroughSources();
         // After the typed constructors, whose STRUCT<a INT64, b INT64> commas would split a select item.
         groupBySelectAliasPositions();
         orderByExpressionSelectAliases();
@@ -4365,6 +4367,8 @@ final class SqlDialectTranslator {
         rewriteTypedStructConstructors();
         // After the typed constructors, so a value that does not coerce to its field is reported first.
         refuseParameterizedCasts();
+        // After the typed constructors, whose literals carry the renames an outer path follows.
+        readDeclaredFieldsThroughSources();
         // After the typed constructors, whose STRUCT<a INT64, b INT64> commas would split a select item.
         groupBySelectAliasPositions();
         orderByExpressionSelectAliases();
@@ -10154,6 +10158,99 @@ final class SqlDialectTranslator {
             sources.add(new SourceStructColumns(source.alias(), columns));
         }
         return any ? sources : List.of();
+    }
+
+    /**
+     * An outer query reads a CTE's or derived table's STRUCT column by its declared names, but a declared
+     * {@code _field_N} that a repeated name moved is stored under another key (#863, #932). Each path of a query
+     * through such a column, {@code t.s._field_2} or {@code s._field_2}, is rewritten to the stored keys, level by
+     * level. A table's or view's column has no record of its declared names and is read as written.
+     */
+    private void readDeclaredFieldsThroughSources() {
+        for (int select = 0; select < tokens.size(); select++) {
+            if (!tokens.get(select).isKeyword("SELECT")) {
+                continue;
+            }
+            int depth = parenthesisDepth(select);
+            List<SourceStructColumns> sources = sourceStructColumns(select, depth);
+            if (sources.isEmpty()) {
+                continue;
+            }
+            int end = queryRangeEnd(select, depth);
+            for (int i = select + 1; i < end; i++) {
+                Token token = tokens.get(i);
+                if (token.isPunct("(")) {
+                    int inner = nextSignificant(i + 1, end);
+                    if (inner >= 0 && (tokens.get(inner).isKeyword("SELECT") || tokens.get(inner).isKeyword("WITH"))) {
+                        // A nested query is read with its own sources.
+                        i = matchingParen(i);
+                    }
+                    continue;
+                }
+                if (!isName(token) || isPrecededByDot(i)) {
+                    continue;
+                }
+                List<Integer> segments = new ArrayList<>();
+                for (int at = i; ; ) {
+                    int dot = nextSignificant(at + 1, end);
+                    int name = dot < 0 || !tokens.get(dot).isPunct(".") ? -1 : nextSignificant(dot + 1, end);
+                    if (name < 0 || !isName(tokens.get(name))) {
+                        break;
+                    }
+                    segments.add(name);
+                    at = name;
+                }
+                if (!segments.isEmpty()) {
+                    readDeclaredPath(sources, token.identifierText(), segments);
+                    i = segments.getLast();
+                }
+            }
+        }
+    }
+
+    /** Rewrites the declared names a path through a source's STRUCT column reads to the keys they are stored under. */
+    private void readDeclaredPath(List<SourceStructColumns> sources, String head, List<Integer> segments) {
+        Map<String, List<Token>> fields = null;
+        int from = 0;
+        for (SourceStructColumns source : sources) {
+            if (source.alias() != null && source.alias().equalsIgnoreCase(head)) {
+                String column = tokens.get(segments.getFirst()).identifierText().toLowerCase(Locale.ROOT);
+                fields = source.columns().get(column);
+                from = 1;
+                break;
+            }
+        }
+        if (from == 0) {
+            for (SourceStructColumns source : sources) {
+                fields = source.columns().get(head.toLowerCase(Locale.ROOT));
+                if (fields != null) {
+                    break;
+                }
+            }
+        }
+        for (int k = from; k < segments.size() && fields != null; k++) {
+            int index = segments.get(k);
+            String name = tokens.get(index).identifierText().toLowerCase(Locale.ROOT);
+            String stored = declaredFieldRenames.getOrDefault(fields, Map.of()).get(name);
+            if (stored != null) {
+                tokens.set(index, new Token(Kind.IDENT, stored, null));
+            }
+            fields = nestedStructFields(fields.get(name));
+        }
+    }
+
+    /** The end of the query at {@code select}: its first set operator at its depth, or the end of its parentheses. */
+    private int queryRangeEnd(int select, int depth) {
+        int open = depth > 0 ? enclosingParenthesis(select) : -1;
+        int limit = open >= 0 ? matchingParen(open) : tokens.size();
+        for (int k = select + 1; k < limit; k++) {
+            Token token = tokens.get(k);
+            if (parenthesisDepth(k) == depth
+                    && (token.isKeyword("UNION") || token.isKeyword("INTERSECT") || token.isKeyword("EXCEPT"))) {
+                return k;
+            }
+        }
+        return limit;
     }
 
     /** The fields of the STRUCT constructor each {@code ... AS name} item of a parenthesized query builds. */

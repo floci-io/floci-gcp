@@ -71,6 +71,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -107,6 +108,7 @@ public class PubSubService {
     private static final int RESPONSE_BYTES_PER_MESSAGE = 96;
 
     private static final int RESPONSE_BYTES_PER_ATTRIBUTE = 12;
+    private static final CopyOnWriteArrayList<OpenStream> NO_STREAMS = new CopyOnWriteArrayList<>();
 
     private final StorageBackend<String, StoredTopic> topicStore;
     private final StorageBackend<String, StoredSubscription> subStore;
@@ -116,7 +118,8 @@ public class PubSubService {
     // Each lease map is also the lock for moving that subscription's messages between queue and leases,
     // so a seek never misses a message in transit. It is the innermost lock, so never notify listeners under it.
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Lease>> delivered = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CopyOnWriteArrayList<MessageListener>> listeners = new ConcurrentHashMap<>();
+    // The open streams of each subscription name, oldest first. They outlive a delete until each one has ended.
+    private final ConcurrentHashMap<String, CopyOnWriteArrayList<OpenStream>> listeners = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Predicate<Map<String, String>>> compiledFilters = new ConcurrentHashMap<>();
     // What each snapshot retains, oldest first: its subscription's unacked backlog when it was created, then every
     // message published to its topic since. In memory only, like the queues, so a snapshot that survives a restart
@@ -586,7 +589,6 @@ public class PubSubService {
         subStore.put(name, sub);
         queues.put(name, new ConcurrentLinkedDeque<>());
         delivered.put(name, new ConcurrentHashMap<>());
-        listeners.put(name, new CopyOnWriteArrayList<>());
         return sub;
     }
 
@@ -1182,9 +1184,9 @@ public class PubSubService {
         iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
         queues.remove(name);
         delivered.remove(name);
-        listeners.remove(name);
         pendingPush.remove(name);
         removeExportState(name, creationId);
+        endStreams(name);
     }
 
     public void detachSubscription(String name) {
@@ -1198,9 +1200,16 @@ public class PubSubService {
         subStore.put(name, sub);
         queues.remove(name);
         delivered.remove(name);
-        listeners.remove(name);
         pendingPush.remove(name);
         removeExportState(name, sub.getCreationId());
+        endStreams(name);
+    }
+
+    // A stream that is woken looks its subscription up again, and ends with the error it gets.
+    private void endStreams(String name) {
+        if (listeners.containsKey(name)) {
+            wakeStreams(name);
+        }
     }
 
     // Only the state of the incarnation that went: a subscription created again under the name meanwhile has its own.
@@ -1545,12 +1554,15 @@ public class PubSubService {
                 ? Math.clamp(streamAckDeadlineSeconds, MIN_STREAM_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS)
                 : sub.getAckDeadlineSeconds();
 
-        if (stream != null && sub.isEnableMessageOrdering() && !isOldestStream(subName, stream)) {
-            return new PullResult(List.of(), true);
-        }
-
         ConcurrentLinkedDeque<QueuedMessage> queue = queues.computeIfAbsent(subName, k -> new ConcurrentLinkedDeque<>());
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.computeIfAbsent(subName, k -> new ConcurrentHashMap<>());
+        if (stream != null) {
+            // Only now, or the queue could be the one of a subscription that was created again since.
+            requireOpenedOn(getSubscription(subName), stream);
+            if (sub.isEnableMessageOrdering() && !isOldestStream(subName, stream)) {
+                return new PullResult(List.of(), true);
+            }
+        }
 
         List<ReceivedMessage> result = new ArrayList<>();
         int count = 0;
@@ -1620,12 +1632,20 @@ public class PubSubService {
     }
 
     private boolean isOldestStream(String subName, MessageListener stream) {
-        CopyOnWriteArrayList<MessageListener> subscriptionListeners = listeners.get(subName);
+        CopyOnWriteArrayList<OpenStream> subscriptionListeners = listeners.get(subName);
         if (subscriptionListeners == null) {
             return true;
         }
-        Iterator<MessageListener> open = subscriptionListeners.iterator();
-        return !open.hasNext() || open.next() == stream;
+        Iterator<OpenStream> open = subscriptionListeners.iterator();
+        return !open.hasNext() || open.next().listener() == stream;
+    }
+
+    // A subscription that was deleted and created again is not the one the stream was opened on.
+    private void requireOpenedOn(StoredSubscription sub, MessageListener stream) {
+        if (listeners.getOrDefault(sub.getName(), NO_STREAMS).stream().noneMatch(open -> open.listener() == stream
+                && Objects.equals(open.subscriptionCreationId(), sub.getCreationId()))) {
+            throw GcpException.notFound("Subscription not found: " + sub.getName());
+        }
     }
 
     private Duration streamDeliveryWait(StreamHold hold) {
@@ -1992,13 +2012,20 @@ public class PubSubService {
     }
 
     Runnable registerMessageListener(String subName, MessageListener listener) {
-        getSubscription(subName);
-        CopyOnWriteArrayList<MessageListener> subscriptionListeners =
-                listeners.computeIfAbsent(subName, k -> new CopyOnWriteArrayList<>());
-        subscriptionListeners.add(listener);
+        OpenStream opened = new OpenStream(listener, getSubscription(subName).getCreationId());
+        listeners.compute(subName, (name, open) -> {
+            CopyOnWriteArrayList<OpenStream> streams = open == null ? new CopyOnWriteArrayList<>() : open;
+            streams.add(opened);
+            return streams;
+        });
         return () -> {
+            AtomicBoolean removed = new AtomicBoolean();
+            listeners.computeIfPresent(subName, (name, open) -> {
+                removed.set(open.remove(opened));
+                return open.isEmpty() ? null : open;
+            });
             // The next stream takes over an ordered subscription, so let it pull what is queued.
-            if (subscriptionListeners.remove(listener) && isOrdered(subName)) {
+            if (removed.get() && isOrdered(subName)) {
                 notifyListenersLater(subName);
             }
         };
@@ -2018,13 +2045,13 @@ public class PubSubService {
     }
 
     void notifyListeners(String subName) {
-        CopyOnWriteArrayList<MessageListener> subscriptionListeners = listeners.get(subName);
+        CopyOnWriteArrayList<OpenStream> subscriptionListeners = listeners.get(subName);
         if (subscriptionListeners == null) {
             return;
         }
-        for (MessageListener listener : subscriptionListeners) {
+        for (OpenStream open : subscriptionListeners) {
             try {
-                listener.onMessagesAvailable();
+                open.listener().onMessagesAvailable();
             } catch (Exception e) {
                 LOG.warnf("message listener failed for subscription=%s: %s", subName, e.getMessage());
             }
@@ -2035,6 +2062,8 @@ public class PubSubService {
     interface MessageListener {
         void onMessagesAvailable();
     }
+
+    private record OpenStream(MessageListener listener, String subscriptionCreationId) {}
 
     // ── Snapshots ──────────────────────────────────────────────────────────────
 

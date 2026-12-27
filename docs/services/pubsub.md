@@ -482,6 +482,9 @@ A subscription that an older release stored stays on the topic with its name unt
 `ModifyAckDeadline`, `Seek`, `CreateSnapshot` and a second `DetachSubscription` are `FAILED_PRECONDITION`. Get, update,
 `ModifyPushConfig` and delete still work.
 
+Detaching a subscription also ends its open streams with that error. Deleting one ends them with `NOT_FOUND`, even
+if a subscription of the same name is created right after it. Pub/Sub ends them after some seconds, floci at once.
+
 ## Subscription Expiration Policy
 
 A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.

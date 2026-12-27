@@ -9,6 +9,7 @@ import com.google.storage.v2.RewriteObjectRequest;
 import com.google.storage.v2.WriteObjectRequest;
 import com.google.storage.v2.WriteObjectSpec;
 import io.floci.core.storage.StorageFactory;
+import io.grpc.ForwardingServerCallListener.SimpleForwardingServerCallListener;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -156,6 +158,87 @@ class ProjectContextGrpcInterceptorTest {
         });
 
         assertFalse(activeAfter[0]);
+    }
+
+    @Test
+    void aCallWhoseHandlerFailsToStartEndsItsScope() throws Exception {
+        Context call = newCallContext();
+
+        on(call, () -> assertThrows(IllegalStateException.class,
+                () -> new ProjectContextGrpcInterceptor("fallback", projects, Set.of())
+                        .interceptCall(mockCall(), new Metadata(), (c, headers) -> {
+                            throw new IllegalStateException("no handler");
+                        })));
+
+        on(call, () -> assertFalse(Arc.container().requestContext().isActive()));
+    }
+
+    @Test
+    void closingAnotherCallLeavesTheScopeOfTheThreadsOwnCall() throws Exception {
+        Context own = newCallContext();
+        Context other = newCallContext();
+        List<ServerCall.Listener<Topic>> listeners = new ArrayList<>();
+        on(own, () -> listeners.add(interceptUntilComplete()));
+        on(other, () -> listeners.add(interceptUntilComplete()));
+        on(own, () -> listeners.get(0).onMessage(Topic.newBuilder().setName("projects/p-own/topics/t").build()));
+        on(other, () -> listeners.get(1).onMessage(Topic.newBuilder().setName("projects/p-other/topics/t").build()));
+        seen.clear();
+
+        on(own, () -> {
+            listeners.get(1).onComplete();
+            seen.add(currentProject());
+            listeners.get(0).onHalfClose();
+        });
+        on(other, () -> assertFalse(Arc.container().requestContext().isActive()));
+
+        assertEquals(List.of("completed p-other", "p-own", "p-own"), seen);
+    }
+
+    @Test
+    void callClosedOnAThreadWithoutACallEndsInItsOwnScope() throws Exception {
+        Context call = newCallContext();
+        List<ServerCall.Listener<Topic>> listener = new ArrayList<>();
+        on(call, () -> {
+            listener.add(interceptUntilComplete());
+            listener.get(0).onMessage(Topic.newBuilder().setName("projects/p-call/topics/t").build());
+        });
+
+        boolean activeAfter = CompletableFuture.supplyAsync(() -> {
+            listener.get(0).onComplete();
+            return Arc.container().requestContext().isActive();
+        }).get(5, TimeUnit.SECONDS);
+        on(call, () -> {
+            assertFalse(Arc.container().requestContext().isActive());
+            listener.get(0).onHalfClose();
+        });
+
+        assertEquals(List.of("p-call", "completed p-call"), seen);
+        assertFalse(activeAfter);
+    }
+
+    @Test
+    void scopeLastsUntilEveryCallbackThatRunsWhileAnotherThreadClosesTheCallHasEnded() throws Exception {
+        Context call = newCallContext();
+        List<ServerCall.Listener<Topic>> listener = new ArrayList<>();
+        on(call, () -> listener.add(new ProjectContextGrpcInterceptor("fallback", projects, Set.of())
+                .interceptCall(mockCall(), new Metadata(), (c, headers) -> new ServerCall.Listener<>() {
+                    @Override
+                    public void onMessage(Topic message) {
+                        CompletableFuture.runAsync(listener.get(0)::onReady).orTimeout(5, TimeUnit.SECONDS).join();
+                        seen.add("message " + currentProject());
+                    }
+
+                    @Override
+                    public void onReady() {
+                        CompletableFuture.runAsync(listener.get(0)::onComplete).orTimeout(5, TimeUnit.SECONDS).join();
+                        seen.add("ready " + currentProject());
+                    }
+                })));
+
+        on(call, () -> listener.get(0).onMessage(Topic.newBuilder().setName("projects/p-call/topics/t").build()));
+        on(call, () -> assertFalse(Arc.container().requestContext().isActive()));
+
+        assertEquals(List.of("ready p-call", "message p-call"), seen);
     }
 
     @Test
@@ -449,6 +532,17 @@ class ProjectContextGrpcInterceptorTest {
     private ServerCall.Listener<Topic> intercept(Metadata headers) {
         return new ProjectContextGrpcInterceptor("fallback", projects, Set.of())
                 .interceptCall(mockCall(), headers, (call, metadata) -> recording());
+    }
+
+    private ServerCall.Listener<Topic> interceptUntilComplete() {
+        return new ProjectContextGrpcInterceptor("fallback", projects, Set.of())
+                .interceptCall(mockCall(), new Metadata(),
+                        (call, metadata) -> new SimpleForwardingServerCallListener<>(recording()) {
+                            @Override
+                            public void onComplete() {
+                                seen.add("completed " + currentProject());
+                            }
+                        });
     }
 
     private ServerCall.Listener<Topic> recording() {

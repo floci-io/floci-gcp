@@ -592,3 +592,33 @@ resource "google_dns_record_set" "txt" {
 output "dns_zone_name_servers" {
   value = google_dns_managed_zone.compat.name_servers
 }
+
+# ── VPC networks ──────────────────────────────────────────────────────────────
+resource "google_compute_network" "auto" {
+  name = "floci-compat-auto"
+}
+
+resource "google_compute_network" "vpc" {
+  name                    = "floci-compat-vpc"
+  auto_create_subnetworks = false
+  routing_mode            = var.network_updated ? "GLOBAL" : "REGIONAL"
+  mtu                     = var.network_updated ? 1500 : 1460
+}
+
+resource "google_compute_subnetwork" "vpc" {
+  name                     = "floci-compat-subnet"
+  network                  = google_compute_network.vpc.id
+  ip_cidr_range            = var.network_updated ? "10.60.0.0/23" : "10.60.0.0/24"
+  private_ip_google_access = var.network_updated
+
+  secondary_ip_range {
+    range_name    = var.network_updated ? "services" : "pods"
+    ip_cidr_range = var.network_updated ? "10.62.0.0/20" : "10.61.0.0/20"
+  }
+
+  log_config {
+    aggregation_interval = "INTERVAL_10_MIN"
+    flow_sampling        = var.network_updated ? 0.7 : 0.5
+    metadata             = "INCLUDE_ALL_METADATA"
+  }
+}

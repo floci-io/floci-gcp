@@ -116,7 +116,8 @@ class ComputeIntegrationTest extends ComputeTestSupport {
         done(root, post(root + "/global/networks", Map.of("name", "network", "autoCreateSubnetworks", false)));
         post(root + "/regions/us-central1/subnetworks", Map.of("name", "bad", "network", "global/networks/missing", "ipCidrRange", "10.0.0.0/24")).then().statusCode(404);
         done(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "good", "network", "global/networks/network", "ipCidrRange", "10.0.0.0/24")));
-        post(root + "/regions/us-central1/subnetworks", Map.of("name", "overlap", "network", "global/networks/network", "ipCidrRange", "10.0.0.0/25")).then().statusCode(400);
+        done(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "overlap", "network", "global/networks/network", "ipCidrRange", "10.0.0.0/25")));
+        given().get(root + "/regions/us-central1/subnetworks/overlap").then().statusCode(404);
         done(root, post(root + "/global/firewalls", Map.of("name", "stream", "network", "global/networks/network", "allowed", java.util.List.of(Map.of("IPProtocol", "udp", "ports", java.util.List.of("48000-49000", "7777"))))));
         given().contentType("application/json").body(Map.of("priority", -1)).patch(root + "/global/firewalls/stream").then().statusCode(400);
         assertEquals(1000, given().get(root + "/global/firewalls/stream").jsonPath().getInt("priority"));

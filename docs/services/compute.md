@@ -25,12 +25,32 @@ status becomes final at operation completion. No guest progress is measured.
 
 ## Networking and operations
 
-Custom-mode networks, regional subnetworks, firewall rules, and global/regional
-IPv4 addresses support insert/get/list/delete. Firewalls also support updates.
+Networks, regional subnetworks, firewall rules, and global/regional IPv4 addresses
+support insert/get/list/delete. Networks, subnetworks and firewalls also support updates.
 Subnet overlap, scope, references, firewall ports and dependent-resource deletion
 are validated. External addresses come from the documentation-only 203.0.113.0/24
-range. Auto-mode VPCs, IPv6, Shared VPC and cross-project references are unsupported,
+range. IPv6, Shared VPC and cross-project references are unsupported,
 except [public images](#public-images).
+
+An auto mode network (`autoCreateSubnetworks: true`, Terraform's default) creates one
+subnet per served region from Google's
+[published ranges](https://docs.cloud.google.com/vpc/docs/subnets#ip-ranges) and deletes
+them with the network. An instance may name such a network without a subnetwork and gets
+the subnet of its region. `networks.switchToCustomMode` keeps the subnets and makes them
+ordinary ones. An insert without `autoCreateSubnetworks` fails, because Google no longer
+creates legacy networks.
+
+| Update | What it changes |
+|--------|-----------------|
+| `networks.patch` | `routingConfig`, `mtu` (1300 to 8896), `networkFirewallPolicyEnforcementOrder` |
+| `subnetworks.patch` | `logConfig` (or `enableFlowLogs`) or `secondaryIpRanges`, one per request, with the current `fingerprint` |
+| `subnetworks.expandIpCidrRange` | The primary range, to a larger one that contains it; up to `/16` in an auto mode network |
+| `subnetworks.setPrivateIpGoogleAccess` | `privateIpGoogleAccess` |
+
+One `subnetworks.patch` can add secondary ranges or remove them, not both. A subnet range
+that overlaps another in the network is accepted and then fails the operation: once `DONE`,
+it carries `error.errors[]` with code `INVALID_USAGE`, and nothing is changed. These settings
+are stored, not enforced: no routes are exchanged and no flow logs are written.
 
 Global, regional and zonal operations support get/list/wait/delete. A wait may
 return an unfinished operation, which clients must continue polling. Nonzero UUID

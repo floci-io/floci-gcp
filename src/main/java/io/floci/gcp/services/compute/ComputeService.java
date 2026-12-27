@@ -211,6 +211,7 @@ public class ComputeService {
                 }
                 if (status.equals("DONE")) {
                     op.response.put("endTime", Instant.ofEpochMilli(op.readyAt).toString());
+                    if (op.failure != null) { op.response.setAll(op.failure); }
                     op.finalStates.forEach((key, value) -> {
                         ObjectNode resource = state.resources.get(key);
                         if (resource != null) { resource.put("status", value); }
@@ -390,52 +391,57 @@ public class ComputeService {
         String requestKey = requestKey(verb, path, requestId);
         ObjectNode prior = priorOperation(c.state, requestKey);
         if (prior != null) { return prior; }
-        ObjectNode resource;
-        String operationType;
-        if (verb.equals("POST") && c.name() == null) {
-            name(required(body, "name"));
-            c = context(project, path + "/" + JsonNodes.text(body.path("name")), c.state);
-            c.query = query;
-            if (c.scope().startsWith("zones/") && !catalogZone(c.scope().substring(6))) {
-                throw GcpException.notFound("Unknown zone: " + c.scope().substring(6));
+        ObjectNode resource = null;
+        String operationType = null;
+        try {
+            if (verb.equals("POST") && c.name() == null) {
+                name(required(body, "name"));
+                c = context(project, path + "/" + JsonNodes.text(body.path("name")), c.state);
+                c.query = query;
+                if (c.scope().startsWith("zones/") && !catalogZone(c.scope().substring(6))) {
+                    throw GcpException.notFound("Unknown zone: " + c.scope().substring(6));
+                }
+                if (c.state.resources.containsKey(c.key())) { throw GcpException.alreadyExists("Resource already exists: " + c.key()); }
+                resource = body;
+                c.identify(resource);
+                if (LABELLED.contains(c.collection())) {
+                    labels(resource.path("labels")); resource.put("labelFingerprint", fingerprint());
+                }
+                operationType = "insert";
+                handler.create(c, resource);
+                c.put(c.key(), resource);
+            } else {
+                resource = c.require(c.key());
+                // Numeric IDs resolve to the same canonical key as resource names.
+                c = context(project, localPath(project, JsonNodes.text(resource.path("selfLink")))
+                        + (c.action == null ? "" : "/" + c.action), c.state);
+                c.query = query;
+                c.ready(resource);
+                if (verb.equals("DELETE") && c.action == null) {
+                    handler.delete(c, resource);
+                    c.noReferences(JsonNodes.text(resource.path("selfLink")), c.key());
+                    c.state.resources.remove(c.key());
+                    c.state.diskImages.remove(c.key());
+                    if (IAM_POLICY_COLLECTIONS.contains(c.collection())) { c.dropIamPolicy(c.key()); }
+                    operationType = "delete";
+                } else if (verb.equals("POST") && "setLabels".equals(c.action) && LABELLED.contains(c.collection())) {
+                    checkFingerprint(resource, body, "labelFingerprint");
+                    labels(body.path("labels"));
+                    resource.set("labels", body.has("labels") ? body.get("labels") : object());
+                    resource.put("labelFingerprint", fingerprint());
+                    operationType = "setLabels";
+                } else if (verb.equals("POST") && c.action != null) {
+                    operationType = c.action;
+                    handler.action(c, resource, c.action, body, query);
+                } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
+                    operationType = handler.updateOperationType(c, body);
+                    handler.update(c, resource, body, verb);
+                } else { throw GcpException.unimplemented("Unsupported Compute method"); }
             }
-            if (c.state.resources.containsKey(c.key())) { throw GcpException.alreadyExists("Resource already exists: " + c.key()); }
-            resource = body;
-            resource.put("id", Long.toString(++c.state.sequence)).put("kind", "compute#" + singular(c.collection()))
-                    .put("selfLink", c.link(c.key())).put("creationTimestamp", Instant.now().toString());
-            if (c.scope().startsWith("zones/")) { resource.put("zone", c.link(c.scope())); }
-            if (c.scope().startsWith("regions/")) { resource.put("region", c.link(c.scope())); }
-            if (LABELLED.contains(c.collection())) {
-                labels(resource.path("labels")); resource.put("labelFingerprint", fingerprint());
-            }
-            handler.create(c, resource);
-            c.put(c.key(), resource);
-            operationType = "insert";
-        } else {
-            resource = c.require(c.key());
-            // Numeric IDs resolve to the same canonical key as resource names.
-            c = context(project, localPath(project, JsonNodes.text(resource.path("selfLink")))
-                    + (c.action == null ? "" : "/" + c.action), c.state);
-            c.query = query;
-            c.ready(resource);
-            if (verb.equals("DELETE") && c.action == null) {
-                handler.delete(c, resource);
-                c.noReferences(JsonNodes.text(resource.path("selfLink")), c.key());
-                c.state.resources.remove(c.key());
-                c.state.diskImages.remove(c.key());
-                if (IAM_POLICY_COLLECTIONS.contains(c.collection())) { c.dropIamPolicy(c.key()); }
-                operationType = "delete";
-            } else if (verb.equals("POST") && "setLabels".equals(c.action) && LABELLED.contains(c.collection())) {
-                checkFingerprint(resource, body, "labelFingerprint");
-                labels(body.path("labels"));
-                resource.set("labels", body.has("labels") ? body.get("labels") : object());
-                resource.put("labelFingerprint", fingerprint());
-                operationType = "setLabels";
-            } else if (verb.equals("POST") && c.action != null) {
-                handler.action(c, resource, c.action, body, query); operationType = c.action;
-            } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
-                handler.update(c, resource, body, verb); operationType = "update";
-            } else { throw GcpException.unimplemented("Unsupported Compute method"); }
+        } catch (ComputeOperationFailure failure) {
+            // The change is dropped with the snapshot it was made on; only the failed operation is saved.
+            c = context(project, c.key(), state(project));
+            c.failure = failure.fields();
         }
         return operation(c, resource, operationType, requestId, requestKey);
     }
@@ -567,6 +573,7 @@ public class ComputeService {
         op.readyAt = now + delay;
         op.finalStates.putAll(c.finalStates);
         op.awaitRuntime = !c.intents.isEmpty();
+        op.failure = c.failure;
         String operationName = "operation-" + UUID.randomUUID();
         String operationKey = c.scope() + "/operations/" + operationName;
         op.response = object().put("kind", "compute#operation").put("id", Long.toString(++c.state.sequence))
@@ -723,6 +730,7 @@ public class ComputeService {
         private List<ComputeInstanceRuntime.Intent> intents = new ArrayList<>();
         private List<String> droppedPolicies = new ArrayList<>();
         private Map<String, String> query = Map.of();
+        private ObjectNode failure;
         Context(String project, String scope, String collection, String name, String action, ComputeProject state) {
             this.project = project; this.scope = scope; this.collection = collection; this.name = name; this.action = action; this.state = state;
         }
@@ -775,6 +783,14 @@ public class ComputeService {
             return result;
         }
         public void put(String key, ObjectNode value) { state.resources.put(key, value); }
+        public List<String> regions() { return ComputeService.this.regions(); }
+        /** Gives a new resource the identity fields every Compute resource has. */
+        void identify(ObjectNode resource) {
+            resource.put("id", Long.toString(++state.sequence)).put("kind", "compute#" + singular(collection))
+                    .put("selfLink", link(key())).put("creationTimestamp", Instant.now().toString());
+            if (scope.startsWith("zones/")) { resource.put("zone", link(scope)); }
+            if (scope.startsWith("regions/")) { resource.put("region", link(scope)); }
+        }
         /**
          * Records a container step for an instance, run once the mutation is committed. Nothing is recorded in mock
          * mode. LAUNCH and START carry the boot image's Docker image and the machine type's vCPUs and memory.

@@ -2588,7 +2588,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(createOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3))),
                 tooFewAttempts(3));
         assertNotFound(createOnce(ackDeadline(700).setTopic("projects/p1/topics/none")),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // After the retry policy and the check of exactly-once delivery.
         assertRefused(createOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds())),
                 BACKOFF_OUT_OF_BOUNDS);
@@ -2792,7 +2792,7 @@ class PubSubSubscriberControllerTest {
         RecordingObserver<Snapshot> missing = new RecordingObserver<>();
         controller.createSnapshot(CreateSnapshotRequest.newBuilder()
                 .setSubscription("projects/p1/subscriptions/none").build(), missing);
-        assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
+        assertNotFound(missing, "Resource not found (resource=none).");
     }
 
     @Test
@@ -2919,13 +2919,13 @@ class PubSubSubscriberControllerTest {
         assertRefused(createOnce(deadLettering("bad", 3)), badDeadLetterTopic("bad"));
         assertRefused(createOnce(deadLettering("projects/p1/topics/none", 3)), tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // Before the filter, the OIDC account and the lookup of the topic.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setTopic("projects/p1/topics/none")
                 .setFilter("bogus ::").setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()))),
                 tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5).setTopic("projects/p1/topics/gone")),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // After the retry policy and the check of exactly-once delivery.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds())),
                 BACKOFF_OUT_OF_BOUNDS);
@@ -2938,7 +2938,7 @@ class PubSubSubscriberControllerTest {
         // Before the lookup of the name.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3)), tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
     }
 
     @Test
@@ -2966,7 +2966,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(updateOnce(deadLettering("projects/p1/topics/none", 3), "dead_letter_policy"),
                 tooFewAttempts(3));
         assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 5), "dead_letter_policy"),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // The attempts alone leave a policy without a topic.
         assertRefused(updateOnce(deadLettering("", 7), ATTEMPTS_PATH), badDeadLetterTopic(""));
         assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "dead_letter_policy.bogus"),
@@ -3024,7 +3024,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(updateOnce(Subscription.newBuilder(), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic(""));
         assertRefused(updateOnce(deadLettering("bad", 50), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic("bad"));
         assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 50), DEAD_LETTER_TOPIC_PATH),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         updated = updateOnce(deadLettering("projects/p1/topics/other", 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
         assertEquals(deadLetterPolicy("projects/p1/topics/other", 9).build(), updated.getDeadLetterPolicy());
 

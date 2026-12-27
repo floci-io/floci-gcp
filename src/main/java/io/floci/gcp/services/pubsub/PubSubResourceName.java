@@ -35,4 +35,16 @@ enum PubSubResourceName {
                     + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.");
         }
     }
+
+    static GcpException notFound(String name) {
+        return GcpException.notFound("Resource not found (resource=" + idOf(name) + ").");
+    }
+
+    static GcpException alreadyExists(String name) {
+        return GcpException.alreadyExists("Resource already exists in the project (resource=" + idOf(name) + ").");
+    }
+
+    private static String idOf(String name) {
+        return name.substring(name.lastIndexOf('/') + 1);
+    }
 }

@@ -71,7 +71,9 @@ class PubSubSnapshotLockServiceTest {
         create();
         ExecutionException refused = assertThrows(ExecutionException.class, other::await);
 
-        assertEquals("ALREADY_EXISTS", assertInstanceOf(GcpException.class, refused.getCause()).getGcpStatus());
+        GcpException cause = assertInstanceOf(GcpException.class, refused.getCause());
+        assertEquals("ALREADY_EXISTS", cause.getGcpStatus());
+        assertEquals("Resource already exists in the project (resource=snap1).", cause.getMessage());
     }
 
     @Test

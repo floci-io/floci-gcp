@@ -4255,6 +4255,13 @@ class BigQueryDuckIntegrationTest {
                 .body("schema.fields[0].fields.name", equalTo(List.of("n")))
                 .body("schema.fields[1].fields.name", equalTo(List.of("z")))
                 .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        // An array of STRUCTs inside an array of STRUCTs is rebuilt at both levels.
+        query(Map.of("query", "SELECT TO_JSON_STRING(u.a) AS v FROM (SELECT [STRUCT([STRUCT(1 AS q)] AS i)] AS a"
+                + " UNION ALL SELECT t.a FROM (SELECT [STRUCT([STRUCT(2 AS w)] AS j)] AS a) t) u",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows.collect { it.f[0].v }",
+                        containsInAnyOrder("[{\"i\":[{\"q\":1}]}]", "[{\"i\":[{\"q\":2}]}]"));
         // A source named by its alias among several (the qualified filter of derivedColumnShape).
         query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(2 AS w) AS s) t,"
                 + " (SELECT STRUCT(3 AS a, 4 AS b) AS s) u", "useLegacySql", false))

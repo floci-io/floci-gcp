@@ -32,6 +32,42 @@ are validated. External addresses come from the documentation-only 203.0.113.0/2
 range. Auto-mode VPCs, IPv6, Shared VPC and cross-project references are unsupported,
 except [public images](#public-images).
 
+### Routes
+
+A new network gets a default route to the internet, and every primary and secondary
+subnet range gets a local route. The default route can be deleted and goes with its
+network. Local routes follow their subnet and cannot be deleted.
+
+`routes` supports insert/get/list/delete. A route needs exactly one next hop:
+
+| Next hop | Support |
+|----------|---------|
+| `nextHopGateway` | `global/gateways/default-internet-gateway` |
+| `nextHopIp` | An IPv4 address inside one of the network's subnet ranges |
+| `nextHopInstance` | Any instance path, even one that does not exist yet |
+| `nextHopVpnTunnel`, `nextHopIlb` | 404: VPN tunnels and internal load balancers are not implemented |
+
+`warnings` reports an address no instance has, or an instance that does not exist.
+A destination inside a subnet range is rejected. Any other route also keeps its
+network from being deleted. Routes are stored, not applied: they never change where
+an instance's traffic goes.
+
+### Cloud Router and Cloud NAT
+
+Regional `routers` support insert/get/list/aggregatedList/patch/update/delete,
+`getRouterStatus`, `getNatIpInfo` and `getNatMappingInfo`. `patch` merges `bgp` and
+replaces `nats`; `update` replaces both. The network cannot change. `bgp` takes a private
+`asn` or 16550, `keepaliveInterval` (20 to 60) and custom advertisements.
+
+`nats` holds public NAT gateways for IPv4, with automatic or reserved addresses, all
+subnets or a list, NAT rules, port allocation, timeouts and `logConfig`. A subnet range
+can use one gateway only, across all routers of the network in the region. Reserved
+addresses are `IN_USE` while a gateway uses or drains them, and cannot be deleted then.
+
+No traffic is translated, no routes are exchanged and nothing is logged, so the status
+methods never report automatic addresses or VM port mappings. Router interfaces, BGP
+peers, MD5 keys, Private NAT, NAT64, route policies and `preview` return 501.
+
 Global, regional and zonal operations support get/list/wait/delete. A wait may
 return an unfinished operation, which clients must continue polling. Nonzero UUID
 request IDs deduplicate mutations. Operation responses use Compute's `status`,

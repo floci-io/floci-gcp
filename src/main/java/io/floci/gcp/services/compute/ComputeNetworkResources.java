@@ -23,6 +23,7 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
                 r.put("autoCreateSubnetworks", false);
                 r.putArray("subnetworks");
                 r.put("mtu", JsonNodes.asInt(r.path("mtu"), 1460));
+                ComputeRouteResources.createDefault(c, r);
             }
             case "subnetworks" -> {
                 c.scope("regions");
@@ -70,6 +71,14 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
         c.reference(r, "network", "networks"); firewall(r);
     }
     public void delete(ComputeService.Context c, ObjectNode r) {
+        if (c.collection().equals("networks")) { ComputeRouteResources.deleteDefault(c, r); }
+        if (c.collection().equals("addresses")) {
+            for (JsonNode user : r.path("users")) {
+                if (JsonNodes.text(user).contains("/routers/")) {
+                    throw GcpException.invalidArgument("External address used for NAT cannot be deleted.").withReason("badRequest");
+                }
+            }
+        }
         if (c.collection().equals("subnetworks")) {
             ObjectNode network = c.require(JsonNodes.text(r.path("network")));
             var members = network.putArray("subnetworks");

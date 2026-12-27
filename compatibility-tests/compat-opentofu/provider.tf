@@ -42,6 +42,11 @@ variable "cloud_run_replace_token" {
   default = "initial"
 }
 
+variable "nat_updated" {
+  type    = bool
+  default = false
+}
+
 # Credentials are provided via GOOGLE_OAUTH_ACCESS_TOKEN env var (fake value —
 # floci-gcp ignores auth headers unconditionally).
 #
@@ -67,6 +72,7 @@ provider "google" {
   monitoring_custom_endpoint     = "${var.endpoint}/"
   logging_custom_endpoint        = "${var.endpoint}/v2/"
   cloud_tasks_custom_endpoint    = "${var.endpoint}/v2/"
+  compute_custom_endpoint        = "${var.endpoint}/compute/v1/"
 
   # Service Usage, Cloud Resource Manager v1 (google_project and the lookup
   # google_project_service performs on every read) and Cloud Billing, which

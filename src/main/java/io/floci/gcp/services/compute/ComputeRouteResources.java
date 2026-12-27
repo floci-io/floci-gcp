@@ -23,6 +23,7 @@ import static io.floci.gcp.services.compute.ComputeFieldErrors.name;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.notFound;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.number;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.relative;
+import static io.floci.gcp.services.compute.ComputeFieldErrors.strings;
 
 /**
  * Static routes, and the routes Compute Engine creates itself. A network's default internet route is stored, because
@@ -45,7 +46,11 @@ public class ComputeRouteResources implements ComputeResourceHandler {
     @Override
     public void create(ComputeService.Context c, ObjectNode r) {
         c.scope("global");
+        if (isSubnetRoute(c)) {
+            throw GcpException.alreadyExists("Resource already exists: " + c.key());
+        }
         r.remove(OUTPUT_ONLY);
+        strings(r, "tags");
         dropEmpty(r);
         if (!r.has("network")) {
             throw missing("resource.network");
@@ -148,9 +153,13 @@ public class ComputeRouteResources implements ComputeResourceHandler {
     }
 
     static void requireDeletable(ComputeService.Context c) {
-        if (subnetRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()))) {
+        if (isSubnetRoute(c)) {
             throw GcpException.invalidArgument("The local route cannot be deleted.").withReason("badRequest");
         }
+    }
+
+    private static boolean isSubnetRoute(ComputeService.Context c) {
+        return subnetRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()));
     }
 
     /** Adds what is worked out on every read to a private copy of the project: subnet routes and next hop warnings. */

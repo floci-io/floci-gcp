@@ -669,7 +669,7 @@ setup() {
 }
 
 @test "OpenTofu: Cloud NAT updates in place" {
-    router="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/us-central1/routers/floci-compat-router-tofu"
+    router="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/routers/floci-compat-router-tofu"
     before=$(gcp_curl "$router" | jq -r '.id')
 
     run tofu apply \
@@ -686,7 +686,7 @@ setup() {
     assert_equal "$(echo "$result" | jq -r '.nats[0].natIps | length')" "2"
     assert_equal "$(echo "$result" | jq -r '.nats[0].minPortsPerVm')" "128"
     assert_equal "$(echo "$result" | jq -r '.nats[0].logConfig.filter')" "ALL"
-    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/us-central1/addresses/floci-compat-nat-tofu-1")
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/addresses/floci-compat-nat-tofu-1")
     assert_equal "$(echo "$result" | jq -r '.status')" "IN_USE"
 
     run tofu plan -detailed-exitcode \

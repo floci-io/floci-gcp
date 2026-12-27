@@ -21,6 +21,7 @@ import static io.floci.gcp.services.compute.ComputeFieldErrors.notFound;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.number;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.relative;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.render;
+import static io.floci.gcp.services.compute.ComputeFieldErrors.strings;
 
 /** The Cloud NAT gateways of a router: public NAT for IPv4. No traffic is translated. */
 final class ComputeNatGateways {
@@ -43,6 +44,7 @@ final class ComputeNatGateways {
         int index = 0;
         for (ObjectNode nat : ComputeService.objectArray(router, "nats")) {
             String path = "resource.nats[" + index++ + "]";
+            List.of("natIps", "drainNatIps", "endpointTypes").forEach(field -> strings(nat, field));
             dropEmpty(nat);
             String name = JsonNodes.text(nat.path("name"), "");
             if (name.isEmpty()) {
@@ -101,6 +103,7 @@ final class ComputeNatGateways {
         int index = 0;
         for (ObjectNode entry : subnets) {
             String field = path + ".subnetworks[" + index++ + "]";
+            List.of("sourceIpRangesToNat", "secondaryIpRangeNames").forEach(list -> strings(entry, list));
             dropEmpty(entry);
             if (!entry.has("name")) {
                 throw missing(field + ".name");
@@ -187,7 +190,8 @@ final class ComputeNatGateways {
         for (String name : texts(other, "secondaryIpRangeNames")) {
             if (names.contains(name)) {
                 throw invalid(field + ".secondaryIpRangeNames[" + names.indexOf(name) + "]", name,
-                        "The secondary range is already configured for Nat.");
+                        "A secondary IP range can only be configured once for Nat. The secondary IP range of the subnetwork is "
+                                + "already configured for Nat and thus can not be specified here.");
             }
         }
     }
@@ -234,10 +238,8 @@ final class ComputeNatGateways {
     private static void addresses(ComputeService.Context c, ObjectNode router, ObjectNode nat, ObjectNode previous,
                                   String path, Set<String> taken) {
         if (JsonNodes.text(nat.path("natIpAllocateOption")).equals("AUTO_ONLY")) {
-            for (String field : List.of("natIps", "drainNatIps")) {
-                if (nat.has(field)) {
-                    throw invalid(path + "." + field, "", "No Nat IPs should be provided if Nat is configured with option AUTO_ONLY.");
-                }
+            if (nat.has("natIps")) {
+                throw invalid(path + ".natIps", "", "No Nat IPs should be provided if Nat is configured with option AUTO_ONLY.");
             }
             choice(nat, "autoNetworkTier", Set.of("PREMIUM", "STANDARD"));
             if (!nat.has("autoNetworkTier")) {
@@ -263,6 +265,7 @@ final class ComputeNatGateways {
                 throw missing(field + ".match");
             }
             ObjectNode action = ComputeService.objectField(rule, "action");
+            List.of("sourceNatActiveIps", "sourceNatDrainIps").forEach(list -> strings(action, list));
             dropEmpty(action);
             if (action.has("sourceNatActiveRanges") || action.has("sourceNatDrainRanges")) {
                 throw GcpException.unimplemented("Private NAT is not implemented");

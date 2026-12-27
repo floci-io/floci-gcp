@@ -83,6 +83,16 @@ final class ComputeFieldErrors {
         }
     }
 
+    /** Compute Engine reads a single value where a list of strings belongs as a list of one, and ignores an object. */
+    static void strings(ObjectNode body, String field) {
+        JsonNode value = body.path(field);
+        if (value.isObject()) {
+            body.remove(field);
+        } else if (value.isValueNode() && !value.isNull()) {
+            body.putArray(field).add(value);
+        }
+    }
+
     /** Compute Engine does not return a field that is null or an empty list. */
     static void dropEmpty(ObjectNode body) {
         body.removeIf(value -> value.isNull() || value.isArray() && value.isEmpty());

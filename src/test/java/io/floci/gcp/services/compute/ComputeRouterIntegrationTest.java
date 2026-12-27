@@ -129,6 +129,8 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         }
         invalid(router(root, "x", Map.of("bgp", Map.of("asn", 64514, "keepaliveInterval", 5))), "resource.bgp.keepaliveInterval", "5",
                 "Must be greater than or equal to 20");
+        invalid(router(root, "x", Map.of("bgp", Map.of("asn", 64514, "keepaliveInterval", 61))), "resource.bgp.keepaliveInterval", "61",
+                "Must be less than or equal to 60");
         invalid(router(root, "x", Map.of("bgp", Map.of("asn", 64514, "advertiseMode", "CUSTOM", "advertisedIpRanges",
                 List.of(Map.of("range", "nope"))))), "resource.bgp.advertisedIpRanges[0].range", "nope", "Must be a CIDR address range.");
         String defaultMode = "Router cannot have a custom advertisement configuration in default mode.";
@@ -271,7 +273,9 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         String overlap = "The subnetwork is already configured with ALL_IP_RANGES for Nat which conflicts with the specified IpRangeToNatOption options in this Nat.";
         invalid(patch(root, "r", Map.of("nats", List.of(listed("nat", ranges("a", "ALL_IP_RANGES")), listed("nat2", ranges("a", "PRIMARY_IP_RANGE"))))),
                 "resource.nats[1].subnetworks[0].sourceIpRangesToNat", "", overlap);
-        patch(root, "r", Map.of("nats", List.of(listed("nat", secondary("pods")), listed("nat2", secondary("pods"))))).then().statusCode(400);
+        invalid(patch(root, "r", Map.of("nats", List.of(listed("nat", secondary("pods")), listed("nat2", secondary("pods"))))),
+                "resource.nats[1].subnetworks[0].secondaryIpRangeNames[0]", "pods", "A secondary IP range can only be configured once for Nat. "
+                        + "The secondary IP range of the subnetwork is already configured for Nat and thus can not be specified here.");
         invalid(patch(root, "r", Map.of("nats", List.of(listed("nat", ranges("a", "ALL_IP_RANGES")), listed("nat", ranges("b", "ALL_IP_RANGES"))))),
                 "resource.nats[1].name", "nat", "Duplicate Nat name: nat.");
         invalid(patch(root, "r", Map.of("nats", List.of(nat(), nat("name", "nat2")))), "resource.nats[1].sourceSubnetworkIpRangesToNat", ALL,
@@ -318,6 +322,16 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         invalid(manual(root, List.of("ip1"), List.of("ip2")), field + "drainNatIps", "",
                 "Draining IP " + prefix + "ip2 should be used as NAT IP of this NAT previously.");
         assertEquals("RESERVED", get(root + REGION + "/addresses/ip1").getString("status"));
+
+        // A single value counts as a list of one, and an object as no list.
+        invalid(patch(root, "r", Map.of("nats", List.of(nat("natIpAllocateOption", "MANUAL_ONLY", "natIps", Map.of("a", "b"))))),
+                field + "natIps", "", "Must provide some Nat IPs if Nat is configured with option MANUAL_ONLY.");
+        rejected(patch(root, "r", Map.of("nats", List.of(nat("drainNatIps", "regions/us-central1/addresses/none")))), 404, "notFound",
+                "The resource '" + prefix + "none' was not found");
+        done(root, patch(root, "r", Map.of("nats", List.of(nat("natIpAllocateOption", "MANUAL_ONLY",
+                "natIps", "regions/us-central1/addresses/ip1")))));
+        assertEquals(1, get(path).getList("nats[0].natIps").size());
+        assertEquals("IN_USE", get(root + REGION + "/addresses/ip1").getString("status"));
 
         done(root, manual(root, List.of("ip1", "ip2"), List.of()));
         assertNull(get(path).get("nats[0].autoNetworkTier"));

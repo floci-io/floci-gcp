@@ -670,7 +670,7 @@ setup() {
 }
 
 @test "Terraform: Cloud NAT updates in place" {
-    router="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/us-central1/routers/floci-compat-router"
+    router="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/routers/floci-compat-router"
     before=$(gcp_curl "$router" | jq -r '.id')
 
     run terraform apply \
@@ -687,7 +687,7 @@ setup() {
     assert_equal "$(echo "$result" | jq -r '.nats[0].natIps | length')" "2"
     assert_equal "$(echo "$result" | jq -r '.nats[0].minPortsPerVm')" "128"
     assert_equal "$(echo "$result" | jq -r '.nats[0].logConfig.filter')" "ALL"
-    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/us-central1/addresses/floci-compat-nat-1")
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/addresses/floci-compat-nat-1")
     assert_equal "$(echo "$result" | jq -r '.status')" "IN_USE"
 
     run terraform plan -detailed-exitcode \

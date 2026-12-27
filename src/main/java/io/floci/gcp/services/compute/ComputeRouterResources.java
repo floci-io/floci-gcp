@@ -20,6 +20,7 @@ import static io.floci.gcp.services.compute.ComputeFieldErrors.notFound;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.number;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.relative;
 import static io.floci.gcp.services.compute.ComputeFieldErrors.render;
+import static io.floci.gcp.services.compute.ComputeFieldErrors.strings;
 
 /** Cloud Routers: their BGP settings, and the Cloud NAT gateways {@link ComputeNatGateways} checks. */
 @ApplicationScoped
@@ -136,6 +137,7 @@ public class ComputeRouterResources implements ComputeResourceHandler {
     }
 
     private static void bgp(ObjectNode bgp) {
+        strings(bgp, "advertisedGroups");
         dropEmpty(bgp);
         number(bgp, "asn", "resource.bgp.asn", 0, 4294967295L);
         if (bgp.has("asn")) {

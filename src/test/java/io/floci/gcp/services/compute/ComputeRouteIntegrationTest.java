@@ -72,6 +72,7 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
             assertEquals(LINK + root + "/global/networks/net", local.get("nextHopNetwork"));
             assertEquals(local, get(root + "/global/routes/" + local.get("name")).getMap(""));
             rejected(given().delete(root + "/global/routes/" + local.get("name")), 400, "badRequest", "The local route cannot be deleted.");
+            route(root, (String) local.get("name"), "192.0.2.0/24", "nextHopGateway", GATEWAY).then().statusCode(409);
         }
         done(root, given().delete(root + "/global/routes/" + internet.get("name")));
         given().get(root + "/global/routes/" + internet.get("name")).then().statusCode(404);
@@ -108,6 +109,8 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
         done(root, route(root, "single", "192.0.7.7", "nextHopGateway", GATEWAY));
         assertEquals("192.0.7.7", get(root + "/global/routes/single").getString("destRange"));
         done(root, route(root, "six", "2001:db8::/32", "nextHopGateway", GATEWAY));
+        done(root, route(root, "onetag", "192.0.2.0/24", "nextHopGateway", GATEWAY, "tags", "web"));
+        assertEquals(List.of("web"), get(root + "/global/routes/onetag").getList("tags"));
         done(root, route(root, "wide", "10.0.0.0/8", "nextHopGateway", GATEWAY));
     }
 

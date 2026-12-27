@@ -114,7 +114,6 @@ request that replaces one deletes it with the tests that floci-core already has.
 - `io.floci.gcp.core.common.docker`
 - `io.floci.gcp.core.storage`
 - `io.floci.gcp.lifecycle`
-- `io.floci.gcp.lifecycle.inithook`
 - `io.floci.gcp.services.<service>`
 
 Typical service structure:

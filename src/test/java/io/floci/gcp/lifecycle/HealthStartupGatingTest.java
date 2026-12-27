@@ -1,11 +1,11 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.InitializationHooksRunner;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.gcp.lifecycle.startup.StartupSeeder;
 import io.quarkus.vertx.http.HttpServerStart;
 import io.vertx.core.http.HttpServerConfig;

@@ -35,6 +35,22 @@ public class GcsIamAuthorizationService {
         requireBucketIamPermission(authorizationHeader, bucket, permission);
     }
 
+    /**
+     * Checks a soft-deleted bucket against its project's policy only: {@code buckets.restore} needs
+     * its permission "at the project level or above"
+     * (https://cloud.google.com/storage/docs/json_api/v1/buckets/restore), and the policy stored for
+     * the bucket name may belong to a newer live bucket.
+     */
+    public void requireSoftDeletedBucketPermission(String authorizationHeader, String bucket, String projectId,
+            String permission) {
+        cabAuthorization.rejectDownscopedToken(authorizationHeader);
+        if (!authorization.enabled()) {
+            return;
+        }
+        authorization.authorize(authorizationHeader, adapter,
+                new IamPermissionCheck(permission, IamResource.gcsSoftDeletedBucket(bucket, projectId)));
+    }
+
     public <T> T withBucketPermission(String authorizationHeader, String bucket, String permission,
             Supplier<T> action) {
         cabAuthorization.rejectDownscopedToken(authorizationHeader);

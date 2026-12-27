@@ -98,6 +98,40 @@ class IamBucketAuthorizationRestIntegrationTest {
     }
 
     @Test
+    void softDeletedBucketIsAuthorizedByItsProjectAndRestoresItsOwnPolicy() {
+        String bucket = createBucket();
+        iamService.setPolicy("buckets/" + bucket, storageAdminPolicy());
+        StoredPolicy before = iamService.getPolicy("buckets/" + bucket);
+        String generation = given().when().get("/storage/v1/b/" + bucket)
+                .then().statusCode(200).extract().path("generation");
+        given().when().delete("/storage/v1/b/" + bucket).then().statusCode(204);
+        String email = "restorer@test-project.iam.gserviceaccount.com";
+        String authorization = "Bearer " + tokenService
+                .mintImpersonatedToken(email, Instant.now().plusSeconds(600)).getTokenValue();
+        iamService.setPolicy("projects/test-project",
+                policy("roles/storage.objectAdmin", "serviceAccount:" + email));
+        given().header("Authorization", authorization)
+                .when().get("/storage/v1/b/" + bucket + "?softDeleted=true&generation=" + generation)
+                .then().statusCode(403);
+        given().header("Authorization", authorization)
+                .when().post("/storage/v1/b/" + bucket + "/restore?generation=" + generation)
+                .then().statusCode(403);
+
+        iamService.setPolicy("projects/test-project", policy("roles/storage.admin", "serviceAccount:" + email));
+        given().header("Authorization", authorization)
+                .when().get("/storage/v1/b/" + bucket + "?softDeleted=true&generation=" + generation)
+                .then().statusCode(200);
+        given().header("Authorization", authorization)
+                .when().post("/storage/v1/b/" + bucket + "/restore?generation=" + generation)
+                .then().statusCode(200);
+
+        StoredPolicy restored = iamService.getPolicy("buckets/" + bucket);
+        assertEquals(before.getBindings(), restored.getBindings());
+        assertEquals(before.getEtag(), restored.getEtag());
+        given().when().get("/storage/v1/b/" + bucket).then().statusCode(200);
+    }
+
+    @Test
     void uncataloguedBucketRoleDoesNotBlockKnownGrantOrPolicyRecovery() {
         String bucket = createBucket();
         iamService.setPolicy("buckets/" + bucket, policyWithUncataloguedRole("allUsers"));

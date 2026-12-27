@@ -110,9 +110,11 @@ public class GcsBucketController {
     public Response listBuckets(@QueryParam("project") String project,
             @QueryParam("maxResults") @DefaultValue("0") int maxResults,
 			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
-            @QueryParam("pageToken") String pageToken) {
+            @QueryParam("pageToken") String pageToken,
+            @QueryParam("softDeleted") boolean softDeleted) {
 		authorizationService.rejectDownscopedToken(authorization);
-        List<GcsBucket> all = service.listBuckets(project);
+        List<GcsBucket> all = softDeleted
+                ? service.listSoftDeletedBuckets(project) : service.listBuckets(project);
         PageToken.Page<GcsBucket> page = PageToken.paginate(all, maxResults, pageToken);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("kind", "storage#buckets");
@@ -128,9 +130,18 @@ public class GcsBucketController {
     @GET
     @Path("/{bucket}")
 	public Response getBucket(@PathParam("bucket") String bucket,
-			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
+			@HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
+            @QueryParam("generation") String generation,
+            @QueryParam("softDeleted") boolean softDeleted) {
+        if (softDeleted) {
+            GcsBucket deleted = service.getSoftDeletedBucket(bucket, generation);
+            iamAuthorizationService.requireSoftDeletedBucketPermission(
+                    authorization, bucket, deleted.getProjectId(), "storage.buckets.get");
+            return Response.ok(deleted).build();
+        }
         iamAuthorizationService.requireBucketPermission(authorization, bucket, "storage.buckets.get");
-        return Response.ok(service.getBucket(bucket)).build();
+        return Response.ok(generation == null
+                ? service.getBucket(bucket) : service.getBucket(bucket, generation)).build();
     }
 
     @PATCH
@@ -163,6 +174,17 @@ public class GcsBucketController {
         iamAuthorizationService.requireBucketPermission(authorization, bucket, "storage.buckets.delete");
         service.deleteBucket(bucket);
         return Response.noContent().build();
+    }
+
+    @POST
+    @Path("/{bucket}/restore")
+    public Response restoreBucket(@PathParam("bucket") String bucket,
+            @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization,
+            @QueryParam("generation") String generation) {
+        GcsBucket deleted = service.getSoftDeletedBucket(bucket, generation);
+        iamAuthorizationService.requireSoftDeletedBucketPermission(
+                authorization, bucket, deleted.getProjectId(), "storage.buckets.restore");
+        return Response.ok(service.restoreBucket(bucket, generation)).build();
     }
 
     @POST

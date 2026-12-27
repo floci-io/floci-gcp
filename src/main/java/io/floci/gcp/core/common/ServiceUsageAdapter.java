@@ -49,6 +49,9 @@ public interface ServiceUsageAdapter {
 
         Class<?> resourceClass();
 
+        /** The HTTP method the request is routed by. */
+        String method();
+
         String path();
 
         /** The named path parameter, or null. */

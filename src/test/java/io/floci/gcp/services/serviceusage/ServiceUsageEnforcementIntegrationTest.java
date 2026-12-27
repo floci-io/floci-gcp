@@ -641,6 +641,55 @@ class ServiceUsageEnforcementIntegrationTest {
     }
 
     @Test
+    void softDeletedBucketRequestsCheckTheProjectThatOwnedTheBucket() {
+        String project = "su-enforce-soft-deleted-owner";
+        String bucket = "su-enforce-soft-deleted";
+        createBucket(project, bucket);
+        String generation = given().when().get("/storage/v1/b/" + bucket)
+                .then().statusCode(200).extract().path("generation");
+        given().when().delete("/storage/v1/b/" + bucket).then().statusCode(204);
+        // Another project's live bucket now has the name; it does not own the soft-deleted one.
+        createBucket("su-enforce-soft-deleted-reuser", bucket);
+
+        disable(project, "storage.googleapis.com");
+        given().when().get("/storage/v1/b/" + bucket + "?softDeleted=true&generation=" + generation)
+                .then().statusCode(403)
+                .body("error.details[0].metadata.consumer", equalTo("projects/" + project));
+        given().when().post("/storage/v1/b/" + bucket + "/restore?generation=" + generation)
+                .then().statusCode(403)
+                .body("error.details[0].metadata.consumer", equalTo("projects/" + project));
+        given().when().get("/storage/v1/b/" + bucket).then().statusCode(200);
+        enable(project, "storage.googleapis.com");
+    }
+
+    @Test
+    void softDeletedParameterDoesNotMoveOtherBucketRequestsToAnotherProject() {
+        String project = "su-enforce-soft-param-owner";
+        // Named like a route, so a path that only ends in the bucket name is not taken for buckets.get.
+        String bucket = "acl";
+        createBucket(project, bucket);
+        disable(project, "storage.googleapis.com");
+        String route = "/storage/v1/b/" + bucket;
+        String query = "?softDeleted=true&generation=1&project=su-enforce-soft-param-caller";
+        String consumer = "error.details[0].metadata.consumer";
+
+        given().contentType("application/json").body("{\"labels\":{\"a\":\"b\"}}")
+                .when().patch(route + query)
+                .then().statusCode(403).body(consumer, equalTo("projects/" + project));
+        given().when().delete(route + query)
+                .then().statusCode(403).body(consumer, equalTo("projects/" + project));
+        for (String read : List.of("/acl", "/iam", "/defaultObjectAcl", "/storageLayout")) {
+            given().when().get(route + read + query)
+                    .then().statusCode(403).body(consumer, equalTo("projects/" + project));
+        }
+        given().when().post(route + "/lockRetentionPolicy" + query + "&ifMetagenerationMatch=1")
+                .then().statusCode(403).body(consumer, equalTo("projects/" + project));
+
+        enable(project, "storage.googleapis.com");
+        given().when().get(route).then().statusCode(200);
+    }
+
+    @Test
     void copyAndRewriteCheckTheDestinationBucketOwner() {
         String source = "su-enforce-copy-src";
         String destination = "su-enforce-copy-dst";

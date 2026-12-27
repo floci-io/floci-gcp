@@ -28,7 +28,7 @@ ACLs and GCS v2 data methods are not IAM-enforced. See
 | `FLOCI_GCP_SERVICES_GCS_ENABLED` | `true` | Enable/disable Cloud Storage |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable or streaming upload session is dropped, matching the real GCS seven-day session window. Lower it on long-lived instances to reclaim buffered bytes sooner |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | How often abandoned upload sessions are swept; `0` disables the sweeper |
-| `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
+| `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects and buckets past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
 | `FLOCI_GCP_BASE_URL` | `http://localhost:4588` | Base URL embedded in object URLs and pre-signed URLs |
 
 ## Emulator Variable
@@ -509,6 +509,18 @@ Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   and restoring in a bucket whose policy is `0` returns `400 SoftDeletePolicyRequired`.
   `copySourceAcl` is described under Object ACLs. Once its
   `hardDeleteTime` passes, a soft-deleted object leaves the listing and can no longer be restored, and a background sweep frees its bytes
+- Bucket soft delete (`buckets.restore`, `softDeleted=true` on `buckets.list` and `buckets.get`).
+  Deleting a bucket whose soft delete policy is on, over REST or gRPC, soft-deletes it, still only
+  when it holds no live or noncurrent object. It keeps its `generation`, gets a `softDeleteTime` and
+  a `hardDeleteTime` no earlier than that of any object in it, and its name is free for a new
+  bucket, which sees none of the old bucket's objects, ACLs or IAM policy. `buckets.get` with
+  `softDeleted=true` requires `generation`. `buckets.restore` brings back the metadata, ACLs and IAM
+  policy under the same `generation`; its objects stay soft-deleted until `objects.restore`. It
+  returns `409 conflict` while a live bucket has the name, and `404` for a generation that is not
+  soft-deleted. Listing or restoring objects needs the bucket restored first. After its
+  `hardDeleteTime`, the sweep deletes the bucket and its objects for good. With a policy of `0`, a
+  deleted bucket is gone at once. Notification configs stay with the bucket name, not with the
+  generation. The gRPC v2 API has no way to list, read or restore a soft-deleted bucket
 - Pre-signed GET/PUT URLs (V4 signature via IAM `SignBlob`)
 - Batch requests (`/batch/storage/v1`), including when the container's published port
   differs from its internal one (`docker run -p 9000:4588`)

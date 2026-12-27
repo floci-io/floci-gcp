@@ -40,6 +40,11 @@ class GcsRequestTargetTest {
             }
 
             @Override
+            public String method() {
+                return "GET";
+            }
+
+            @Override
             public String path() {
                 return "/storage/v1/b/" + bucket;
             }

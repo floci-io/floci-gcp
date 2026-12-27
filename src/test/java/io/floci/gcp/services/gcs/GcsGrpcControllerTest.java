@@ -1080,6 +1080,20 @@ class GcsGrpcControllerTest {
     }
 
     @Test
+    void deletedBucketIsSoftDeletedOverGrpcToo() {
+        createBucket("grpc-soft-deleted-bucket");
+        String generation = service.getBucket("grpc-soft-deleted-bucket").getGeneration();
+
+        RecordingObserver<Empty> response = new RecordingObserver<>();
+        controller.deleteBucket(DeleteBucketRequest.newBuilder()
+                .setName("projects/_/buckets/grpc-soft-deleted-bucket")
+                .build(), response);
+
+        assertNull(response.error);
+        assertEquals(generation, service.restoreBucket("grpc-soft-deleted-bucket", generation).getGeneration());
+    }
+
+    @Test
     void deleteBucketReturnsFailedPreconditionWhenUploadWinsRace() throws Exception {
         CountDownLatch metadataWriteStarted = new CountDownLatch(1);
         CountDownLatch allowMetadataWrite = new CountDownLatch(1);

@@ -7,6 +7,7 @@ import com.google.api.core.ApiFutures;
 import com.google.api.gax.core.NoCredentialsProvider;
 import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.rpc.BidiStream;
+import com.google.api.gax.rpc.FailedPreconditionException;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
@@ -707,6 +708,12 @@ class PubSubTest {
                     .build());
 
             assertThat(subscriptionAdminClient.getSubscription(subName).getDetached()).isTrue();
+            assertThatThrownBy(() -> subscriptionAdminClient.pull(subName, 1))
+                    .isInstanceOf(FailedPreconditionException.class).hasMessageContaining("detached subscriptions");
+            assertThatThrownBy(() -> topicAdminClient.detachSubscription(DetachSubscriptionRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .build()))
+                    .isInstanceOf(FailedPreconditionException.class).hasMessageContaining("detached subscriptions");
         } finally {
             try { subscriptionAdminClient.deleteSubscription(subName); } catch (Exception ignored) {}
             try { topicAdminClient.deleteTopic(topicName); } catch (Exception ignored) {}

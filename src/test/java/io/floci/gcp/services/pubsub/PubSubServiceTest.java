@@ -937,9 +937,18 @@ class PubSubServiceTest {
         String ackId = service.pull("projects/p1/subscriptions/sub1", 10).get(0).getAckId();
         service.detachSubscription("projects/p1/subscriptions/sub1");
 
-        service.modifyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 0);
+        // What a nack does that passed the detached check just before the detach.
+        service.applyAckDeadline("projects/p1/subscriptions/sub1", List.of(ackId), 0).run();
 
-        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
+        assertNothingLeftOnceAttachedAgain("projects/p1/subscriptions/sub1");
+    }
+
+    // Undoes the detach in the store, which no request can do, to see what is left to pull.
+    private void assertNothingLeftOnceAttachedAgain(String subscription) {
+        StoredSubscription stored = subStore.get(subscription).orElseThrow();
+        stored.setDetached(false);
+        subStore.put(subscription, stored);
+        assertTrue(service.pull(subscription, 10).isEmpty());
     }
 
     // ── Ack deadline expiry ────────────────────────────────────────────────────
@@ -1175,7 +1184,7 @@ class PubSubServiceTest {
         clock.advance(Duration.ofSeconds(10));
         service.expireLeases();
 
-        assertTrue(service.pull("projects/p1/subscriptions/sub1", 10).isEmpty());
+        assertNothingLeftOnceAttachedAgain("projects/p1/subscriptions/sub1");
     }
 
     @Test
@@ -2954,6 +2963,74 @@ class PubSubServiceTest {
         assertEquals("NOT_FOUND", detach.getGcpStatus());
         assertEquals("Topic not found: " + TOPIC, detach.getMessage());
         assertFalse(service.getSubscription(SUB).isDetached());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void detachedSubscriptionRefusesWhatNeedsItsMessages(boolean topicDeleted) {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        publish("leased");
+        String ackId = service.pull(SUB, 1).getFirst().getAckId();
+        service.detachSubscription(SUB);
+        if (topicDeleted) {
+            service.deleteTopic(TOPIC);
+        }
+
+        assertDetached(() -> service.pull(SUB, 1));
+        for (String id : List.of(ackId, "x")) {
+            assertDetached(() -> service.acknowledge(SUB, List.of(id)));
+            assertDetached(() -> service.modifyAckDeadline(SUB, List.of(id), 10));
+        }
+        assertDetached(() -> service.modifyAckDeadline(SUB, List.of(ackId), 601));
+        assertDetached(() -> service.seek(SUB, null, secondsFromNow(-60)));
+        assertDetached(() -> service.seek(SUB, SNAPSHOT, null));
+        assertDetached(() -> service.seek(SUB, "projects/p1/snapshots/missing", null));
+        assertDetached(() -> service.seek(SUB, null, null));
+        assertDetached(() -> service.createSnapshot("projects/p1/snapshots/other", SUB, null));
+        assertDetached(() -> service.createSnapshot(null, SUB, null));
+        assertDetached(() -> service.detachSubscription(SUB));
+        assertEquals(1, service.listSnapshots("p1").size());
+    }
+
+    @Test
+    void detachedSubscriptionChecksTheRequestFirst() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        service.detachSubscription(SUB);
+
+        assertEquals("INVALID_ARGUMENT", refusal(() -> service.pull(SUB, 0)).getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", refusal(() -> service.acknowledge(SUB, List.of())).getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", refusal(() -> service.modifyAckDeadline(SUB, List.of(), 10)).getGcpStatus());
+        assertEquals("INVALID_ARGUMENT",
+                refusal(() -> service.createSnapshot(SNAPSHOT, SUB, Map.of("BAD", "x"))).getGcpStatus());
+        assertEquals("ALREADY_EXISTS", refusal(() -> service.createSnapshot(SNAPSHOT, SUB, null)).getGcpStatus());
+    }
+
+    @Test
+    void detachedSubscriptionCanStillBeChangedAndDeleted() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.detachSubscription(SUB);
+
+        service.modifyPushConfig(SUB, PushConfig.newBuilder().setPushEndpoint("https://example.com/push").build());
+        assertEquals("https://example.com/push", service.getSubscription(SUB).getPushEndpoint());
+        assertTrue(service.getSubscription(SUB).isDetached());
+        service.deleteSubscription(SUB);
+
+        assertEquals("NOT_FOUND", refusal(() -> service.getSubscription(SUB)).getGcpStatus());
+    }
+
+    private static GcpException refusal(Executable call) {
+        return assertThrows(GcpException.class, call);
+    }
+
+    private static void assertDetached(Executable call) {
+        GcpException refused = refusal(call);
+        assertEquals("FAILED_PRECONDITION", refused.getGcpStatus());
+        assertEquals("This method is not supported on detached subscriptions.", refused.getMessage());
     }
 
     @Test

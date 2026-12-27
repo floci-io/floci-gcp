@@ -2744,6 +2744,21 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void streamingPullOnADetachedSubscriptionIsRefused() {
+        service.createTopic("projects/p1/topics/topic1");
+        createOnce(Subscription.newBuilder());
+        service.detachSubscription(ONCE_SUB);
+
+        RecordingObserver<StreamingPullResponse> responses = new RecordingObserver<>();
+        controller.streamingPull(responses).onNext(StreamingPullRequest.newBuilder().setSubscription(ONCE_SUB)
+                .setStreamAckDeadlineSeconds(10).build());
+
+        Status refused = Status.fromThrowable(responses.error.get());
+        assertEquals(Status.Code.FAILED_PRECONDITION, refused.getCode());
+        assertEquals("This method is not supported on detached subscriptions.", refused.getDescription());
+    }
+
+    @Test
     void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
         String topic = "projects/p1/topics/topic1";
         service.createTopic(topic, null, "600s");

@@ -4311,6 +4311,50 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aStructValueWrittenToAStructColumnFillsItsFieldsByPositionLikeBigQuery() {
+        String[][] rows = {
+                {"CREATE TEMP TABLE t (s STRUCT<b ARRAY<STRING>>); INSERT INTO t (s) VALUES (STRUCT(['x']));"
+                        + " SELECT s.b[OFFSET(0)] AS v FROM t", "x"},
+                {"CREATE TEMP TABLE t (s STRUCT<b INT64>); INSERT INTO t (s) VALUES (STRUCT(1 AS b));"
+                        + " UPDATE t SET s = STRUCT(2) WHERE TRUE; SELECT s.b AS v FROM t", "2"},
+                {"CREATE TEMP TABLE t (s STRUCT<b INT64, c STRING>);"
+                        + " INSERT INTO t (s) VALUES (STRUCT(5 AS z, 'q' AS y));"
+                        + " SELECT FORMAT('%d-%s', s.b, s.c) AS v FROM t", "5-q"},
+                {"CREATE TEMP TABLE t (id INT64, s STRUCT<b INT64>);"
+                        + " INSERT INTO t VALUES (1, STRUCT(10)), (2, STRUCT(20));"
+                        + " SELECT STRING_AGG(FORMAT('%d:%d', id, s.b) ORDER BY id) AS v FROM t", "1:10,2:20"},
+                {"CREATE TEMP TABLE t (a ARRAY<STRUCT<b INT64>>); INSERT INTO t (a) VALUES ([STRUCT(7), STRUCT(8)]);"
+                        + " SELECT a[OFFSET(1)].b AS v FROM t", "8"},
+                {"CREATE TEMP TABLE t (s STRUCT<m STRUCT<b INT64>>); INSERT INTO t (s) VALUES (STRUCT(STRUCT(3)));"
+                        + " SELECT s.m.b AS v FROM t", "3"},
+                // INSERT ... SELECT, with and without a column list and through a set operation.
+                {"CREATE TEMP TABLE t (s STRUCT<b INT64>); INSERT INTO t (s) SELECT STRUCT(5);"
+                        + " SELECT s.b AS v FROM t", "5"},
+                {"CREATE TEMP TABLE t (id INT64, s STRUCT<b INT64, c STRING>);"
+                        + " INSERT INTO t SELECT 1, STRUCT(7 AS z, 'q' AS y);"
+                        + " SELECT FORMAT('%d-%s', s.b, s.c) AS v FROM t", "7-q"},
+                {"CREATE TEMP TABLE t (s STRUCT<b INT64>);"
+                        + " INSERT INTO t (s) SELECT STRUCT(1) UNION ALL SELECT STRUCT(2);"
+                        + " SELECT STRING_AGG(CAST(s.b AS STRING) ORDER BY s.b) AS v FROM t", "1,2"},
+                // SET writes the target's column, whatever a FROM source has under that name.
+                {"CREATE TEMP TABLE t (id INT64, s STRUCT<b INT64>); CREATE TEMP TABLE u (id INT64, s STRING);"
+                        + " INSERT INTO t VALUES (1, STRUCT(1)); INSERT INTO u VALUES (1, 'x');"
+                        + " UPDATE t SET s = STRUCT(9) FROM u WHERE t.id = u.id; SELECT s.b AS v FROM t", "9"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+        // A STRUCT of another width is refused (BigQuery: Value has type STRUCT<INT64, INT64> which cannot be
+        // inserted into column s).
+        query(Map.of("query", "CREATE TEMP TABLE t (s STRUCT<b INT64>); INSERT INTO t (s) VALUES (STRUCT(1, 2));"
+                + " SELECT 1 AS v", "useLegacySql", false))
+                .then().statusCode(400);
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

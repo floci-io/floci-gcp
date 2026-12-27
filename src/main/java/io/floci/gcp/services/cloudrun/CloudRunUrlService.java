@@ -1,7 +1,7 @@
 package io.floci.gcp.services.cloudrun;
 
+import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.gcp.config.EmulatorConfig;
-import io.floci.gcp.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -70,7 +70,7 @@ public class CloudRunUrlService {
     String urlHostSuffix() {
         return config.services().cloudrun().execution().urlHostSuffix()
                 .or(config::hostname)
-                .orElse(EmbeddedDnsServer.DEFAULT_SUFFIX)
+                .orElse(EmulatorNamesResolver.DEFAULT_SUFFIX)
                 .toLowerCase(Locale.ROOT);
     }
 

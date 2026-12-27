@@ -1668,9 +1668,7 @@ public class GcsService {
                 restored.setStorageClass("STANDARD");
                 restored.setTimeCreated(restoreTime);
                 restored.setUpdated(restoreTime);
-                if (archived.getSelfLink() != null) {
-                    restored.setMediaLink(archived.getSelfLink() + "?alt=media&generation=" + restoredGeneration);
-                }
+                restored.setMediaLink(restoredMediaLink(archived, restoredGeneration));
                 restored.setRetentionExpirationTime(computeRetentionExpiry(bucket, restoreTime));
                 restored.setSoftDeleteTime(null);
                 restored.setHardDeleteTime(null);
@@ -3179,6 +3177,26 @@ public class GcsService {
         objectMetaStore.delete(key);
         releaseObjectAcl(meta.getBucket(), meta.getName(), meta.getGeneration());
         return false;
+    }
+
+    /**
+     * Keeps the archived download URL's host and encoded path and names the restored generation.
+     * Object names are percent-encoded in links, so the first {@code ?} starts the query. Records
+     * without a {@code mediaLink} fall back to the {@code selfLink}.
+     */
+    private static String restoredMediaLink(GcsObjectMeta archived, String restoredGeneration) {
+        String base;
+        String mediaLink = archived.getMediaLink();
+        if (mediaLink != null && !mediaLink.isBlank()) {
+            int query = mediaLink.indexOf('?');
+            base = query >= 0 ? mediaLink.substring(0, query) : mediaLink;
+        } else {
+            base = archived.getSelfLink();
+        }
+        if (base == null) {
+            return null;
+        }
+        return base + "?alt=media&generation=" + restoredGeneration;
     }
 
     private static GcsObjectMeta cloneMeta(GcsObjectMeta src) {

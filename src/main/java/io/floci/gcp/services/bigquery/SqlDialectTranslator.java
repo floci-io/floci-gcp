@@ -184,6 +184,15 @@ final class SqlDialectTranslator {
             "TABLESAMPLE", "THEN", "TO", "TREAT", "TRUE", "UNBOUNDED", "UNION", "UNNEST", "USING", "WHEN",
             "WHERE", "WINDOW", "WITH", "WITHIN");
 
+    /** The reserved keywords that can end an expression: the literal values, and END of a CASE. */
+    private static final Set<String> EXPRESSION_ENDING_RESERVED = Set.of("NULL", "TRUE", "FALSE", "END");
+
+    /** The script keywords, not reserved, that a condition follows where a statement starts. */
+    private static final Set<String> SCRIPT_CONDITION_KEYWORDS = Set.of("WHILE", "UNTIL", "ELSEIF");
+
+    /** The script keywords a statement can follow, as one does a semicolon or a label's colon. */
+    private static final Set<String> STATEMENT_OPENERS = Set.of("BEGIN", "DO", "THEN", "ELSE", "LOOP", "REPEAT");
+
     private static final Set<String> CALLABLE_RESERVED_KEYWORDS = Set.of(
             "ARRAY", "CAST", "COLLATE", "EXISTS", "EXTRACT", "GRAPH_TABLE", "GROUPING", "IF", "STRUCT", "TREAT");
 
@@ -21272,6 +21281,133 @@ final class SqlDialectTranslator {
             this.s = s;
         }
 
+        private static boolean isAsciiHexDigit(char c) {
+            return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+        }
+
+        /** The index in {@code out} of a minus sign that is unary, so it signs the literal after it; -1 otherwise. */
+        private static int unaryMinus(List<Token> out) {
+            int minus = out.size() - 1;
+            while (minus >= 0 && out.get(minus).kind == Kind.SPACE) {
+                minus--;
+            }
+            if (minus < 0 || !out.get(minus).isPunct("-")) {
+                return -1;
+            }
+            int before = minus - 1;
+            while (before >= 0 && out.get(before).kind == Kind.SPACE) {
+                before--;
+            }
+            if (before < 0) {
+                return minus;
+            }
+            int dot = before - 1;
+            while (dot >= 0 && out.get(dot).kind == Kind.SPACE) {
+                dot--;
+            }
+            // A word after a dot is a field name, t.range, even a reserved one, so it ends an expression.
+            boolean fieldName = out.get(before).kind == Kind.IDENT && dot >= 0 && out.get(dot).isPunct(".");
+            if (!fieldName && SCRIPT_CONDITION_KEYWORDS.contains(out.get(before).upper())) {
+                // WHILE, UNTIL or ELSEIF opens a condition only where a statement starts; elsewhere it is a name,
+                // SELECT until - 1.
+                return statementStart(out, dot) ? minus : -1;
+            }
+            return fieldName || endsExpression(out.get(before)) ? -1 : minus;
+        }
+
+        /**
+         * Whether a statement can start after the token at {@code at}: at the beginning, after {@code ;} or a label's
+         * {@code :}, or after a script keyword that opens statements. THEN and ELSE also open a CASE expression's
+         * result, so after them a statement starts only outside an open CASE expression.
+         */
+        private static boolean statementStart(List<Token> out, int at) {
+            if (at < 0 || out.get(at).isPunct(";") || out.get(at).isPunct(":")) {
+                return true;
+            }
+            if (out.get(at).kind != Kind.IDENT || !STATEMENT_OPENERS.contains(out.get(at).upper())) {
+                return false;
+            }
+            String upper = out.get(at).upper();
+            return !(upper.equals("THEN") || upper.equals("ELSE")) || !insideCaseExpression(out, at);
+        }
+
+        /**
+         * Whether the token at {@code at} is inside a CASE expression not yet closed: read backward, an END (or END
+         * CASE) closes a CASE or BEGIN, END IF, END WHILE and the like close blocks that are not counted, and a CASE
+         * that starts a statement is a script CASE statement, not an expression.
+         */
+        private static boolean insideCaseExpression(List<Token> out, int at) {
+            int depth = 0;
+            for (int i = at - 1; i >= 0; i--) {
+                Token token = out.get(i);
+                if (token.kind != Kind.IDENT || precededByDot(out, i)) {
+                    continue;
+                }
+                String upper = token.upper();
+                if (upper.equals("END")) {
+                    int next = nextNonSpace(out, i + 1);
+                    String after = next < 0 || out.get(next).kind != Kind.IDENT ? "" : out.get(next).upper();
+                    if (!Set.of("IF", "WHILE", "LOOP", "REPEAT", "FOR").contains(after)) {
+                        depth++;
+                    }
+                } else if (upper.equals("CASE")) {
+                    int previous = previousNonSpace(out, i - 1);
+                    if (previous >= 0 && out.get(previous).kind == Kind.IDENT
+                            && out.get(previous).upper().equals("END")) {
+                        continue;
+                    }
+                    if (depth > 0) {
+                        depth--;
+                    } else {
+                        return !statementStart(out, previous);
+                    }
+                } else if (upper.equals("BEGIN")) {
+                    if (depth > 0) {
+                        depth--;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static boolean precededByDot(List<Token> out, int index) {
+            int previous = previousNonSpace(out, index - 1);
+            return previous >= 0 && out.get(previous).isPunct(".");
+        }
+
+        private static int previousNonSpace(List<Token> out, int from) {
+            int i = from;
+            while (i >= 0 && out.get(i).kind == Kind.SPACE) {
+                i--;
+            }
+            return i;
+        }
+
+        private static int nextNonSpace(List<Token> out, int from) {
+            int i = from;
+            while (i < out.size() && out.get(i).kind == Kind.SPACE) {
+                i++;
+            }
+            return i < out.size() ? i : -1;
+        }
+
+        /**
+         * Whether a token can end an expression, so a minus after it subtracts: a value, a closing parenthesis or
+         * bracket, a name, or the reserved words that are values (NULL, TRUE, FALSE) or close one (END). Any other
+         * reserved word, DEFAULT or THEN, leaves the minus as a sign.
+         */
+        private static boolean endsExpression(Token token) {
+            if (token.kind == Kind.IDENT) {
+                String upper = token.upper();
+                return !GOOGLESQL_RESERVED.contains(upper) || EXPRESSION_ENDING_RESERVED.contains(upper);
+            }
+            return token.kind == Kind.NUMBER || token.kind == Kind.STRING || token.kind == Kind.QIDENT
+                    || token.kind == Kind.NAMED_PARAM || token.kind == Kind.POSITIONAL_PARAM || token.isPunct(")")
+                    || token.isPunct("]");
+        }
+
         List<Token> tokenize() {
             List<Token> out = new TokenList();
             while (pos < s.length()) {
@@ -21304,19 +21440,33 @@ final class SqlDialectTranslator {
                     out.add(new Token(Kind.QIDENT, "`" + content + "`", content));
                 } else if (isStringStart()) {
                     out.add(readString());
-                } else if (c == '0' && (peek(1) == 'x' || peek(1) == 'X') && Character.digit(peek(2), 16) >= 0) {
+                } else if (c == '0' && (peek(1) == 'x' || peek(1) == 'X') && isAsciiHexDigit(peek(2))) {
                     // A hex integer literal, 0x1E, is an INT64; written in decimal, no later pass reads its E as an
                     // exponent, and DuckDB parses it.
                     int start = pos;
                     pos += 2;
-                    while (pos < s.length() && Character.digit(s.charAt(pos), 16) >= 0) {
+                    while (pos < s.length() && isAsciiHexDigit(s.charAt(pos))) {
                         pos++;
                     }
-                    BigInteger value = new BigInteger(s.substring(start + 2, pos), 16);
-                    if (value.bitLength() > 63) {
-                        throw invalidQuery("Invalid hex integer literal: " + s.substring(start, pos));
+                    int minus = unaryMinus(out);
+                    String written = (minus >= 0 ? "-" : "") + s.substring(start, pos);
+                    String digits = s.substring(start + 2, pos).replaceFirst("^0+(?=.)", "");
+                    // More than 16 significant digits is over 64 bits, refused before the value is built.
+                    BigInteger value = digits.length() > 16 ? null : new BigInteger(digits, 16);
+                    BigInteger limit = minus >= 0 ? BigInteger.ONE.shiftLeft(63)
+                            : BigInteger.ONE.shiftLeft(63).subtract(BigInteger.ONE);
+                    if (value == null || value.compareTo(limit) > 0) {
+                        throw invalidQuery("Invalid hex integer literal: " + written);
                     }
-                    out.add(new Token(Kind.NUMBER, value.toString(), null));
+                    if (value.bitLength() > 63) {
+                        // -0x8000000000000000 is INT64's minimum only with its sign, so the pair is one literal.
+                        while (out.size() > minus) {
+                            out.removeLast();
+                        }
+                        out.add(new Token(Kind.NUMBER, value.negate().toString(), null));
+                    } else {
+                        out.add(new Token(Kind.NUMBER, value.toString(), null));
+                    }
                 } else if (Character.isDigit(c) || (c == '.' && Character.isDigit(peek(1)))) {
                     int start = pos;
                     while (pos < s.length() && (Character.isLetterOrDigit(s.charAt(pos)) || s.charAt(pos) == '.'

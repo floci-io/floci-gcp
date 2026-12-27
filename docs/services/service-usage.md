@@ -137,6 +137,8 @@ Some requests act on a project they do not name, and are checked against that pr
 | IAM `projects/-/serviceAccounts/{EMAIL_ADDRESS\|UNIQUE_ID}` | The project that owns the service account. |
 | Cloud Logging `entries:write` and `entries:list`, and gRPC `WriteLogEntries` | The projects named in the body: every entry's `logName`, and the `resourceNames`. |
 | Pub/Sub REST `schemas/{schema}:commit` and `schemas:validateMessage` | The project of the schema named in the body, as well as the one in the path. |
+| Pub/Sub REST methods on a topic | The project of the schema named in the body, as well as the one in the path. |
+| Pub/Sub REST methods on a subscription or a snapshot | The projects of the `topic`, the dead letter topic, the `subscription` and the `snapshot` named in the body, as well as the one in the path. |
 | Firebase Auth client endpoints (`accounts:signUp`, the secure token endpoint) | `floci-gcp.default-project-id`. |
 
 The rejection uses the format of the route: Datastore's HTTP transport answers a

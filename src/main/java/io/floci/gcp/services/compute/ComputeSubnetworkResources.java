@@ -41,14 +41,12 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         c.scope("regions");
         ObjectNode network = c.reference(r, "network", "networks");
         String range = primaryRange(required(r, "ipCidrRange"), "resource.ipCidrRange", "Must be a CIDR address range.");
-        if (automatic(network) && overlap(range, ComputeAutoSubnets.BLOCK)) {
-            throw invalidValue("resource.ipCidrRange", range,
-                    "Extended subnetworks in auto subnet mode networks cannot overlap with " + ComputeAutoSubnets.BLOCK + ".");
-        }
+        requireOutsideBlock(network, range, "resource.ipCidrRange");
         List<ObjectNode> secondary = secondaryRanges(r);
         List<String> own = new ArrayList<>(List.of(range));
         for (int i = 0; i < secondary.size(); i++) {
             String added = JsonNodes.text(secondary.get(i).path("ipCidrRange"));
+            requireOutsideBlock(network, added, "resource.secondaryIpRanges[" + i + "].ipCidrRange");
             for (String other : own) {
                 if (overlap(added, other)) {
                     throw invalidValue("resource.secondaryIpRanges[" + i + "].ipCidrRange", added,
@@ -185,7 +183,10 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         if (wide[0] > narrow[0] || wide[1] < narrow[1]) {
             throw invalidValue("ipCidrRange", range, "New IP CIDR range (" + range + ") should be larger than current IP CIDR range (" + current + ").");
         }
-        if (automatic(c.require(JsonNodes.text(r.path("network")))) && prefix(range) < 16) {
+        ObjectNode network = c.require(JsonNodes.text(r.path("network")));
+        if (!automaticSubnet(network, r)) {
+            requireOutsideBlock(network, range, "ipCidrRange");
+        } else if (automatic(network) && prefix(range) < 16) {
             throw invalidValue("ipCidrRange", range, "Cannot expand IP CIDR range in an auto subnet mode network beyond /16.");
         }
         r.remove("ipCidrRange");
@@ -202,6 +203,8 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
             ObjectNode range = wanted.get(i);
             Optional<ObjectNode> existing = current.stream().filter(o -> o.path("rangeName").equals(range.path("rangeName"))).findFirst();
             if (existing.isEmpty()) {
+                requireOutsideBlock(c.require(JsonNodes.text(r.path("network"))), JsonNodes.text(range.path("ipCidrRange")),
+                        "resource.secondaryIpRanges[" + i + "].ipCidrRange");
                 added.add(range);
             } else if (existing.get().path("ipCidrRange").equals(range.path("ipCidrRange"))) {
                 kept.add(existing.get());
@@ -266,6 +269,14 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                     sampling > 1 ? "Must be less than or equal to 1.0" : "Must be greater than or equal to 0.0");
         }
         r.set("enableFlowLogs", log.get("enable"));
+    }
+
+    /** An auto mode network keeps a block for its automatic subnets, which no other range of it may touch. */
+    private static void requireOutsideBlock(ObjectNode network, String range, String field) {
+        if (automatic(network) && overlap(range, ComputeAutoSubnets.BLOCK)) {
+            throw invalidValue(field, range,
+                    "Extended subnetworks in auto subnet mode networks cannot overlap with " + ComputeAutoSubnets.BLOCK + ".");
+        }
     }
 
     /** Fails the operation when a range overlaps any primary or secondary range already in the subnet's network. */

@@ -676,7 +676,7 @@ setup() {
 }
 
 @test "Terraform: VPC network and subnet update in place" {
-    subnet="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/us-central1/subnetworks/floci-compat-subnet"
+    subnet="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/subnetworks/floci-compat-subnet"
     before=$(gcp_curl "$subnet" | jq -r '.id')
 
     run terraform apply \

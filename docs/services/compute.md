@@ -44,7 +44,7 @@ creates legacy networks.
 |--------|-----------------|
 | `networks.patch` | `routingConfig`, `mtu` (1300 to 8896), `networkFirewallPolicyEnforcementOrder` |
 | `subnetworks.patch` | `logConfig` (or `enableFlowLogs`) or `secondaryIpRanges`, one per request, with the current `fingerprint` |
-| `subnetworks.expandIpCidrRange` | The primary range, to a larger one that contains it; up to `/16` in an auto mode network |
+| `subnetworks.expandIpCidrRange` | The primary range, to a larger one that contains it; up to `/16` for an automatic subnet |
 | `subnetworks.setPrivateIpGoogleAccess` | `privateIpGoogleAccess` |
 
 One `subnetworks.patch` can add secondary ranges or remove them, not both. A subnet range

@@ -119,13 +119,24 @@ class ComputeNetworkUpdateIntegrationTest extends ComputeTestSupport {
         rejected(expand(auto, "10.128.0.0/15"), 400, "invalid", "Invalid value for field 'ipCidrRange': '10.128.0.0/15'. "
                 + "Cannot expand IP CIDR range in an auto subnet mode network beyond /16.");
         done(root, expand(auto, "10.128.0.0/16"));
+        String out = root + REGION + "/subnetworks/out", near = root + REGION + "/subnetworks/near";
+        String reserved = "Extended subnetworks in auto subnet mode networks cannot overlap with 10.128.0.0/9.";
+        String secondary = "Invalid value for field 'resource.secondaryIpRanges[0].ipCidrRange': '10.200.0.0/24'. " + reserved;
+        rejected(patchFresh(out, Map.of("secondaryIpRanges", List.of(range("x", "10.200.0.0/24")))), 400, "invalid", secondary);
+        rejected(post(root + REGION + "/subnetworks", Map.of("name", "in", "network", "global/networks/auto", "ipCidrRange", "192.168.60.0/24",
+                "secondaryIpRanges", List.of(range("x", "10.200.0.0/24")))), 400, "invalid", secondary);
+        done(root, subnet(root, "near", "auto", "10.127.0.0/24"));
+        done(root, expand(near, "10.126.0.0/15"));
+        assertEquals("10.126.0.0/15", get(near).getString("ipCidrRange"));
+        rejected(expand(near, "10.0.0.0/8"), 400, "invalid", "Invalid value for field 'ipCidrRange': '10.0.0.0/8'. " + reserved);
         Response switched = post(root + "/global/networks/auto/switchToCustomMode", Map.of());
         assertEquals("switchToCustomMode", switched.jsonPath().getString("operationType"));
         done(root, switched);
         assertFalse(get(root + "/global/networks/auto").getBoolean("autoCreateSubnetworks"));
-        assertEquals(44, get(root + "/global/networks/auto").getList("subnetworks").size());
+        assertEquals(45, get(root + "/global/networks/auto").getList("subnetworks").size());
         rejected(post(root + "/global/networks/auto/switchToCustomMode", Map.of()), 400, "invalidResourceUsage",
                 "Invalid resource usage: 'The network is already in custom subnet mode.'.");
+        done(root, patchFresh(out, Map.of("secondaryIpRanges", List.of(range("x", "10.255.0.0/24")))));
         done(root, given().delete(auto));
         given().delete(root + "/global/networks/auto").then().statusCode(400);
     }
@@ -198,6 +209,13 @@ class ComputeNetworkUpdateIntegrationTest extends ComputeTestSupport {
         conflict(patchFresh(b, Map.of("secondaryIpRanges", List.of(range("pods", "10.20.0.0/20"), range("o", "10.20.1.0/24")))),
                 "compute.subnetworks.patch", "10.20.1.0/24", "b");
         assertEquals(1, get(b).getList("secondaryIpRanges").size());
+        // The first request after an operation finishes used to change the stored project even when it failed.
+        Object fingerprint = get(a).getString("fingerprint");
+        subnet(root, "later", "net", "10.30.0.0/24").then().statusCode(200);
+        Thread.sleep(300);
+        conflict(patch(a, Map.of("fingerprint", fingerprint, "secondaryIpRanges", List.of(range("o", "10.20.1.0/24")))),
+                "compute.subnetworks.patch", "10.20.1.0/24", "b");
+        assertNull(get(a).get("secondaryIpRanges"));
     }
 
     @Test void rangesMayRepeatInAnotherNetwork() throws Exception {
@@ -266,6 +284,14 @@ class ComputeNetworkUpdateIntegrationTest extends ComputeTestSupport {
         logs(a, true, "INTERVAL_5_SEC", 0.7f);
         rejected(patchFresh(a, Map.of("logConfig", Map.of("flowSampling", 1.5))), 400, "invalid",
                 "Invalid value for field 'resource.logConfig.flowSampling': '1.5'. Must be less than or equal to 1.0");
+        for (String field : List.of("logConfig", "enableFlowLogs")) {
+            Map<String, Object> cleared = new HashMap<>();
+            cleared.put(field, null);
+            String fingerprint = get(a).getString("fingerprint");
+            done(root, patchFresh(a, cleared));
+            logs(a, true, "INTERVAL_5_SEC", 0.7f);
+            assertEquals(fingerprint, get(a).getString("fingerprint"));
+        }
         done(root, patchFresh(a, Map.of("logConfig", Map.of("enable", false))));
         logs(a, false, "INTERVAL_5_SEC", 0.7f);
         done(root, patchFresh(a, Map.of("enableFlowLogs", true)));
@@ -342,6 +368,7 @@ class ComputeNetworkUpdateIntegrationTest extends ComputeTestSupport {
         JsonPath accepted = response.jsonPath();
         assertEquals(type, accepted.getString("operationType"));
         assertNull(accepted.get("error"));
+        assertNotEquals(accepted.getString("id"), accepted.getString("targetId"));
         String link = accepted.getString("selfLink");
         JsonPath finished = get(link.substring(link.indexOf("/compute/v1/")));
         assertEquals("INVALID_USAGE", finished.getString("error.errors[0].code"));

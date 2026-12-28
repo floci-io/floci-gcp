@@ -279,7 +279,10 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
     }
 
-    /** Fails the operation when a range overlaps any primary or secondary range already in the subnet's network. */
+    /**
+     * Fails the operation when a range overlaps any primary or secondary range already in the subnet's network, or holds
+     * the whole destination of one of its static routes.
+     */
     private static void requireFree(ComputeService.Context c, ObjectNode subnet, String range) {
         for (ObjectNode other : subnets(c, c.require(JsonNodes.text(subnet.path("network"))))) {
             List<String> used = new ArrayList<>(ranges(objectArray(other, "secondaryIpRanges")));
@@ -292,6 +295,7 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                 }
             }
         }
+        ComputeRouteResources.requireNoneInside(c, subnet.path("network"), range);
     }
 
     private static List<ObjectNode> subnets(ComputeService.Context c, ObjectNode network) {

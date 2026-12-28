@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PubSubPublisherControllerTest {
 
-    private static final String TOPIC = "projects/p1/topics/t1";
+    private static final String TOPIC = "projects/p1/topics/topic1";
     private static final Duration THREE_DAYS = Duration.newBuilder().setSeconds(259200).build();
     private static final MessageStoragePolicy REGIONAL = MessageStoragePolicy.newBuilder()
             .addAllowedPersistenceRegions("us-central1").addAllowedPersistenceRegions("us-east1")
@@ -404,7 +404,7 @@ class PubSubPublisherControllerTest {
 
     @Test
     void publishRefusesARequestWithAnEmptyMessageAndStoresNoneOfItsMessages() {
-        String subscription = "projects/p1/subscriptions/s1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(TOPIC);
         service.createSubscription(subscription, TOPIC, 10);
         PubsubMessage valid = PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("x")).build();

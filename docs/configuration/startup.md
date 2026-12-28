@@ -48,7 +48,7 @@ Both top-level lists are optional. Field names ignore case, hyphens and undersco
 
 Buckets and topics default to `floci-gcp.default-project-id`. In [strict project mode](../services/resource-manager.md#strict-mode), use the default project or a project already present in persisted state. An unknown project stops startup.
 
-Use short Pub/Sub IDs or full resource names matching the project. All three resource types accept labels as a string map such as `{foo: bar}` or a list such as `["foo: bar"]`.
+Use bare Pub/Sub IDs or full resource names matching the project. IDs follow the [Pub/Sub rules](../services/pubsub.md#resource-names), so `t1` is too short. All three resource types accept labels as a string map such as `{foo: bar}` or a list such as `["foo: bar"]`.
 
 Deadlines accept positive whole-second durations such as `30s`, `90m`, `1h` and ISO-8601 `PT30S`. The aliases `ackDeadlineSeconds` and `messageRetentionDuration` also work. `ackDeadline` must be between `10s` and `600s` (10 minutes) and defaults to `10s` when omitted. The example sets a 30-second acknowledgement deadline and stores the retention duration as `3600s`.
 
@@ -60,4 +60,4 @@ After BOOT hooks run and persisted data loads, floci-gcp creates missing resourc
 
 Existing resources with matching identities keep their settings: a bucket in the same project, a topic with the same name, or a subscription attached to the same topic. Project IDs and project numbers are canonicalized when comparing identities. Editing a label or deadline in the file has no effect on an existing resource. Removing a declaration leaves the resource alone. Deleting a resource while keeping its declaration recreates it on the next boot.
 
-If an existing bucket belongs to a different project, or an existing subscription is detached, attached to a different topic or left on a deleted topic, startup fails before creating any resources. If the file is unreadable, malformed or a creation fails, startup stops. Earlier creations can remain in storage only when a creation itself fails. Fix the error and restart to create any missing resources. For other services or updates to existing resources, use init hooks.
+If an existing bucket belongs to a different project, or an existing subscription is detached, attached to a different topic or left on a deleted topic, startup fails before creating any resources. So does a Pub/Sub ID that breaks the rules, unless a resource is already stored under it. If the file is unreadable, malformed or a creation fails, startup stops. Earlier creations can remain in storage only when a creation itself fails. Fix the error and restart to create any missing resources. For other services or updates to existing resources, use init hooks.

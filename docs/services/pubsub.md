@@ -408,6 +408,24 @@ restart until it is updated.
 The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
 not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).
 
+## Resource Names
+
+The ID of a topic, a subscription and a snapshot has 3 to 255 characters, starts with a letter and does not start with
+`goog` in any case. It contains only letters, digits and `-_.~+%`. Another name is `INVALID_ARGUMENT` in every method,
+also in a lookup, over gRPC and REST. The rules are those of
+[Pub/Sub](https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names).
+
+A resource that an older release stored under another name stays usable. Once it is deleted, it cannot be created again
+under that name.
+
+These differences from Pub/Sub remain:
+
+- A subscription created over gRPC without a name is stored with the empty name. Pub/Sub generates a name.
+- Percent-encoded characters in a REST path are decoded before the check, so an ID with `%40` is refused for its `@`.
+  Pub/Sub keeps them encoded and accepts the ID.
+- A name with an empty project, such as `projects//topics/events`, gets the same error text as other names. Pub/Sub has
+  another text for it.
+
 ## Labels
 
 A topic, a subscription and a snapshot take at most 64 labels. A key has 1 to 63 characters and starts with a
@@ -457,9 +475,8 @@ floci does not delete a subscription when its TTL passes.
 
 A `deadLetterPolicy` names a `deadLetterTopic` of the form `projects/{project}/topics/{topic}` that exists.
 `maxDeliveryAttempts` is 5 to 100, and 0 or unset stores 5. `CreateSubscription`, and an `UpdateSubscription`
-whose mask names the policy, answer `INVALID_ARGUMENT` for a policy without a topic, another form of name or a
-value out of range, and `NOT_FOUND` for a topic that does not exist. Pub/Sub's rules for the topic ID itself
-are not checked.
+whose mask names the policy, answer `INVALID_ARGUMENT` for a policy without a topic, a name that Pub/Sub does not
+allow (see Resource Names) or a value out of range, and `NOT_FOUND` for a topic that does not exist.
 
 The mask `dead_letter_policy.dead_letter_topic` or `dead_letter_policy.max_delivery_attempts` changes that
 field of the policy the subscription has. The mask `dead_letter_policy` without a policy in the request

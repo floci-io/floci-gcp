@@ -244,14 +244,14 @@ class PubSubRestIntegrationTest {
                           "messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1"],
                             "enforceInTransit": true}}
                         """)
-                .when().put(base + "/topics/t").then().statusCode(200);
+                .when().put(base + "/topics/topic").then().statusCode(200);
 
         given().contentType("application/json")
                 .body("""
                         {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-east1"]}},
                           "updateMask": "messageStoragePolicy.allowedPersistenceRegions"}
                         """)
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-east1")))
                 .body("messageStoragePolicy", not(hasKey("enforceInTransit")))
@@ -263,21 +263,21 @@ class PubSubRestIntegrationTest {
                         {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-west1"],
                           "enforceInTransit": true}}
                         """)
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")))
                 .body("messageStoragePolicy.enforceInTransit", equalTo(true));
 
         given().contentType("application/json")
                 .body("{\"topic\": {\"labels\": {\"env\": \"patched\"}}, \"updateMask\": \"labels\"}")
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("labels.env", equalTo("patched"))
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")));
 
         given().contentType("application/json")
                 .body("{\"topic\": {}, \"updateMask\": \"messageStoragePolicy\"}")
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("$", not(hasKey("messageStoragePolicy")))
                 .body("labels.env", equalTo("patched"));
@@ -288,18 +288,18 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/pubsub-rest-storage-policy-order";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-east1\", \"us-central1\"]}}")
-                .when().put(base + "/topics/t")
+                .when().put(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")));
         given().contentType("application/json")
                 .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\":"
                         + " [\"us-west1\", \"us-central1\", \"us-west1\"]}}, \"updateMask\": \"messageStoragePolicy\"}")
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-west1")));
 
         given().contentType("application/json").body("{\"messageStoragePolicy\": {}}")
-                .when().put(base + "/topics/t")
+                .when().put(base + "/topics/topic")
                 .then().statusCode(409).body("error.status", equalTo("ALREADY_EXISTS"));
     }
 
@@ -311,7 +311,7 @@ class PubSubRestIntegrationTest {
                         {"message_storage_policy": {"allowed_persistence_regions": ["us-east1"],
                           "enforce_in_transit": true}}
                         """)
-                .when().put(base + "/topics/t")
+                .when().put(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-east1")))
                 .body("messageStoragePolicy.enforceInTransit", equalTo(true));
@@ -321,7 +321,7 @@ class PubSubRestIntegrationTest {
                         {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-central1"],
                           "allowed_persistence_regions": ["us-east1"]}}, "updateMask": "messageStoragePolicy"}
                         """)
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1", "us-east1")))
                 .body("messageStoragePolicy", not(hasKey("enforceInTransit")));
@@ -331,7 +331,7 @@ class PubSubRestIntegrationTest {
                         {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": "us-west1",
                           "enforceInTransit": "true"}}, "updateMask": "messageStoragePolicy"}
                         """)
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-west1")))
                 .body("messageStoragePolicy.enforceInTransit", equalTo(true));
@@ -342,7 +342,7 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/pubsub-rest-storage-policy-enforce";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
-                .when().put(base + "/topics/t").then().statusCode(200);
+                .when().put(base + "/topics/topic").then().statusCode(200);
 
         // Each true spelling follows a false one, so that neither passes by leaving the policy alone.
         List<String> falseSpellings = List.of("\"false\"", "\"no\"", "0", "false");
@@ -352,16 +352,16 @@ class PubSubRestIntegrationTest {
                     .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
                             + " \"enforceInTransit\": " + trueSpellings.get(i) + "}},"
                             + " \"updateMask\": \"messageStoragePolicy\"}")
-                    .when().patch(base + "/topics/t")
+                    .when().patch(base + "/topics/topic")
                     .then().statusCode(200).body("messageStoragePolicy.enforceInTransit", equalTo(true));
             given().contentType("application/json")
                     .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"],"
                             + " \"enforceInTransit\": " + falseSpellings.get(i) + "}},"
                             + " \"updateMask\": \"messageStoragePolicy\"}")
-                    .when().patch(base + "/topics/t")
+                    .when().patch(base + "/topics/topic")
                     .then().statusCode(200).body("messageStoragePolicy", not(hasKey("enforceInTransit")));
         }
-        given().when().get(base + "/topics/t")
+        given().when().get(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")))
                 .body("messageStoragePolicy", not(hasKey("enforceInTransit")));
@@ -373,7 +373,7 @@ class PubSubRestIntegrationTest {
         String policyType = "(type.googleapis.com/google.pubsub.v1.MessageStoragePolicy)";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
-                .when().put(base + "/topics/t").then().statusCode(200);
+                .when().put(base + "/topics/topic").then().statusCode(200);
 
         Map<String, String> refused = new LinkedHashMap<>();
         refused.put("5", "Invalid value at 'topic.message_storage_policy' " + policyType + ", 5");
@@ -394,7 +394,7 @@ class PubSubRestIntegrationTest {
             given().contentType("application/json")
                     .body("{\"topic\": {\"messageStoragePolicy\": " + shape.getKey() + "},"
                             + " \"updateMask\": \"messageStoragePolicy\"}")
-                    .when().patch(base + "/topics/t")
+                    .when().patch(base + "/topics/topic")
                     .then().statusCode(400)
                     .body("error.status", equalTo("INVALID_ARGUMENT"))
                     .body("error.message", equalTo(shape.getValue()));
@@ -402,11 +402,11 @@ class PubSubRestIntegrationTest {
         // The list error prints the name as sent.
         given().contentType("application/json")
                 .body("{\"topic\": {\"message_storage_policy\": []}, \"updateMask\": \"messageStoragePolicy\"}")
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(400)
                 .body("error.message", equalTo("Invalid JSON payload received. Unknown name"
                         + " \"message_storage_policy\" at 'topic': Proto field is not repeating, cannot start list."));
-        given().when().get(base + "/topics/t")
+        given().when().get(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
 
@@ -423,18 +423,18 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/pubsub-rest-storage-policy-masks";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
-                .when().put(base + "/topics/t").then().statusCode(200);
+                .when().put(base + "/topics/topic").then().statusCode(200);
 
         given().contentType("application/json")
                 .body("{\"topic\": {\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-east1\"]}},"
                         + " \"updateMask\": \"messageStoragePolicy.bogus\"}")
-                .when().patch(base + "/topics/t")
+                .when().patch(base + "/topics/topic")
                 .then().statusCode(400)
                 .body("error.message", equalTo("Invalid update_mask provided in the UpdateTopicRequest:"
                         + " 'message_storage_policy.bogus' is not a known Topic field. Note that field paths must be"
                         + " of the form 'push_config' rather than 'pushConfig'."));
 
-        given().when().get(base + "/topics/t").then().statusCode(200)
+        given().when().get(base + "/topics/topic").then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
     }
 
@@ -444,18 +444,18 @@ class PubSubRestIntegrationTest {
         String noRegions = "The requested message storage policy doesn't allow any GCP regions.";
         given().contentType("application/json")
                 .body("{\"messageStoragePolicy\": {\"allowedPersistenceRegions\": [\"us-central1\"]}}")
-                .when().put(base + "/topics/t").then().statusCode(200);
+                .when().put(base + "/topics/topic").then().statusCode(200);
 
         for (String policy : List.of("{}", "{\"allowedPersistenceRegions\": [], \"enforceInTransit\": true}")) {
             given().contentType("application/json")
                     .body("{\"topic\": {\"messageStoragePolicy\": " + policy + "}, "
                             + "\"updateMask\": \"messageStoragePolicy\"}")
-                    .when().patch(base + "/topics/t")
+                    .when().patch(base + "/topics/topic")
                     .then().statusCode(400)
                     .body("error.status", equalTo("INVALID_ARGUMENT"))
                     .body("error.message", equalTo(noRegions));
         }
-        given().when().get(base + "/topics/t")
+        given().when().get(base + "/topics/topic")
                 .then().statusCode(200)
                 .body("messageStoragePolicy.allowedPersistenceRegions", equalTo(List.of("us-central1")));
 
@@ -469,8 +469,8 @@ class PubSubRestIntegrationTest {
     @Test
     void expirationPolicyDistinguishesAbsentEmptyAndTtl() {
         String base = "/v1/projects/pubsub-rest-expiry";
-        given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);
-        String topic = "projects/pubsub-rest-expiry/topics/t";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/topic").then().statusCode(200);
+        String topic = "projects/pubsub-rest-expiry/topics/topic";
 
         given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
                 .when().put(base + "/subscriptions/absent")
@@ -1740,7 +1740,7 @@ class PubSubRestIntegrationTest {
     }
 
     private static void refusedSubscription(String method, String path, String body, String message) {
-        given().contentType("application/json").body(body)
+        given().urlEncodingEnabled(false).contentType("application/json").body(body)
                 .when().request(method, path)
                 .then().statusCode(400)
                 .body("error.status", equalTo("INVALID_ARGUMENT"))
@@ -1834,6 +1834,42 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void badResourceNameIsRefusedBeforeTheOtherChecksOverRest() {
+        String base = "/v1/projects/pubsub-rest-names";
+        String names = "projects/pubsub-rest-names";
+        String labels = "\"labels\": {\"team\": \"A\"}";
+        String missingTopic = "\"topic\": \"" + names + "/topics/missing\"";
+
+        refusedSubscription("PUT", base + "/topics/ab", "{" + labels + "}", badName(names + "/topics/ab"));
+        refusedSubscription("PUT", base + "/subscriptions/ab", "{" + missingTopic + ", " + labels + "}",
+                badName(names + "/subscriptions/ab"));
+        refusedSubscription("PUT", base + "/subscriptions/ab", "{\"topic\": \"bad\", " + labels + "}", badName("bad"));
+        refusedSubscription("PUT", base + "/subscriptions/worker", "{}", badName(""));
+        refusedSubscription("PUT", base + "/snapshots/ab", "{\"subscription\": \"" + names
+                + "/subscriptions/missing\", " + labels + "}", badName(names + "/snapshots/ab"));
+        refusedSubscription("PUT", base + "/snapshots/ab", "{\"subscription\": \"bad\"}", badName("bad"));
+        refusedSubscription("PUT", base + "/snapshots/backup", "{}", badName(""));
+        for (String kind : List.of("topics", "subscriptions", "snapshots")) {
+            String refused = badName(names + "/" + kind + "/goog-events");
+            String resource = base + "/" + kind + "/goog-events";
+            refusedSubscription("GET", resource, "", refused);
+            refusedSubscription("DELETE", resource, "", refused);
+            refusedSubscription("GET", resource + ":getIamPolicy", "", refused);
+            String field = kind.substring(0, kind.length() - 1);
+            refusedSubscription("PATCH", resource, "{\"" + field + "\": {" + labels + "}}", refused);
+            given().when().get(base + "/" + kind + "/missing").then().statusCode(404);
+        }
+        refusedSubscription("POST", base + "/subscriptions/ab:pull", "{}", badName(names + "/subscriptions/ab"));
+        refusedSubscription("POST", base + "/subscriptions/ab:acknowledge", "{}",
+                badName(names + "/subscriptions/ab"));
+    }
+
+    private static String badName(String name) {
+        return "Invalid resource name given (name=" + name + "). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+    }
+
+    @Test
     void badLabelIsRefusedBeforeTheOtherChecksOverRest() {
         String base = "/v1/projects/pubsub-rest-label-checks";
         String badTtl = "\"expirationPolicy\": {\"ttl\": \"60s\"}, \"retryPolicy\": {\"minimumBackoff\": \"700s\"}";
@@ -1843,16 +1879,18 @@ class PubSubRestIntegrationTest {
                 + " \"[\\p{Ll}\\p{Lo}\\p{N}_-]{0,63}\"; character \"A\" at position 0 is not a non-uppercased letter"
                 + " (Unicode character class Ll or Lo), digit, hyphen, or underscore).";
 
-        refusedSubscription("PUT", base + "/topics/t", "{" + labels + ", \"messageRetentionDuration\": \"1s\"}",
+        refusedSubscription("PUT", base + "/topics/topic", "{" + labels + ", \"messageRetentionDuration\": \"1s\"}",
                 refused);
-        refusedSubscription("PATCH", base + "/topics/t", "{\"topic\": {" + labels + "}}", refused);
-        refusedSubscription("PUT", base + "/subscriptions/s", "{" + labels + ", " + badTtl + "}", refused);
-        refusedSubscription("PATCH", base + "/subscriptions/s", "{\"subscription\": {" + labels + ", " + badTtl + "}}",
+        refusedSubscription("PATCH", base + "/topics/topic", "{\"topic\": {" + labels + "}}", refused);
+        refusedSubscription("PUT", base + "/subscriptions/sub",
+                "{\"topic\": \"projects/pubsub-rest-label-checks/topics/topic\", " + labels + ", " + badTtl + "}",
                 refused);
-        refusedSubscription("PUT", base + "/snapshots/n", "{" + labels
-                + ", \"subscription\": \"projects/pubsub-rest-label-checks/subscriptions/s\"}", refused);
-        refusedSubscription("PATCH", base + "/snapshots/n", "{\"snapshot\": {" + labels + "}}", refused);
-        given().when().get(base + "/topics/t").then().statusCode(404);
+        refusedSubscription("PATCH", base + "/subscriptions/sub",
+                "{\"subscription\": {" + labels + ", " + badTtl + "}}", refused);
+        refusedSubscription("PUT", base + "/snapshots/snap", "{" + labels
+                + ", \"subscription\": \"projects/pubsub-rest-label-checks/subscriptions/sub\"}", refused);
+        refusedSubscription("PATCH", base + "/snapshots/snap", "{\"snapshot\": {" + labels + "}}", refused);
+        given().when().get(base + "/topics/topic").then().statusCode(404);
     }
 
     @Test
@@ -1883,22 +1921,22 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/pubsub-rest-null-labels";
         String nulls = IntStream.range(0, 65).mapToObj(i -> "\"K" + i + "\": null").collect(Collectors.joining(", "));
         String ignored = "\"labels\": {\"a\": \"\", " + nulls + "}";
-        String topic = "projects/pubsub-rest-null-labels/topics/t";
-        String subscription = "projects/pubsub-rest-null-labels/subscriptions/s";
+        String topic = "projects/pubsub-rest-null-labels/topics/topic";
+        String subscription = "projects/pubsub-rest-null-labels/subscriptions/sub";
 
-        labelsAfter("PUT", base + "/topics/t", "{" + ignored + "}", Map.of("a", ""));
-        labelsAfter("PATCH", base + "/topics/t", "{\"topic\": {" + ignored + "}, \"updateMask\": \"labels\"}",
+        labelsAfter("PUT", base + "/topics/topic", "{" + ignored + "}", Map.of("a", ""));
+        labelsAfter("PATCH", base + "/topics/topic", "{\"topic\": {" + ignored + "}, \"updateMask\": \"labels\"}",
                 Map.of("a", ""));
-        labelsAfter("PUT", base + "/subscriptions/s", "{" + ignored + ", \"topic\": \"" + topic + "\"}",
+        labelsAfter("PUT", base + "/subscriptions/sub", "{" + ignored + ", \"topic\": \"" + topic + "\"}",
                 Map.of("a", ""));
-        labelsAfter("PATCH", base + "/subscriptions/s",
+        labelsAfter("PATCH", base + "/subscriptions/sub",
                 "{\"subscription\": {" + ignored + "}, \"updateMask\": \"labels\"}", Map.of("a", ""));
 
         String ofSubscription = ", \"subscription\": \"" + subscription + "\"}";
-        labelsAfter("PUT", base + "/snapshots/n", "{\"labels\": {\"a\": null}" + ofSubscription, Map.of("a", ""));
-        labelsAfter("PATCH", base + "/snapshots/n",
+        labelsAfter("PUT", base + "/snapshots/snap", "{\"labels\": {\"a\": null}" + ofSubscription, Map.of("a", ""));
+        labelsAfter("PATCH", base + "/snapshots/snap",
                 "{\"snapshot\": {\"labels\": {\"b\": null}}, \"updateMask\": \"labels\"}", Map.of("b", ""));
-        refusedSubscription("PUT", base + "/snapshots/n2", "{\"labels\": {" + nulls + "}" + ofSubscription,
+        refusedSubscription("PUT", base + "/snapshots/snap2", "{\"labels\": {" + nulls + "}" + ofSubscription,
                 "You have passed an invalid argument to the service (argument=Invalid labels: Invalid field"
                         + " \"labels\"; at most 64 entries allowed but found 65).");
     }
@@ -2879,19 +2917,19 @@ class PubSubRestIntegrationTest {
     void pushConfigOidcTokenRoundTripsAndAPushConfigMaskClearsIt() {
         String project = "pubsub-rest-oidc";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
 
         given().contentType("application/json")
                 .body("""
                         {
-                          "topic": "projects/pubsub-rest-oidc/topics/t",
+                          "topic": "projects/pubsub-rest-oidc/topics/topic",
                           "pushConfig": {
                             "pushEndpoint": "http://127.0.0.1:1/hook",
                             "oidcToken": {"serviceAccountEmail": "sa@p.iam.gserviceaccount.com"}
                           }
                         }
                         """)
-                .when().put("/v1/projects/" + project + "/subscriptions/s")
+                .when().put("/v1/projects/" + project + "/subscriptions/sub")
                 .then()
                 .statusCode(200)
                 .body("pushConfig.oidcToken.serviceAccountEmail", equalTo("sa@p.iam.gserviceaccount.com"))
@@ -2910,7 +2948,7 @@ class PubSubRestIntegrationTest {
                           "updateMask": "push_config"
                         }
                         """)
-                .when().patch("/v1/projects/" + project + "/subscriptions/s")
+                .when().patch("/v1/projects/" + project + "/subscriptions/sub")
                 .then()
                 .statusCode(200)
                 .body("pushConfig.oidcToken.audience", equalTo("https://aud.test"));
@@ -2922,13 +2960,13 @@ class PubSubRestIntegrationTest {
                           "updateMask": "push_config"
                         }
                         """)
-                .when().patch("/v1/projects/" + project + "/subscriptions/s")
+                .when().patch("/v1/projects/" + project + "/subscriptions/sub")
                 .then()
                 .statusCode(200)
                 .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"))
                 .body("pushConfig", not(hasKey("oidcToken")));
 
-        given().when().get("/v1/projects/" + project + "/subscriptions/s")
+        given().when().get("/v1/projects/" + project + "/subscriptions/sub")
                 .then()
                 .statusCode(200)
                 .body("pushConfig", not(hasKey("oidcToken")));
@@ -2937,13 +2975,13 @@ class PubSubRestIntegrationTest {
     private String oidcSub;
 
     private void createOidcSubscription(String project) {
-        oidcSub = "/v1/projects/" + project + "/subscriptions/s";
+        oidcSub = "/v1/projects/" + project + "/subscriptions/sub";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
                 .body("""
                         {
-                          "topic": "projects/%s/topics/t",
+                          "topic": "projects/%s/topics/topic",
                           "pushConfig": {
                             "pushEndpoint": "http://127.0.0.1:1/hook",
                             "oidcToken": {"serviceAccountEmail": "sa@p.iam.gserviceaccount.com",
@@ -3035,11 +3073,11 @@ class PubSubRestIntegrationTest {
     @Test
     void pushAttributesMaskIsAcceptedAndTheUpdateResponseCarriesTheAttributes() {
         String project = "pubsub-push-attributes";
-        String sub = "/v1/projects/" + project + "/subscriptions/s";
+        String sub = "/v1/projects/" + project + "/subscriptions/sub";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
-                .body("{\"topic\": \"projects/" + project + "/topics/t\", "
+                .body("{\"topic\": \"projects/" + project + "/topics/topic\", "
                         + "\"pushConfig\": {\"attributes\": {\"x-goog-version\": \"v1beta1\"}}}")
                 .when().put(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
 
@@ -3086,10 +3124,10 @@ class PubSubRestIntegrationTest {
     @Test
     void pushSubscriptionKeepsItsEndpointVersionAndShowsItOnCreateAndUpdateOnly() {
         String project = "pubsub-push-version";
-        String sub = "/v1/projects/" + project + "/subscriptions/s";
-        String topic = "\"topic\": \"projects/" + project + "/topics/t\"";
+        String sub = "/v1/projects/" + project + "/subscriptions/sub";
+        String topic = "\"topic\": \"projects/" + project + "/topics/topic\"";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
                 .body("{" + topic + ", \"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", "
                         + "\"attributes\": {\"x-goog-version\": \"v9\"}}}")
@@ -3128,12 +3166,12 @@ class PubSubRestIntegrationTest {
     @Test
     void pushAttributesThatAreNoMapOfStringsAreRefusedAndChangeNothing() {
         String project = "pubsub-push-malformed";
-        String sub = "/v1/projects/" + project + "/subscriptions/s";
-        String topic = "\"topic\": \"projects/" + project + "/topics/t\"";
+        String sub = "/v1/projects/" + project + "/subscriptions/sub";
+        String topic = "\"topic\": \"projects/" + project + "/topics/topic\"";
         String hook = "\"pushEndpoint\": \"http://127.0.0.1:1/hook\"";
         String entry = " (type.googleapis.com/google.pubsub.v1.PushConfig.AttributesEntry), ";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
 
         given().contentType("application/json")
                 .body("{" + topic + ", \"pushConfig\": {" + hook + ", \"attributes\": {\"a\": 1}}}")
@@ -3188,11 +3226,11 @@ class PubSubRestIntegrationTest {
     void protoFieldNamesAreReadInRequestBodiesAndInTheMaskQuery() {
         String project = "pubsub-proto-names";
         String base = "/v1/projects/" + project;
-        String sub = base + "/subscriptions/s";
-        String topic = "projects/" + project + "/topics/t";
-        String dead = "projects/" + project + "/topics/d";
+        String sub = base + "/subscriptions/sub";
+        String topic = "projects/" + project + "/topics/topic";
+        String dead = "projects/" + project + "/topics/topic-d";
         String hook = "http://127.0.0.1:1/hook";
-        for (String name : List.of("t", "d")) {
+        for (String name : List.of("topic", "topic-d")) {
             given().contentType("application/json").body("{}")
                     .when().put(base + "/topics/" + name).then().statusCode(200);
         }
@@ -3249,7 +3287,7 @@ class PubSubRestIntegrationTest {
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"messages\": [{\"data\": \"eA==\", \"ordering_key\": \"k\"}, {\"data\": \"eQ==\"}]}")
-                .when().post(base + "/topics/t:publish").then().statusCode(200);
+                .when().post(base + "/topics/topic:publish").then().statusCode(200);
         // Without the count the emulator returns one message.
         List<String> firstAckIds = given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"max_messages\": 2}")
@@ -3298,15 +3336,15 @@ class PubSubRestIntegrationTest {
         given().contentType("application/json")
                 .body("{\"topic\": {\"message_retention_duration\": \"1200s\"}, "
                         + "\"update_mask\": \"message_retention_duration\"}")
-                .when().patch(base + "/topics/t").then().statusCode(200)
+                .when().patch(base + "/topics/topic").then().statusCode(200)
                 .body("messageRetentionDuration", equalTo("1200s"));
         given().contentType("application/json").queryParam("update_mask", "message_retention_duration")
                 .body("{\"topic\": {\"message_retention_duration\": \"1500s\", \"labels\": {\"not\": \"masked\"}}}")
-                .when().patch(base + "/topics/t").then().statusCode(200)
+                .when().patch(base + "/topics/topic").then().statusCode(200)
                 .body("messageRetentionDuration", equalTo("1500s"))
                 .body("$", not(hasKey("labels")));
         given().contentType("application/json")
-                .body("{\"subscription\": \"projects/" + project + "/subscriptions/s\", \"labels\": {\"a\": \"b\"}}")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/sub\", \"labels\": {\"a\": \"b\"}}")
                 .when().put(base + "/snapshots/snap").then().statusCode(200);
         given().contentType("application/json")
                 .body("{\"snapshot\": {\"labels\": {\"c\": \"d\"}}, \"update_mask\": \"labels\"}")
@@ -3321,11 +3359,11 @@ class PubSubRestIntegrationTest {
     @Test
     void audienceOnlyMaskIsRejectedWhenTheSubscriptionHasNoOidcToken() {
         String project = "pubsub-oidc-mask-notoken";
-        oidcSub = "/v1/projects/" + project + "/subscriptions/s";
+        oidcSub = "/v1/projects/" + project + "/subscriptions/sub";
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
-                .body("{\"topic\": \"projects/" + project + "/topics/t\", "
+                .body("{\"topic\": \"projects/" + project + "/topics/topic\", "
                         + "\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}")
                 .when().put(oidcSub).then().statusCode(200);
 
@@ -3340,17 +3378,17 @@ class PubSubRestIntegrationTest {
     @Test
     void oidcTokenWithoutServiceAccountEmailIsRejectedOnCreate() {
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/pubsub-rest-oidc-create/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/pubsub-rest-oidc-create/topics/topic").then().statusCode(200);
 
         for (String token : List.of("{\"audience\": \"https://aud.test\"}",
                 "{\"serviceAccountEmail\": \"\"}", "{\"serviceAccountEmail\": \"  \"}")) {
             given().contentType("application/json")
-                    .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/t\", \"pushConfig\": "
+                    .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/topic\", \"pushConfig\": "
                             + "{\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"oidcToken\": " + token + "}}")
-                    .when().put("/v1/projects/pubsub-rest-oidc-create/subscriptions/s")
+                    .when().put("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub")
                     .then().statusCode(400);
         }
-        given().when().get("/v1/projects/pubsub-rest-oidc-create/subscriptions/s").then().statusCode(404);
+        given().when().get("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub").then().statusCode(404);
     }
 
     @Test
@@ -3370,10 +3408,10 @@ class PubSubRestIntegrationTest {
     void malformedIntegerInARequestBodyIsRefusedWithItsProtoPath() {
         String project = "pubsub-bad-integers";
         String base = "/v1/projects/" + project;
-        String topic = "projects/" + project + "/topics/t";
-        given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);
+        String topic = "projects/" + project + "/topics/topic";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/topic").then().statusCode(200);
         given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
-                .when().put(base + "/subscriptions/s").then().statusCode(200);
+                .when().put(base + "/subscriptions/sub").then().statusCode(200);
 
         given().contentType("application/json")
                 .body("{\"topic\": \"" + topic + "\", \"ack_deadline_seconds\": \"bad\"}")
@@ -3390,40 +3428,40 @@ class PubSubRestIntegrationTest {
         // The body is read whatever the mask names.
         given().contentType("application/json")
                 .body("{\"subscription\": {\"ackDeadlineSeconds\": \"\"}, \"updateMask\": \"labels\"}")
-                .when().patch(base + "/subscriptions/s").then().statusCode(400)
+                .when().patch(base + "/subscriptions/sub").then().statusCode(400)
                 .body("error.message", equalTo(
                         "Invalid value at 'subscription.ack_deadline_seconds' (TYPE_INT32), \"\""));
         given().contentType("application/json")
                 .body("{\"subscription\": {\"dead_letter_policy\": {\"dead_letter_topic\": \"" + topic
                         + "\", \"max_delivery_attempts\": true}}, \"update_mask\": \"dead_letter_policy\"}")
-                .when().patch(base + "/subscriptions/s").then().statusCode(400)
+                .when().patch(base + "/subscriptions/sub").then().statusCode(400)
                 .body("error.message", equalTo("Invalid value at"
                         + " 'subscription.dead_letter_policy.max_delivery_attempts' (TYPE_INT32), true"));
         given().urlEncodingEnabled(false).contentType("application/json").body("{\"max_messages\": \"bad\"}")
-                .when().post(base + "/subscriptions/s:pull").then().statusCode(400)
+                .when().post(base + "/subscriptions/sub:pull").then().statusCode(400)
                 .body("error.message", equalTo("Invalid value at 'max_messages' (TYPE_INT32), \"bad\""));
 
         // A number in a string and a whole number with a fraction part are read.
         given().contentType("application/json")
                 .body("{\"subscription\": {\"ackDeadlineSeconds\": \"20\"}, \"updateMask\": \"ackDeadlineSeconds\"}")
-                .when().patch(base + "/subscriptions/s").then().statusCode(200)
+                .when().patch(base + "/subscriptions/sub").then().statusCode(200)
                 .body("ackDeadlineSeconds", equalTo(20));
         given().contentType("application/json")
                 .body("{\"subscription\": {\"ackDeadlineSeconds\": 30.0}, \"updateMask\": \"ackDeadlineSeconds\"}")
-                .when().patch(base + "/subscriptions/s").then().statusCode(200)
+                .when().patch(base + "/subscriptions/sub").then().statusCode(200)
                 .body("ackDeadlineSeconds", equalTo(30));
     }
 
     @Test
     void pullRefusesARequestWithoutAPositiveCountAndAnswersAnEmptyObjectWhenNothingIsThere() {
         String base = "/v1/projects/pubsub-rest-pull-checks";
-        given().contentType("application/json").body("{}").when().put(base + "/topics/t").then().statusCode(200);
+        given().contentType("application/json").body("{}").when().put(base + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
-                .body("{\"topic\": \"projects/pubsub-rest-pull-checks/topics/t\"}")
-                .when().put(base + "/subscriptions/s").then().statusCode(200);
+                .body("{\"topic\": \"projects/pubsub-rest-pull-checks/topics/topic\"}")
+                .when().put(base + "/subscriptions/sub").then().statusCode(200);
 
         // Reported before a missing subscription.
-        for (String subscription : List.of("s", "missing")) {
+        for (String subscription : List.of("sub", "missing")) {
             for (String body : List.of("{}", "{\"maxMessages\": 0}", "{\"maxMessages\": -1}",
                     "{\"max_messages\": 0}", "{\"returnImmediately\": true}")) {
                 given().urlEncodingEnabled(false).contentType("application/json").body(body)
@@ -3440,7 +3478,7 @@ class PubSubRestIntegrationTest {
         for (String count : List.of("1", "1001", "2147483647")) {
             given().urlEncodingEnabled(false).contentType("application/json")
                     .body("{\"maxMessages\": " + count + ", \"returnImmediately\": true}")
-                    .when().post(base + "/subscriptions/s:pull")
+                    .when().post(base + "/subscriptions/sub:pull")
                     .then().statusCode(200).body(equalTo("{}"));
         }
     }

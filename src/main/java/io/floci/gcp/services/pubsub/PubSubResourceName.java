@@ -1,0 +1,37 @@
+package io.floci.gcp.services.pubsub;
+
+import io.floci.gcp.core.common.GcpException;
+
+import java.util.regex.Pattern;
+
+/** The names that Pub/Sub accepts for topics, subscriptions and snapshots. */
+enum PubSubResourceName {
+
+    TOPIC("topics"),
+    SUBSCRIPTION("subscriptions"),
+    SNAPSHOT("snapshots");
+
+    private static final String ID = "(?!(?i:goog))[A-Za-z][A-Za-z0-9\\-_.~+%]{2,254}";
+
+    private final Pattern pattern;
+
+    PubSubResourceName(String collection) {
+        pattern = Pattern.compile("projects/[^/\\s]+/" + collection + "/" + ID);
+    }
+
+    boolean matches(String name) {
+        return name != null && pattern.matcher(name).matches();
+    }
+
+    void requireValid(String name) {
+        requireValid(name, "name");
+    }
+
+    void requireValid(String name, String field) {
+        if (!matches(name)) {
+            throw GcpException.invalidArgument("Invalid resource name given (" + field + "="
+                    + (name == null ? "" : name) + "). Refer to"
+                    + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.");
+        }
+    }
+}

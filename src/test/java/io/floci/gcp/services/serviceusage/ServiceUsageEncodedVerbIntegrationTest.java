@@ -75,10 +75,10 @@ class ServiceUsageEncodedVerbIntegrationTest {
         postJson(root + "/locations/global/keyRings/r1/cryptoKeys?cryptoKeyId=k1",
                 "{\"purpose\":\"ENCRYPT_DECRYPT\"}").then().statusCode(200);
         given().contentType("application/json").body(Map.of())
-                .when().put(root + "/topics/t1")
+                .when().put(root + "/topics/topic1")
                 .then().statusCode(200);
         Map<String, String> verbs = Map.of(
-                root + "/topics/t1|publish", "{\"messages\":[{\"data\":\"eA==\"}]}",
+                root + "/topics/topic1|publish", "{\"messages\":[{\"data\":\"eA==\"}]}",
                 root + "/secrets/s1|addVersion", "{\"payload\":{\"data\":\"eA==\"}}",
                 key + "|encrypt", "{\"plaintext\":\"eA==\"}");
 

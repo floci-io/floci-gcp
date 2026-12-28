@@ -26,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PubSubStreamDeliveryServiceTest {
 
-    private static final String TOPIC = "projects/p1/topics/t1";
-    private static final String SUBSCRIPTION = "projects/p1/subscriptions/s1";
+    private static final String TOPIC = "projects/p1/topics/topic1";
+    private static final String SUBSCRIPTION = "projects/p1/subscriptions/sub1";
     private static final Duration DELAY = Duration.ofMillis(100);
 
     private MutableClock clock;
@@ -160,8 +160,8 @@ class PubSubStreamDeliveryServiceTest {
 
     @Test
     void dueWakeIsDeliveredWhileAStreamOfAnotherSubscriptionIsBusy() throws Exception {
-        String otherTopic = "projects/p1/topics/t2";
-        String otherSubscription = "projects/p1/subscriptions/s2";
+        String otherTopic = "projects/p1/topics/topic2";
+        String otherSubscription = "projects/p1/subscriptions/sub2";
         service.createTopic(otherTopic);
         service.createSubscription(otherSubscription, otherTopic, 10);
         AtomicBoolean published = new AtomicBoolean();

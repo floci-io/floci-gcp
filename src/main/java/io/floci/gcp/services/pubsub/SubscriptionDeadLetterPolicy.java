@@ -4,7 +4,6 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
 
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * The dead letter policy that a create or an update asks for. The topic is empty when the request has a policy
@@ -18,8 +17,6 @@ record SubscriptionDeadLetterPolicy(String topic, int maxDeliveryAttempts) {
     private static final String ATTEMPTS_PATH = MASK_PATH + ".max_delivery_attempts";
     private static final int FEWEST_DELIVERY_ATTEMPTS = 5;
     private static final int MOST_DELIVERY_ATTEMPTS = 100;
-    // Pub/Sub also has rules for the topic ID. They are not checked for topics here, so not for this name either.
-    private static final Pattern TOPIC_NAME = Pattern.compile("projects/[^/\\s]+/topics/[^/\\s]+");
 
     /** Null when the request has no policy, which a null topic says. */
     static SubscriptionDeadLetterPolicy ofRequest(String topic, int maxDeliveryAttempts) {
@@ -46,12 +43,10 @@ record SubscriptionDeadLetterPolicy(String topic, int maxDeliveryAttempts) {
         return new SubscriptionDeadLetterPolicy(topic, attempts);
     }
 
-    /** Pub/Sub checks the topic name before the attempts. */
-    void requireValid() {
-        if (!TOPIC_NAME.matcher(topic).matches()) {
-            throw GcpException.invalidArgument("Invalid resource name given (dead_letter_topic=" + topic
-                    + "). Refer to https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more"
-                    + " information.");
+    /** Pub/Sub checks the topic name before the attempts. A topic that exists has a name that was accepted. */
+    void requireValid(boolean topicExists) {
+        if (!topicExists) {
+            PubSubResourceName.TOPIC.requireValid(topic, "dead_letter_topic");
         }
         if (maxDeliveryAttempts == 0) {
             return;

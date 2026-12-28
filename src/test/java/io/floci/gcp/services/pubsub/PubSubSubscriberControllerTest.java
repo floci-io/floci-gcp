@@ -30,6 +30,7 @@ import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
+import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
@@ -103,7 +104,7 @@ class PubSubSubscriberControllerTest {
         context.cancel(null);
 
         requests.onNext(StreamingPullRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build());
+                .setSubscription("projects/p1/subscriptions/sub1").build());
 
         verify(observed, never()).registerMessageListener(any(), any());
         assertTrue(responses.values.isEmpty());
@@ -112,8 +113,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void contextCancellationUnregistersListenerAndPreservesOutstandingLease() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
         PubSubService observed = spy(service);
@@ -158,8 +159,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void cancellationDuringListenerRegistrationStillUnregistersTheListener() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
         PubSubService observed = spy(service);
@@ -205,8 +206,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullReceivesMessagePublishedAfterStreamOpens() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -305,8 +306,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullOnlyReceivesMessagesMatchingTheSubscriptionFilter() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10, null, false, null,
                 "attributes.event_type = \"match\"", null, null, null, null, null, 0, false, false);
@@ -342,8 +343,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void modifyAckDeadlineOverGrpcWithZeroRedeliversTheMessageOnTheNextPull() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
         service.publish(topic, List.of(PubsubMessage.newBuilder()
@@ -370,8 +371,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void acknowledgeOverGrpcRefusesAMalformedAckIdAndAMissingSubscription() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -392,8 +393,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void modifyAckDeadlineOverGrpcRejectsADeadlineOverTenMinutes() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -413,8 +414,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullNackRedeliversTheMessageOnTheStream() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -570,8 +571,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullLeaseExtensionKeepsTheMessageOutstanding() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -600,9 +601,9 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullReportsDeliveryAttemptsAndForwardsTheDeadLetterToAStream() throws Exception {
-        String topic = "projects/p1/topics/t1";
+        String topic = "projects/p1/topics/topic1";
         String deadLetterTopic = "projects/p1/topics/dlq";
-        String subscription = "projects/p1/subscriptions/s1";
+        String subscription = "projects/p1/subscriptions/sub1";
         String deadLetterSubscription = "projects/p1/subscriptions/dlq-sub";
         service.createTopic(topic);
         service.createTopic(deadLetterTopic);
@@ -638,9 +639,9 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullForwardsDeadLettersAfterReleasingTheStreamLock() throws Exception {
-        String topic = "projects/p1/topics/t1";
+        String topic = "projects/p1/topics/topic1";
         String deadLetterTopic = "projects/p1/topics/dlq";
-        String subscription = "projects/p1/subscriptions/s1";
+        String subscription = "projects/p1/subscriptions/sub1";
         String deadLetterSubscription = "projects/p1/subscriptions/dlq-sub";
         service.createTopic(topic);
         service.createTopic(deadLetterTopic);
@@ -687,8 +688,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullRedeliversOnTheStreamOnceTheStreamAckDeadlinePasses() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 60);
 
@@ -721,8 +722,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullAppliesAStreamAckDeadlineChangedOnALaterRequest() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 60);
 
@@ -749,8 +750,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullLeaseOutlivesTheStreamUntilItsDeadline() throws Exception {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -777,8 +778,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamingPullAbortsWithInvalidArgumentWhenModifyDeadlineListsDiffer() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -801,8 +802,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void streamRequestWithABadAckOrDeadlineEndsTheStreamAndAppliesNothing() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 600);
         service.publish(topic, List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("kept")).build()));
@@ -832,8 +833,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void firstStreamRequestWithABadAckIdEndsTheStreamUnlessTheSubscriptionIsMissing() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 600);
 
@@ -852,9 +853,9 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void ackIdOfAnotherSubscriptionOnAStreamIsIgnored() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
-        String other = "projects/p1/subscriptions/s2";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
+        String other = "projects/p1/subscriptions/sub2";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 600);
         service.createSubscription(other, topic, 600);
@@ -899,12 +900,12 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createSubscriptionOverGrpcStoresTheFilter() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setAckDeadlineSeconds(10)
                 .setFilter("attributes.event_type = \"match\"")
                 .build(), responseObserver);
@@ -912,18 +913,18 @@ class PubSubSubscriberControllerTest {
         assertNull(responseObserver.error.get());
         assertEquals("attributes.event_type = \"match\"", responseObserver.values.get(0).getFilter());
         assertEquals("attributes.event_type = \"match\"",
-                service.getSubscription("projects/p1/subscriptions/s1").getFilter());
+                service.getSubscription("projects/p1/subscriptions/sub1").getFilter());
     }
 
     @Test
     void createSubscriptionOverGrpcStoresTheDeadLetterPolicy() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setDeadLetterPolicy(DeadLetterPolicy.newBuilder().setDeadLetterTopic("projects/p1/topics/dlq"))
                 .build(), responseObserver);
 
@@ -931,17 +932,17 @@ class PubSubSubscriberControllerTest {
         assertEquals("projects/p1/topics/dlq", responseObserver.values.get(0).getDeadLetterPolicy().getDeadLetterTopic());
         assertEquals(5, responseObserver.values.get(0).getDeadLetterPolicy().getMaxDeliveryAttempts());
         assertEquals("projects/p1/topics/dlq",
-                service.getSubscription("projects/p1/subscriptions/s1").getDeadLetterTopic());
+                service.getSubscription("projects/p1/subscriptions/sub1").getDeadLetterTopic());
     }
 
     @Test
     void createSubscriptionOverGrpcStoresOrderingExactlyOnceAndRetryPolicy() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setEnableMessageOrdering(true)
                 .setEnableExactlyOnceDelivery(true)
                 .setRetryPolicy(RetryPolicy.newBuilder()
@@ -960,21 +961,21 @@ class PubSubSubscriberControllerTest {
 
         RecordingObserver<Subscription> getObserver = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), getObserver);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), getObserver);
         assertNull(getObserver.error.get());
         assertEquals(created, getObserver.values.get(0));
         assertEquals(Map.of("minimumBackoff", "1s", "maximumBackoff", "5.500s"),
-                service.getSubscription("projects/p1/subscriptions/s1").getRetryPolicy());
+                service.getSubscription("projects/p1/subscriptions/sub1").getRetryPolicy());
     }
 
     @Test
     void createSubscriptionOverGrpcPreservesStorageAndRetentionSettings() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> createObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .putLabels("team", "analytics")
                 .setRetainAckedMessages(true)
                 .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(604800))
@@ -1007,26 +1008,26 @@ class PubSubSubscriberControllerTest {
                 "writeMetadata", true,
                 "dropUnknownFields", true,
                 "serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
-                service.getSubscription("projects/p1/subscriptions/s1").getBigQueryConfig());
+                service.getSubscription("projects/p1/subscriptions/sub1").getBigQueryConfig());
 
         RecordingObserver<Subscription> getObserver = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), getObserver);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), getObserver);
         assertNull(getObserver.error.get());
         assertEquals(created, getObserver.values.get(0));
     }
 
     @Test
     void getSubscriptionOverGrpcReturnsAServiceAccountStoredOverRest() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10,
                 null, false, null, null, null,
                 Map.of("table", "p1.dataset.events", "serviceAccountEmail", "writer@p1.iam.gserviceaccount.com"),
                 null, null, null, 0, false, false);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), responseObserver);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), responseObserver);
 
         assertNull(responseObserver.error.get());
         assertEquals("writer@p1.iam.gserviceaccount.com",
@@ -1035,14 +1036,14 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void getSubscriptionOverGrpcReturnsARetryPolicyStoredOverRest() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10,
                 null, false, null, null, null, null, null,
                 Map.of("minimumBackoff", "2s", "maximumBackoff", "30s"), null, 0, false, false);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), responseObserver);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), responseObserver);
 
         assertNull(responseObserver.error.get());
         RetryPolicy policy = responseObserver.values.get(0).getRetryPolicy();
@@ -1052,31 +1053,31 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createSubscriptionOverGrpcKeepsAnEmptyExpirationPolicy() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setExpirationPolicy(ExpirationPolicy.getDefaultInstance())
                 .build(), responseObserver);
 
         assertNull(responseObserver.error.get());
         assertTrue(responseObserver.values.get(0).hasExpirationPolicy());
         assertFalse(responseObserver.values.get(0).getExpirationPolicy().hasTtl());
-        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/sub1").getExpirationPolicy());
     }
 
     @Test
     void updateSubscriptionOverGrpcReplacesTheExpirationPolicy() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10, null, false,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10, null, false,
                 null, null, null, null, Map.of("ttl", "86400s"), null, null, 0, false, false);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setExpirationPolicy(ExpirationPolicy.getDefaultInstance()))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("expiration_policy"))
                 .build(), responseObserver);
@@ -1084,18 +1085,18 @@ class PubSubSubscriberControllerTest {
         assertNull(responseObserver.error.get());
         assertTrue(responseObserver.values.get(0).hasExpirationPolicy());
         assertFalse(responseObserver.values.get(0).getExpirationPolicy().hasTtl());
-        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/s1").getExpirationPolicy());
+        assertEquals(Map.of(), service.getSubscription("projects/p1/subscriptions/sub1").getExpirationPolicy());
     }
 
     @Test
     void updateSubscriptionOverGrpcReplacesTheRetryPolicy() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setRetryPolicy(RetryPolicy.newBuilder()
                                 .setMinimumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(3))))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("retry_policy"))
@@ -1105,21 +1106,21 @@ class PubSubSubscriberControllerTest {
         assertEquals(3, responseObserver.values.get(0).getRetryPolicy().getMinimumBackoff().getSeconds());
         assertEquals(600, responseObserver.values.get(0).getRetryPolicy().getMaximumBackoff().getSeconds());
         assertEquals(Map.of("minimumBackoff", "3s", "maximumBackoff", "600s"),
-                service.getSubscription("projects/p1/subscriptions/s1").getRetryPolicy());
+                service.getSubscription("projects/p1/subscriptions/sub1").getRetryPolicy());
     }
 
     @Test
     void retryPolicyOutOfRangeIsRefusedOverGrpcBeforeTheSubscriptionIsLookedUp() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         RetryPolicy tooLong = RetryPolicy.newBuilder()
                 .setMinimumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(601)).build();
         String outOfBounds = "The value for minimum_backoff is out of bounds. You passed 10m1s in the request,"
                 + " but the value must be between 0 and 10m.";
 
         RecordingObserver<Subscription> existing = new RecordingObserver<>();
-        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1").setRetryPolicy(tooLong).build(), existing);
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").setRetryPolicy(tooLong).build(), existing);
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(existing.error.get()).getCode());
         assertEquals(outOfBounds, Status.fromThrowable(existing.error.get()).getDescription());
 
@@ -1132,7 +1133,7 @@ class PubSubSubscriberControllerTest {
 
         RecordingObserver<Subscription> unmasked = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
-                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
                         .putLabels("env", "ci")
                         .setRetryPolicy(RetryPolicy.newBuilder()
                                 .setMinimumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(100))
@@ -1141,18 +1142,18 @@ class PubSubSubscriberControllerTest {
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(unmasked.error.get()).getCode());
         assertEquals("The specified maximum_backoff 50s cannot be smaller than minimum_backoff 1m40s.",
                 Status.fromThrowable(unmasked.error.get()).getDescription());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getRetryPolicy());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getLabels());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getRetryPolicy());
     }
 
     @Test
     void backoffThatIsNotAValidDurationIsRefusedOnAnUpdateThatOnlyNamesLabels() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         RecordingObserver<Subscription> update = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
-                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
                         .putLabels("env", "ci")
                         .setRetryPolicy(RetryPolicy.newBuilder().setMinimumBackoff(
                                 com.google.protobuf.Duration.newBuilder().setSeconds(1).setNanos(-5))))
@@ -1161,19 +1162,19 @@ class PubSubSubscriberControllerTest {
         assertEquals(Status.Code.INVALID_ARGUMENT, Status.fromThrowable(update.error.get()).getCode());
         assertEquals("You have passed an invalid argument to the service (argument=minimum_backoff).",
                 Status.fromThrowable(update.error.get()).getDescription());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getLabels());
     }
 
     @Test
     void retryPolicyStoredByAnOlderBuildCanBeSentBackWithAnUpdateThatOnlyNamesLabels() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10,
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10,
                 null, false, null, null, null, null, null,
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "5s"), null, 0, false, false);
 
         RecordingObserver<Subscription> get = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), get);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), get);
         Subscription served = get.values.get(0);
         assertEquals(5, served.getRetryPolicy().getMinimumBackoff().getSeconds());
         assertEquals(5, served.getRetryPolicy().getMaximumBackoff().getSeconds());
@@ -1188,13 +1189,13 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateSubscriptionOverGrpcLowersTheDefaultMinimumToASmallMaximum() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setRetryPolicy(RetryPolicy.newBuilder()
                                 .setMaximumBackoff(com.google.protobuf.Duration.newBuilder().setSeconds(5))))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("retry_policy"))
@@ -1207,9 +1208,9 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createSubscriptionRefusesAMessageRetentionOutsideTheRangeBeforeItLooksForTheSubscription() {
-        service.createTopic("projects/p1/topics/t1");
-        Subscription named = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1").build();
+        service.createTopic("projects/p1/topics/topic1");
+        Subscription named = Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").build();
 
         RecordingObserver<Subscription> create = new RecordingObserver<>();
         controller.createSubscription(named.toBuilder()
@@ -1218,7 +1219,7 @@ class PubSubSubscriberControllerTest {
         assertEquals("The value for message retention duration is out of bounds. You passed 1s in the request,"
                 + " but the value must be between 10m and 744h.",
                 Status.fromThrowable(create.error.get()).getDescription());
-        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
 
         RecordingObserver<Subscription> zero = new RecordingObserver<>();
         controller.createSubscription(named.toBuilder()
@@ -1232,7 +1233,7 @@ class PubSubSubscriberControllerTest {
         assertEquals("You have passed an invalid argument to the service (argument=message_retention).",
                 Status.fromThrowable(malformed.error.get()).getDescription());
 
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         RecordingObserver<Subscription> existing = new RecordingObserver<>();
         controller.createSubscription(named.toBuilder().setMessageRetentionDuration(
                 com.google.protobuf.Duration.newBuilder().setSeconds(744 * 3600 + 1)).build(), existing);
@@ -1250,9 +1251,9 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateSubscriptionChecksTheMessageRetentionRangeOnlyWhenTheMaskNamesIt() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        Subscription fiveMinutes = Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        Subscription fiveMinutes = Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
                 .putLabels("env", "ci")
                 .setMessageRetentionDuration(com.google.protobuf.Duration.newBuilder().setSeconds(300)).build();
 
@@ -1264,9 +1265,9 @@ class PubSubSubscriberControllerTest {
         assertEquals("The value for message retention duration is out of bounds. You passed 5m in the request,"
                 + " but the value must be between 10m and 744h.",
                 Status.fromThrowable(update.error.get()).getDescription());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getLabels());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getLabels());
         assertEquals("604800s",
-                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+                service.getSubscription("projects/p1/subscriptions/sub1").getMessageRetentionDuration());
 
         RecordingObserver<Subscription> relabelled = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(fiveMinutes)
@@ -1274,7 +1275,7 @@ class PubSubSubscriberControllerTest {
         assertNull(relabelled.error.get());
         assertEquals(Map.of("env", "ci"), relabelled.values.get(0).getLabelsMap());
         assertEquals("604800s",
-                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+                service.getSubscription("projects/p1/subscriptions/sub1").getMessageRetentionDuration());
 
         RecordingObserver<Subscription> missing = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
@@ -1297,8 +1298,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionWithoutAMessageRetentionGetsSevenDaysOrItsShorterTtl() {
-        service.createTopic("projects/p1/topics/t1");
-        Subscription named = Subscription.newBuilder().setTopic("projects/p1/topics/t1").build();
+        service.createTopic("projects/p1/topics/topic1");
+        Subscription named = Subscription.newBuilder().setTopic("projects/p1/topics/topic1").build();
 
         RecordingObserver<Subscription> created = new RecordingObserver<>();
         controller.createSubscription(named.toBuilder().setName("projects/p1/subscriptions/bare").build(), created);
@@ -1347,7 +1348,7 @@ class PubSubSubscriberControllerTest {
             subscription.setName(EXPIRING_SUB);
         }
         if (subscription.getTopic().isEmpty()) {
-            subscription.setTopic("projects/p1/topics/t1");
+            subscription.setTopic("projects/p1/topics/topic1");
         }
         controller.createSubscription(subscription.build(), created);
         return created;
@@ -1369,7 +1370,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionWithoutAnExpirationPolicyIsServedWithThirtyOneDays() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         Subscription created = createExpiring(Subscription.newBuilder()).values.get(0);
         assertEquals(ttlDays(31).build(), created.getExpirationPolicy());
         RecordingObserver<Subscription> read = new RecordingObserver<>();
@@ -1414,7 +1415,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateOfTheSecondsOrTheNanosOfTheTtlKeepsTheOtherPart() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createExpiring(Subscription.newBuilder().setMessageRetentionDuration(Durations.fromDays(1)));
         String seconds = "expiration_policy.ttl.seconds";
         String nanos = "expiration_policy.ttl.nanos";
@@ -1458,8 +1459,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void expirationTtlUnderADayIsRefusedBeforeTheOtherChecksOfACreate() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/topic1", 10);
         Subscription.Builder hour = Subscription.newBuilder().setExpirationPolicy(ttlSeconds(3600));
         String refused = TTL_TOO_SMALL.formatted("1h");
 
@@ -1491,8 +1492,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void messageRetentionAboveTheExpirationTtlIsRefusedOnCreate() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/taken", "projects/p1/topics/topic1", 10);
         Subscription.Builder twoDaysUnderOne = Subscription.newBuilder()
                 .setExpirationPolicy(ttlDays(1)).setMessageRetentionDuration(Durations.fromDays(2));
         String refused = RETENTION_ABOVE_TTL.formatted(172800, 86400);
@@ -1525,7 +1526,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateChecksTheExpirationTtlAndTheRetentionAgainstItOnlyWhenTheMaskNamesThem() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createExpiring(Subscription.newBuilder().setExpirationPolicy(ttlDays(3))
                 .setMessageRetentionDuration(Durations.fromDays(1)));
         Subscription.Builder hour = Subscription.newBuilder().setExpirationPolicy(ttlSeconds(3600));
@@ -1590,7 +1591,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionStoredWithATtlUnderADayIsServedAndTakesOtherUpdates() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createExpiring(Subscription.newBuilder());
         // An earlier release took any TTL.
         service.getSubscription(EXPIRING_SUB).setExpirationPolicy(Map.of("ttl", "3600s"));
@@ -1607,14 +1608,14 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateSubscriptionThatNamesTheMessageRetentionWithoutAValueRestoresTheDefault() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         RecordingObserver<Subscription> created = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1").setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1").setTopic("projects/p1/topics/topic1")
                 .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3)))
                 .setMessageRetentionDuration(Durations.fromDays(1)).build(), created);
         assertEquals(Durations.fromDays(1), created.values.get(0).getMessageRetentionDuration());
-        Subscription.Builder unset = Subscription.newBuilder().setName("projects/p1/subscriptions/s1");
+        Subscription.Builder unset = Subscription.newBuilder().setName("projects/p1/subscriptions/sub1");
 
         RecordingObserver<Subscription> underTheTtl = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder().setSubscription(unset)
@@ -1635,14 +1636,14 @@ class PubSubSubscriberControllerTest {
                         .addPaths("message_retention_duration").addPaths("expiration_policy")).build(), bothUnset);
         assertEquals(Durations.fromDays(7), bothUnset.values.get(0).getMessageRetentionDuration());
         assertEquals("604800s",
-                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+                service.getSubscription("projects/p1/subscriptions/sub1").getMessageRetentionDuration());
     }
 
     @Test
     void subscriptionStoredWithoutAMessageRetentionKeepsItsDefaultWhenTheTtlChanges() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         for (String name : List.of("projects/p1/subscriptions/grpc", "projects/p1/subscriptions/rest")) {
-            controller.createSubscription(Subscription.newBuilder().setName(name).setTopic("projects/p1/topics/t1")
+            controller.createSubscription(Subscription.newBuilder().setName(name).setTopic("projects/p1/topics/topic1")
                     .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromDays(3))).build(),
                     new RecordingObserver<>());
             // A release before the default was stored left the field empty.
@@ -1677,24 +1678,25 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionStoredWithoutAMessageRetentionIsServedWithTheDefault() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         // A release before the default was stored left the field empty.
-        service.getSubscription("projects/p1/subscriptions/s1").setMessageRetentionDuration(null);
+        service.getSubscription("projects/p1/subscriptions/sub1").setMessageRetentionDuration(null);
 
         RecordingObserver<Subscription> read = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").build(), read);
+                .setSubscription("projects/p1/subscriptions/sub1").build(), read);
         assertEquals(Durations.fromDays(7), read.values.get(0).getMessageRetentionDuration());
     }
 
     @Test
     void pullRefusesACountThatIsNotPositiveBeforeItLooksForTheSubscription() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
-        service.publish("projects/p1/topics/t1", List.of(PubsubMessage.newBuilder().putAttributes("k", "v").build()));
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
+        service.publish("projects/p1/topics/topic1",
+                List.of(PubsubMessage.newBuilder().putAttributes("k", "v").build()));
 
-        for (String subscription : List.of("projects/p1/subscriptions/s1", "projects/p1/subscriptions/missing")) {
+        for (String subscription : List.of("projects/p1/subscriptions/sub1", "projects/p1/subscriptions/missing")) {
             for (int count : List.of(0, -1)) {
                 RecordingObserver<PullResponse> refused = new RecordingObserver<>();
                 controller.pull(PullRequest.newBuilder()
@@ -1713,44 +1715,44 @@ class PubSubSubscriberControllerTest {
         // A refused pull leased nothing, and a count above what is there is no error.
         RecordingObserver<PullResponse> pulled = new RecordingObserver<>();
         controller.pull(PullRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1").setMaxMessages(Integer.MAX_VALUE).build(), pulled);
+                .setSubscription("projects/p1/subscriptions/sub1").setMaxMessages(Integer.MAX_VALUE).build(), pulled);
         assertNull(pulled.error.get());
         assertEquals(1, pulled.values.get(0).getReceivedMessagesCount());
     }
 
     @Test
     void updateSubscriptionKeepsTheFractionOfAMessageRetention() {
-        service.createTopic("projects/p1/topics/t1");
-        service.createSubscription("projects/p1/subscriptions/s1", "projects/p1/topics/t1", 10);
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("projects/p1/subscriptions/sub1", "projects/p1/topics/topic1", 10);
         com.google.protobuf.Duration retention =
                 com.google.protobuf.Duration.newBuilder().setSeconds(700).setNanos(250_000_000).build();
 
         RecordingObserver<Subscription> update = new RecordingObserver<>();
         controller.updateSubscription(UpdateSubscriptionRequest.newBuilder()
-                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/s1")
+                .setSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
                         .setMessageRetentionDuration(retention))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), update);
 
         assertNull(update.error.get());
         assertEquals(retention, update.values.get(0).getMessageRetentionDuration());
         assertEquals("700.250s",
-                service.getSubscription("projects/p1/subscriptions/s1").getMessageRetentionDuration());
+                service.getSubscription("projects/p1/subscriptions/sub1").getMessageRetentionDuration());
     }
 
     @Test
     void createSubscriptionOverGrpcKeepsAnEmptyRetryPolicyWithItsDefaults() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> withPolicy = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
                 .setName("projects/p1/subscriptions/with-policy")
-                .setTopic("projects/p1/topics/t1")
+                .setTopic("projects/p1/topics/topic1")
                 .setRetryPolicy(RetryPolicy.getDefaultInstance())
                 .build(), withPolicy);
         RecordingObserver<Subscription> withoutPolicy = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
                 .setName("projects/p1/subscriptions/without-policy")
-                .setTopic("projects/p1/topics/t1")
+                .setTopic("projects/p1/topics/topic1")
                 .build(), withoutPolicy);
 
         assertNull(withPolicy.error.get());
@@ -1765,12 +1767,12 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createSubscriptionOverGrpcRejectsUnparseableFilter() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> responseObserver = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setAckDeadlineSeconds(10)
                 .setFilter("this is not a filter (((")
                 .build(), responseObserver);
@@ -1784,8 +1786,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void seekOverGrpcWithTimeDropsMessagesPublishedBeforeIt() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
         service.publish(topic, List.of(PubsubMessage.newBuilder()
@@ -1805,8 +1807,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void seekOverGrpcWithInvalidTimeReturnsOneLineInvalidArgument() {
-        String topic = "projects/p1/topics/t1";
-        String subscription = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String subscription = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         service.createSubscription(subscription, topic, 10);
 
@@ -1823,8 +1825,8 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void emptyPushConfigRoundTripsAndStillAllowsPullDelivery() {
-        String topic = "projects/p1/topics/t1";
-        String name = "projects/p1/subscriptions/s1";
+        String topic = "projects/p1/topics/topic1";
+        String name = "projects/p1/subscriptions/sub1";
         service.createTopic(topic);
         Subscription.Builder subscription = Subscription.newBuilder().setTopic(topic).setName(name);
         RecordingObserver<Subscription> created = new RecordingObserver<>();
@@ -1872,7 +1874,7 @@ class PubSubSubscriberControllerTest {
     private RecordingObserver<Subscription> createAttributesSub(PushConfig.Builder pushConfig) {
         RecordingObserver<Subscription> created = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder().setName(ATTRIBUTES_SUB)
-                .setTopic("projects/p1/topics/t1").setPushConfig(pushConfig).build(), created);
+                .setTopic("projects/p1/topics/topic1").setPushConfig(pushConfig).build(), created);
         return created;
     }
 
@@ -1885,7 +1887,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void pushAttributesOfAPullSubscriptionAreReturnedByTheUpdateThatNamesThemAndNotKept() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         RecordingObserver<Subscription> created = createAttributesSub(
                 PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"));
         assertTrue(created.values.get(0).getPushConfig().getAttributesMap().isEmpty());
@@ -1912,7 +1914,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void pushEndpointVersionOfAPushSubscriptionIsKeptAndReturnedByCreateAndUpdate() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         RecordingObserver<Subscription> created = createAttributesSub(PushConfig.newBuilder()
                 .setPushEndpoint("http://127.0.0.1:1/hook").putAttributes(VERSION, "V1BETA2").putAttributes("foo", "bar"));
         assertEquals(Map.of(VERSION, "v1beta2"), created.values.get(0).getPushConfig().getAttributesMap());
@@ -1942,7 +1944,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void modifyPushConfigKeepsTheEndpointVersionOfAPushSubscriptionOnly() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
         assertEquals(Map.of(VERSION, "v1"), updatedPushAttributes(withLabel("a"), "labels"));
 
@@ -1967,7 +1969,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void unknownPushEndpointVersionIsRefusedAfterTheOtherChecksAndChangesNothing() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         for (String version : List.of("v9", "")) {
             assertRefusedVersion(createAttributesSub(PushConfig.newBuilder().putAttributes(VERSION, version)), version);
             assertRefusedVersion(createAttributesSub(PushConfig.newBuilder()
@@ -2020,7 +2022,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void pushSubscriptionStoredWithoutAnEndpointVersionIsServedWithV1() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
         // A release before the version was kept left the field empty.
         service.getSubscription(ATTRIBUTES_SUB).setPushEndpointVersion(null);
@@ -2034,14 +2036,14 @@ class PubSubSubscriberControllerTest {
         service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), Duration.ofSeconds(10),
                 IamCredentialsServices.over(IamServices.inMemory(), clock));
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         return new PubSubSubscriberController(service);
     }
 
     private static Subscription oidcSubscription(PushConfig.OidcToken.Builder oidcToken) {
         return Subscription.newBuilder()
-                .setName("projects/p1/subscriptions/s1")
-                .setTopic("projects/p1/topics/t1")
+                .setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1")
                 .setPushConfig(PushConfig.newBuilder()
                         .setPushEndpoint("http://127.0.0.1:1/hook")
                         .setOidcToken(oidcToken))
@@ -2061,8 +2063,8 @@ class PubSubSubscriberControllerTest {
         assertEquals("sa@p.iam.gserviceaccount.com", pushConfig.getOidcToken().getServiceAccountEmail());
         assertEquals("", pushConfig.getOidcToken().getAudience());
         assertEquals("sa@p.iam.gserviceaccount.com",
-                service.getSubscription("projects/p1/subscriptions/s1").getPushOidcServiceAccountEmail());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+                service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcServiceAccountEmail());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
     }
 
     @Test
@@ -2072,20 +2074,20 @@ class PubSubSubscriberControllerTest {
                 .setServiceAccountEmail("sa@p.iam.gserviceaccount.com").setAudience("https://aud.test")),
                 new RecordingObserver<>());
         assertEquals("https://aud.test",
-                service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+                service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
 
         RecordingObserver<Subscription> updated = new RecordingObserver<>();
         oidc.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("push_config"))
                 .build(), updated);
 
         assertNull(updated.error.get());
         assertFalse(updated.values.get(0).getPushConfig().hasOidcToken());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcServiceAccountEmail());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcServiceAccountEmail());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
     }
 
     @Test
@@ -2095,7 +2097,7 @@ class PubSubSubscriberControllerTest {
                 .setServiceAccountEmail("sa@p.iam.gserviceaccount.com")), new RecordingObserver<>());
 
         oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1")
+                .setSubscription("projects/p1/subscriptions/sub1")
                 .setPushConfig(PushConfig.newBuilder()
                         .setPushEndpoint("http://127.0.0.1:1/other")
                         .setOidcToken(PushConfig.OidcToken.newBuilder()
@@ -2103,16 +2105,16 @@ class PubSubSubscriberControllerTest {
                                 .setAudience("https://other.test")))
                 .build(), new RecordingObserver<>());
         assertEquals("other@p.iam.gserviceaccount.com",
-                service.getSubscription("projects/p1/subscriptions/s1").getPushOidcServiceAccountEmail());
+                service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcServiceAccountEmail());
         assertEquals("https://other.test",
-                service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+                service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
 
         oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1")
+                .setSubscription("projects/p1/subscriptions/sub1")
                 .setPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/other"))
                 .build(), new RecordingObserver<>());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcServiceAccountEmail());
-        assertNull(service.getSubscription("projects/p1/subscriptions/s1").getPushOidcAudience());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcServiceAccountEmail());
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
     }
 
     private static void assertInvalidArgument(String description, RecordingObserver<?> observer) {
@@ -2135,7 +2137,7 @@ class PubSubSubscriberControllerTest {
                     .setServiceAccountEmail(email).setAudience("https://aud.test")), created);
             assertInvalidArgument(created);
         }
-        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/s1"));
+        assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
     }
 
     @Test
@@ -2147,7 +2149,7 @@ class PubSubSubscriberControllerTest {
         RecordingObserver<Subscription> updated = new RecordingObserver<>();
         oidc.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setAckDeadlineSeconds(55)
                         .setPushConfig(PushConfig.newBuilder()
                                 .setPushEndpoint("http://127.0.0.1:1/other")
@@ -2156,7 +2158,7 @@ class PubSubSubscriberControllerTest {
                 .build(), updated);
 
         assertInvalidArgument(updated);
-        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
         assertEquals(10, stored.getAckDeadlineSeconds());
@@ -2175,7 +2177,7 @@ class PubSubSubscriberControllerTest {
         RecordingObserver<Subscription> updated = new RecordingObserver<>();
         oidc.updateSubscription(UpdateSubscriptionRequest.newBuilder()
                 .setSubscription(Subscription.newBuilder()
-                        .setName("projects/p1/subscriptions/s1")
+                        .setName("projects/p1/subscriptions/sub1")
                         .setAckDeadlineSeconds(55)
                         .setPushConfig(pushConfig))
                 .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(maskPaths)))
@@ -2223,7 +2225,7 @@ class PubSubSubscriberControllerTest {
                 "push_config.oidc_token");
 
         assertNull(updated.error.get());
-        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("other@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
         assertNull(stored.getPushOidcAudience());
@@ -2238,7 +2240,7 @@ class PubSubSubscriberControllerTest {
                 "ack_deadline_seconds", "push_config.foo");
 
         assertInvalidArgument(updated);
-        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
         assertEquals("https://aud.test", stored.getPushOidcAudience());
@@ -2253,19 +2255,19 @@ class PubSubSubscriberControllerTest {
 
         RecordingObserver<Empty> modified = new RecordingObserver<>();
         oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
-                .setSubscription("projects/p1/subscriptions/s1")
+                .setSubscription("projects/p1/subscriptions/sub1")
                 .setPushConfig(PushConfig.newBuilder()
                         .setPushEndpoint("http://127.0.0.1:1/other")
                         .setOidcToken(PushConfig.OidcToken.newBuilder().setServiceAccountEmail(" ")))
                 .build(), modified);
 
         assertInvalidArgument(modified);
-        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/s1");
+        StoredSubscription stored = service.getSubscription("projects/p1/subscriptions/sub1");
         assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
         assertEquals("sa@p.iam.gserviceaccount.com", stored.getPushOidcServiceAccountEmail());
     }
 
-    private static final String BQ_SUB = "projects/p1/subscriptions/bq";
+    private static final String BQ_SUB = "projects/p1/subscriptions/sub-bq";
 
     /** A controller over a service whose BigQuery check answers {@code state}, or throws {@code failure}. */
     private PubSubSubscriberController controllerWithBigQuery(BigQueryConfig.State state, GcpException failure) {
@@ -2277,12 +2279,12 @@ class PubSubSubscriberControllerTest {
                     }
                     return state;
                 });
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         return new PubSubSubscriberController(service);
     }
 
     private static Subscription bigQuerySubscription(BigQueryConfig.Builder config) {
-        return Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+        return Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/topic1")
                 .setBigqueryConfig(config).build();
     }
 
@@ -2323,11 +2325,11 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void aSubscriptionWithoutBigQueryIsActive() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         RecordingObserver<Subscription> created = new RecordingObserver<>();
         controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/pull")
-                .setTopic("projects/p1/topics/t1").build(), created);
+                .setTopic("projects/p1/topics/topic1").build(), created);
 
         assertNull(created.error.get());
         assertEquals(Subscription.State.ACTIVE, created.values.get(0).getState());
@@ -2338,7 +2340,7 @@ class PubSubSubscriberControllerTest {
     void updateOverGrpcStoresTheMaskedBigQueryConfigAndReportsItsState() {
         PubSubSubscriberController bigQuery = controllerWithBigQuery(BigQueryConfig.State.ACTIVE, null);
         RecordingObserver<Subscription> created = new RecordingObserver<>();
-        bigQuery.createSubscription(Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/t1")
+        bigQuery.createSubscription(Subscription.newBuilder().setName(BQ_SUB).setTopic("projects/p1/topics/topic1")
                 .build(), created);
 
         RecordingObserver<Subscription> updated = new RecordingObserver<>();
@@ -2430,7 +2432,7 @@ class PubSubSubscriberControllerTest {
     private RecordingObserver<Subscription> createOnce(Subscription.Builder subscription) {
         RecordingObserver<Subscription> created = new RecordingObserver<>();
         if (subscription.getTopic().isEmpty()) {
-            subscription.setTopic("projects/p1/topics/t1");
+            subscription.setTopic("projects/p1/topics/topic1");
         }
         controller.createSubscription(subscription.setName(ONCE_SUB).build(), created);
         return created;
@@ -2453,7 +2455,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void pushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefusedOnCreate() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         assertRefused(createOnce(exactlyOnce().setPushConfig(pushed())), PUSH_WITH_EXACTLY_ONCE);
         assertRefused(createOnce(exactlyOnce().setBigqueryConfig(table())), BIGQUERY_WITH_EXACTLY_ONCE);
@@ -2482,7 +2484,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void modifyPushConfigRefusesAnEndpointOnASubscriptionWithExactlyOnceDelivery() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(exactlyOnce());
 
         assertRefused(modifyPushConfig(ONCE_SUB, pushed()), PUSH_WITH_EXACTLY_ONCE);
@@ -2499,7 +2501,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateThatLeavesPushOrBigQueryDeliveryWithExactlyOnceDeliveryIsRefused() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(exactlyOnce());
         Subscription.Builder push = Subscription.newBuilder().setPushConfig(pushed());
 
@@ -2536,7 +2538,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void exactlyOnceDeliveryOutsideTheMaskIsNotReadWhenAnUpdateSetsAnEndpoint() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder());
 
         Subscription pushing = updateOnce(exactlyOnce().setPushConfig(pushed()), "push_config").values.get(0);
@@ -2547,7 +2549,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void exactlyOnceDeliveryIsRefusedOnASubscriptionThatDeliversToBigQuery() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder().setBigqueryConfig(table()));
 
         // Not probed on Pub/Sub, where a BigQuery subscription needs a real table.
@@ -2574,7 +2576,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
 
         for (int seconds : List.of(-1, 1, 9, 601, Integer.MAX_VALUE)) {
@@ -2604,7 +2606,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createStoresTenSecondsForASubscriptionThatNamesNoAckDeadline() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         assertEquals(10, createOnce(Subscription.newBuilder()).values.get(0).getAckDeadlineSeconds());
         assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
@@ -2612,7 +2614,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateRefusesAnAckDeadlineOutsideTenToSixHundredSeconds() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
         createOnce(ackDeadline(45));
 
@@ -2649,7 +2651,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateStoresTenSecondsForAnAckDeadlineThatTheMaskNamesAndTheRequestDoesNot() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(ackDeadline(45));
 
         Subscription updated = updateOnce(Subscription.newBuilder(), "ack_deadline_seconds").values.get(0);
@@ -2671,7 +2673,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionIsServedAsActiveWithTheRetentionItsTopicHasNow() {
-        String topic = "projects/p1/topics/t1";
+        String topic = "projects/p1/topics/topic1";
         service.createTopic(topic, null, "600s");
 
         assertActiveWithTopicRetention(createOnce(Subscription.newBuilder()).values.get(0), 600);
@@ -2692,7 +2694,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionOfATopicWithoutRetentionIsServedWithoutATopicRetention() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
 
         Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
 
@@ -2702,7 +2704,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionOfATopicWhoseStoredRetentionIsNotADurationIsServedWithoutATopicRetention() {
-        service.createTopic("projects/p1/topics/t1", null, "soon");
+        service.createTopic("projects/p1/topics/topic1", null, "soon");
 
         Subscription created = createOnce(Subscription.newBuilder()).values.get(0);
 
@@ -2714,7 +2716,7 @@ class PubSubSubscriberControllerTest {
     @Test
     void badLabelIsRefusedBeforeTheOtherChecksOfACreateOverGrpc() {
         RecordingObserver<Subscription> created = new RecordingObserver<>();
-        controller.createSubscription(Subscription.newBuilder().setName(ONCE_SUB).setTopic("projects/p1/topics/t1")
+        controller.createSubscription(Subscription.newBuilder().setName(ONCE_SUB).setTopic("projects/p1/topics/topic1")
                 .putLabels("", "a").setMessageRetentionDuration(Durations.fromSeconds(1))
                 .setExpirationPolicy(ExpirationPolicy.newBuilder().setTtl(Durations.fromSeconds(60)))
                 .build(), created);
@@ -2725,7 +2727,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder());
         String invalid = "Invalid update_mask provided in the UpdateSubscriptionRequest: ";
         Subscription.Builder change = Subscription.newBuilder().setAckDeadlineSeconds(700).putLabels("team", "a");
@@ -2743,7 +2745,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionLosesTheTopicRetentionWhenItsTopicIsDeletedAndKeepsItWhenDetached() {
-        String topic = "projects/p1/topics/t1";
+        String topic = "projects/p1/topics/topic1";
         service.createTopic(topic, null, "600s");
         createOnce(Subscription.newBuilder());
 
@@ -2757,7 +2759,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createSnapshotOverGrpcWithoutANameAnswersTheNameItGave() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder());
 
         RecordingObserver<Snapshot> created = new RecordingObserver<>();
@@ -2766,7 +2768,7 @@ class PubSubSubscriberControllerTest {
 
         Snapshot snapshot = created.values.get(0);
         assertTrue(snapshot.getName().matches("projects/p1/snapshots/once-[0-9a-f]{16}"), snapshot.getName());
-        assertEquals("projects/p1/topics/t1", snapshot.getTopic());
+        assertEquals("projects/p1/topics/topic1", snapshot.getTopic());
         assertEquals(Map.of("team", "a"), snapshot.getLabelsMap());
         RecordingObserver<Snapshot> read = new RecordingObserver<>();
         controller.getSnapshot(GetSnapshotRequest.newBuilder().setSnapshot(snapshot.getName()).build(), read);
@@ -2780,7 +2782,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void subscriptionAndSnapshotOfADeletedTopicAreServedWithTheDeletedTopicName() {
-        String topic = "projects/p1/topics/t1";
+        String topic = "projects/p1/topics/topic1";
         String snapshot = "projects/p1/snapshots/kept";
         service.createTopic(topic, null, "600s");
         createOnce(Subscription.newBuilder());
@@ -2847,6 +2849,38 @@ class PubSubSubscriberControllerTest {
                 + " 'pushConfig'.";
     }
 
+    @Test
+    void badResourceNameIsRefusedBeforeTheOtherChecksOverGrpc() {
+        String refused = "Invalid resource name given (name=%s). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+        RecordingObserver<Topic> topic = new RecordingObserver<>();
+        new PubSubPublisherController(service).createTopic(Topic.newBuilder().setName("projects/p1/topics/ab")
+                .putLabels("BAD", "x").build(), topic);
+        assertRefused(topic, refused.formatted("projects/p1/topics/ab"));
+
+        Subscription request = Subscription.newBuilder().setName("projects/p1/subscriptions/ab")
+                .setTopic("projects/p1/topics/missing").putLabels("BAD", "x").build();
+        RecordingObserver<Subscription> subscription = new RecordingObserver<>();
+        controller.createSubscription(request, subscription);
+        assertRefused(subscription, refused.formatted("projects/p1/subscriptions/ab"));
+
+        RecordingObserver<Subscription> badTopic = new RecordingObserver<>();
+        controller.createSubscription(request.toBuilder().setTopic("bad").build(), badTopic);
+        assertRefused(badTopic, refused.formatted("bad"));
+    }
+
+    @Test
+    void firstStreamRequestWithoutASubscriptionEndsTheStream() {
+        service.createTopic("projects/p1/topics/topic1");
+        service.createSubscription("", "projects/p1/topics/topic1", 10);
+        RecordingObserver<StreamingPullResponse> responses = new RecordingObserver<>();
+        controller.streamingPull(responses).onNext(
+                StreamingPullRequest.newBuilder().setStreamAckDeadlineSeconds(10).build());
+
+        assertRefused(responses, "Invalid resource name given (name=). Refer to"
+                + " https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.");
+    }
+
     private static void assertNotFound(RecordingObserver<?> observer, String description) {
         Status status = Status.fromThrowable(observer.error.get());
         assertEquals(Status.Code.NOT_FOUND, status.getCode());
@@ -2855,7 +2889,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void deadLetterPolicyWithABadTopicOrAttemptsOutOfRangeIsRefusedOnCreate() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
 
         for (int attempts : List.of(-1, 1, 4)) {
@@ -2894,7 +2928,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void createStoresFiveAttemptsForADeadLetterPolicyThatNamesNone() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
 
         Subscription created = createOnce(deadLettering(DEAD_LETTER_TOPIC, 0)).values.get(0);
@@ -2904,7 +2938,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateRefusesADeadLetterPolicyWithABadTopicOrAttemptsOutOfRange() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
         createOnce(Subscription.newBuilder());
 
@@ -2948,7 +2982,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateAfterTheCheckOfExactlyOnceDeliveryChecksTheDeadLetterPolicy() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
         createOnce(exactlyOnce());
 
@@ -2958,7 +2992,7 @@ class PubSubSubscriberControllerTest {
 
     @Test
     void updateChangesTheFieldOfTheDeadLetterPolicyThatAChildPathNames() {
-        service.createTopic("projects/p1/topics/t1");
+        service.createTopic("projects/p1/topics/topic1");
         service.createTopic(DEAD_LETTER_TOPIC);
         service.createTopic("projects/p1/topics/other");
         createOnce(Subscription.newBuilder());

@@ -72,7 +72,7 @@ class GrpcProjectRegistrationIntegrationTest {
     @Test
     void aProjectFirstNamedOverPubSubIsKnownByItsNumber() {
         String project = "grpc-first-use-pubsub";
-        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/t").build());
+        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/topic").build());
 
         given().when().get("/v1/projects/" + ProjectNumbers.of(project))
                 .then().statusCode(200)
@@ -98,7 +98,7 @@ class GrpcProjectRegistrationIntegrationTest {
     @Test
     void anUnregisteredProjectNumberStillWorksAndRegistersNothing() {
         String number = "990000000148";
-        String topic = "projects/" + number + "/topics/t";
+        String topic = "projects/" + number + "/topics/topic";
         publisher().createTopic(Topic.newBuilder().setName(topic).build());
 
         assertEquals(topic, publisher().getTopic(GetTopicRequest.newBuilder().setTopic(topic).build()).getName());
@@ -109,30 +109,30 @@ class GrpcProjectRegistrationIntegrationTest {
     void aTopicCreatedByProjectIdIsFoundByProjectNumber() {
         String project = "grpc-number-pubsub";
         String number = ProjectNumbers.of(project);
-        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/t").build());
+        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/topic").build());
 
         Topic byNumber = publisher().getTopic(GetTopicRequest.newBuilder()
-                .setTopic("projects/" + number + "/topics/t").build());
+                .setTopic("projects/" + number + "/topics/topic").build());
 
-        assertEquals("projects/" + project + "/topics/t", byNumber.getName());
+        assertEquals("projects/" + project + "/topics/topic", byNumber.getName());
     }
 
     @Test
     void aSubscriptionNamedByProjectNumberAttachesToTheTopicCreatedById() {
         String project = "grpc-number-subscription";
         String number = ProjectNumbers.of(project);
-        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/t").build());
+        publisher().createTopic(Topic.newBuilder().setName("projects/" + project + "/topics/topic").build());
         SubscriberGrpc.SubscriberBlockingStub subscriber =
                 SubscriberGrpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS);
 
         subscriber.createSubscription(Subscription.newBuilder()
-                .setName("projects/" + number + "/subscriptions/s")
-                .setTopic("projects/" + number + "/topics/t")
+                .setName("projects/" + number + "/subscriptions/sub")
+                .setTopic("projects/" + number + "/topics/topic")
                 .build());
 
         Subscription byId = subscriber.getSubscription(GetSubscriptionRequest.newBuilder()
-                .setSubscription("projects/" + project + "/subscriptions/s").build());
-        assertEquals("projects/" + project + "/topics/t", byId.getTopic());
+                .setSubscription("projects/" + project + "/subscriptions/sub").build());
+        assertEquals("projects/" + project + "/topics/topic", byId.getTopic());
     }
 
     @Test

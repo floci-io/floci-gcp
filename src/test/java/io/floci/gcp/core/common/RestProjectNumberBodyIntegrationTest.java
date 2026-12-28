@@ -78,25 +78,25 @@ class RestProjectNumberBodyIntegrationTest {
         String number = ProjectNumbers.of(project);
         register(project);
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json").body("{}")
                 .when().put("/v1/projects/" + project + "/topics/dlq").then().statusCode(200);
 
         given().contentType("application/json")
-                .body(Map.of("topic", "projects/" + number + "/topics/t",
+                .body(Map.of("topic", "projects/" + number + "/topics/topic",
                         "deadLetterPolicy", Map.of("deadLetterTopic", "projects/" + number + "/topics/dlq")))
-                .when().put("/v1/projects/" + project + "/subscriptions/s")
+                .when().put("/v1/projects/" + project + "/subscriptions/sub")
                 .then().statusCode(200)
-                .body("topic", equalTo("projects/" + project + "/topics/t"))
+                .body("topic", equalTo("projects/" + project + "/topics/topic"))
                 .body("deadLetterPolicy.deadLetterTopic", equalTo("projects/" + project + "/topics/dlq"));
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("messages", List.of(Map.of("data", "aGk="))))
-                .when().post("/v1/projects/" + project + "/topics/t:publish")
+                .when().post("/v1/projects/" + project + "/topics/topic:publish")
                 .then().statusCode(200);
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("maxMessages", 10))
-                .when().post("/v1/projects/" + project + "/subscriptions/s:pull")
+                .when().post("/v1/projects/" + project + "/subscriptions/sub:pull")
                 .then().statusCode(200)
                 .body("receivedMessages", hasSize(1));
     }
@@ -107,20 +107,20 @@ class RestProjectNumberBodyIntegrationTest {
         String number = ProjectNumbers.of(project);
         register(project);
         given().contentType("application/json").body("{}")
-                .when().put("/v1/projects/" + project + "/topics/t").then().statusCode(200);
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
         given().contentType("application/json")
-                .body(Map.of("topic", "projects/" + project + "/topics/t"))
-                .when().put("/v1/projects/" + project + "/subscriptions/s").then().statusCode(200);
+                .body(Map.of("topic", "projects/" + project + "/topics/topic"))
+                .when().put("/v1/projects/" + project + "/subscriptions/sub").then().statusCode(200);
 
         given().contentType("application/json")
-                .body(Map.of("subscription", "projects/" + number + "/subscriptions/s"))
+                .body(Map.of("subscription", "projects/" + number + "/subscriptions/sub"))
                 .when().put("/v1/projects/" + project + "/snapshots/snap")
                 .then().statusCode(200)
-                .body("topic", equalTo("projects/" + project + "/topics/t"));
+                .body("topic", equalTo("projects/" + project + "/topics/topic"));
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("snapshot", "projects/" + number + "/snapshots/snap"))
-                .when().post("/v1/projects/" + project + "/subscriptions/s:seek")
+                .when().post("/v1/projects/" + project + "/subscriptions/sub:seek")
                 .then().statusCode(200);
     }
 
@@ -132,9 +132,9 @@ class RestProjectNumberBodyIntegrationTest {
 
         given().contentType("application/json")
                 .body(Map.of("name", "number-sink",
-                        "destination", "pubsub.googleapis.com/projects/" + number + "/topics/t"))
+                        "destination", "pubsub.googleapis.com/projects/" + number + "/topics/topic"))
                 .when().post("/v2/projects/" + project + "/sinks")
                 .then().statusCode(200)
-                .body("destination", equalTo("pubsub.googleapis.com/projects/" + project + "/topics/t"));
+                .body("destination", equalTo("pubsub.googleapis.com/projects/" + project + "/topics/topic"));
     }
 }

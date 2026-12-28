@@ -1,7 +1,7 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.xml.XmlBuilder;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.XmlBuilder;
 import io.floci.gcp.services.credentials.CredentialAuthenticationException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;

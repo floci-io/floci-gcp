@@ -73,7 +73,7 @@ floci-gcp follows a layered design:
 - `RequestContext`: `@RequestScoped` holder for the current project ID
 - `GcpResourceNames`: utilities for parsing and building GCP resource name strings
 - `EmulatorLifecycle`
-- `XmlBuilder` + `XmlParser`: used by GCS (REST XML)
+- `XmlBuilder` + `XmlParser`: used by GCS (REST XML), from floci-core (`io.floci.core.xml`)
 
 ---
 

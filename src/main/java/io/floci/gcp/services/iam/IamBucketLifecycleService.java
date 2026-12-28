@@ -48,8 +48,9 @@ public class IamBucketLifecycleService {
         return iamService.deleteResourceAndPolicyIf(policyResource(bucket), deleteBucket);
     }
 
-    public <T> T restoreBucket(String bucket, StoredPolicy policy, Function<Runnable, T> restoreBucket) {
-        return iamService.restoreResourceAndPolicy(policyResource(bucket), policy, restoreBucket);
+    /** {@code restoreBucket} passes on the policy the bucket was deleted with, null when it had none. */
+    public <T> T restoreBucket(String bucket, Function<Consumer<StoredPolicy>, T> restoreBucket) {
+        return iamService.restoreResourceAndPolicy(policyResource(bucket), restoreBucket);
     }
 
     public <T> T updateBucket(String bucket, Supplier<T> updateBucket) {

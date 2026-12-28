@@ -211,6 +211,7 @@ public class ComputeService {
                 }
                 if (status.equals("DONE")) {
                     op.response.put("endTime", Instant.ofEpochMilli(op.readyAt).toString());
+                    if (op.failure != null) { op.response.setAll(op.failure); }
                     op.finalStates.forEach((key, value) -> {
                         ObjectNode resource = state.resources.get(key);
                         if (resource != null) { resource.put("status", value); }
@@ -222,6 +223,8 @@ public class ComputeService {
         if (changed) {
             state.operations.values().removeIf(op -> op.deleted && JsonNodes.text(op.response.path("status")).equals("DONE"));
             save(project, state);
+            // The store now holds this object, so the caller, whose change may still fail, works on a copy of it.
+            return JSON.convertValue(state, ComputeProject.class);
         }
         return state;
     }
@@ -390,6 +393,34 @@ public class ComputeService {
         String requestKey = requestKey(verb, path, requestId);
         ObjectNode prior = priorOperation(c.state, requestKey);
         if (prior != null) { return prior; }
+        Change change = new Change();
+        try {
+            apply(change, c, handler, path, verb, body, query);
+        } catch (ComputeOperationFailure failure) {
+            // The change is dropped with the snapshot it was made on; only the failed operation is saved.
+            ComputeProject kept = state(project);
+            // The failed operation names the id the dropped resource had, so that id is not handed out again.
+            kept.sequence = Math.max(kept.sequence, change.context.state.sequence);
+            change.context = context(project, change.context.key(), kept);
+            change.context.failure = failure.fields();
+        }
+        return operation(change.context, change.resource, change.operationType, requestId, requestKey);
+    }
+    /** What one mutation changed, known before its handler runs so that a failed operation can name it too. */
+    private static final class Change {
+        private Context context;
+        private ObjectNode resource;
+        private String operationType;
+
+        private void set(Context context, ObjectNode resource, String operationType) {
+            this.context = context;
+            this.resource = resource;
+            this.operationType = operationType;
+        }
+    }
+    private void apply(Change change, Context c, ComputeResourceHandler handler, String path, String verb, ObjectNode body,
+                       Map<String, String> query) {
+        String project = c.project();
         ObjectNode resource;
         String operationType;
         if (verb.equals("POST") && c.name() == null) {
@@ -401,13 +432,11 @@ public class ComputeService {
             }
             if (c.state.resources.containsKey(c.key())) { throw GcpException.alreadyExists("Resource already exists: " + c.key()); }
             resource = body;
-            resource.put("id", Long.toString(++c.state.sequence)).put("kind", "compute#" + singular(c.collection()))
-                    .put("selfLink", c.link(c.key())).put("creationTimestamp", Instant.now().toString());
-            if (c.scope().startsWith("zones/")) { resource.put("zone", c.link(c.scope())); }
-            if (c.scope().startsWith("regions/")) { resource.put("region", c.link(c.scope())); }
+            c.identify(resource);
             if (LABELLED.contains(c.collection())) {
                 labels(resource.path("labels")); resource.put("labelFingerprint", fingerprint());
             }
+            change.set(c, resource, "insert");
             handler.create(c, resource);
             c.put(c.key(), resource);
             operationType = "insert";
@@ -432,12 +461,16 @@ public class ComputeService {
                 resource.put("labelFingerprint", fingerprint());
                 operationType = "setLabels";
             } else if (verb.equals("POST") && c.action != null) {
-                handler.action(c, resource, c.action, body, query); operationType = c.action;
+                operationType = c.action;
+                change.set(c, resource, operationType);
+                handler.action(c, resource, c.action, body, query);
             } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
-                handler.update(c, resource, body, verb); operationType = "update";
+                operationType = handler.updateOperationType(c, body);
+                change.set(c, resource, operationType);
+                handler.update(c, resource, body, verb);
             } else { throw GcpException.unimplemented("Unsupported Compute method"); }
         }
-        return operation(c, resource, operationType, requestId, requestKey);
+        change.set(c, resource, operationType);
     }
     /** The policy name is canonical, so a numeric ID and a resource name reach the same policy. */
     private static String policyName(String project, ObjectNode resource) {
@@ -567,6 +600,7 @@ public class ComputeService {
         op.readyAt = now + delay;
         op.finalStates.putAll(c.finalStates);
         op.awaitRuntime = !c.intents.isEmpty();
+        op.failure = c.failure;
         String operationName = "operation-" + UUID.randomUUID();
         String operationKey = c.scope() + "/operations/" + operationName;
         op.response = object().put("kind", "compute#operation").put("id", Long.toString(++c.state.sequence))
@@ -723,6 +757,7 @@ public class ComputeService {
         private List<ComputeInstanceRuntime.Intent> intents = new ArrayList<>();
         private List<String> droppedPolicies = new ArrayList<>();
         private Map<String, String> query = Map.of();
+        private ObjectNode failure;
         Context(String project, String scope, String collection, String name, String action, ComputeProject state) {
             this.project = project; this.scope = scope; this.collection = collection; this.name = name; this.action = action; this.state = state;
         }
@@ -775,6 +810,14 @@ public class ComputeService {
             return result;
         }
         public void put(String key, ObjectNode value) { state.resources.put(key, value); }
+        public List<String> regions() { return ComputeService.this.regions(); }
+        /** Gives a new resource the identity fields every Compute resource has. */
+        void identify(ObjectNode resource) {
+            resource.put("id", Long.toString(++state.sequence)).put("kind", "compute#" + singular(collection))
+                    .put("selfLink", link(key())).put("creationTimestamp", Instant.now().toString());
+            if (scope.startsWith("zones/")) { resource.put("zone", link(scope)); }
+            if (scope.startsWith("regions/")) { resource.put("region", link(scope)); }
+        }
         /**
          * Records a container step for an instance, run once the mutation is committed. Nothing is recorded in mock
          * mode. LAUNCH and START carry the boot image's Docker image and the machine type's vCPUs and memory.

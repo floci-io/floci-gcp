@@ -12,33 +12,24 @@ import static io.floci.gcp.services.compute.ComputeService.*;
 
 @ApplicationScoped
 public class ComputeNetworkResources implements ComputeResourceHandler {
-    public boolean handles(String kind) { return Set.of("networks", "subnetworks", "firewalls", "addresses").contains(kind); }
+    public boolean handles(String kind) { return Set.of("networks", "firewalls", "addresses").contains(kind); }
     public void create(ComputeService.Context c, ObjectNode r) {
         switch (c.collection()) {
             case "networks" -> {
                 c.scope("global");
-                if (JsonNodes.asBoolean(r.path("autoCreateSubnetworks"), true)) {
-                    throw GcpException.unimplemented("Only custom-mode networks (autoCreateSubnetworks=false) are implemented");
+                if (!r.hasNonNull("autoCreateSubnetworks")) {
+                    throw GcpException.invalidArgument("Creation of legacy mode networks is deprecated. Please create a subnet mode network "
+                            + "instead by removing the IPv4Range field and adding the autoCreateSubnetworks field to your network insert request.")
+                            .withReason("badRequest");
                 }
-                r.put("autoCreateSubnetworks", false);
-                r.putArray("subnetworks");
-                r.put("mtu", JsonNodes.asInt(r.path("mtu"), 1460));
-            }
-            case "subnetworks" -> {
-                c.scope("regions");
-                ObjectNode network = c.reference(r, "network", "networks");
-                String range = required(r, "ipCidrRange");
-                long[] bounds = cidr(range);
-                for (ObjectNode existing : c.state.resources.values()) {
-                    if (JsonNodes.text(existing.path("kind")).equals("compute#subnetwork")
-                            && existing.path("network").equals(r.path("network"))) {
-                        long[] other = cidr(JsonNodes.text(existing.path("ipCidrRange")));
-                        if (bounds[0] <= other[1] && other[0] <= bounds[1]) { throw GcpException.invalidArgument("Overlapping subnet ranges"); }
-                    }
+                mtu(r, r);
+                ObjectNode requested = object();
+                for (String field : List.of("routingConfig", "networkFirewallPolicyEnforcementOrder")) {
+                    if (r.has(field)) { requested.set(field, r.remove(field)); }
                 }
-                r.put("gatewayAddress", ip(bounds[0] + 1)).put("fingerprint", fingerprint());
-                r.put("stackType", "IPV4_ONLY");
-                network.withArray("subnetworks").add(JsonNodes.text(r.path("selfLink")));
+                networkSettings(r, requested);
+                r.remove("subnetworks");
+                if (JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) { ComputeSubnetworkResources.createAuto(c, r); }
             }
             case "firewalls" -> {
                 c.scope("global"); c.reference(r, "network", "networks"); firewall(r);
@@ -62,6 +53,7 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
         }
     }
     public void update(ComputeService.Context c, ObjectNode r, ObjectNode body, String verb) {
+        if (c.collection().equals("networks") && verb.equals("PATCH")) { patchNetwork(r, body); return; }
         if (!c.collection().equals("firewalls")) { ComputeResourceHandler.super.update(c, r, body, verb); return; }
         for (var e : body.properties()) {
             if (Set.of("name", "id", "selfLink", "creationTimestamp").contains(e.getKey())) { continue; }
@@ -69,14 +61,93 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
         }
         c.reference(r, "network", "networks"); firewall(r);
     }
-    public void delete(ComputeService.Context c, ObjectNode r) {
-        if (c.collection().equals("subnetworks")) {
-            ObjectNode network = c.require(JsonNodes.text(r.path("network")));
-            var members = network.putArray("subnetworks");
-            c.state.resources.values().stream().filter(s -> JsonNodes.text(s.path("kind")).equals("compute#subnetwork")
-                    && s.path("network").equals(r.path("network")) && !s.path("selfLink").equals(r.path("selfLink")))
-                    .forEach(s -> members.add(JsonNodes.text(s.path("selfLink"))));
+    @Override
+    public String updateOperationType(ComputeService.Context c, ObjectNode body) {
+        if (!c.collection().equals("networks")) { return ComputeResourceHandler.super.updateOperationType(c, body); }
+        return body.has("mtu") ? "updateNetwork" : "compute.networks.patch";
+    }
+    @Override
+    public void action(ComputeService.Context c, ObjectNode r, String action, ObjectNode body, Map<String, String> query) {
+        if (!c.collection().equals("networks") || !action.equals("switchToCustomMode")) {
+            ComputeResourceHandler.super.action(c, r, action, body, query);
+            return;
         }
+        if (!JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) {
+            throw GcpException.invalidArgument("Invalid resource usage: 'The network is already in custom subnet mode.'.").withReason("invalidResourceUsage");
+        }
+        r.put("autoCreateSubnetworks", false);
+    }
+    /** An auto mode network takes its automatic subnets with it; a custom mode one must be empty. */
+    @Override
+    public void delete(ComputeService.Context c, ObjectNode r) {
+        if (c.collection().equals("networks") && JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) {
+            ComputeSubnetworkResources.deleteAuto(c, r);
+        }
+    }
+    /** {@code networks.patch}. A fingerprint is accepted and not checked, as on Compute Engine. */
+    private static void patchNetwork(ObjectNode r, ObjectNode body) {
+        for (Map.Entry<String, JsonNode> e : body.properties()) {
+            if (Set.of("routingConfig", "mtu", "networkFirewallPolicyEnforcementOrder", "fingerprint").contains(e.getKey())
+                    || e.getValue().equals(r.path(e.getKey())) || e.getValue().isNull() && !r.has(e.getKey())) { continue; }
+            if (Set.of("enableUlaInternalIpv6", "internalIpv6Range").contains(e.getKey())) {
+                if (e.getValue().isBoolean() && !JsonNodes.asBoolean(e.getValue())) { continue; }
+                throw GcpException.unimplemented("IPv6 networks are not implemented");
+            }
+            throw invalidValue("resource." + e.getKey(), JsonNodes.text(e.getValue()), "Updating this field is not supported.");
+        }
+        mtu(r, body);
+        networkSettings(r, body);
+    }
+    /** Merges the routing and firewall order settings of {@code input} into a network, filling in the defaults. */
+    private static void networkSettings(ObjectNode r, ObjectNode input) {
+        String order = JsonNodes.text(input.path("networkFirewallPolicyEnforcementOrder"),
+                JsonNodes.text(r.path("networkFirewallPolicyEnforcementOrder"), "AFTER_CLASSIC_FIREWALL"));
+        if (!Set.of("AFTER_CLASSIC_FIREWALL", "BEFORE_CLASSIC_FIREWALL").contains(order)) {
+            throw GcpException.invalidArgument("Invalid networkFirewallPolicyEnforcementOrder");
+        }
+        ObjectNode routing = objectField(r, "routingConfig");
+        if (input.hasNonNull("routingConfig")) {
+            for (Map.Entry<String, JsonNode> e : requireObject(input.get("routingConfig"), "routingConfig").properties()) {
+                if (e.getValue().isNull()) { routing.remove(e.getKey()); } else { routing.set(e.getKey(), e.getValue()); }
+            }
+        }
+        if (!routing.has("routingMode")) { routing.put("routingMode", "REGIONAL"); }
+        if (!Set.of("REGIONAL", "GLOBAL").contains(JsonNodes.text(routing.path("routingMode")))) {
+            throw GcpException.invalidArgument("Required field 'resource.routingConfig.routingMode' not specified").withReason("required");
+        }
+        if (!routing.has("bgpBestPathSelectionMode")) { routing.put("bgpBestPathSelectionMode", "LEGACY"); }
+        String selection = JsonNodes.text(routing.path("bgpBestPathSelectionMode"));
+        String cost = JsonNodes.text(routing.path("bgpInterRegionCost"), "DEFAULT");
+        if (!Set.of("LEGACY", "STANDARD").contains(selection)) { throw GcpException.invalidArgument("Invalid bgpBestPathSelectionMode"); }
+        if (!Set.of("DEFAULT", "ADD_COST_TO_MED").contains(cost)) { throw GcpException.invalidArgument("Invalid bgpInterRegionCost"); }
+        if (selection.equals("STANDARD")) {
+            routing.put("effectiveBgpAlwaysCompareMed", JsonNodes.asBoolean(routing.path("bgpAlwaysCompareMed")));
+            routing.put("effectiveBgpInterRegionCost", cost);
+        } else {
+            if (routing.has("bgpAlwaysCompareMed")) { throw legacyBgp("bgp_always_compare_med"); }
+            if (!cost.equals("DEFAULT")) { throw legacyBgp("bgp_inter_region_cost"); }
+            routing.remove(List.of("effectiveBgpAlwaysCompareMed", "effectiveBgpInterRegionCost"));
+        }
+        r.put("networkFirewallPolicyEnforcementOrder", order);
+    }
+    private static GcpException legacyBgp(String field) {
+        return GcpException.invalidArgument("Field " + field + " is not supported for LEGACY BGP Best Path Selection algorithm.").withReason("badRequest");
+    }
+    /** Sets an MTU the caller gave. Compute Engine shows none on a network that uses the default of 1460. */
+    private static void mtu(ObjectNode r, ObjectNode input) {
+        if (!input.has("mtu")) { return; }
+        if (input.path("mtu").isNull()) {
+            r.remove("mtu");
+            return;
+        }
+        int mtu = JsonNodes.asInt(input.path("mtu"));
+        if (mtu < 1300 || mtu > 8896) {
+            throw invalidValue("resource.mtu", JsonNodes.text(input.path("mtu")), "MTU is out of range (1300 to 8896).");
+        }
+        r.put("mtu", mtu);
+    }
+    static GcpException invalidValue(String field, String value, String why) {
+        return GcpException.invalidArgument("Invalid value for field '" + field + "': '" + value + "'. " + why);
     }
     private static void firewall(ObjectNode r) {
         r.put("priority", integer(JsonNodes.text(r.path("priority"), "1000"), 0, 65535, "priority"));

@@ -21,8 +21,15 @@ public class ComputeWorkloadResources implements ComputeResourceHandler {
         List<ObjectNode> nics = objectArray(r, "networkInterfaces");
         if (nics.size() != 1) { throw GcpException.unimplemented("Exactly one IPv4 NIC is required"); }
         ObjectNode nic = nics.getFirst();
-        ObjectNode subnet = c.reference(nic, "subnetwork", "subnetworks");
         String region = c.scope().substring(6, c.scope().lastIndexOf('-'));
+        if (!nic.hasNonNull("subnetwork") && nic.hasNonNull("network")) {
+            // An auto mode network has one automatic subnet per region, so naming the network is enough.
+            ObjectNode network = c.reference(nic, "network", "networks");
+            if (JsonNodes.asBoolean(network.path("autoCreateSubnetworks"))) {
+                nic.put("subnetwork", "regions/" + region + "/subnetworks/" + JsonNodes.text(network.path("name")));
+            }
+        }
+        ObjectNode subnet = c.reference(nic, "subnetwork", "subnetworks");
         if (!JsonNodes.text(subnet.path("region")).equals(c.link("regions/" + region))) { throw GcpException.invalidArgument("VM and subnet regions differ"); }
         if (nic.has("network")) {
             c.reference(nic, "network", "networks");

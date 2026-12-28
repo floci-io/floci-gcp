@@ -8,6 +8,8 @@ import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest.Modification;
 import com.google.bigtable.admin.v2.Table;
 import com.google.bigtable.v2.Cell;
+import com.google.bigtable.v2.CheckAndMutateRowRequest;
+import com.google.bigtable.v2.CheckAndMutateRowResponse;
 import com.google.bigtable.v2.Column;
 import com.google.bigtable.v2.Family;
 import com.google.bigtable.v2.FeatureFlags;
@@ -17,6 +19,8 @@ import com.google.bigtable.v2.MutateRowsResponse;
 import com.google.bigtable.v2.Mutation;
 import com.google.bigtable.v2.PingAndWarmRequest;
 import com.google.bigtable.v2.ReadIterationStats;
+import com.google.bigtable.v2.ReadModifyWriteRowRequest;
+import com.google.bigtable.v2.ReadModifyWriteRule;
 import com.google.bigtable.v2.ReadRowsRequest;
 import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.Row;
@@ -34,15 +38,23 @@ import io.grpc.Status;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
 import java.util.stream.LongStream;
@@ -300,10 +312,302 @@ class BigtableDataServiceTest {
                 FeatureFlags.getDefaultInstance()));
         assertCode(Status.Code.UNIMPLEMENTED, () -> read(request().setReversed(true).build(),
                 FeatureFlags.getDefaultInstance()));
-        assertCode(Status.Code.UNIMPLEMENTED, () -> read(request().setFilter(RowFilter.newBuilder()
-                .setCellsPerRowLimitFilter(1)).build(), FeatureFlags.getDefaultInstance()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> read(request().setFilter(RowFilter.newBuilder()
+                .setCellsPerRowLimitFilter(-1)).build(), FeatureFlags.getDefaultInstance()));
         assertCode(Status.Code.NOT_FOUND, () -> read(ReadRowsRequest.newBuilder()
                 .setTableName(INSTANCE + "/tables/nope").build(), FeatureFlags.getDefaultInstance()));
+    }
+
+    @Test
+    void readRowsAppliesFiltersAndSendsLabels() {
+        mutate("k1", set("a", "x", 1000, "v1"), set("b", "x", 1000, "b1"));
+        mutate("k2", set("b", "x", 1000, "b2"));
+        mutate("k3", set("a", "x", 1000, "v3"), set("a", "x", 2000, "v3new"));
+
+        List<Row> rows = read(request().setFilter(RowFilter.newBuilder().setChain(RowFilter.Chain.newBuilder()
+                .addFilters(RowFilter.newBuilder().setFamilyNameRegexFilter("a"))
+                .addFilters(RowFilter.newBuilder().setCellsPerColumnLimitFilter(1))
+                .addFilters(RowFilter.newBuilder().setApplyLabelTransformer("latest")))).build(),
+                FeatureFlags.getDefaultInstance());
+
+        assertEquals(List.of("k1", "k3"), keys(rows));
+        Cell newest = rows.get(1).getFamilies(0).getColumns(0).getCells(0);
+        assertEquals("v3new", newest.getValue().toStringUtf8());
+        assertEquals(List.of("latest"), newest.getLabelsList());
+        assertEquals(1, rows.get(1).getFamilies(0).getColumns(0).getCellsCount());
+    }
+
+    @Test
+    void readRowsReportsTheLastScannedRowOnlyToClientsThatAcceptIt() {
+        mutate("k1", set("a", "x", 1000, "keep"));
+        mutate("k2", set("a", "x", 1000, "drop"));
+        mutate("k3", set("a", "x", 1000, "drop"));
+        ReadRowsRequest keepOnly = request().setFilter(RowFilter.newBuilder()
+                .setValueRegexFilter(bytes("keep"))).build();
+        RecordingStreamObserver<ReadRowsResponse> withFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        RecordingStreamObserver<ReadRowsResponse> withoutFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(keepOnly, FeatureFlags.newBuilder().setLastScannedRowResponses(true).build(), withFlag).run();
+        data.readRows(keepOnly, FeatureFlags.getDefaultInstance(), withoutFlag).run();
+
+        assertEquals(List.of("k1"), keys(ReadRowsAssembler.rows(withFlag.messages, false)));
+        assertEquals(bytes("k3"), withFlag.messages.getLast().getLastScannedRowKey());
+        assertEquals(0, withFlag.messages.getLast().getChunksCount());
+        assertTrue(withoutFlag.messages.stream().allMatch(response -> response.getLastScannedRowKey().isEmpty()));
+    }
+
+    @Test
+    void longRunsOfFilteredOutRowsAreReportedPeriodicallyInScanOrder() {
+        int rows = 2500;
+        for (int i = 0; i < rows; i++) {
+            mutate("r%05d".formatted(i), set("a", "x", 1000, i == 1500 ? "keep" : "drop"));
+        }
+        ReadRowsRequest.Builder keepOnly = request().setFilter(RowFilter.newBuilder()
+                .setValueRegexFilter(bytes("keep")));
+        FeatureFlags flags = REVERSE_SCANS.toBuilder().setLastScannedRowResponses(true).build();
+        RecordingStreamObserver<ReadRowsResponse> forward = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        RecordingStreamObserver<ReadRowsResponse> reversed = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(keepOnly.build(), flags, forward).run();
+        data.readRows(keepOnly.setReversed(true).build(), flags, reversed).run();
+
+        assertEquals(List.of("r01500"), keys(ReadRowsAssembler.rows(forward.messages, false)));
+        assertEquals(List.of("r00999", "", "r02499"), forward.messages.stream()
+                .map(response -> response.getLastScannedRowKey().toStringUtf8()).toList());
+        assertEquals(List.of("r01500"), keys(ReadRowsAssembler.rows(reversed.messages, true)));
+        assertEquals(bytes("r00000"), reversed.messages.getLast().getLastScannedRowKey());
+    }
+
+    @Test
+    void rowsFoundBeforeALongRunOfFilteredOutRowsDoNotWaitForItsEnd() {
+        mutate("k", set("a", "x", 1000, "keep"));
+        for (int i = 0; i < 1500; i++) {
+            mutate("r%05d".formatted(i), set("a", "x", 1000, "drop"));
+        }
+        mutate("z", set("a", "x", 1000, "keep"));
+        ReadRowsRequest keepOnly = request().setFilter(RowFilter.newBuilder()
+                .setValueRegexFilter(bytes("keep"))).build();
+        RecordingStreamObserver<ReadRowsResponse> withFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        RecordingStreamObserver<ReadRowsResponse> withoutFlag = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(keepOnly, FeatureFlags.newBuilder().setLastScannedRowResponses(true).build(), withFlag).run();
+        data.readRows(keepOnly, FeatureFlags.getDefaultInstance(), withoutFlag).run();
+
+        assertEquals(List.of(List.of("k"), List.of(), List.of("z")), withFlag.messages.stream()
+                .map(response -> keys(ReadRowsAssembler.rows(List.of(response), false))).toList());
+        assertEquals("r00999", withFlag.messages.get(1).getLastScannedRowKey().toStringUtf8());
+        assertEquals(List.of(List.of("k"), List.of("z")), withoutFlag.messages.stream()
+                .map(response -> keys(ReadRowsAssembler.rows(List.of(response), false))).toList());
+    }
+
+    @Test
+    void aCancelledReadStopsDuringARunOfFilteredOutRows() {
+        for (int i = 0; i < 2 * BigtableReadRowsStream.SCANNED_ROWS_PER_REPORT; i++) {
+            mutate("drop%05d".formatted(i), set("a", "x", 1000, "drop"));
+        }
+        mutate("keep", set("a", "x", 1000, "keep"));
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        observer.cancelAfterChecks(1);
+
+        data.readRows(request().setFilter(RowFilter.newBuilder().setValueRegexFilter(bytes("keep"))).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+
+        assertTrue(observer.messages.isEmpty());
+        assertFalse(observer.completed);
+    }
+
+    @Test
+    void aCancelledReadStopsWithinAThousandScannedRowsWhateverTheFilterKeeps() {
+        for (int i = 0; i < 3 * BigtableReadRowsStream.SCANNED_ROWS_PER_REPORT; i++) {
+            mutate("r%05d".formatted(i), set("a", "x", 1000, i % 500 == 0 ? "keep" : "drop"));
+        }
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        observer.cancelAfterChecks(1);
+
+        data.readRows(request().setFilter(RowFilter.newBuilder().setValueRegexFilter(bytes("keep"))).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+
+        assertTrue(observer.messages.isEmpty());
+        assertFalse(observer.completed);
+    }
+
+    @Test
+    void checkAndMutateRowAppliesTheBranchThePredicateSelects() {
+        mutate("r1", set("a", "x", 1000, "v"));
+        RowFilter valueIsV = RowFilter.newBuilder().setValueRegexFilter(bytes("v")).build();
+
+        CheckAndMutateRowResponse matched = data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).setPredicateFilter(valueIsV)
+                .addTrueMutations(set("a", "t", 1000, "true")).addFalseMutations(set("a", "f", 1000, "false"))
+                .build());
+        CheckAndMutateRowResponse emptyRow = data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r2"))
+                .addTrueMutations(set("a", "t", 1000, "true")).addFalseMutations(set("a", "f", 1000, "false"))
+                .build());
+
+        assertTrue(matched.getPredicateMatched());
+        assertFalse(emptyRow.getPredicateMatched());
+        List<Row> rows = readAll();
+        assertEquals(List.of(bytes("t"), bytes("x")), rows.get(0).getFamilies(0).getColumnsList().stream()
+                .map(Column::getQualifier).toList());
+        assertEquals(bytes("f"), rows.get(1).getFamilies(0).getColumns(0).getQualifier());
+    }
+
+    @Test
+    void checkAndMutateRowChecksEveryMutationFirst() {
+        mutate("r1", set("a", "x", 1000, "v"));
+
+        assertCode(Status.Code.NOT_FOUND, () -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1"))
+                .addTrueMutations(set("a", "t", 1000, "t")).addFalseMutations(set("zz", "f", 1000, "f")).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).addTrueMutations(set("a", "t", 1000, "t"))
+                .setPredicateFilter(RowFilter.newBuilder().setCellsPerRowLimitFilter(-1)).build()));
+        assertEquals(1, readAll().getFirst().getFamilies(0).getColumnsCount());
+    }
+
+    @Test
+    void readModifyWriteRowAppendsAndIncrementsInOrder() {
+        mutate("r1", set("a", "s", 5000, "ab"), Mutation.newBuilder().setSetCell(Mutation.SetCell.newBuilder()
+                .setFamilyName("a").setColumnQualifier(bytes("n")).setTimestampMicros(1000)
+                .setValue(ByteString.copyFrom(ByteBuffer.allocate(8).putLong(40).array()))).build());
+        long before = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now().truncatedTo(ChronoUnit.MILLIS));
+
+        Row result = data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1"))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a").setColumnQualifier(bytes("s"))
+                        .setAppendValue(bytes("c")))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a").setColumnQualifier(bytes("n"))
+                        .setIncrementAmount(1))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a").setColumnQualifier(bytes("n"))
+                        .setIncrementAmount(1))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("b").setColumnQualifier(bytes("new"))
+                        .setIncrementAmount(-3))
+                .build()).getRow();
+
+        assertEquals(bytes("r1"), result.getKey());
+        assertEquals(List.of("a", "b"), result.getFamiliesList().stream().map(Family::getName).toList());
+        assertEquals(List.of(bytes("n"), bytes("s")), result.getFamilies(0).getColumnsList().stream()
+                .map(Column::getQualifier).toList());
+        assertEquals(42, result.getFamilies(0).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
+        assertEquals("abc", result.getFamilies(0).getColumns(1).getCells(0).getValue().toStringUtf8());
+        assertEquals(-3, result.getFamilies(1).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
+        assertTrue(result.getFamilies(0).getColumns(0).getCells(0).getTimestampMicros() >= before);
+        assertEquals(42, readAll().getFirst().getFamilies(0).getColumns(0).getCells(0).getValue()
+                .asReadOnlyByteBuffer().getLong());
+    }
+
+    @Test
+    void readModifyWriteRowIncrementsAnEmptyValueFromZero() {
+        mutate("r1", set("a", "e", 1000, ""));
+
+        Row result = data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a")
+                        .setColumnQualifier(bytes("e")).setIncrementAmount(5)).build()).getRow();
+
+        assertEquals(5, result.getFamilies(0).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
+    }
+
+    @Test
+    void concurrentSingleRowReadModifyWritesAndCheckAndMutatesDoNotLoseUpdates() throws Exception {
+        int threads = 8;
+        int perThread = 200;
+        AtomicInteger matched = new AtomicInteger();
+        mutate("cas", set("a", "v", 1000, "0"));
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < perThread; i++) {
+                        data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                                .setRowKey(bytes("counter")).addRules(ReadModifyWriteRule.newBuilder()
+                                        .setFamilyName("a").setColumnQualifier(bytes("n")).setIncrementAmount(1))
+                                .build());
+                        String seen = read(RowSet.newBuilder().addRowKeys(bytes("cas"))).getFirst()
+                                .getFamilies(0).getColumns(0).getCells(0).getValue().toStringUtf8();
+                        boolean won = data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                                .setTableName(TABLE).setRowKey(bytes("cas"))
+                                .setPredicateFilter(RowFilter.newBuilder().setValueRegexFilter(bytes(seen)))
+                                .addTrueMutations(set("a", "v", 1000, Integer.toString(Integer.parseInt(seen) + 1)))
+                                .build()).getPredicateMatched();
+                        if (won) {
+                            matched.incrementAndGet();
+                        }
+                    }
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        List<Row> rows = read(RowSet.newBuilder().addRowKeys(bytes("cas")).addRowKeys(bytes("counter")));
+        assertEquals(Integer.toString(matched.get()),
+                rows.get(0).getFamilies(0).getColumns(0).getCells(0).getValue().toStringUtf8());
+        assertEquals((long) threads * perThread,
+                rows.get(1).getFamilies(0).getColumns(0).getCells(0).getValue().asReadOnlyByteBuffer().getLong());
+    }
+
+    @Test
+    void readModifyWriteRowKeepsALaterExistingTimestamp() {
+        long future = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now().plusSeconds(3600)
+                .truncatedTo(ChronoUnit.MILLIS));
+        mutate("r1", set("a", "s", future, "x"));
+
+        Row result = data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a")
+                        .setColumnQualifier(bytes("s")).setAppendValue(bytes("y"))).build()).getRow();
+
+        assertEquals(future, result.getFamilies(0).getColumns(0).getCells(0).getTimestampMicros());
+        assertEquals(1, readAll().getFirst().getFamilies(0).getColumns(0).getCellsCount());
+    }
+
+    @Test
+    void readModifyWriteRowIsAtomicAndValidated() {
+        mutate("r1", set("a", "s", 1000, "abc"));
+
+        assertCode(Status.Code.FAILED_PRECONDITION, () -> data.readModifyWriteRow(ReadModifyWriteRowRequest
+                .newBuilder().setTableName(TABLE).setRowKey(bytes("r1"))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a").setColumnQualifier(bytes("t"))
+                        .setAppendValue(bytes("new")))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a").setColumnQualifier(bytes("s"))
+                        .setIncrementAmount(1))
+                .build()));
+        assertCode(Status.Code.NOT_FOUND, () -> data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder()
+                .setTableName(TABLE).setRowKey(bytes("r1")).addRules(ReadModifyWriteRule.newBuilder()
+                        .setFamilyName("zz").setAppendValue(bytes("x"))).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.readModifyWriteRow(ReadModifyWriteRowRequest
+                .newBuilder().setTableName(TABLE).setRowKey(bytes("r1")).build()));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> data.readModifyWriteRow(ReadModifyWriteRowRequest
+                .newBuilder().setTableName(TABLE).setRowKey(bytes("r1"))
+                .addRules(ReadModifyWriteRule.newBuilder().setFamilyName("a")).build()));
+        assertEquals(1, readAll().getFirst().getFamilies(0).getColumnsCount());
+    }
+
+    @Test
+    void readModifyWriteRowRefusesAppendsThatTogetherGrowACellPast100MiB() {
+        mutate("r1", set("a", "s", 1000, "ab"));
+        List<Row> before = readAll();
+        ReadModifyWriteRule appendToS = ReadModifyWriteRule.newBuilder().setFamilyName("a")
+                .setColumnQualifier(bytes("s")).setAppendValue(ByteString.copyFrom(new byte[50 << 20])).build();
+        ReadModifyWriteRule appendToT = appendToS.toBuilder().setColumnQualifier(bytes("t")).build();
+
+        GcpException tooLarge = assertThrows(GcpException.class, () -> data.readModifyWriteRow(
+                ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE).setRowKey(bytes("r1")).addRules(appendToS)
+                        .addRules(appendToS).build()));
+        assertEquals(Status.Code.FAILED_PRECONDITION, tooLarge.getGrpcCode());
+        assertEquals("Append produced a cell value above the maximum size of 100MiB (family=a, qualifier=s)",
+                tooLarge.getMessage());
+        assertEquals(before, readAll());
+        Row atTheLimit = data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder().setTableName(TABLE)
+                .setRowKey(bytes("r1")).addRules(appendToT).addRules(appendToT).build()).getRow();
+        assertEquals(BigtableDataService.MAX_CELL_VALUE_BYTES,
+                atTheLimit.getFamilies(0).getColumns(0).getCells(0).getValue().size());
     }
 
     @Test
@@ -319,6 +623,8 @@ class BigtableDataServiceTest {
                 .getReadIterationStats();
         assertEquals(2, stats.getRowsReturnedCount());
         assertEquals(3, stats.getCellsReturnedCount());
+        assertEquals(2, stats.getRowsSeenCount());
+        assertEquals(3, stats.getCellsSeenCount());
         assertTrue(observer.completed);
     }
 
@@ -344,6 +650,23 @@ class BigtableDataServiceTest {
             assertTrue(response.getChunks(response.getChunksCount() - 1).getCommitRow());
         }
         assertEquals(3002, ReadRowsAssembler.rows(observer.messages, false).size());
+    }
+
+    @Test
+    void requestStatsCountStoredCellsAsSeenAndInterleavedCopiesAsReturned() {
+        mutate("k1", set("a", "x", 1000, "v"), set("b", "x", 1000, "v"));
+        RowFilter pass = RowFilter.newBuilder().setPassAllFilter(true).build();
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+
+        data.readRows(request().setRequestStatsView(ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL)
+                .setFilter(RowFilter.newBuilder().setInterleave(RowFilter.Interleave.newBuilder()
+                        .addFilters(pass).addFilters(pass))).build(), FeatureFlags.getDefaultInstance(), observer)
+                .run();
+
+        ReadIterationStats stats = observer.messages.getLast().getRequestStats().getFullReadStatsView()
+                .getReadIterationStats();
+        assertEquals(4, stats.getCellsReturnedCount());
+        assertEquals(2, stats.getCellsSeenCount());
     }
 
     @Test
@@ -651,6 +974,85 @@ class BigtableDataServiceTest {
                 .addEntries(entry("r2", deletes.getFirst())).build()));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CheckAndMutateRow", "ReadModifyWriteRow"})
+    void aConditionalWriteWaitingForATableDeletionFailsAndLeavesNoRows(String method) throws Exception {
+        mutate("r1", set("a", "q", 1000, "v"));
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) locks.table(TABLE);
+        Competing write;
+        tableLock.writeLock().lock();
+        try {
+            write = start(() -> conditionalWrite(method));
+            awaitQueuedOn(tableLock, write);
+            tables.deleteTable(DeleteTableRequest.newBuilder().setName(TABLE).build());
+        } finally {
+            tableLock.writeLock().unlock();
+        }
+
+        assertEquals(Status.Code.NOT_FOUND, failure(write).getGrpcCode());
+        assertTrue(rowBackend.keys().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CheckAndMutateRow", "ReadModifyWriteRow"})
+    void aTableDeletionWaitingForAConditionalWriteDeletesItsRow(String method) throws Exception {
+        mutate("r1", set("a", "q", 1000, "v"));
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) locks.table(TABLE);
+        Competing write;
+        Competing delete;
+        synchronized (locks.row(BigtableRowStore.key(tables.requireTable(TABLE), bytes("r1")))) {
+            write = start(() -> conditionalWrite(method));
+            awaitBlockedOnRow(tableLock, write);
+            delete = start(() -> tables.deleteTable(DeleteTableRequest.newBuilder().setName(TABLE).build()));
+            awaitQueuedOn(tableLock, delete);
+        }
+
+        write.task().get(10, TimeUnit.SECONDS);
+        delete.task().get(10, TimeUnit.SECONDS);
+        assertCode(Status.Code.NOT_FOUND, () -> tables.requireTable(TABLE));
+        assertTrue(rowBackend.keys().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CheckAndMutateRow", "ReadModifyWriteRow"})
+    void aConditionalWriteWaitingForAFamilyDropFailsAndLeavesNoCellsOfIt(String method) throws Exception {
+        mutate("r1", set("a", "q", 1000, "v"));
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) locks.table(TABLE);
+        Competing write;
+        tableLock.writeLock().lock();
+        try {
+            write = start(() -> conditionalWrite(method));
+            awaitQueuedOn(tableLock, write);
+            tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(TABLE)
+                    .addModifications(Modification.newBuilder().setId("b").setDrop(true)).build());
+        } finally {
+            tableLock.writeLock().unlock();
+        }
+
+        assertEquals(Status.Code.NOT_FOUND, failure(write).getGrpcCode());
+        assertEquals(List.of("a"), readAll().getFirst().getFamiliesList().stream().map(Family::getName).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CheckAndMutateRow", "ReadModifyWriteRow"})
+    void aFamilyDropWaitingForAConditionalWriteDeletesItsCells(String method) throws Exception {
+        mutate("r1", set("a", "q", 1000, "v"));
+        ReentrantReadWriteLock tableLock = (ReentrantReadWriteLock) locks.table(TABLE);
+        Competing write;
+        Competing drop;
+        synchronized (locks.row(BigtableRowStore.key(tables.requireTable(TABLE), bytes("r1")))) {
+            write = start(() -> conditionalWrite(method));
+            awaitBlockedOnRow(tableLock, write);
+            drop = start(() -> tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(TABLE)
+                    .addModifications(Modification.newBuilder().setId("b").setDrop(true)).build()));
+            awaitQueuedOn(tableLock, drop);
+        }
+
+        write.task().get(10, TimeUnit.SECONDS);
+        drop.task().get(10, TimeUnit.SECONDS);
+        assertEquals(List.of("a"), readAll().getFirst().getFamiliesList().stream().map(Family::getName).toList());
+    }
+
     @Test
     void pingAndWarmChecksTheInstanceName() {
         assertNotNull(data.pingAndWarm(PingAndWarmRequest.newBuilder().setName(INSTANCE).build()));
@@ -673,6 +1075,20 @@ class BigtableDataServiceTest {
 
     private long sizeOfOneRow(String tableName) {
         return 1 + rowStore.rows(tables.requireTable(tableName)).firstEntry().getValue().length;
+    }
+
+    /** Writes family {@code b} of row r1, which has a cell, so CheckAndMutateRow takes its true branch. */
+    private void conditionalWrite(String method) {
+        switch (method) {
+            case "CheckAndMutateRow" -> assertTrue(data.checkAndMutateRow(CheckAndMutateRowRequest.newBuilder()
+                    .setTableName(TABLE).setRowKey(bytes("r1")).addTrueMutations(set("b", "q", 1000, "v")).build())
+                    .getPredicateMatched());
+            case "ReadModifyWriteRow" -> data.readModifyWriteRow(ReadModifyWriteRowRequest.newBuilder()
+                    .setTableName(TABLE).setRowKey(bytes("r1")).addRules(ReadModifyWriteRule.newBuilder()
+                            .setFamilyName("b").setColumnQualifier(bytes("q")).setAppendValue(bytes("v")))
+                    .build());
+            default -> fail("unknown method " + method);
+        }
     }
 
     private static ByteString bytes(String s) {

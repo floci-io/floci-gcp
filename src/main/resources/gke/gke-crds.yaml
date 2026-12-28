@@ -1,0 +1,871 @@
+# GKE CustomResourceDefinitions that floci-gcp installs in every k3s-backed cluster, so manifests and
+# Helm charts written for GKE apply unchanged. Schema only: no controller acts on these objects.
+#
+# Generated from kubernetes/ingress-gce (the GKE Ingress and PSC controller that registers these CRDs
+# on GKE clusters) at commit c54c06e38302be1c6f313b8b30133a7b66d4be9c, by calling
+# crd.NewCRDHandler(...).EnsureCRD(meta, true) for backendconfig.CRDMeta(), frontendconfig.CRDMeta()
+# and serviceattachment.CRDMeta() against a fake apiextensions clientset and writing out each CRD's
+# metadata.name and spec. Regenerate the same way rather than editing by hand.
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: backendconfigs.cloud.google.com
+spec:
+  group: cloud.google.com
+  names:
+    kind: BackendConfig
+    listKind: BackendConfigList
+    plural: backendconfigs
+    shortNames:
+    - bc
+    singular: backendconfig
+  scope: Namespaced
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object. Servers should convert recognized schemas to the latest
+              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this
+              object represents. Servers may infer this from the endpoint the client
+              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          spec:
+            description: BackendConfigSpec is the spec for a BackendConfig resource
+            properties:
+              cdn:
+                description: CDNConfig contains configuration for CDN-enabled backends.
+                properties:
+                  bypassCacheOnRequestHeaders:
+                    items:
+                      description: BypassCacheOnRequestHeader contains configuration
+                        for how requests containing specific request headers bypass
+                        the cache, even if the content was previously cached.
+                      properties:
+                        headerName:
+                          description: The header field name to match on when bypassing
+                            cache. Values are case-insensitive.
+                          type: string
+                      type: object
+                    type: array
+                  cacheMode:
+                    type: string
+                  cachePolicy:
+                    description: CacheKeyPolicy contains configuration for how requests
+                      to a CDN-enabled backend are cached.
+                    properties:
+                      includeHost:
+                        description: If true, requests to different hosts will be
+                          cached separately.
+                        type: boolean
+                      includeProtocol:
+                        description: If true, http and https requests will be cached
+                          separately.
+                        type: boolean
+                      includeQueryString:
+                        description: If true, query string parameters are included
+                          in the cache key according to QueryStringBlacklist and QueryStringWhitelist.
+                          If neither is set, the entire query string is included and
+                          if false the entire query string is excluded.
+                        type: boolean
+                      queryStringBlacklist:
+                        description: Names of query strint parameters to exclude from
+                          cache keys. All other parameters are included. Either specify
+                          QueryStringBlacklist or QueryStringWhitelist, but not both.
+                        items:
+                          type: string
+                        type: array
+                      queryStringWhitelist:
+                        description: Names of query string parameters to include in
+                          cache keys. All other parameters are excluded. Either specify
+                          QueryStringBlacklist or QueryStringWhitelist, but not both.
+                        items:
+                          type: string
+                        type: array
+                    type: object
+                  clientTtl:
+                    format: int64
+                    type: integer
+                  defaultTtl:
+                    format: int64
+                    type: integer
+                  enabled:
+                    default: false
+                    type: boolean
+                  maxTtl:
+                    format: int64
+                    type: integer
+                  negativeCaching:
+                    type: boolean
+                  negativeCachingPolicy:
+                    items:
+                      description: NegativeCachingPolicy contains configuration for
+                        how negative caching is applied.
+                      properties:
+                        code:
+                          description: The HTTP status code to define a TTL against.
+                            Only HTTP status codes 300, 301, 308, 404, 405, 410, 421,
+                            451 and 501 are can be specified as values, and you cannot
+                            specify a status code more than once.
+                          format: int64
+                          type: integer
+                        ttl:
+                          description: The TTL (in seconds) for which to cache responses
+                            with the corresponding status code. The maximum allowed
+                            value is 1800s (30 minutes), noting that infrequently
+                            accessed objects may be evicted from the cache before
+                            the defined TTL.
+                          format: int64
+                          type: integer
+                      type: object
+                    type: array
+                  requestCoalescing:
+                    type: boolean
+                  serveWhileStale:
+                    format: int64
+                    type: integer
+                  signedUrlCacheMaxAgeSec:
+                    format: int64
+                    type: integer
+                  signedUrlKeys:
+                    items:
+                      description: SignedUrlKey represents a customer-supplied Signing
+                        Key used by Cloud CDN Signed URLs
+                      properties:
+                        keyName:
+                          description: 'KeyName: Name of the key. The name must be
+                            1-63 characters long, and comply with RFC1035. Specifically,
+                            the name must be 1-63 characters long and match the regular
+                            expression `[a-z]([-a-z0-9]*[a-z0-9])?` which means the
+                            first character must be a lowercase letter, and all following
+                            characters must be a dash, lowercase letter, or digit,
+                            except the last character, which cannot be a dash.'
+                          type: string
+                        keyValue:
+                          description: 'KeyValue: 128-bit key value used for signing
+                            the URL. The key value must be a valid RFC 4648 Section
+                            5 base64url encoded string.'
+                          type: string
+                        secretName:
+                          description: The name of a k8s secret which stores the 128-bit
+                            key value used for signing the URL. The key value must
+                            be a valid RFC 4648 Section 5 base64url encoded string
+                          type: string
+                      type: object
+                    type: array
+                required:
+                - enabled
+                type: object
+              connectionDraining:
+                description: ConnectionDrainingConfig contains configuration for connection
+                  draining. For now the draining timeout. May manage more settings
+                  in the future.
+                properties:
+                  drainingTimeoutSec:
+                    description: Draining timeout in seconds.
+                    format: int64
+                    type: integer
+                type: object
+              customRequestHeaders:
+                description: CustomRequestHeadersConfig contains configuration for
+                  custom request headers
+                properties:
+                  headers:
+                    items:
+                      type: string
+                    type: array
+                type: object
+              customResponseHeaders:
+                description: CustomResponseHeadersConfig contains configuration for
+                  custom response headers
+                properties:
+                  headers:
+                    items:
+                      type: string
+                    type: array
+                type: object
+              healthCheck:
+                description: HealthCheckConfig contains configuration for the health
+                  check.
+                properties:
+                  checkIntervalSec:
+                    description: CheckIntervalSec is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  healthyThreshold:
+                    description: HealthyThreshold is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  port:
+                    description: Port is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                      If Port is used, the controller updates portSpecification as
+                      well
+                    format: int64
+                    type: integer
+                  requestPath:
+                    description: RequestPath is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    type: string
+                  timeoutSec:
+                    description: TimeoutSec is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  type:
+                    description: Type is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    type: string
+                  unhealthyThreshold:
+                    description: UnhealthyThreshold is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                type: object
+              iap:
+                description: IAPConfig contains configuration for IAP-enabled backends.
+                properties:
+                  enabled:
+                    default: false
+                    type: boolean
+                  oauthclientCredentials:
+                    description: OAuthClientCredentials contains credentials for a
+                      single IAP-enabled backend.
+                    properties:
+                      clientID:
+                        description: Direct reference to OAuth client id.
+                        type: string
+                      clientSecret:
+                        description: Direct reference to OAuth client secret.
+                        type: string
+                      secretName:
+                        default: ""
+                        description: The name of a k8s secret which stores the OAuth
+                          client id & secret.
+                        type: string
+                    required:
+                    - secretName
+                    type: object
+                required:
+                - enabled
+                type: object
+              logging:
+                description: LogConfig contains configuration for logging.
+                properties:
+                  enable:
+                    description: This field denotes whether to enable logging for
+                      the load balancer traffic served by this backend service.
+                    type: boolean
+                  sampleRate:
+                    description: This field can only be specified if logging is enabled
+                      for this backend service. The value of the field must be in
+                      [0, 1]. This configures the sampling rate of requests to the
+                      load balancer where 1.0 means all logged requests are reported
+                      and 0.0 means no logged requests are reported. The default value
+                      is 1.0.
+                    format: double
+                    type: number
+                type: object
+              securityPolicy:
+                description: SecurityPolicyConfig contains configuration for CloudArmor-enabled
+                  backends. If not specified, the controller will not reconcile the
+                  security policy configuration. In other words, users can make changes
+                  in GCE without the controller overwriting them.
+                properties:
+                  name:
+                    default: ""
+                    description: Name of the security policy that should be associated.
+                      If set to empty, the existing security policy on the backend
+                      will be removed.
+                    type: string
+                required:
+                - name
+                type: object
+              sessionAffinity:
+                description: SessionAffinityConfig contains configuration for stickiness
+                  parameters.
+                properties:
+                  affinityCookieTtlSec:
+                    format: int64
+                    type: integer
+                  affinityType:
+                    type: string
+                type: object
+              timeoutSec:
+                format: int64
+                type: integer
+            type: object
+          status:
+            type: object
+        type: object
+    served: true
+    storage: true
+  - name: v1beta1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object. Servers should convert recognized schemas to the latest
+              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this
+              object represents. Servers may infer this from the endpoint the client
+              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          spec:
+            description: BackendConfigSpec is the spec for a BackendConfig resource
+            properties:
+              cdn:
+                description: CDNConfig contains configuration for CDN-enabled backends.
+                properties:
+                  cachePolicy:
+                    description: CacheKeyPolicy contains configuration for how requests
+                      to a CDN-enabled backend are cached.
+                    properties:
+                      includeHost:
+                        description: If true, requests to different hosts will be
+                          cached separately.
+                        type: boolean
+                      includeProtocol:
+                        description: If true, http and https requests will be cached
+                          separately.
+                        type: boolean
+                      includeQueryString:
+                        description: If true, query string parameters are included
+                          in the cache key according to QueryStringBlacklist and QueryStringWhitelist.
+                          If neither is set, the entire query string is included and
+                          if false the entire query string is excluded.
+                        type: boolean
+                      queryStringBlacklist:
+                        description: Names of query strint parameters to exclude from
+                          cache keys. All other parameters are included. Either specify
+                          QueryStringBlacklist or QueryStringWhitelist, but not both.
+                        items:
+                          type: string
+                        type: array
+                      queryStringWhitelist:
+                        description: Names of query string parameters to include in
+                          cache keys. All other parameters are excluded. Either specify
+                          QueryStringBlacklist or QueryStringWhitelist, but not both.
+                        items:
+                          type: string
+                        type: array
+                    type: object
+                  enabled:
+                    default: false
+                    type: boolean
+                required:
+                - enabled
+                type: object
+              connectionDraining:
+                description: ConnectionDrainingConfig contains configuration for connection
+                  draining. For now the draining timeout. May manage more settings
+                  in the future.
+                properties:
+                  drainingTimeoutSec:
+                    description: Draining timeout in seconds.
+                    format: int64
+                    type: integer
+                type: object
+              customRequestHeaders:
+                description: CustomRequestHeadersConfig contains configuration for
+                  custom request headers
+                properties:
+                  headers:
+                    items:
+                      type: string
+                    type: array
+                type: object
+              healthCheck:
+                description: HealthCheckConfig contains configuration for the health
+                  check.
+                properties:
+                  checkIntervalSec:
+                    description: CheckIntervalSec is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  healthyThreshold:
+                    description: HealthyThreshold is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  port:
+                    format: int64
+                    type: integer
+                  requestPath:
+                    description: RequestPath is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    type: string
+                  timeoutSec:
+                    description: TimeoutSec is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                  type:
+                    description: Type is a health check parameter. See https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    type: string
+                  unhealthyThreshold:
+                    description: UnhealthyThreshold is a health check parameter. See
+                      https://cloud.google.com/compute/docs/reference/rest/v1/healthChecks.
+                    format: int64
+                    type: integer
+                type: object
+              iap:
+                description: IAPConfig contains configuration for IAP-enabled backends.
+                properties:
+                  enabled:
+                    default: false
+                    type: boolean
+                  oauthclientCredentials:
+                    description: OAuthClientCredentials contains credentials for a
+                      single IAP-enabled backend.
+                    properties:
+                      clientID:
+                        description: Direct reference to OAuth client id.
+                        type: string
+                      clientSecret:
+                        description: Direct reference to OAuth client secret.
+                        type: string
+                      secretName:
+                        default: ""
+                        description: The name of a k8s secret which stores the OAuth
+                          client id & secret.
+                        type: string
+                    required:
+                    - secretName
+                    type: object
+                required:
+                - enabled
+                type: object
+              securityPolicy:
+                description: SecurityPolicyConfig contains configuration for CloudArmor-enabled
+                  backends. If not specified, the controller will not reconcile the
+                  security policy configuration. In other words, users can make changes
+                  in GCE without the controller overwriting them.
+                properties:
+                  name:
+                    default: ""
+                    description: Name of the security policy that should be associated.
+                      If set to empty, the existing security policy on the backend
+                      will be removed.
+                    type: string
+                required:
+                - name
+                type: object
+              sessionAffinity:
+                description: SessionAffinityConfig contains configuration for stickiness
+                  parameters.
+                properties:
+                  affinityCookieTtlSec:
+                    format: int64
+                    type: integer
+                  affinityType:
+                    type: string
+                type: object
+              timeoutSec:
+                format: int64
+                type: integer
+            type: object
+          status:
+            type: object
+        type: object
+    served: true
+    storage: false
+status:
+  acceptedNames:
+    kind: ""
+    plural: ""
+  conditions: null
+  storedVersions: null
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: frontendconfigs.networking.gke.io
+spec:
+  group: networking.gke.io
+  names:
+    kind: FrontendConfig
+    listKind: FrontendConfigList
+    plural: frontendconfigs
+    singular: frontendconfig
+  scope: Namespaced
+  versions:
+  - name: v1beta1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object. Servers should convert recognized schemas to the latest
+              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this
+              object represents. Servers may infer this from the endpoint the client
+              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          spec:
+            description: FrontendConfigSpec is the spec for a FrontendConfig resource
+            properties:
+              redirectToHttps:
+                description: HttpsRedirectConfig representing the configuration of
+                  Https redirects
+                properties:
+                  enabled:
+                    default: false
+                    type: boolean
+                  responseCodeName:
+                    description: String representing the HTTP response code Options
+                      are MOVED_PERMANENTLY_DEFAULT, FOUND, TEMPORARY_REDIRECT, or
+                      PERMANENT_REDIRECT
+                    type: string
+                required:
+                - enabled
+                type: object
+              sslPolicy:
+                type: string
+            type: object
+          status:
+            type: object
+        type: object
+    served: true
+    storage: true
+status:
+  acceptedNames:
+    kind: ""
+    plural: ""
+  conditions: null
+  storedVersions: null
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: serviceattachments.networking.gke.io
+spec:
+  group: networking.gke.io
+  names:
+    kind: ServiceAttachment
+    listKind: ServiceAttachmentList
+    plural: serviceattachments
+    singular: serviceattachment
+  scope: Namespaced
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        description: ServiceAttachment represents a Service Attachment associated
+          with a service/ingress/gateway class
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object. Servers should convert recognized schemas to the latest
+              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this
+              object represents. Servers may infer this from the endpoint the client
+              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          spec:
+            description: ServiceAttachmentSpec is the spec for a ServiceAttachment
+              resource
+            properties:
+              connectionPreference:
+                description: ConnectionPreference determines how consumers are accepted.
+                type: string
+              consumerAllowList:
+                description: ConsumerAllowList is list of consumer projects that should
+                  be allow listed for this ServiceAttachment
+                items:
+                  description: ConsumerProject is the consumer project and project
+                    level configuration
+                  properties:
+                    connectionLimit:
+                      description: ConnectionLimit is the connection limit for this
+                        Consumer project
+                      format: int64
+                      type: integer
+                    forceSendFields:
+                      description: ForceSendFields is a list of field names (e.g.
+                        "ConnectionLimit") to unconditionally include in API requests.
+                        By default, fields with empty values are omitted from API
+                        requests. However, any non-pointer, non-interface field appearing
+                        in ForceSendFields will be sent to the server regardless of
+                        whether the field is empty or not. This may be used to include
+                        empty fields in Patch requests.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    nullFields:
+                      description: NullFields is a list of field names (e.g. "ConnectionLimit")
+                        to include in API requests with the JSON null value. By default,
+                        fields with empty values are omitted from API requests. However,
+                        any field with an empty value appearing in NullFields will
+                        be sent to the server as null. It is an error if a field in
+                        this list has a non-empty value. This may be used to include
+                        null fields in Patch requests.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    project:
+                      description: Project is the project id or number for the project
+                        to set the limit for.
+                      type: string
+                  required:
+                  - project
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              consumerRejectList:
+                description: ConsumerRejectList is the list of Consumer Project IDs
+                  or Numbers that should be rejected for this ServiceAttachment
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              natSubnets:
+                description: NATSubnets contains the list of subnet names for PSC
+                  or nat subnet resource urls
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              proxyProtocol:
+                description: ProxyProtocol when set will expose client information
+                  TCP/IP information
+                type: boolean
+              reconcileConnections:
+                description: ReconcileConnections allows users to control whether
+                  changes to consumer accept/reject lists affect existing PENDING
+                  PSC endpoints only (when disabled) or existing ACCEPTED/REJECTED
+                  PSC endpoints as well (when enabled).
+                type: boolean
+              resourceRef:
+                description: ResourceRef is the reference to the K8s resource that
+                  created the forwarding rule Only Services can be used as a reference
+                properties:
+                  apiGroup:
+                    description: APIGroup is the group for the resource being referenced.
+                      If APIGroup is not specified, the specified Kind must be in
+                      the core API group. For any other third-party types, APIGroup
+                      is required.
+                    type: string
+                  kind:
+                    description: Kind is the type of resource being referenced
+                    type: string
+                  name:
+                    description: Name is the name of resource being referenced
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+            required:
+            - connectionPreference
+            - natSubnets
+            - resourceRef
+            type: object
+          status:
+            description: ServiceAttachmentStatus is the status for a ServiceAttachment
+              resource
+            properties:
+              consumerForwardingRules:
+                description: Consumer Forwarding Rules using ts Service Attachment
+                items:
+                  description: ConsumerForwardingRule is a reference to the PSC consumer
+                    forwarding rule
+                  properties:
+                    forwardingRuleURL:
+                      description: Forwarding rule consumer created to use ServiceAttachment
+                      type: string
+                    status:
+                      description: Status of consumer forwarding rule
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              forwardingRuleURL:
+                description: ForwardingRuleURL is the URL to the GCE Forwarding Rule
+                  resource the Service Attachment points to
+                type: string
+              lastModifiedTimestamp:
+                description: LastModifiedTimestamp tracks last time Status was updated
+                format: date-time
+                nullable: true
+                type: string
+              serviceAttachmentURL:
+                description: ServiceAttachmentURL is the URL for the GCE Service Attachment
+                  resource
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+  - deprecated: true
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: ServiceAttachment represents a Service Attachment associated
+          with a service/ingress/gateway class
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object. Servers should convert recognized schemas to the latest
+              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this
+              object represents. Servers may infer this from the endpoint the client
+              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          spec:
+            description: ServiceAttachmentSpec is the spec for a ServiceAttachment
+              resource
+            properties:
+              connectionPreference:
+                description: ConnectionPreference determines how consumers are accepted.
+                type: string
+              consumerAllowList:
+                description: ConsumerAllowList is list of consumer projects that should
+                  be allow listed for this ServiceAttachment
+                items:
+                  description: ConsumerProject is the consumer project and project
+                    level configuration
+                  properties:
+                    connectionLimit:
+                      description: ConnectionLimit is the connection limit for this
+                        Consumer project
+                      format: int64
+                      type: integer
+                    forceSendFields:
+                      description: ForceSendFields is a list of field names (e.g.
+                        "ConnectionLimit") to unconditionally include in API requests.
+                        By default, fields with empty values are omitted from API
+                        requests. However, any non-pointer, non-interface field appearing
+                        in ForceSendFields will be sent to the server regardless of
+                        whether the field is empty or not. This may be used to include
+                        empty fields in Patch requests.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    nullFields:
+                      description: NullFields is a list of field names (e.g. "ConnectionLimit")
+                        to include in API requests with the JSON null value. By default,
+                        fields with empty values are omitted from API requests. However,
+                        any field with an empty value appearing in NullFields will
+                        be sent to the server as null. It is an error if a field in
+                        this list has a non-empty value. This may be used to include
+                        null fields in Patch requests.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    project:
+                      description: Project is the project id or number for the project
+                        to set the limit for.
+                      type: string
+                  required:
+                  - project
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              consumerRejectList:
+                description: ConsumerRejectList is the list of Consumer Project IDs
+                  or Numbers that should be rejected for this ServiceAttachment
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              natSubnets:
+                description: NATSubnets contains the list of subnet names for PSC
+                  or nat subnet resource urls
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              proxyProtocol:
+                description: ProxyProtocol when set will expose client information
+                  TCP/IP information
+                type: boolean
+              reconcileConnections:
+                description: ReconcileConnections allows users to control whether
+                  changes to consumer accept/reject lists affect existing PENDING
+                  PSC endpoints only (when disabled) or existing ACCEPTED/REJECTED
+                  PSC endpoints as well (when enabled)
+                type: boolean
+              resourceRef:
+                description: ResourceRef is the reference to the K8s resource that
+                  created the forwarding rule Only Services can be used as a reference
+                properties:
+                  apiGroup:
+                    description: APIGroup is the group for the resource being referenced.
+                      If APIGroup is not specified, the specified Kind must be in
+                      the core API group. For any other third-party types, APIGroup
+                      is required.
+                    type: string
+                  kind:
+                    description: Kind is the type of resource being referenced
+                    type: string
+                  name:
+                    description: Name is the name of resource being referenced
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+            required:
+            - connectionPreference
+            - natSubnets
+            - resourceRef
+            type: object
+          status:
+            description: ServiceAttachmentStatus is the status for a ServiceAttachment
+              resource
+            properties:
+              consumerForwardingRules:
+                description: Consumer Forwarding Rules using ts Service Attachment
+                items:
+                  description: ConsumerForwardingRule is a reference to the PSC consumer
+                    forwarding rule
+                  properties:
+                    forwardingRuleURL:
+                      description: Forwarding rule consumer created to use ServiceAttachment
+                      type: string
+                    status:
+                      description: Status of consumer forwarding rule
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              forwardingRuleURL:
+                description: ForwardingRuleURL is the URL to the GCE Forwarding Rule
+                  resource the Service Attachment points to
+                type: string
+              lastModifiedTimestamp:
+                description: LastModifiedTimestamp tracks last time Status was updated
+                format: date-time
+                nullable: true
+                type: string
+              serviceAttachmentURL:
+                description: ServiceAttachmentURL is the URL for the GCE Service Attachment
+                  resource
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: false
+status:
+  acceptedNames:
+    kind: ""
+    plural: ""
+  conditions: null
+  storedVersions: null

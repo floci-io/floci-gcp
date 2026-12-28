@@ -622,3 +622,63 @@ resource "google_compute_subnetwork" "vpc" {
     metadata             = "INCLUDE_ALL_METADATA"
   }
 }
+
+# ── Cloud Router, Cloud NAT and routes ────────────────────────────────────────
+resource "google_compute_network" "nat" {
+  name                    = "floci-compat-nat-tofu"
+  auto_create_subnetworks = false
+}
+
+resource "google_compute_subnetwork" "nat" {
+  name          = "floci-compat-nat-tofu"
+  network       = google_compute_network.nat.id
+  ip_cidr_range = "10.70.0.0/24"
+}
+
+resource "google_compute_address" "nat" {
+  count = 2
+  name  = "floci-compat-nat-tofu-${count.index}"
+}
+
+resource "google_compute_router" "nat" {
+  name    = "floci-compat-router-tofu"
+  network = google_compute_network.nat.id
+
+  bgp {
+    asn               = 64514
+    advertise_mode    = "CUSTOM"
+    advertised_groups = ["ALL_SUBNETS"]
+
+    advertised_ip_ranges {
+      range = "10.80.0.0/16"
+    }
+  }
+}
+
+resource "google_compute_router_nat" "nat" {
+  name                               = "floci-compat-nat-tofu"
+  router                             = google_compute_router.nat.name
+  nat_ip_allocate_option             = "MANUAL_ONLY"
+  nat_ips                            = slice(google_compute_address.nat[*].self_link, 0, var.nat_updated ? 2 : 1)
+  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
+  min_ports_per_vm                   = var.nat_updated ? 128 : 64
+
+  subnetwork {
+    name                    = google_compute_subnetwork.nat.id
+    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
+
+  log_config {
+    enable = true
+    filter = var.nat_updated ? "ALL" : "ERRORS_ONLY"
+  }
+}
+
+resource "google_compute_route" "egress" {
+  name             = "floci-compat-route-tofu"
+  network          = google_compute_network.nat.id
+  dest_range       = "192.0.2.0/24"
+  next_hop_gateway = "default-internet-gateway"
+  priority         = 900
+  tags             = ["egress"]
+}

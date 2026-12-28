@@ -68,6 +68,39 @@ class ComputeContractTest {
             assertThat(subnets.get(project, region, "auto").getIpCidrRange()).isEqualTo("10.128.0.0/16");
         }
     }
+
+    @Test void routersCloudNatAndRoutes() throws Exception {
+        String project = TestFixtures.uniqueName("java-router"), region = "us-central1";
+        NoCredentialsProvider auth = NoCredentialsProvider.create();
+        try (NetworksClient networks = NetworksClient.create(NetworksSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build());
+             RoutersClient routers = RoutersClient.create(RoutersSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build());
+             RoutesClient routes = RoutesClient.create(RoutesSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build())) {
+            networks.insertAsync(project, Network.newBuilder().setName("net").setAutoCreateSubnetworks(false).build()).get(20, TimeUnit.SECONDS);
+            assertThat(routes.list(project).iterateAll()).extracting(Route::getDestRange).containsExactly("0.0.0.0/0");
+            routes.insertAsync(project, Route.newBuilder().setName("egress").setNetwork("global/networks/net").setDestRange("192.0.2.0/24")
+                    .setNextHopGateway("global/gateways/default-internet-gateway").build()).get(20, TimeUnit.SECONDS);
+            assertThat(routes.get(project, "egress").getPriority()).isEqualTo(1000);
+
+            routers.insertAsync(project, region, Router.newBuilder().setName("router").setNetwork("global/networks/net")
+                    .setBgp(RouterBgp.newBuilder().setAsn(64514)).build()).get(20, TimeUnit.SECONDS);
+            RouterNat nat = RouterNat.newBuilder().setName("nat").setNatIpAllocateOption("AUTO_ONLY")
+                    .setSourceSubnetworkIpRangesToNat("ALL_SUBNETWORKS_ALL_IP_RANGES").build();
+            routers.patchAsync(project, region, "router", Router.newBuilder().addNats(nat).build()).get(20, TimeUnit.SECONDS);
+            Router current = routers.get(project, region, "router");
+            assertThat(current.getBgp().getAsn()).isEqualTo(64514);
+            assertThat(current.getNats(0).getType()).isEqualTo("PUBLIC");
+            assertThat(current.getNats(0).getEffectiveTcpTimeWaitTimeoutSec()).isEqualTo(30);
+            assertThat(routers.getRouterStatus(project, region, "router").getResult().getNatStatus(0).getName()).isEqualTo("nat");
+            assertThatThrownBy(() -> routers.patchAsync(project, region, "router", Router.newBuilder().addNats(nat).addNats(nat.toBuilder().setName("nat2")).build())
+                    .get(20, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class).hasCauseInstanceOf(InvalidArgumentException.class);
+            assertThatThrownBy(() -> networks.deleteAsync(project, "net").get(20, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class);
+
+            routers.deleteAsync(project, region, "router").get(20, TimeUnit.SECONDS);
+            routes.deleteAsync(project, "egress").get(20, TimeUnit.SECONDS);
+            networks.deleteAsync(project, "net").get(20, TimeUnit.SECONDS);
+            assertThat(routes.list(project).iterateAll()).isEmpty();
+        }
+    }
     @Test void lifecycleImagesSnapshotsAndRetainedDisks() throws Exception {
         String project = TestFixtures.uniqueName("java-compute"), zone = "us-central1-a";
         NoCredentialsProvider auth = NoCredentialsProvider.create();

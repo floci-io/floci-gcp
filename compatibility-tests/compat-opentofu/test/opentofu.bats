@@ -674,6 +674,14 @@ setup() {
     assert_success
 }
 
+@test "OpenTofu: Cloud Router, Cloud NAT and route plan no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_router_nat.nat -target=google_compute_route.egress \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 @test "OpenTofu: VPC network and subnet update in place" {
     subnet="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/subnetworks/floci-compat-subnet-tofu"
     before=$(gcp_curl "$subnet" | jq -r '.id')
@@ -701,6 +709,35 @@ setup() {
         -target=google_compute_network.vpc -target=google_compute_subnetwork.vpc \
         -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
         -var="network_updated=true" \
+        -input=false -no-color
+    assert_success
+}
+
+@test "OpenTofu: Cloud NAT updates in place" {
+    router="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/routers/floci-compat-router-tofu"
+    before=$(gcp_curl "$router" | jq -r '.id')
+
+    run tofu apply \
+        -target=google_compute_router_nat.nat -target=google_compute_route.egress \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="nat_updated=true" \
+        -input=false -auto-approve -no-color
+    assert_success
+
+    result=$(gcp_curl "$router")
+    assert_equal "$(echo "$result" | jq -r '.id')" "$before"
+    assert_equal "$(echo "$result" | jq -r '.bgp.asn')" "64514"
+    assert_equal "$(echo "$result" | jq -r '.nats | length')" "1"
+    assert_equal "$(echo "$result" | jq -r '.nats[0].natIps | length')" "2"
+    assert_equal "$(echo "$result" | jq -r '.nats[0].minPortsPerVm')" "128"
+    assert_equal "$(echo "$result" | jq -r '.nats[0].logConfig.filter')" "ALL"
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/addresses/floci-compat-nat-tofu-1")
+    assert_equal "$(echo "$result" | jq -r '.status')" "IN_USE"
+
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_router_nat.nat -target=google_compute_route.egress \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="nat_updated=true" \
         -input=false -no-color
     assert_success
 }

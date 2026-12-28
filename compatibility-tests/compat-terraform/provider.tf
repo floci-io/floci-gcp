@@ -47,6 +47,11 @@ variable "network_updated" {
   default = false
 }
 
+variable "nat_updated" {
+  type    = bool
+  default = false
+}
+
 # Credentials are provided via GOOGLE_OAUTH_ACCESS_TOKEN env var (fake value —
 # floci-gcp ignores auth headers unconditionally).
 #

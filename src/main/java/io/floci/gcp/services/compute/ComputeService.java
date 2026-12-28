@@ -316,7 +316,8 @@ public class ComputeService {
             return values.stream().filter(r -> JsonNodes.text(r.path("name")).equals(c.name())).findFirst()
                     .orElseThrow(() -> GcpException.notFound("Catalog resource not found"));
         }
-        handler(c);
+        ComputeResourceHandler handler = handler(c);
+        if (c.collection().equals("routes")) { ComputeRouteResources.addComputed(c); }
         if (c.collection().equals("images") && "family".equals(c.name()) && c.action != null) {
             return c.state.resources.entrySet().stream().filter(e -> e.getKey().startsWith("global/images/"))
                     .map(Map.Entry::getValue).filter(r -> JsonNodes.text(r.path("family")).equals(c.action)
@@ -328,7 +329,7 @@ public class ComputeService {
         if ("getIamPolicy".equals(c.action) && IAM_POLICY_COLLECTIONS.contains(c.collection())) {
             return JSON.valueToTree(iamService.getPolicy(policyName(project, c.require(c.key()))));
         }
-        if (c.action != null) { throw GcpException.unimplemented("Unsupported read action: " + c.action); }
+        if (c.action != null) { return handler.read(c, c.require(c.key()), c.action, query); }
         if (c.name() != null) { return c.require(c.key()).deepCopy(); }
         List<ObjectNode> resources = c.state.resources.entrySet().stream()
                 .filter(e -> c.scope().equals("aggregated") ? isAggregatedResource(e.getKey(), c.collection())
@@ -376,6 +377,7 @@ public class ComputeService {
             throw GcpException.unimplemented("Unsupported operations method");
         }
         ComputeResourceHandler handler = handler(c);
+        if (verb.equals("DELETE") && c.collection().equals("routes")) { ComputeRouteResources.requireDeletable(c); }
         if (verb.equals("POST") && "listNetworkEndpoints".equals(c.action)) {
             if (!c.collection().equals("networkEndpointGroups")) { throw GcpException.unimplemented("Unknown action"); }
             c.require(c.key());
@@ -465,7 +467,7 @@ public class ComputeService {
                 change.set(c, resource, operationType);
                 handler.action(c, resource, c.action, body, query);
             } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
-                operationType = handler.updateOperationType(c, body);
+                operationType = handler.updateOperationType(c, body, verb);
                 change.set(c, resource, operationType);
                 handler.update(c, resource, body, verb);
             } else { throw GcpException.unimplemented("Unsupported Compute method"); }
@@ -877,7 +879,7 @@ public class ComputeService {
             if (node.isString()) { return JsonNodes.text(node).equals(target); }
             if (node.isContainer()) {
                 for (var entry : node.properties()) {
-                    if (Set.of("sourceDisk", "sourceImage", "sourceSnapshot").contains(entry.getKey())) { continue; }
+                    if (Set.of("sourceDisk", "sourceImage", "sourceSnapshot", "nextHopInstance").contains(entry.getKey())) { continue; }
                     if (references(entry.getValue(), target)) { return true; }
                 }
                 if (node.isArray()) { for (JsonNode value : node) { if (references(value, target)) { return true; } } }

@@ -107,7 +107,7 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
     }
 
     @Override
-    public String updateOperationType(ComputeService.Context c, ObjectNode body) { return "compute.subnetworks.patch"; }
+    public String updateOperationType(ComputeService.Context c, ObjectNode body, String verb) { return "compute.subnetworks.patch"; }
 
     @Override
     public void action(ComputeService.Context c, ObjectNode r, String action, ObjectNode body, Map<String, String> query) {

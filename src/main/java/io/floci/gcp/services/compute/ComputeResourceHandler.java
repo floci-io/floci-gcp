@@ -12,10 +12,14 @@ public interface ComputeResourceHandler {
         throw GcpException.unimplemented("Updating " + context.collection() + " is not implemented");
     }
     /** The {@code operationType} an update of {@code input} reports. */
-    default String updateOperationType(ComputeService.Context context, ObjectNode input) { return "update"; }
+    default String updateOperationType(ComputeService.Context context, ObjectNode input, String verb) { return "update"; }
     default void action(ComputeService.Context context, ObjectNode resource, String action,
                         ObjectNode input, Map<String, String> query) {
         throw GcpException.unimplemented("Action " + action + " is not implemented for " + context.collection());
+    }
+    /** A read below a resource, such as {@code getRouterStatus}. */
+    default ObjectNode read(ComputeService.Context context, ObjectNode resource, String action, Map<String, String> query) {
+        throw GcpException.unimplemented("Unsupported read action: " + action);
     }
     default void delete(ComputeService.Context context, ObjectNode resource) {}
 }

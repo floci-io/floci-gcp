@@ -30,6 +30,7 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
                 networkSettings(r, requested);
                 r.remove("subnetworks");
                 if (JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) { ComputeSubnetworkResources.createAuto(c, r); }
+                ComputeRouteResources.createDefault(c, r);
             }
             case "firewalls" -> {
                 c.scope("global"); c.reference(r, "network", "networks"); firewall(r);
@@ -62,8 +63,8 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
         c.reference(r, "network", "networks"); firewall(r);
     }
     @Override
-    public String updateOperationType(ComputeService.Context c, ObjectNode body) {
-        if (!c.collection().equals("networks")) { return ComputeResourceHandler.super.updateOperationType(c, body); }
+    public String updateOperationType(ComputeService.Context c, ObjectNode body, String verb) {
+        if (!c.collection().equals("networks")) { return ComputeResourceHandler.super.updateOperationType(c, body, verb); }
         return body.has("mtu") ? "updateNetwork" : "compute.networks.patch";
     }
     @Override
@@ -80,6 +81,14 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
     /** An auto mode network takes its automatic subnets with it; a custom mode one must be empty. */
     @Override
     public void delete(ComputeService.Context c, ObjectNode r) {
+        if (c.collection().equals("networks")) { ComputeRouteResources.deleteDefault(c, r); }
+        if (c.collection().equals("addresses")) {
+            for (JsonNode user : r.path("users")) {
+                if (JsonNodes.text(user).contains("/routers/")) {
+                    throw GcpException.invalidArgument("External address used for NAT cannot be deleted.").withReason("badRequest");
+                }
+            }
+        }
         if (c.collection().equals("networks") && JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) {
             ComputeSubnetworkResources.deleteAuto(c, r);
         }

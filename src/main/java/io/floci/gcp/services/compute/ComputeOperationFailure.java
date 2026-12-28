@@ -18,6 +18,7 @@ final class ComputeOperationFailure extends RuntimeException {
     ObjectNode fields() {
         ObjectNode fields = ComputeService.object();
         fields.putObject("error").putArray("errors").addObject().put("code", code).put("message", getMessage());
-        return fields.put("httpErrorStatusCode", 400).put("httpErrorMessage", "BAD REQUEST");
+        boolean missing = code.equals("RESOURCE_NOT_FOUND");
+        return fields.put("httpErrorStatusCode", missing ? 404 : 400).put("httpErrorMessage", missing ? "NOT FOUND" : "BAD REQUEST");
     }
 }

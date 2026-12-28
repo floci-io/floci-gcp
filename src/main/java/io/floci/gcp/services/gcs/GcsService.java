@@ -26,9 +26,11 @@ import io.floci.gcp.services.gcs.model.GcsRewriteSession;
 import io.floci.gcp.services.gcs.model.GcsStreamingUpload;
 import io.floci.gcp.services.gcs.model.ResumableChunkOutcome;
 import io.floci.gcp.services.gcs.model.ResumableUpload;
+import io.floci.gcp.services.gcs.model.SoftDeletedBucket;
 import io.floci.gcp.services.gcs.model.StoredAcl;
 import io.floci.gcp.services.gcs.model.StoredNotification;
 import io.floci.gcp.services.iam.IamBucketLifecycleService;
+import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.pubsub.PubSubService;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -68,6 +70,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.CRC32C;
 
 @ApplicationScoped
@@ -79,6 +82,7 @@ public class GcsService {
     private static final int UNIFORM_BUCKET_LEVEL_ACCESS_LOCK_DAYS = 90;
 
     private final StorageBackend<String, GcsBucket> bucketStore;
+    private final StorageBackend<String, SoftDeletedBucket> softDeletedBucketStore;
     private final StorageBackend<String, GcsObjectMeta> objectMetaStore;
     private final StorageBackend<String, byte[]> objectDataStore;
     private final StorageBackend<String, StoredAcl> aclStore;
@@ -136,12 +140,14 @@ public class GcsService {
         this.bucketLifecycleService = bucketLifecycleService;
         this.bucketStore = storageFactory.createGlobal("gcs-buckets", "gcs-buckets.json",
                 new TypeReference<Map<String, GcsBucket>>() {});
+        this.softDeletedBucketStore = storageFactory.createGlobal("gcs-soft-deleted-buckets",
+                "gcs-soft-deleted-buckets.json", new TypeReference<Map<String, SoftDeletedBucket>>() {});
         this.objectMetaStore = storageFactory.createGlobal("gcs-objects", "gcs-objects.json",
                 new TypeReference<Map<String, GcsObjectMeta>>() {});
         this.objectDataStore = storageFactory.createGlobal("gcs-object-data", "gcs-object-data.json",
                 new TypeReference<Map<String, byte[]>>() {});
         migrateLegacyObjectKeys();
-        this.generationSequence = new AtomicLong(maxGeneration(objectMetaStore));
+        this.generationSequence = new AtomicLong(maxGeneration());
         this.aclStore = storageFactory.createGlobal("gcs-acls", "gcs-acls.json",
                 new TypeReference<Map<String, StoredAcl>>() {});
         migrateLegacyObjectAcls();
@@ -195,12 +201,25 @@ public class GcsService {
             StorageBackend<String, GcsMultipartUpload> multipartUploadStore,
             String defaultProjectId,
             IamBucketLifecycleService bucketLifecycleService) {
+        this(bucketStore, StorageFactory.createInMemory(), objectMetaStore, objectDataStore, aclStore,
+                multipartUploadStore, defaultProjectId, bucketLifecycleService);
+    }
+
+    GcsService(StorageBackend<String, GcsBucket> bucketStore,
+            StorageBackend<String, SoftDeletedBucket> softDeletedBucketStore,
+            StorageBackend<String, GcsObjectMeta> objectMetaStore,
+            StorageBackend<String, byte[]> objectDataStore,
+            StorageBackend<String, StoredAcl> aclStore,
+            StorageBackend<String, GcsMultipartUpload> multipartUploadStore,
+            String defaultProjectId,
+            IamBucketLifecycleService bucketLifecycleService) {
         this.multipartUploadStore = multipartUploadStore;
         this.bucketStore = bucketStore;
+        this.softDeletedBucketStore = softDeletedBucketStore;
         this.objectMetaStore = objectMetaStore;
         this.objectDataStore = objectDataStore;
         migrateLegacyObjectKeys();
-        this.generationSequence = new AtomicLong(maxGeneration(objectMetaStore));
+        this.generationSequence = new AtomicLong(maxGeneration());
         this.aclStore = aclStore;
         migrateLegacyObjectAcls();
         dropAclsOfMissingBuckets();
@@ -294,6 +313,7 @@ public class GcsService {
             bucket.setUpdated(now);
             bucket.setSelfLink(baseUrl + "/storage/v1/b/" + name);
             bucket.setEtag("CAE=");
+            bucket.setGeneration(String.valueOf(nextGeneration()));
             if (body != null) {
                 bucket.setLabels(labels);
                 if (body.get("customPlacementConfig") instanceof Map<?, ?> placement) {
@@ -367,6 +387,16 @@ public class GcsService {
                 .map(this::withProjectDefaults)
                 .orElseThrow(() -> new GcsResourceException(GcsResourceException.Failure.BUCKET_NOT_FOUND,
                         GcpException.notFound("Bucket not found: " + name)));
+    }
+
+    /** The live bucket, when it is the given generation of the name; NOT_FOUND otherwise. */
+    public GcsBucket getBucket(String name, String generation) {
+        requireBucketGeneration(generation);
+        GcsBucket bucket = getBucket(name);
+        if (!generation.equals(bucket.getGeneration())) {
+            throw GcpException.notFound("Bucket not found: " + name + " generation " + generation);
+        }
+        return bucket;
     }
 
     // Buckets persisted before projectId was stored belong to the default project.
@@ -707,28 +737,33 @@ public class GcsService {
     public boolean deleteBucketIfEmpty(String name) {
         if (bucketLifecycleService != null) {
             return bucketLifecycleService.deleteBucketIfEmpty(name,
-                    () -> deleteBucketIfEmptyUncoordinated(name));
+                    policy -> deleteBucketIfEmptyUncoordinated(name, policy));
         }
-        return deleteBucketIfEmptyUncoordinated(name);
+        return deleteBucketIfEmptyUncoordinated(name, null);
     }
 
-    private boolean deleteBucketIfEmptyUncoordinated(String name) {
+    private boolean deleteBucketIfEmptyUncoordinated(String name, StoredPolicy policy) {
         return withMultipartBucketLock(name, () -> {
-            if (bucketStore.get(name).isEmpty()) {
+            GcsBucket bucket = bucketStore.get(name).orElse(null);
+            if (bucket == null) {
                 LOG.warnf("deleteBucket failed: bucket not found name=%s", name);
                 throw GcpException.notFound("Bucket not found: " + name);
             }
             if (hasLiveOrVersionedObjects(name)) {
                 return false;
             }
-            purgeSoftDeletedObjects(name);
             for (GcsMultipartUpload upload : multipartUploadStore.scan(key -> true)) {
                 if (name.equals(upload.bucket)) {
                     multipartUploadStore.delete(upload.id);
                 }
             }
             multipartUploadStore.checkpoint();
-            deleteBucketAcls(name);
+            if (isSoftDeleteEnabled(name)) {
+                softDeleteBucket(bucket, policy);
+            } else {
+                purgeObjects(name);
+                deleteBucketAcls(name);
+            }
             bucketStore.delete(name);
             return true;
         });
@@ -759,27 +794,31 @@ public class GcsService {
                 .anyMatch(key -> key.startsWith(bucketPrefix) && !isSoftDeletedObject(key));
     }
 
-    private void purgeSoftDeletedObjects(String bucket) {
+    private void purgeObjects(String bucket) {
         String bucketPrefix = bucket + "\0";
-        objectMetaStore.keys().stream()
-                .filter(key -> key.startsWith(bucketPrefix) && isSoftDeletedObject(key))
-                .forEach(key -> {
-                    objectMetaStore.delete(key);
-                    objectDataStore.delete(key);
-                });
+        for (String key : List.copyOf(objectMetaStore.keys())) {
+            if (key.startsWith(bucketPrefix)) {
+                objectMetaStore.delete(key);
+                objectDataStore.delete(key);
+            }
+        }
     }
 
     public List<GcsBucket> listBuckets(String projectId) {
         LOG.debugf("listBuckets project=%s", projectId);
-        if (projectId == null || projectId.isBlank()) {
-            throw GcpException.invalidArgument("Required parameter: project").withReason("required");
-        }
+        requireProject(projectId);
         List<GcsBucket> buckets = bucketStore.scan(k -> true).stream()
                 .map(this::withProjectDefaults)
                 .filter(b -> matchesProject(b, projectId))
                 .toList();
         LOG.debugf("listBuckets project=%s count=%d", projectId, buckets.size());
         return buckets;
+    }
+
+    private static void requireProject(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            throw GcpException.invalidArgument("Required parameter: project").withReason("required");
+        }
     }
 
     private static boolean matchesProject(GcsBucket bucket, String project) {
@@ -1359,7 +1398,8 @@ public class GcsService {
         int dropped = 0;
         for (String aclKey : List.copyOf(aclStore.keys())) {
             String bucket = aclKeyBucket(aclKey);
-            if (bucket != null && bucketStore.get(bucket).isEmpty()) {
+            if (bucket != null && bucketStore.get(bucket).isEmpty()
+                    && softDeletedBucketStore.get(bucket).isEmpty()) {
                 aclStore.delete(aclKey);
                 dropped++;
             }
@@ -1491,15 +1531,26 @@ public class GcsService {
     }
 
     private static boolean isPastHardDeleteTime(GcsObjectMeta meta, Instant now) {
-        if (meta.getHardDeleteTime() == null) {
-            return false;
+        return isPast(meta.getHardDeleteTime(), now);
+    }
+
+    private static boolean isPastHardDeleteTime(GcsBucket bucket, Instant now) {
+        return isPast(bucket.getHardDeleteTime(), now);
+    }
+
+    private static boolean isPast(String hardDeleteTime, Instant now) {
+        return parseHardDeleteTime(hardDeleteTime).map(time -> !time.isAfter(now)).orElse(false);
+    }
+
+    private static Optional<Instant> parseHardDeleteTime(String hardDeleteTime) {
+        if (hardDeleteTime == null) {
+            return Optional.empty();
         }
         try {
-            return !Instant.parse(meta.getHardDeleteTime()).isAfter(now);
+            return Optional.of(Instant.parse(hardDeleteTime));
         } catch (DateTimeParseException e) {
-            LOG.warnf("Keeping soft-deleted object with unparseable hardDeleteTime bucket=%s name=%s generation=%s hardDeleteTime=%s",
-                    meta.getBucket(), meta.getName(), meta.getGeneration(), meta.getHardDeleteTime());
-            return false;
+            LOG.warnf("Keeping soft-deleted resource with unparseable hardDeleteTime=%s", hardDeleteTime);
+            return Optional.empty();
         }
     }
 
@@ -1531,6 +1582,197 @@ public class GcsService {
             objectDataStore.checkpoint();
             objectMetaStore.checkpoint();
             LOG.debugf("Purged %d soft-deleted object(s) past their hardDeleteTime", purged);
+        }
+        return purged;
+    }
+
+    // ── Bucket soft delete ───────────────────────────────────────────────────
+    //
+    // "When soft delete is enabled on a bucket, deleting the bucket or the objects within the bucket
+    // causes the resources to enter a soft-deleted state" (https://cloud.google.com/storage/docs/soft-delete).
+    // The name is free for a new bucket meanwhile, so everything stored under the bucket's name (its
+    // objects and ACLs) moves under name#generation, the key of its soft-deleted record. No bucket
+    // name contains '#', so neither a live bucket nor another generation can reach that state.
+
+    private static String softDeletedBucketKey(String name, String generation) {
+        return name + "#" + generation;
+    }
+
+    /** Runs under the bucket and multipart locks, on a bucket with only soft-deleted objects left. */
+    private void softDeleteBucket(GcsBucket live, StoredPolicy policy) {
+        String name = live.getName();
+        if (live.getGeneration() == null) {
+            // Saved before buckets had a generation. Storing it first keeps a repeated delete, after a
+            // stop halfway through this one, on the same soft-deleted key.
+            live.setGeneration(String.valueOf(nextGeneration()));
+            bucketStore.put(name, live);
+            bucketStore.checkpoint();
+        }
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        // "The hard delete time is at least as long as the latest hard delete time of the bucket's
+        // objects" (https://cloud.google.com/storage/docs/use-soft-deleted-buckets).
+        Instant hardDeleteTime = listSoftDeletedObjects(name, null).stream()
+                .flatMap(meta -> parseHardDeleteTime(meta.getHardDeleteTime()).stream())
+                .reduce(now.plusSeconds(softDeleteRetentionSeconds(name)),
+                        (latest, candidate) -> candidate.isAfter(latest) ? candidate : latest);
+        // A copy, so an upload session opened before the delete does not match the bucket once restored.
+        GcsBucket deleted = copyBucket(withProjectDefaults(live));
+        deleted.setSoftDeleteTime(now.toString());
+        deleted.setHardDeleteTime(hardDeleteTime.toString());
+        String key = softDeletedBucketKey(name, live.getGeneration());
+        softDeletedBucketStore.put(key, new SoftDeletedBucket(deleted, policy));
+        softDeletedBucketStore.checkpoint();
+        moveBucketObjects(name, key);
+        moveBucketAcls(name, name, key);
+        LOG.debugf("softDeleteBucket name=%s generation=%s hardDeleteTime=%s",
+                name, live.getGeneration(), hardDeleteTime);
+    }
+
+    private static GcsBucket copyBucket(GcsBucket bucket) {
+        return MAPPER.convertValue(bucket, GcsBucket.class);
+    }
+
+    private void moveBucketObjects(String from, String to) {
+        String prefix = from + "\0";
+        boolean moved = false;
+        for (String key : List.copyOf(objectMetaStore.keys())) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            String target = to + key.substring(from.length());
+            objectDataStore.get(key).ifPresent(data -> objectDataStore.put(target, data));
+            objectMetaStore.get(key).ifPresent(meta -> objectMetaStore.put(target, meta));
+            objectMetaStore.delete(key);
+            objectDataStore.delete(key);
+            moved = true;
+        }
+        if (moved) {
+            objectDataStore.checkpoint();
+            objectMetaStore.checkpoint();
+        }
+    }
+
+    /** Moves every ACL between a live bucket and its soft-deleted key, refreshing the live bucket's cached default. */
+    private void moveBucketAcls(String liveBucket, String from, String to) {
+        defaultObjectAcls.compute(liveBucket, (name, stale) -> {
+            Map<String, String> prefixes = Map.of(
+                    objectAclBucketPrefix(from), objectAclBucketPrefix(to),
+                    bucketAclPrefix(from), bucketAclPrefix(to),
+                    defaultAclPrefix(from), defaultAclPrefix(to));
+            for (String key : List.copyOf(aclStore.keys())) {
+                prefixes.forEach((source, target) -> {
+                    if (key.startsWith(source)) {
+                        aclStore.get(key).ifPresent(acl ->
+                                aclStore.put(target + key.substring(source.length()), acl));
+                        aclStore.delete(key);
+                    }
+                });
+            }
+            return List.copyOf(aclStore.scan(key -> key.startsWith(defaultAclPrefix(name))));
+        });
+        aclStore.checkpoint();
+    }
+
+    /** A project's soft-deleted buckets, "in order of bucket name and generation number" (storage v1 buckets.list). */
+    public List<GcsBucket> listSoftDeletedBuckets(String projectId) {
+        requireProject(projectId);
+        Instant now = Instant.now();
+        return softDeletedBucketStore.scan(key -> true).stream()
+                .map(SoftDeletedBucket::getBucket)
+                .filter(bucket -> !isPastHardDeleteTime(bucket, now))
+                .filter(bucket -> matchesProject(bucket, projectId))
+                .sorted(Comparator.comparing(GcsBucket::getName)
+                        .thenComparingLong(bucket -> Long.parseLong(bucket.getGeneration())))
+                .toList();
+    }
+
+    public GcsBucket getSoftDeletedBucket(String name, String generation) {
+        return requireSoftDeletedBucket(name, generation).getBucket();
+    }
+
+    private SoftDeletedBucket requireSoftDeletedBucket(String name, String generation) {
+        requireBucketGeneration(generation);
+        Instant now = Instant.now();
+        return softDeletedBucketStore.get(softDeletedBucketKey(name, generation))
+                .filter(deleted -> !isPastHardDeleteTime(deleted.getBucket(), now))
+                .orElseThrow(() -> new GcsResourceException(GcsResourceException.Failure.BUCKET_NOT_FOUND,
+                        GcpException.notFound("Soft-deleted bucket not found: " + name + " generation " + generation)));
+    }
+
+    private static void requireBucketGeneration(String generation) {
+        if (generation == null || generation.isBlank()) {
+            throw GcpException.invalidArgument("Required parameter: generation").withReason("required");
+        }
+        requireInteger(generation, "generation", Long.MIN_VALUE, Long.MAX_VALUE, "an integer");
+    }
+
+    /**
+     * Makes a soft-deleted generation live again with its metadata, ACLs and IAM policy. "No objects
+     * are restored" (https://cloud.google.com/storage/docs/json_api/v1/buckets/restore): they stay
+     * soft-deleted, and objects.restore reaches them again. The generation does not change.
+     */
+    public GcsBucket restoreBucket(String name, String generation) {
+        // A soft-deleted record never changes, so its policy can be read before the locks are held;
+        // the record itself is looked up again under them.
+        StoredPolicy policy = requireSoftDeletedBucket(name, generation).getIamPolicy();
+        if (bucketLifecycleService == null) {
+            return restoreBucketUncoordinated(name, generation, () -> { });
+        }
+        return bucketLifecycleService.restoreBucket(name, policy,
+                establishPolicy -> restoreBucketUncoordinated(name, generation, establishPolicy));
+    }
+
+    private GcsBucket restoreBucketUncoordinated(String name, String generation, Runnable establishPolicy) {
+        synchronized (bucketLock(name)) {
+            GcsBucket deleted = requireSoftDeletedBucket(name, generation).getBucket();
+            if (bucketStore.get(name).isPresent()) {
+                throw GcpException.alreadyExists("Bucket " + name
+                        + " cannot be restored because a live bucket with the same name exists.")
+                        .withReason("conflict");
+            }
+            establishPolicy.run();
+            String key = softDeletedBucketKey(name, generation);
+            // A copy, so a reader holding the soft-deleted record does not see it change.
+            GcsBucket restored = copyBucket(deleted);
+            restored.setSoftDeleteTime(null);
+            restored.setHardDeleteTime(null);
+            moveBucketObjects(key, name);
+            moveBucketAcls(name, key, name);
+            bucketStore.put(name, restored);
+            bucketStore.checkpoint();
+            softDeletedBucketStore.delete(key);
+            softDeletedBucketStore.checkpoint();
+            LOG.debugf("restoreBucket name=%s generation=%s", name, generation);
+            return restored;
+        }
+    }
+
+    /**
+     * Permanently deletes soft-deleted buckets whose {@code hardDeleteTime} has passed, with their
+     * objects and ACLs, rechecking each under the bucket lock that restore also takes.
+     */
+    int purgeExpiredSoftDeletedBuckets(Instant now) {
+        int purged = 0;
+        for (String key : List.copyOf(softDeletedBucketStore.keys())) {
+            GcsBucket candidate = softDeletedBucketStore.get(key).map(SoftDeletedBucket::getBucket).orElse(null);
+            if (candidate == null || !isPastHardDeleteTime(candidate, now)) {
+                continue;
+            }
+            synchronized (bucketLock(candidate.getName())) {
+                if (softDeletedBucketStore.get(key).isPresent()) {
+                    purgeObjects(key);
+                    deleteBucketAcls(key);
+                    defaultObjectAcls.remove(key);
+                    softDeletedBucketStore.delete(key);
+                    purged++;
+                }
+            }
+        }
+        if (purged > 0) {
+            objectDataStore.checkpoint();
+            objectMetaStore.checkpoint();
+            softDeletedBucketStore.checkpoint();
+            LOG.debugf("Purged %d soft-deleted bucket(s) past their hardDeleteTime", purged);
         }
         return purged;
     }
@@ -3078,25 +3320,27 @@ public class GcsService {
 
     public GcsBucket lockRetentionPolicy(String bucket, Long ifMetagenerationMatch) {
         LOG.debugf("lockRetentionPolicy bucket=%s", bucket);
-        GcsBucket b = getBucket(bucket);
-        long current = b.getMetageneration() != null ? Long.parseLong(b.getMetageneration()) : 1;
-        if (ifMetagenerationMatch != null && current != ifMetagenerationMatch) {
-            throw GcpException.conditionNotMet(
-                    "ifMetagenerationMatch: " + current + " != " + ifMetagenerationMatch);
+        synchronized (bucketLock(bucket)) {
+            GcsBucket b = getBucket(bucket);
+            long current = b.getMetageneration() != null ? Long.parseLong(b.getMetageneration()) : 1;
+            if (ifMetagenerationMatch != null && current != ifMetagenerationMatch) {
+                throw GcpException.conditionNotMet(
+                        "ifMetagenerationMatch: " + current + " != " + ifMetagenerationMatch);
+            }
+            Map<String, Object> rp = b.getRetentionPolicy();
+            if (rp == null) {
+                rp = new java.util.LinkedHashMap<>();
+            }
+            rp.put("isLocked", true);
+            if (!rp.containsKey("effectiveTime")) {
+                rp.put("effectiveTime", nowTimestamp());
+            }
+            b.setRetentionPolicy(rp);
+            b.setMetageneration(String.valueOf(current + 1));
+            b.setUpdated(nowTimestamp());
+            bucketStore.put(bucket, b);
+            return b;
         }
-        Map<String, Object> rp = b.getRetentionPolicy();
-        if (rp == null) {
-            rp = new java.util.LinkedHashMap<>();
-        }
-        rp.put("isLocked", true);
-        if (!rp.containsKey("effectiveTime")) {
-            rp.put("effectiveTime", nowTimestamp());
-        }
-        b.setRetentionPolicy(rp);
-        b.setMetageneration(String.valueOf(current + 1));
-        b.setUpdated(nowTimestamp());
-        bucketStore.put(bucket, b);
-        return b;
     }
 
     private void checkObjectMutable(GcsObjectMeta meta) {
@@ -3259,9 +3503,13 @@ public class GcsService {
         return Math.floorMod(objectKey(bucket, objectName).hashCode(), objectLocks.length);
     }
 
-    private static long maxGeneration(StorageBackend<String, GcsObjectMeta> objectMetaStore) {
-        return objectMetaStore.scan(key -> true).stream()
-                .map(GcsObjectMeta::getGeneration)
+    private long maxGeneration() {
+        Stream<String> objects = objectMetaStore.scan(key -> true).stream().map(GcsObjectMeta::getGeneration);
+        Stream<String> buckets = bucketStore.scan(key -> true).stream().map(GcsBucket::getGeneration);
+        Stream<String> softDeletedBuckets = softDeletedBucketStore.scan(key -> true).stream()
+                .map(deleted -> deleted.getBucket().getGeneration());
+        return Stream.of(objects, buckets, softDeletedBuckets)
+                .flatMap(generations -> generations)
                 .filter(generation -> generation != null)
                 .mapToLong(Long::parseLong)
                 .max()

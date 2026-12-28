@@ -130,3 +130,34 @@ def test_overwrite_soft_deletes_the_replaced_object(storage_client, soft_delete_
 
     soft_delete_bucket.restore_blob("overwritten.txt", generation=replaced)
     assert soft_delete_bucket.blob("overwritten.txt").download_as_bytes() == b"first"
+
+
+def test_deleted_bucket_can_be_listed_and_restored(storage_client, unique_name):
+    bucket = storage_client.create_bucket(f"restore-bucket-{unique_name}")
+    name = bucket.name
+    generation = bucket.generation
+    assert generation is not None
+    blob = bucket.blob("kept.txt")
+    blob.upload_from_string(b"kept")
+    blob_generation = blob.generation
+    blob.delete()
+    bucket.delete()
+
+    assert storage_client.lookup_bucket(name) is None
+    listed = [b for b in storage_client.list_buckets(soft_deleted=True) if b.name == name]
+    assert [b.generation for b in listed] == [generation]
+    soft_deleted = storage_client.get_bucket(name, generation=generation, soft_deleted=True)
+    assert soft_deleted.soft_delete_time is not None
+    assert soft_deleted.hard_delete_time is not None
+
+    restored = storage_client.restore_bucket(name, generation=generation)
+    try:
+        assert restored.generation == generation
+        assert restored.soft_delete_time is None
+        assert restored.hard_delete_time is None
+        assert list(storage_client.list_blobs(name)) == []
+
+        restored.restore_blob("kept.txt", generation=blob_generation)
+        assert restored.blob("kept.txt").download_as_bytes() == b"kept"
+    finally:
+        restored.delete(force=True)

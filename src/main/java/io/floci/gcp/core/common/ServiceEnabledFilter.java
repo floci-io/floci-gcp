@@ -116,6 +116,11 @@ public class ServiceEnabledFilter implements ContainerRequestFilter {
         }
 
         @Override
+        public String method() {
+            return ctx.getMethod();
+        }
+
+        @Override
         public String path() {
             return ctx.getUriInfo().getPath();
         }

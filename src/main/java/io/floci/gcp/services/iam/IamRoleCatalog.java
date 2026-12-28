@@ -38,6 +38,7 @@ public class IamRoleCatalog {
             "storage.objects.getIamPolicy", "storage.objects.setIamPolicy");
     private static final Set<String> STORAGE_ADMIN = Set.of(
             "storage.buckets.get", "storage.buckets.update", "storage.buckets.delete",
+            "storage.buckets.restore",
             "storage.buckets.getIamPolicy", "storage.buckets.setIamPolicy",
             "storage.multipartUploads.abort", "storage.multipartUploads.create",
             "storage.multipartUploads.list", "storage.multipartUploads.listParts",

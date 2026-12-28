@@ -27,6 +27,7 @@ import java.util.Set;
 final class GcsServiceUsageAdapter implements ServiceUsageAdapter {
 
     private static final String PROJECT_PREFIX = "projects/";
+    private static final String BUCKETS_PATH = "/storage/v1/b/";
     private static final String BUCKET_MARKER = "/buckets/";
     private static final String UPLOAD_ID_FIELD = "upload_id";
     private static final String BUCKET_TYPE = "storage.googleapis.com/Bucket";
@@ -62,6 +63,9 @@ final class GcsServiceUsageAdapter implements ServiceUsageAdapter {
 
     @Override
     public Optional<List<String>> restProjects(RestRequest request) {
+        if (addressesSoftDeletedBucket(request)) {
+            return softDeletedBucketProject(request).map(List::of);
+        }
         Set<String> projects = new LinkedHashSet<>();
         for (String parameter : BUCKET_PARAMETERS) {
             String bucket = request.pathParameter(parameter);
@@ -86,6 +90,35 @@ final class GcsServiceUsageAdapter implements ServiceUsageAdapter {
             return Optional.empty();
         }
         return Optional.of(GcsXmlErrorResponse.of(403, "AccessDenied", status.getMessage()));
+    }
+
+    /**
+     * {@code buckets.restore} and {@code buckets.get?softDeleted=true}: a live bucket of that name is
+     * another resource. Every other route ignores {@code softDeleted} and acts on the live bucket.
+     */
+    private static boolean addressesSoftDeletedBucket(RestRequest request) {
+        String bucket = request.pathParameter("bucket");
+        if (request.resourceClass() != GcsBucketController.class || bucket == null) {
+            return false;
+        }
+        String route = BUCKETS_PATH + bucket;
+        return switch (request.method()) {
+            case "GET", "HEAD" -> request.path().equals(route)
+                    && Boolean.parseBoolean(request.queryParameter("softDeleted"));
+            case "POST" -> request.path().equals(route + "/restore");
+            default -> false;
+        };
+    }
+
+    private Optional<String> softDeletedBucketProject(RestRequest request) {
+        try {
+            return Optional.of(service.getSoftDeletedBucket(
+                    request.pathParameter("bucket"), request.queryParameter("generation")).getProjectId());
+        } catch (GcpException expected) {
+            // No such generation, or none named: the generic resolution applies and the handler
+            // answers 404 or 400.
+            return Optional.empty();
+        }
     }
 
     private Optional<String> projectOfBucket(String bucket) {

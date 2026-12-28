@@ -70,6 +70,10 @@ other services without a registered adapter.
 resource; missing resources keep the existing empty-result behavior. Disabled
 mode and bypass callers retain the existing permission echo.
 
+`buckets.restore` requires `storage.buckets.restore`, and `buckets.get` with `softDeleted=true`
+requires `storage.buckets.get`, on the owning project's policy: a soft-deleted bucket's own policy
+is not evaluated, and is back in force once the bucket is restored.
+
 Bucket policies inherit to objects. Restore requires `storage.objects.restore`
 and `storage.objects.create`, plus `storage.objects.delete` when it replaces a live
 object. Move accepts `storage.objects.move` on the source, or both

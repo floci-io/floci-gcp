@@ -58,6 +58,14 @@ public record IamResource(String service, String type, String name, String polic
                 "projects/_/buckets/" + bucket, "buckets/" + bucket, gcsProjectName(projectId));
     }
 
+    /** A soft-deleted bucket, whose only applicable policy is its project's. */
+    public static IamResource gcsSoftDeletedBucket(String bucket, String projectId) {
+        requireBucket(bucket);
+        String project = gcsProjectName(projectId);
+        return new IamResource(STORAGE_SERVICE, BUCKET_TYPE,
+                "projects/_/buckets/" + bucket, project, project);
+    }
+
     public static IamResource gcsObject(String bucket, String object) {
         return gcsObject(bucket, object, null);
     }

@@ -38,8 +38,11 @@ import com.google.monitoring.v3.NotificationChannelServiceGrpc;
 import com.google.monitoring.v3.UptimeCheckServiceGrpc;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.pubsub.v1.CommitSchemaRequest;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.PublisherGrpc;
+import com.google.pubsub.v1.Schema;
+import com.google.pubsub.v1.SchemaServiceGrpc;
 import com.google.pubsub.v1.Topic;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
@@ -66,6 +69,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -588,6 +592,52 @@ class ServiceUsageEnforcementIntegrationTest {
     }
 
     @Test
+    void pubSubSchemaMethodsCheckTheProjectOfTheSchemaNamedInTheBody() {
+        String enabled = "su-enforce-schema-on";
+        String disabled = "su-enforce-schema-off";
+        String name = "projects/" + disabled + "/schemas/states";
+        String definition = "{\"type\":\"record\",\"name\":\"State\",\"fields\":[]}";
+        Map<String, Object> schema = Map.of("name", name, "type", "AVRO", "definition", definition);
+        String commit = "/v1/projects/" + enabled + "/schemas/states:commit";
+        String validateMessage = "/v1/projects/" + enabled + "/schemas:validateMessage";
+        Map<String, Object> message = Map.of("name", name, "encoding", "JSON", "message", "e30=");
+        enable(enabled, "pubsub.googleapis.com");
+        enable(disabled, "pubsub.googleapis.com");
+        postJson("/v1/projects/" + disabled + "/schemas?schemaId=states", schema).then().statusCode(200);
+        disable(disabled, "pubsub.googleapis.com");
+
+        for (Response refused : List.of(postJson(commit, Map.of("schema", schema)),
+                postJson(validateMessage, message))) {
+            refused.then().statusCode(403)
+                    .body("error.details[0].metadata.service", equalTo("pubsub.googleapis.com"))
+                    .body("error.details[0].metadata.consumer", equalTo("projects/" + disabled));
+        }
+        StatusRuntimeException refusedOverGrpc = assertThrows(StatusRuntimeException.class,
+                () -> SchemaServiceGrpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS)
+                        .commitSchema(CommitSchemaRequest.newBuilder()
+                                .setName("projects/" + enabled + "/schemas/states")
+                                .setSchema(Schema.newBuilder().setName(name).setType(Schema.Type.AVRO)
+                                        .setDefinition(definition))
+                                .build()));
+        assertEquals("projects/" + disabled, errorInfo(refusedOverGrpc).getMetadataOrThrow("consumer"));
+        // The name in the body of these two methods is not their target.
+        postJson("/v1/projects/" + enabled + "/schemas?schemaId=states", schema).then().statusCode(200);
+        postJson("/v1/projects/" + enabled + "/schemas:validate", Map.of("schema", schema)).then().statusCode(200);
+
+        enable(disabled, "pubsub.googleapis.com");
+        disable(enabled, "pubsub.googleapis.com");
+        for (Response refused : List.of(postJson(commit, Map.of("schema", schema)),
+                postJson(validateMessage, message))) {
+            refused.then().statusCode(403)
+                    .body("error.details[0].metadata.consumer", equalTo("projects/" + enabled));
+        }
+
+        enable(enabled, "pubsub.googleapis.com");
+        postJson(commit, Map.of("schema", schema)).then().statusCode(200);
+        postJson(validateMessage, message).then().statusCode(200);
+    }
+
+    @Test
     void firebaseClientEndpointsCheckTheDefaultProject() {
         String other = "su-enforce-firebase-other";
         String signUp = "/identitytoolkit.googleapis.com/v1/accounts:signUp";
@@ -1019,6 +1069,10 @@ class ServiceUsageEnforcementIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/json").body("{\"name\":\"" + bucket + "\"}")
                 .when().post("/storage/v1/b?project=" + project)
                 .then().statusCode(200);
+    }
+
+    private static Response postJson(String path, Map<String, Object> body) {
+        return given().urlEncodingEnabled(false).contentType("application/json").body(body).when().post(path);
     }
 
     private static void enable(String project, String service) {

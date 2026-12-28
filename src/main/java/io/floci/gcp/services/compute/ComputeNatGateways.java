@@ -143,7 +143,7 @@ final class ComputeNatGateways {
         subnet.path("secondaryIpRanges").forEach(range -> known.add(JsonNodes.text(range.path("rangeName"))));
         for (String name : names) {
             if (!known.contains(name)) {
-                throw GcpException.invalidArgument("Secondary range " + name + " not found.").withReason("invalidUsage");
+                throw new ComputeOperationFailure("INVALID_USAGE", "Secondary range " + name + " not found.");
             }
         }
     }
@@ -201,7 +201,7 @@ final class ComputeNatGateways {
         number(nat, "maxPortsPerVm", path + ".maxPortsPerVm", 2, Integer.MAX_VALUE);
         long min = JsonNodes.asLong(nat.path("minPortsPerVm"));
         if (min > MAX_PORTS_PER_VM) {
-            throw GcpException.invalidArgument("Min ports per VM cannot be more than 56K: " + min + " ports requested.").withReason("invalidUsage");
+            throw new ComputeOperationFailure("INVALID_USAGE", "Min ports per VM cannot be more than 56K: " + min + " ports requested.");
         }
         if (!nat.has("enableEndpointIndependentMapping")) {
             nat.put("enableEndpointIndependentMapping", false);

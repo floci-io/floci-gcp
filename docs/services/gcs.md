@@ -499,7 +499,8 @@ Unsupported RPCs return gRPC `UNIMPLEMENTED`.
   set by the server and moves forward when the retention grows. Buckets saved by older emulator
   versions keep the policy they had. `objects.restore` creates a new live generation with
   `metageneration: "1"`, `storageClass: "STANDARD"` and `timeCreated` set to the restore time, publishes `OBJECT_FINALIZE`,
-  and leaves the soft-deleted generation listed until it expires. A restore over a live object
+  and leaves the soft-deleted generation listed until it expires. The restored `mediaLink` keeps the
+  archived download URL's host and path and names the new generation; `selfLink` is unchanged. A restore over a live object
   is notified as a replace (`overwroteGeneration` / `overwrittenByGeneration`). The
   `ifGenerationMatch`, `ifGenerationNotMatch`, `ifMetagenerationMatch` and
   `ifMetagenerationNotMatch` preconditions apply to the live object, so `ifGenerationMatch=0`

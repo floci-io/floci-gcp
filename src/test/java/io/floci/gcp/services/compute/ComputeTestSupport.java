@@ -20,4 +20,16 @@ abstract class ComputeTestSupport {
         }
         fail("Compute operation did not finish");
     }
+    /** The request is accepted; only the finished operation says it failed. */
+    void failsLater(String root, Response response, String type, int status, String code, String message) throws Exception {
+        done(root, response);
+        assertEquals(type, response.jsonPath().getString("operationType"));
+        assertNull(response.jsonPath().get("error"));
+        String link = response.jsonPath().getString("selfLink");
+        var finished = given().get(link.substring(link.indexOf("/compute/v1/"))).then().statusCode(200).extract().jsonPath();
+        assertEquals(code, finished.getString("error.errors[0].code"));
+        assertEquals(message, finished.getString("error.errors[0].message"));
+        assertEquals(status, finished.getInt("httpErrorStatusCode"));
+        assertEquals(status == 404 ? "NOT FOUND" : "BAD REQUEST", finished.getString("httpErrorMessage"));
+    }
 }

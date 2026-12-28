@@ -519,6 +519,7 @@ public class CloudKmsService {
         String versionName = cryptoKeyName + "/cryptoKeyVersions/" + versionNumber;
         StoredCryptoKeyVersion version = versionStore.get(versionName)
                 .orElseThrow(() -> GcpException.invalidArgument("Decryption failed: the ciphertext is invalid"));
+        requireEnabled(version);
         byte[] plaintext = KmsCrypto.decrypt(version.getKeyMaterialBase64(), ciphertext, aad);
         boolean usedPrimary = Integer.valueOf(versionNumber).equals(key.getPrimaryVersion());
         return new DecryptResult(plaintext, usedPrimary);

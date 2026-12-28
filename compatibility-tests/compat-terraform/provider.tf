@@ -42,6 +42,11 @@ variable "cloud_run_replace_token" {
   default = "initial"
 }
 
+variable "network_updated" {
+  type    = bool
+  default = false
+}
+
 variable "nat_updated" {
   type    = bool
   default = false

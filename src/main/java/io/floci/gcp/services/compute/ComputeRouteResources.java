@@ -82,8 +82,8 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         nextHop(c, r, subnets);
         for (String subnet : subnets) {
             if (contains(subnet, range)) {
-                throw GcpException.invalidArgument(range + " hides the address space of the network (" + subnet
-                        + "). Cannot change the routing of packets destined for the network.").withReason("badRequest");
+                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the network (" + subnet
+                        + "). Cannot change the routing of packets destined for the network.");
             }
         }
         if (!r.has("description")) {
@@ -133,7 +133,7 @@ public class ComputeRouteResources implements ComputeResourceHandler {
                     throw GcpException.unimplemented("Routes through " + field + " are not implemented");
                 }
                 // The emulator serves no VPN tunnels and no regional forwarding rules, so none can be found.
-                throw notFound(c, path);
+                throw new ComputeOperationFailure("RESOURCE_NOT_FOUND", notFound(c, path).getMessage());
             }
         }
     }

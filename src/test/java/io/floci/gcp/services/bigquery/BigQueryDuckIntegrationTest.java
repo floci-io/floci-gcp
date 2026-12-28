@@ -3884,6 +3884,82 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aNegatedHexadecimalLiteralReachesTheInt64MinimumLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT -0x8000000000000000 AS v",
+                "SELECT - 0x8000000000000000 AS v",
+                "SELECT -0X08000000000000000 AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields.type", equalTo(List.of("INTEGER")))
+                    .body("rows[0].f[0].v", equalTo("-9223372036854775808"));
+        }
+        query(Map.of("query", "SELECT -0x8000000000000000 + 0 AS v, -0x8000000000000000 IS NULL AS w",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("-9223372036854775808", "false")));
+        query(Map.of("query", "SELECT 0x00000000000000000007FFFFFFFFFFFFFFF AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("9223372036854775807"));
+        // A minus after a value subtracts, also after NULL, TRUE or a CASE's END.
+        for (String sql : new String[] {
+                "SELECT 1 - 0x8000000000000000 AS v",
+                "SELECT NULL - 0x8000000000000000 AS v",
+                "SELECT TRUE - 0x8000000000000000 AS v",
+                "SELECT CASE WHEN TRUE THEN 1 END - 0x8000000000000000 AS v",
+                "SELECT t.range - 0x8000000000000000 AS v FROM (SELECT 0 AS `range`) t",
+                "SELECT s.from - 0x8000000000000000 AS v FROM (SELECT STRUCT(1 AS `from`) AS s)",
+                "SELECT until - 0x8000000000000000 AS v FROM (SELECT 0 AS until)",
+                "SELECT while - 0x8000000000000000 AS v FROM (SELECT 0 AS while)",
+                "SELECT CASE WHEN TRUE THEN until - 0x8000000000000000 END AS v FROM (SELECT 0 AS until)",
+                "SELECT CASE WHEN FALSE THEN 0 ELSE until - 0x8000000000000000 END AS v FROM (SELECT 0 AS until)"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Invalid hex integer literal: 0x8000000000000000"));
+        }
+        // After a reserved word that starts an expression, the minus is a sign.
+        for (String sql : new String[] {
+                "DECLARE x INT64 DEFAULT -0x8000000000000000; SELECT x AS v",
+                "SELECT CASE WHEN TRUE THEN -0x8000000000000000 END AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo("-9223372036854775808"));
+        }
+        // A script condition starts an expression too.
+        for (String sql : new String[] {
+                "WHILE -0x8000000000000000 < 0 DO BREAK; END WHILE; SELECT 1 AS v",
+                "REPEAT SELECT 1 AS v; UNTIL -0x8000000000000000 < 0 END REPEAT",
+                "IF FALSE THEN SELECT 0 AS v; ELSEIF -0x8000000000000000 < 0 THEN SELECT 1 AS v; END IF",
+                "BEGIN WHILE -0x8000000000000000 < 0 DO BREAK; END WHILE; END; SELECT 1 AS v",
+                "IF TRUE THEN WHILE -0x8000000000000000 > 0 DO BREAK; END WHILE; SELECT 1 AS v; END IF"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo("1"));
+        }
+        for (String sql : new String[] {
+                "SELECT t.range - 0x10 AS v FROM (SELECT 0 AS `range`) t",
+                "SELECT elseif - 0x10 AS v FROM (SELECT 0 AS elseif)",
+                "SELECT CASE WHEN TRUE THEN until - 0x10 END AS v FROM (SELECT 0 AS until)"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo("-16"));
+        }
+        query(Map.of("query", "SELECT x FROM UNNEST([1]) x WHERE x > -0x8000000000000000", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("1"));
+        query(Map.of("query", "SELECT -0x8000000000000001 AS v", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid hex integer literal: -0x8000000000000001"));
+        query(Map.of("query", "SELECT 0x" + "F".repeat(4096) + " AS v", "useLegacySql", false))
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid hex integer literal: 0x" + "F".repeat(4096)));
+        // A non-ASCII digit is not a hex digit (BigQuery: Missing whitespace between literal and alias).
+        query(Map.of("query", "SELECT 0x\u0661 AS v", "useLegacySql", false))
+                .then().statusCode(400);
+    }
+
+    @Test
+    @Order(5)
     void aPathThroughARepeatedStructFieldNameIsAmbiguousLikeBigQuery() {
         for (String sql : new String[] {
                 "SELECT s.x FROM (SELECT STRUCT(x, x + 1 AS y, x) AS s FROM UNNEST([1]) x)",
@@ -4130,6 +4206,51 @@ class BigQueryDuckIntegrationTest {
         query(Map.of("query", "SELECT ARRAY<STRUCT<a STRING>>[STRUCT('x')] AS v", "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v[0].v.f[0].v", equalTo("x"));
+    }
+
+    @Test
+    @Order(5)
+    void aLaterSetOperationBranchReadingAnArrayOfStructsMatchesItsElementsByPositionLikeBigQuery() {
+        query(Map.of("query", "SELECT [STRUCT(1 AS q)] AS a UNION ALL SELECT t.a FROM (SELECT [STRUCT(2 AS w)] AS a) t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        query(Map.of("query", "SELECT [STRUCT(1 AS q, 'x' AS r)] AS a UNION ALL SELECT t.a FROM"
+                + " (SELECT [STRUCT(2 AS w, 'y' AS z), STRUCT(3, 'u')] AS a) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q", "r")))
+                .body("rows.collect { it.f[0].v.collect { e -> e.v.f[0].v } }",
+                        containsInAnyOrder(List.of("1"), List.of("2", "3")));
+        query(Map.of("query", "SELECT STRUCT([STRUCT(1 AS q)] AS arr) AS s UNION ALL SELECT t.s FROM"
+                + " (SELECT STRUCT([STRUCT(2 AS w)] AS arr) AS s) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v.f[0].v[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        // A typed array source, and a NULL element beside the first query's STRUCT, keep the same positions.
+        query(Map.of("query", "SELECT [STRUCT(1 AS q)] AS a UNION ALL SELECT t.a FROM"
+                + " (SELECT ARRAY<STRUCT<w INT64>>[STRUCT(2)] AS a) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        query(Map.of("query", "SELECT [STRUCT(1 AS q), NULL] AS a FROM UNNEST([1]) WHERE FALSE UNION ALL"
+                + " SELECT d.a FROM (SELECT [STRUCT(2 AS r)] AS a) d", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("q")))
+                .body("rows.collect { it.f[0].v[0].v.f[0].v }", equalTo(List.of("2")));
+        // A column the first query has no STRUCT for keeps its names; the other columns are still rebuilt.
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s, NULL AS a UNION ALL SELECT t.s, t.a FROM"
+                + " (SELECT STRUCT(2 AS w) AS s, [STRUCT(3 AS z)] AS a) t", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("schema.fields[1].fields.name", equalTo(List.of("z")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
+        // A source named by its alias among several (the qualified filter of derivedColumnShape).
+        query(Map.of("query", "SELECT STRUCT(1 AS n) AS s UNION ALL SELECT t.s FROM (SELECT STRUCT(2 AS w) AS s) t,"
+                + " (SELECT STRUCT(3 AS a, 4 AS b) AS s) u", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].fields.name", equalTo(List.of("n")))
+                .body("rows.collect { it.f[0].v.f[0].v }", containsInAnyOrder("1", "2"));
     }
 
     @Test

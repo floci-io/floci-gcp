@@ -103,8 +103,10 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         rejected(given().contentType("application/json").body(Map.of("description", "x")).put(path), 400, "required",
                 "Required field 'resource.network' not specified");
 
-        done(root, given().contentType("application/json").body(Map.of("name", "r", "network", "global/networks/net",
-                "bgp", Map.of("asn", 64515))).put(path));
+        Response update = given().contentType("application/json").body(Map.of("name", "r", "network", "global/networks/net",
+                "bgp", Map.of("asn", 64515))).put(path);
+        done(root, update);
+        assertEquals("update", update.jsonPath().getString("operationType"));
         JsonPath replaced = get(path);
         assertEquals(Map.of("asn", 64515, "advertiseMode", "DEFAULT", "keepaliveInterval", 20), replaced.getMap("bgp"));
         assertEquals("d", replaced.getString("description"));
@@ -230,8 +232,7 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         String noSource = patch(root, "r", Map.of("nats", List.of(nat("sourceSubnetworkIpRangesToNat", "-"))))
                 .then().statusCode(400).extract().jsonPath().getString("error.message");
         assertTrue(noSource.endsWith("You must provide at least one of the subnetworksIpRangeToNat or subnetworksIpRangeToNat64"), noSource);
-        // Compute Engine accepts this one and then fails the operation with the same message.
-        rejected(patch(root, "r", Map.of("nats", List.of(nat("minPortsPerVm", 70000)))), 400, "invalidUsage",
+        failsLater(root, patch(root, "r", Map.of("nats", List.of(nat("minPortsPerVm", 70000)))), "patch", 400, "INVALID_USAGE",
                 "Min ports per VM cannot be more than 56K: 70000 ports requested.");
         assertEquals(List.of("nat"), get(root + REGION + "/routers/r").getList("nats.name"));
         assertNull(get(root + REGION + "/routers/r").get("nats[0].minPortsPerVm"));
@@ -265,7 +266,8 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
         }
         invalid(patch(root, "r", Map.of("nats", List.of(listed("nat", ranges("a", "LIST_OF_SECONDARY_IP_RANGES"))))),
                 first + ".secondaryIpRangeNames", "", "Secondary IP ranges must be provided if the subnetwork is configured with LIST_OF_SECONDARY_IP_RANGES.");
-        rejected(patch(root, "r", Map.of("nats", List.of(listed("nat", secondary("none"))))), 400, "invalidUsage", "Secondary range none not found.");
+        failsLater(root, patch(root, "r", Map.of("nats", List.of(listed("nat", secondary("none"))))), "patch", 400, "INVALID_USAGE",
+                "Secondary range none not found.");
 
         invalid(patch(root, "r", Map.of("nats", List.of(listed("nat", ranges("a", "PRIMARY_IP_RANGE"), ranges("a", "PRIMARY_IP_RANGE"))))),
                 "resource.nats[0].subnetworks[1].sourceIpRangesToNat[0]", "PRIMARY_IP_RANGE",

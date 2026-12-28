@@ -184,7 +184,7 @@ public class TlsConfigSource implements ConfigSource {
         List<String> all = new ArrayList<>();
         // *.googleapis.com: GCP SDKs and the host-token routing in ServiceRoutingFilter address
         // floci-gcp under the real service hostnames (storage.googleapis.com, pubsub.googleapis.com…).
-        // localhost.floci.io mirrors EmbeddedDnsServer.DEFAULT_SUFFIX and covers GCS
+        // localhost.floci.io mirrors EmulatorNamesResolver.DEFAULT_SUFFIX and covers GCS
         // virtual-hosted-style bucket URLs.
         // host.docker.internal: how spawned containers reach floci-gcp when it runs on the host
         // (not in a container).

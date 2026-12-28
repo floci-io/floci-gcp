@@ -93,6 +93,11 @@ public class ComputeRouterResources implements ComputeResourceHandler {
     }
 
     @Override
+    public String updateOperationType(ComputeService.Context c, ObjectNode body, String verb) {
+        return verb.equals("PATCH") ? "patch" : "update";
+    }
+
+    @Override
     public void delete(ComputeService.Context c, ObjectNode r) {
         ComputeNatGateways.releaseAddresses(c, r);
     }

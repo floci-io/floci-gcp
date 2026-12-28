@@ -126,11 +126,10 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
                 "Must be a match of regex '(?:[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)'");
         rejected(route(root, "x", "192.0.2.0/24", "nextHopGateway", GATEWAY, "network", "global/networks/none"), 404, "notFound",
                 "The resource '" + project(root) + "/global/networks/none' was not found");
-        // Compute Engine accepts a range inside a subnet and then fails the operation with the same message.
         for (String range : List.of("10.10.0.0/25", "10.10.0.0/24", "10.11.0.9")) {
             String subnet = range.startsWith("10.11") ? "10.11.0.0/24" : "10.10.0.0/24";
-            rejected(route(root, "x", range, "nextHopGateway", GATEWAY), 400, "badRequest", range + " hides the address space of the network ("
-                    + subnet + "). Cannot change the routing of packets destined for the network.");
+            failsLater(root, route(root, "x", range, "nextHopGateway", GATEWAY), "insert", 400, "UNSUPPORTED_OPERATION",
+                    range + " hides the address space of the network (" + subnet + "). Cannot change the routing of packets destined for the network.");
         }
         given().get(root + "/global/routes/x").then().statusCode(404);
     }
@@ -151,10 +150,26 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
                 "10.99.0.5 must lie within the address spaces of (10.10.0.0/24, 10.11.0.0/24).");
         for (String hop : List.of("nextHopVpnTunnel vpnTunnels", "nextHopIlb forwardingRules")) {
             String target = "regions/us-central1/" + hop.split(" ")[1] + "/none";
-            rejected(route(root, "x", "192.0.2.0/24", hop.split(" ")[0], target), 404, "notFound",
+            failsLater(root, route(root, "x", "192.0.2.0/24", hop.split(" ")[0], target), "insert", 404, "RESOURCE_NOT_FOUND",
                     "The resource '" + project(root) + "/" + target + "' was not found");
         }
+        given().get(root + "/global/routes/x").then().statusCode(404);
         route(root, "x", "192.0.2.0/24", "nextHopIlb", "10.10.0.9").then().statusCode(501);
+    }
+
+    @Test
+    void autoNetworkHasARouteForEachOfItsSubnets() throws Exception {
+        String root = root();
+        done(root, post(root + "/global/networks", Map.of("name", "auto", "autoCreateSubnetworks", true)));
+        int subnets = get(root + "/global/networks/auto").getList("subnetworks").size();
+        List<String> ranges = get(root + "/global/routes").getList("items.destRange");
+        assertEquals(subnets + 1, ranges.size());
+        assertTrue(ranges.containsAll(List.of("0.0.0.0/0", "10.128.0.0/20")), ranges.toString());
+        done(root, post(root + "/regions/us-central1/subnetworks/auto/expandIpCidrRange", Map.of("ipCidrRange", "10.128.0.0/18")));
+        assertTrue(get(root + "/global/routes").getList("items.destRange").contains("10.128.0.0/18"));
+        done(root, given().delete(root + "/global/networks/auto"));
+        List<Object> left = get(root + "/global/routes").getList("items");
+        assertTrue(left == null || left.isEmpty(), "routes left: " + left);
     }
 
     @Test

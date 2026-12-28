@@ -11,6 +11,8 @@ public interface ComputeResourceHandler {
     default void update(ComputeService.Context context, ObjectNode resource, ObjectNode input, String verb) {
         throw GcpException.unimplemented("Updating " + context.collection() + " is not implemented");
     }
+    /** The {@code operationType} an update of {@code input} reports. */
+    default String updateOperationType(ComputeService.Context context, ObjectNode input, String verb) { return "update"; }
     default void action(ComputeService.Context context, ObjectNode resource, String action,
                         ObjectNode input, Map<String, String> query) {
         throw GcpException.unimplemented("Action " + action + " is not implemented for " + context.collection());

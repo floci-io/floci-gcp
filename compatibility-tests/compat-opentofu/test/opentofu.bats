@@ -660,10 +660,55 @@ setup() {
     assert_success
 }
 
+@test "OpenTofu: auto mode network creates its regional subnets" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/europe-west1/subnetworks/floci-compat-auto-tofu")
+    assert_equal "$(echo "$result" | jq -r '.ipCidrRange')" "10.132.0.0/20"
+}
+
+@test "OpenTofu: VPC network and subnet plan no changes after apply" {
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_network.auto \
+        -target=google_compute_network.vpc -target=google_compute_subnetwork.vpc \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 @test "OpenTofu: Cloud Router, Cloud NAT and route plan no changes after apply" {
     run tofu plan -detailed-exitcode \
         -target=google_compute_router_nat.nat -target=google_compute_route.egress \
         -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
+@test "OpenTofu: VPC network and subnet update in place" {
+    subnet="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/regions/${FLOCI_REGION:-us-central1}/subnetworks/floci-compat-subnet-tofu"
+    before=$(gcp_curl "$subnet" | jq -r '.id')
+
+    run tofu apply \
+        -target=google_compute_network.auto \
+        -target=google_compute_network.vpc -target=google_compute_subnetwork.vpc \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -input=false -auto-approve -no-color
+    assert_success
+
+    result=$(gcp_curl "$subnet")
+    assert_equal "$(echo "$result" | jq -r '.id')" "$before"
+    assert_equal "$(echo "$result" | jq -r '.ipCidrRange')" "10.60.0.0/23"
+    assert_equal "$(echo "$result" | jq -r '.privateIpGoogleAccess')" "true"
+    assert_equal "$(echo "$result" | jq -r '.logConfig.flowSampling')" "0.7"
+    assert_equal "$(echo "$result" | jq -r '.secondaryIpRanges[].rangeName')" "services"
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/global/networks/floci-compat-vpc-tofu")
+    assert_equal "$(echo "$result" | jq -r '.routingConfig.routingMode')" "GLOBAL"
+    assert_equal "$(echo "$result" | jq -r '.mtu')" "1500"
+
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_network.auto \
+        -target=google_compute_network.vpc -target=google_compute_subnetwork.vpc \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
         -input=false -no-color
     assert_success
 }

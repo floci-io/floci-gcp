@@ -43,6 +43,32 @@ class ComputeContractTest {
                     .isInstanceOf(ExecutionException.class);
         }
     }
+    @Test void networksAndSubnetsUpdate() throws Exception {
+        String project = TestFixtures.uniqueName("java-net"), region = "us-central1";
+        NoCredentialsProvider auth = NoCredentialsProvider.create();
+        try (NetworksClient networks = NetworksClient.create(NetworksSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build());
+             SubnetworksClient subnets = SubnetworksClient.create(SubnetworksSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build())) {
+            networks.insertAsync(project, Network.newBuilder().setName("auto").setAutoCreateSubnetworks(true).build()).get(20, TimeUnit.SECONDS);
+            assertThat(subnets.get(project, region, "auto").getIpCidrRange()).isEqualTo("10.128.0.0/20");
+            networks.switchToCustomModeAsync(project, "auto").get(20, TimeUnit.SECONDS);
+            assertThat(networks.get(project, "auto").getAutoCreateSubnetworks()).isFalse();
+            networks.patchAsync(project, "auto", Network.newBuilder().setRoutingConfig(NetworkRoutingConfig.newBuilder().setRoutingMode("GLOBAL")).build()).get(20, TimeUnit.SECONDS);
+            assertThat(networks.get(project, "auto").getRoutingConfig().getRoutingMode()).isEqualTo("GLOBAL");
+            subnets.expandIpCidrRangeAsync(project, region, "auto", SubnetworksExpandIpCidrRangeRequest.newBuilder().setIpCidrRange("10.128.0.0/16").build()).get(20, TimeUnit.SECONDS);
+            subnets.setPrivateIpGoogleAccessAsync(project, region, "auto", SubnetworksSetPrivateIpGoogleAccessRequest.newBuilder().setPrivateIpGoogleAccess(true).build()).get(20, TimeUnit.SECONDS);
+            Subnetwork current = subnets.get(project, region, "auto");
+            assertThat(current.getIpCidrRange()).isEqualTo("10.128.0.0/16");
+            assertThat(current.getPrivateIpGoogleAccess()).isTrue();
+            subnets.patchAsync(project, region, "auto", Subnetwork.newBuilder().setFingerprint(current.getFingerprint())
+                    .addSecondaryIpRanges(SubnetworkSecondaryRange.newBuilder().setRangeName("pods").setIpCidrRange("10.20.0.0/20")).build()).get(20, TimeUnit.SECONDS);
+            assertThat(subnets.get(project, region, "auto").getSecondaryIpRanges(0).getRangeName()).isEqualTo("pods");
+            assertThatThrownBy(() -> subnets.expandIpCidrRangeAsync(project, region, "auto",
+                    SubnetworksExpandIpCidrRangeRequest.newBuilder().setIpCidrRange("10.128.0.0/9").build()).get(20, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(InvalidArgumentException.class);
+            assertThat(subnets.get(project, region, "auto").getIpCidrRange()).isEqualTo("10.128.0.0/16");
+        }
+    }
+
     @Test void routersCloudNatAndRoutes() throws Exception {
         String project = TestFixtures.uniqueName("java-router"), region = "us-central1";
         NoCredentialsProvider auth = NoCredentialsProvider.create();

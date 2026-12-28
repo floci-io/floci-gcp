@@ -174,6 +174,25 @@ final class ComputeNatGateways {
         }
     }
 
+    /** Fails the operation when a gateway lists one of the secondary ranges a subnet is about to lose. */
+    static void requireUnlisted(ComputeService.Context c, ObjectNode subnet, List<String> ranges) {
+        for (ObjectNode router : c.state.resources.values()) {
+            if (!JsonNodes.text(router.path("kind")).equals("compute#router")) {
+                continue;
+            }
+            for (ObjectNode nat : ComputeService.objectArray(router, "nats")) {
+                for (ObjectNode entry : ComputeService.objectArray(nat, "subnetworks")) {
+                    if (entry.path("name").equals(subnet.path("selfLink"))
+                            && texts(entry, "secondaryIpRangeNames").stream().anyMatch(ranges::contains)) {
+                        throw new ComputeOperationFailure("RESOURCE_IN_USE_BY_ANOTHER_RESOURCE", "The subnetwork resource '"
+                                + relative(c, c.path(JsonNodes.text(subnet.path("selfLink")))) + "' is already being used by '"
+                                + relative(c, c.path(JsonNodes.text(router.path("selfLink")))).replace("/routers/", "/nats/") + "-Nat'");
+                    }
+                }
+            }
+        }
+    }
+
     private static void overlap(ObjectNode entry, ObjectNode other, String field) {
         List<String> options = texts(entry, "sourceIpRangesToNat");
         List<String> taken = texts(other, "sourceIpRangesToNat");

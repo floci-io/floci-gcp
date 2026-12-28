@@ -46,7 +46,7 @@ public class ComputeRouteResources implements ComputeResourceHandler {
     @Override
     public void create(ComputeService.Context c, ObjectNode r) {
         c.scope("global");
-        if (isSubnetRoute(c)) {
+        if (isSubnetRoute(c) || isPeeringRoute(c)) {
             throw GcpException.alreadyExists("Resource already exists: " + c.key());
         }
         r.remove(OUTPUT_ONLY);
@@ -169,13 +169,17 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         if (isSubnetRoute(c)) {
             throw GcpException.invalidArgument("The local route cannot be deleted.").withReason("badRequest");
         }
-        if (peeringRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()))) {
+        if (isPeeringRoute(c)) {
             throw GcpException.invalidArgument("The auto-generated peering route cannot be deleted.").withReason("badRequest");
         }
     }
 
     private static boolean isSubnetRoute(ComputeService.Context c) {
         return subnetRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()));
+    }
+
+    private static boolean isPeeringRoute(ComputeService.Context c) {
+        return peeringRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()));
     }
 
     /** Adds what is worked out on every read to a private copy of the project: subnet routes and next hop warnings. */

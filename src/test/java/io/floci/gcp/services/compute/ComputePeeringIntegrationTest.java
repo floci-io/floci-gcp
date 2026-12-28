@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -191,6 +192,36 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         assertEquals("Auto generated route via peering [to-b].", route.get("description"));
         assertEquals(0, route.get("priority"));
         rejected(given().delete(root + "/global/routes/" + route.get("name")), "badRequest", "The auto-generated peering route cannot be deleted.");
+        given().contentType("application/json").body(Map.of("name", route.get("name"), "network", "global/networks/a", "destRange", "10.99.0.0/24",
+                "nextHopGateway", "global/gateways/default-internet-gateway")).post(root + "/global/routes")
+                .then().statusCode(409).body("error.errors[0].reason", equalTo("alreadyExists"));
+        assertEquals("to-b", get(root + "/global/routes/" + route.get("name")).getString("nextHopPeering"));
+
+        // Subnet routes are global: the region must exist, but does not limit the list.
+        ok(root, post(root + "/regions/us-east1/subnetworks", Map.of("name", "east", "network", "global/networks/b", "ipCidrRange", "10.21.0.0/24")));
+        for (String region : List.of("us-central1", "us-east1", "europe-west1")) {
+            assertEquals(Set.of("10.20.0.0/24", "10.21.0.0/24"),
+                    Set.copyOf(get(incoming.replace("us-central1", region)).getList("items.destRange", String.class)));
+        }
+        rejected(given().get(incoming.replace("us-central1", "nope")), "invalid",
+                "Invalid value for field 'region': 'nope'. The specified region is not a valid region.");
+    }
+
+    @Test
+    void rangesStayOutOfTheAutoModeBlockButMayCoverAPeersSubnet() throws Exception {
+        String root = networks();
+        ok(root, post(root + "/global/networks", Map.of("name", "auto", "autoCreateSubnetworks", true)));
+        for (String taken : List.of("10.255.0.0/16", "10.128.0.0/20", "10.0.0.0/8")) {
+            String[] parts = taken.split("/");
+            failsLater(root, range(root, "x", "network", "global/networks/auto", "address", parts[0], "prefixLength", Integer.parseInt(parts[1])),
+                    "insert", 400, "UNSUPPORTED_OPERATION", "Invalid IP CIDR range: " + taken
+                            + " conflicts with the range 10.128.0.0/9 that is allocated for auto subnet mode subnetworks.");
+        }
+        ok(root, range(root, "outside", "network", "global/networks/auto", "address", "10.50.0.0", "prefixLength", 24));
+        ok(root, range(root, "custom", "address", "10.255.0.0"));
+
+        peerBoth(root);
+        ok(root, range(root, "over-peer", "address", "10.20.0.0", "prefixLength", 24));
     }
 
     @Test
@@ -307,7 +338,8 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
 
         ok(root, range(root, "fixed", "address", "10.60.0.0"));
         assertEquals("10.60.0.0", get(root + "/global/addresses/fixed").getString("address"));
-        given().delete(root + "/global/networks/a").then().statusCode(400);
+        given().delete(root + "/global/networks/a");
+        assertEquals("a", get(root + "/global/networks/a").getString("name"));
         ok(root, given().delete(root + "/global/addresses/fixed"));
         ok(root, range(root, "fixed", "address", "10.60.0.0"));
     }

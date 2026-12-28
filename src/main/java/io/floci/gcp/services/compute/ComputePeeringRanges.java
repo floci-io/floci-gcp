@@ -91,7 +91,12 @@ final class ComputePeeringRanges {
         return prefix;
     }
 
+    /** A range over a peer's subnet is allowed, as in Compute Engine; only an automatically chosen one avoids it. */
     private static void requireFree(ComputeService.Context c, ObjectNode network, String range) {
+        if (JsonNodes.asBoolean(network.path("autoCreateSubnetworks")) && ComputeSubnetworkResources.overlap(range, ComputeAutoSubnets.BLOCK)) {
+            throw unsupported("Invalid IP CIDR range: " + range + " conflicts with the range " + ComputeAutoSubnets.BLOCK
+                    + " that is allocated for auto subnet mode subnetworks.");
+        }
         for (Map.Entry<String, String> taken : taken(c, network)) {
             if (ComputeSubnetworkResources.overlap(range, taken.getKey())) {
                 throw unsupported("Invalid IP CIDR range: " + range + " conflicts with IP range " + taken.getKey()

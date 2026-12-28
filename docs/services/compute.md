@@ -89,7 +89,8 @@ network removes its peerings too. Both networks must be in the same project, and
 A global address with `addressType: INTERNAL` and `purpose: VPC_PEERING` reserves a range
 of `/8` to `/30` in a network. Without an `address`, the emulator picks a free private
 range, which is not always the one Google would pick. Subnets, routes and other
-reserved ranges cannot use a reserved range. [Service Networking](service-networking.md)
+reserved ranges cannot use a reserved range. In an auto mode network the range must
+stay out of `10.128.0.0/9`. [Service Networking](service-networking.md)
 connects the network with it. Other global internal addresses, such as Private Service
 Connect endpoints, are not implemented.
 

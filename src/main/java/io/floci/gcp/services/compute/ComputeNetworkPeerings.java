@@ -134,7 +134,7 @@ final class ComputeNetworkPeerings {
         }
     }
 
-    /** {@code networks.listPeeringRoutes}: the subnet routes an active peering exchanges. */
+    /** {@code networks.listPeeringRoutes}: the subnet routes an active peering exchanges, whose region does not matter. */
     static ObjectNode routes(ComputeService.Context c, ObjectNode network, Map<String, String> query) {
         String name = query.getOrDefault("peeringName", "");
         if (name.isEmpty()) {
@@ -144,8 +144,12 @@ final class ComputeNetworkPeerings {
         if (!Set.of("INCOMING", "OUTGOING").contains(direction)) {
             throw missing("direction");
         }
-        if (query.getOrDefault("region", "").isEmpty()) {
+        String region = query.getOrDefault("region", "");
+        if (region.isEmpty()) {
             throw missing("region");
+        }
+        if (!c.regions().contains(region)) {
+            throw invalid("region", region, "The specified region is not a valid region.");
         }
         ObjectNode peering = find(network, name)
                 .orElseThrow(() -> invalid("peeringName", name, "The specified peering does not exist."));
@@ -159,13 +163,13 @@ final class ComputeNetworkPeerings {
             return result;
         }
         for (ObjectNode subnet : ComputeSubnetworkResources.subnets(c, source)) {
-            String region = JsonNodes.text(subnet.path("region"));
+            String home = JsonNodes.text(subnet.path("region"));
             for (String range : ComputeRouteResources.ranges(subnet)) {
                 if (!exchanged(peering, range, direction.equals("OUTGOING") ? "exportSubnetRoutesWithPublicIpToPeer" : IMPORT_PUBLIC)) {
                     continue;
                 }
                 items.addObject().put("destRange", range).put("type", "SUBNET_PEERING_ROUTE")
-                        .put("nextHopRegion", region.substring(region.lastIndexOf('/') + 1)).put("priority", 0).put("imported", true);
+                        .put("nextHopRegion", home.substring(home.lastIndexOf('/') + 1)).put("priority", 0).put("imported", true);
             }
         }
         return result;

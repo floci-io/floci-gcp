@@ -295,7 +295,9 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                 }
             }
         }
-        ComputeRouteResources.requireNoneInside(c, subnet.path("network"), range);
+        if (!JsonNodes.asBoolean(subnet.path("allowSubnetCidrRoutesOverlap"))) {
+            ComputeRouteResources.requireNoneInside(c, subnet.path("network"), range);
+        }
     }
 
     private static List<ObjectNode> subnets(ComputeService.Context c, ObjectNode network) {

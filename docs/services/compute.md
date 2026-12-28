@@ -50,7 +50,8 @@ creates legacy networks.
 One `subnetworks.patch` can add secondary ranges or remove them, not both. A subnet range
 that overlaps another in the network is accepted and then fails the operation: once `DONE`,
 it carries `error.errors[]` with code `INVALID_USAGE`, and nothing is changed. The same
-happens when a range equals or contains the destination of a static route. These settings
+happens when a range equals or contains the destination of a static route,
+unless the subnet sets `allowSubnetCidrRoutesOverlap`. These settings
 are stored, not enforced: no routes are exchanged and no flow logs are written.
 
 ### Routes

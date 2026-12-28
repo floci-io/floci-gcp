@@ -235,6 +235,31 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
         assertEquals("10.10.0.0/20", get(subnet).getString("ipCidrRange"));
     }
 
+    /** From the API reference, not recorded: the flag opens subnet changes only, not routes added later. */
+    @Test
+    void aSubnetMayOptIntoTakingInRoutes() throws Exception {
+        String root = network();
+        String open = root + "/regions/us-central1/subnetworks/open";
+        done(root, route(root, "r", "10.90.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "wide", "10.90.16.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "more", "10.92.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "late", "10.93.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "open", "network", "global/networks/net",
+                "ipCidrRange", "10.90.0.0/20", "allowSubnetCidrRoutesOverlap", true,
+                "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", "10.92.0.0/20")))));
+        assertTrue(get(open).getBoolean("allowSubnetCidrRoutesOverlap"));
+        done(root, post(open + "/expandIpCidrRange", Map.of("ipCidrRange", "10.90.0.0/16")));
+        assertEquals("10.90.0.0/16", get(open).getString("ipCidrRange"));
+        done(root, given().contentType("application/json").body(Map.of("fingerprint", get(open).getString("fingerprint"),
+                "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", "10.92.0.0/20"),
+                        Map.of("rangeName", "late", "ipCidrRange", "10.93.0.0/20")))).patch(open));
+
+        failsLater(root, route(root, "inside", "10.90.2.0/24", "nextHopGateway", GATEWAY), "insert", 400, "UNSUPPORTED_OPERATION",
+                "10.90.2.0/24 hides the address space of the network (10.90.0.0/16). Cannot change the routing of packets destined for the network.");
+        failsLater(root, subnet(root, "net", "closed", "10.93.0.0/16"), "insert", 400, "INVALID_USAGE",
+                "Invalid IPCidrRange: 10.93.0.0/16 conflicts with existing subnetwork 'open' in region 'us-central1'.");
+    }
+
     private Response subnet(String root, String network, String name, String range, String... secondary) {
         Map<String, Object> body = new HashMap<>(Map.of("name", name, "network", "global/networks/" + network, "ipCidrRange", range));
         for (String extra : secondary) {

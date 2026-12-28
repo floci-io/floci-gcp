@@ -39,6 +39,7 @@ floci-gcp is a fast, free, and open-source local GCP emulator built for develope
 | **Resource Manager** | REST | v1 projects: create, get by ID or number, list with filter, update, delete/undelete, ancestry, IAM policy mixins, organization policies (stored, not enforced); optional strict project mode |
 | **Cloud Billing** | REST | Project billing info stub for Terraform `google_project` billing links |
 | **Cloud Billing Budgets** | REST | Budget create, get, list, update and delete under a billing account |
+| **Service Networking** | REST | Private services access connections (`google_service_networking_connection`); no traffic forwarding |
 | **Cloud DNS** | REST | Managed zones, resource record sets and atomic changes; zones addressed by name or numeric ID |
 | **Cloud FTP** | REST | SFTP server and user CRUD, start/stop, LRO polling; control plane only, no SFTP endpoint |
 

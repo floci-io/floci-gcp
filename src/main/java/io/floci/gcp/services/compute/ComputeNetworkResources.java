@@ -28,7 +28,7 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
                     if (r.has(field)) { requested.set(field, r.remove(field)); }
                 }
                 networkSettings(r, requested);
-                r.remove("subnetworks");
+                r.remove(List.of("subnetworks", "peerings"));
                 if (JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) { ComputeSubnetworkResources.createAuto(c, r); }
                 ComputeRouteResources.createDefault(c, r);
             }
@@ -39,6 +39,14 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
                 if (!c.scope().equals("global")) { c.scope("regions"); }
                 String type = JsonNodes.text(r.path("addressType"), "EXTERNAL");
                 if (!Set.of("INTERNAL", "EXTERNAL").contains(type)) { throw GcpException.invalidArgument("Invalid addressType"); }
+                if (type.equals("INTERNAL") && c.scope().equals("global")) {
+                    ComputePeeringRanges.create(c, r);
+                    return;
+                }
+                if (JsonNodes.text(r.path("purpose")).equals(ComputePeeringRanges.PURPOSE)) {
+                    throw ComputeFieldErrors.invalid("resource.purpose", ComputePeeringRanges.PURPOSE,
+                            "The type/purpose values are invalid for subnetwork address.");
+                }
                 r.put("addressType", type).put("ipVersion", "IPV4");
                 if (type.equals("INTERNAL")) {
                     c.scope("regions");
@@ -54,7 +62,11 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
         }
     }
     public void update(ComputeService.Context c, ObjectNode r, ObjectNode body, String verb) {
-        if (c.collection().equals("networks") && verb.equals("PATCH")) { patchNetwork(r, body); return; }
+        if (c.collection().equals("networks") && verb.equals("PATCH")) {
+            patchNetwork(r, body);
+            if (body.has("mtu")) { ComputeNetworkPeerings.refreshPeers(c, r); }
+            return;
+        }
         if (!c.collection().equals("firewalls")) { ComputeResourceHandler.super.update(c, r, body, verb); return; }
         for (var e : body.properties()) {
             if (Set.of("name", "id", "selfLink", "creationTimestamp").contains(e.getKey())) { continue; }
@@ -69,10 +81,24 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
     }
     @Override
     public void action(ComputeService.Context c, ObjectNode r, String action, ObjectNode body, Map<String, String> query) {
-        if (!c.collection().equals("networks") || !action.equals("switchToCustomMode")) {
-            ComputeResourceHandler.super.action(c, r, action, body, query);
-            return;
+        switch (c.collection().equals("networks") ? action : "") {
+            case "addPeering" -> ComputeNetworkPeerings.add(c, r, body);
+            case "updatePeering" -> ComputeNetworkPeerings.update(c, r, body);
+            case "removePeering" -> ComputeNetworkPeerings.remove(c, r, JsonNodes.text(body.path("name"), ""));
+            case "switchToCustomMode" -> switchToCustomMode(r);
+            default -> ComputeResourceHandler.super.action(c, r, action, body, query);
         }
+    }
+    @Override
+    public String actionVerb(String action) { return action.equals("updatePeering") ? "PATCH" : "POST"; }
+    @Override
+    public ObjectNode read(ComputeService.Context c, ObjectNode r, String action, Map<String, String> query) {
+        if (!c.collection().equals("networks") || !action.equals("listPeeringRoutes")) {
+            return ComputeResourceHandler.super.read(c, r, action, query);
+        }
+        return ComputeNetworkPeerings.routes(c, r, query);
+    }
+    private static void switchToCustomMode(ObjectNode r) {
         if (!JsonNodes.asBoolean(r.path("autoCreateSubnetworks"))) {
             throw GcpException.invalidArgument("Invalid resource usage: 'The network is already in custom subnet mode.'.").withReason("invalidResourceUsage");
         }
@@ -81,7 +107,11 @@ public class ComputeNetworkResources implements ComputeResourceHandler {
     /** An auto mode network takes its automatic subnets with it; a custom mode one must be empty. */
     @Override
     public void delete(ComputeService.Context c, ObjectNode r) {
-        if (c.collection().equals("networks")) { ComputeRouteResources.deleteDefault(c, r); }
+        if (c.collection().equals("networks")) {
+            ComputeNetworkPeerings.removeAll(c, r);
+            ComputeRouteResources.deleteDefault(c, r);
+            c.state.serviceRanges.remove(JsonNodes.text(r.path("id")));
+        }
         if (c.collection().equals("addresses")) {
             for (JsonNode user : r.path("users")) {
                 if (JsonNodes.text(user).contains("/routers/")) {

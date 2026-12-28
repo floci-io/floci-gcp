@@ -158,6 +158,8 @@ floci-gcp:
       enabled: true
     billingbudgets:
       enabled: true
+    servicenetworking:
+      enabled: true
     clouddns:
       enabled: true
     cloudftp:

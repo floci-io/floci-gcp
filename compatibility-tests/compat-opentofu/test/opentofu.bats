@@ -741,3 +741,41 @@ setup() {
         -input=false -no-color
     assert_success
 }
+
+@test "OpenTofu: private services connection and peerings are active and update in place" {
+    network="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/global/networks/floci-compat-nat-tofu"
+    result=$(gcp_curl "$network")
+    assert_equal "$(echo "$result" | jq -r '[.peerings[].name] | sort | join(",")')" "floci-compat-nat-to-vpc-tofu,servicenetworking-googleapis-com"
+    assert_equal "$(echo "$result" | jq -r '[.peerings[].state] | unique | join(",")')" "ACTIVE"
+
+    run tofu plan -detailed-exitcode \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -input=false -no-color
+    assert_success
+
+    run tofu apply \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -var="connection_updated=true" \
+        -input=false -auto-approve -no-color
+    assert_success
+
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/services/servicenetworking.googleapis.com/connections?network=projects/${FLOCI_PROJECT}/global/networks/floci-compat-nat-tofu")
+    assert_equal "$(echo "$result" | jq -r '.connections[0].reservedPeeringRanges | length')" "2"
+    result=$(gcp_curl "$network")
+    assert_equal "$(echo "$result" | jq -r '.peerings[] | select(.name == "floci-compat-nat-to-vpc-tofu") | .exportCustomRoutes')" "true"
+
+    run tofu plan -detailed-exitcode \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -var="connection_updated=true" \
+        -input=false -no-color
+    assert_success
+}

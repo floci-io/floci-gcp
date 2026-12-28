@@ -27,7 +27,7 @@ import static io.floci.gcp.services.compute.ComputeFieldErrors.strings;
 
 /**
  * Static routes, and the routes Compute Engine creates itself. A network's default internet route is stored, because
- * it can be deleted. Subnet routes are worked out from the subnets on every read, because they only ever follow them.
+ * it can be deleted. Subnet and peering routes are worked out on every read, because they only ever follow the subnets and peerings.
  */
 @ApplicationScoped
 public class ComputeRouteResources implements ComputeResourceHandler {
@@ -84,6 +84,19 @@ public class ComputeRouteResources implements ComputeResourceHandler {
             if (contains(subnet, range)) {
                 throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the network (" + subnet
                         + "). Cannot change the routing of packets destined for the network.");
+            }
+        }
+        ObjectNode owner = c.state.resources.get(network);
+        for (ObjectNode reserved : ComputePeeringRanges.reserved(c, owner)) {
+            String taken = ComputePeeringRanges.range(reserved);
+            if (contains(taken, range)) {
+                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the reserved IP range (" + taken + ").");
+            }
+        }
+        for (ComputeNetworkPeerings.PeerRange peer : ComputeNetworkPeerings.activeRanges(c, owner)) {
+            if (contains(peer.range(), range)) {
+                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the peer network from peering ("
+                        + peer.peering() + "). Cannot change the routing of packets destined for the peer network.");
             }
         }
         if (!r.has("description")) {
@@ -156,6 +169,9 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         if (isSubnetRoute(c)) {
             throw GcpException.invalidArgument("The local route cannot be deleted.").withReason("badRequest");
         }
+        if (peeringRoutes(c).stream().anyMatch(route -> JsonNodes.text(route.path("name")).equals(c.name()))) {
+            throw GcpException.invalidArgument("The auto-generated peering route cannot be deleted.").withReason("badRequest");
+        }
     }
 
     private static boolean isSubnetRoute(ComputeService.Context c) {
@@ -169,9 +185,30 @@ public class ComputeRouteResources implements ComputeResourceHandler {
                 warnings(c, route);
             }
         }
-        for (ObjectNode route : subnetRoutes(c)) {
+        List<ObjectNode> computed = new ArrayList<>(subnetRoutes(c));
+        computed.addAll(peeringRoutes(c));
+        for (ObjectNode route : computed) {
             c.put("global/routes/" + JsonNodes.text(route.path("name")), route);
         }
+    }
+
+    /** The subnet routes every network has through its active peerings. */
+    private static List<ObjectNode> peeringRoutes(ComputeService.Context c) {
+        List<ObjectNode> routes = new ArrayList<>();
+        for (ObjectNode network : c.state.resources.values()) {
+            for (ComputeNetworkPeerings.PeerRange peer : ComputeNetworkPeerings.activeRanges(c, network)) {
+                if (!peer.routed()) {
+                    continue;
+                }
+                String name = "peering-route-" + hash(JsonNodes.text(network.path("id")) + " " + JsonNodes.text(network.path("selfLink"))
+                        + " " + peer.peering() + " " + peer.range());
+                ObjectNode route = route(c, network, name, "Auto generated route via peering [" + peer.peering() + "].", peer.range(), 0);
+                route.put("creationTimestamp", JsonNodes.text(network.path("creationTimestamp")));
+                route.put("nextHopPeering", peer.peering());
+                routes.add(route);
+            }
+        }
+        return routes;
     }
 
     private static List<ObjectNode> subnetRoutes(ComputeService.Context c) {
@@ -249,7 +286,7 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         return ranges;
     }
 
-    private static List<String> ranges(ObjectNode subnet) {
+    static List<String> ranges(ObjectNode subnet) {
         List<String> ranges = new ArrayList<>();
         ranges.add(JsonNodes.text(subnet.path("ipCidrRange")));
         for (JsonNode secondary : subnet.path("secondaryIpRanges")) {
@@ -259,7 +296,7 @@ public class ComputeRouteResources implements ComputeResourceHandler {
     }
 
     /** Whether an IPv4 range or address lies inside {@code outer}. */
-    private static boolean contains(String outer, String inner) {
+    static boolean contains(String outer, String inner) {
         if (inner.contains(":") || !isRange(outer)) {
             return false;
         }

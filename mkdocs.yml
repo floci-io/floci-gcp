@@ -98,6 +98,7 @@ nav:
     - Service Usage: services/service-usage.md
     - Cloud Billing: services/cloud-billing.md
     - Cloud Billing Budgets: services/billing-budgets.md
+    - Service Networking: services/service-networking.md
     - Cloud DNS: services/cloud-dns.md
     - Cloud FTP: services/cloud-ftp.md
     - Firebase Auth: services/firebase-auth.md

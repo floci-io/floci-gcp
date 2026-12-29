@@ -29,6 +29,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
@@ -119,7 +120,7 @@ public class GcsXmlDownloadController {
             GcsObjectMeta meta = service.putObject(
                     bucket, objectPath, contentType, body != null ? body : new byte[0],
                     GcsCustomerEncryption.fromHeaders(headers), googMetaHeaders(headers), null,
-                    GcsObjectPreconditions.NONE, baseUrl, overwriteAuthorization::require);
+                    preconditionsFromHeaders(headers), baseUrl, overwriteAuthorization::require);
             return GcsMediaResponses.uploadResponse(meta);
         };
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
@@ -203,5 +204,40 @@ public class GcsXmlDownloadController {
             }
         }
         return metadata;
+    }
+
+    private static GcsObjectPreconditions preconditionsFromHeaders(HttpHeaders headers) {
+        Long ifGenerationMatch = parsePreconditionHeader(headers, "x-goog-if-generation-match");
+        Long ifMetagenerationMatch = parsePreconditionHeader(headers, "x-goog-if-metageneration-match");
+        if (ifGenerationMatch == null && ifMetagenerationMatch == null) {
+            return GcsObjectPreconditions.NONE;
+        }
+        return new GcsObjectPreconditions(ifGenerationMatch, null, ifMetagenerationMatch, null);
+    }
+
+    private static Long parsePreconditionHeader(HttpHeaders headers, String headerName) {
+        List<String> values = headers.getRequestHeader(headerName);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        if (values.size() > 1) {
+            throw GcpException.invalidArgument("Duplicate " + headerName + " header");
+        }
+        String raw = values.getFirst();
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty()) {
+            throw GcpException.invalidArgument("Invalid " + headerName + " header: " + raw);
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9') {
+                throw GcpException.invalidArgument("Invalid " + headerName + " header: " + raw);
+            }
+        }
+        try {
+            return Long.parseLong(trimmed);
+        } catch (NumberFormatException e) {
+            throw GcpException.invalidArgument("Invalid " + headerName + " header: " + raw);
+        }
     }
 }

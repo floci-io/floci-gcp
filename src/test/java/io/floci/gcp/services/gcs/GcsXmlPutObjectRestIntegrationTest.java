@@ -10,7 +10,9 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyString;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
 /**
@@ -88,5 +90,113 @@ class GcsXmlPutObjectRestIntegrationTest {
             given().delete("/storage/v1/b/{bucket}/o/obj.txt", versionBucket);
             given().delete("/storage/v1/b/{bucket}", versionBucket);
         }
+    }
+
+    @Test
+    void putObjectEnforcesIfGenerationMatchPrecondition() {
+        String generation = given()
+                .header("x-goog-if-generation-match", "0")
+                .contentType("text/plain")
+                .body("first")
+                .when().put("/{bucket}/cond.txt", bucket)
+                .then().statusCode(200)
+                .extract().header("x-goog-generation");
+
+        given()
+                .header("x-goog-if-generation-match", "0")
+                .contentType("text/plain")
+                .body("second")
+                .when().put("/{bucket}/cond.txt", bucket)
+                .then().statusCode(412)
+                .header("Content-Type", containsString("application/xml"))
+                .body(containsString("<Code>PreconditionFailed</Code>"));
+
+        given().when().get("/{bucket}/cond.txt", bucket)
+                .then().statusCode(200)
+                .header("x-goog-generation", equalTo(generation))
+                .body(equalTo("first"));
+
+        given()
+                .header("x-goog-if-generation-match", generation)
+                .contentType("text/plain")
+                .body("second")
+                .when().put("/{bucket}/cond.txt", bucket)
+                .then().statusCode(200)
+                .header("x-goog-generation", not(equalTo(generation)));
+
+        given().when().get("/{bucket}/cond.txt", bucket)
+                .then().statusCode(200)
+                .body(equalTo("second"));
+    }
+
+    @Test
+    void putObjectEnforcesCombinedGenerationAndMetagenerationPreconditions() {
+        Response created = given()
+                .contentType("text/plain")
+                .body("v1")
+                .when().put("/{bucket}/meta.txt", bucket)
+                .then().statusCode(200)
+                .extract().response();
+        String generation = created.header("x-goog-generation");
+        String metageneration = created.header("x-goog-metageneration");
+
+        given()
+                .header("x-goog-if-generation-match", generation)
+                .header("x-goog-if-metageneration-match", "999")
+                .contentType("text/plain")
+                .body("blocked")
+                .when().put("/{bucket}/meta.txt", bucket)
+                .then().statusCode(412)
+                .header("Content-Type", containsString("application/xml"))
+                .body(containsString("<Code>PreconditionFailed</Code>"));
+
+        given().when().get("/{bucket}/meta.txt", bucket)
+                .then().statusCode(200)
+                .header("x-goog-generation", equalTo(generation))
+                .body(equalTo("v1"));
+
+        given()
+                .header("x-goog-if-generation-match", generation)
+                .header("x-goog-if-metageneration-match", metageneration)
+                .contentType("text/plain")
+                .body("v2")
+                .when().put("/{bucket}/meta.txt", bucket)
+                .then().statusCode(200);
+
+        given().when().get("/{bucket}/meta.txt", bucket)
+                .then().statusCode(200)
+                .body(equalTo("v2"));
+    }
+
+    @Test
+    void putObjectRejectsMalformedPreconditionHeaders() {
+        for (String bad : new String[] {"abc", "-1", "+0", ""}) {
+            given()
+                    .header("x-goog-if-generation-match", bad)
+                    .contentType("text/plain")
+                    .body("x")
+                    .when().put("/{bucket}/bad.txt", bucket)
+                    .then().statusCode(400)
+                    .header("Content-Type", containsString("application/xml"))
+                    .body(containsString("<Code>InvalidArgument</Code>"));
+        }
+
+        given()
+                .header("x-goog-if-generation-match", "0", "1")
+                .contentType("text/plain")
+                .body("x")
+                .when().put("/{bucket}/bad.txt", bucket)
+                .then().statusCode(400)
+                .header("Content-Type", containsString("application/xml"))
+                .body(containsString("<Code>InvalidArgument</Code>"));
+
+        given()
+                .header("x-goog-if-metageneration-match", "abc")
+                .contentType("text/plain")
+                .body("x")
+                .when().put("/{bucket}/bad.txt", bucket)
+                .then().statusCode(400)
+                .header("Content-Type", containsString("application/xml"))
+                .body(containsString("<Code>InvalidArgument</Code>"));
     }
 }

@@ -3375,12 +3375,180 @@ final class SqlDialectTranslator {
         if (first.equals("MERGE")) {
             qualifyNotMatchedSourceColumns(rest, target, targetAlias);
         }
+        castDmlStructValues(first, sig.get(at), rest);
         out.append(render(rest, tokens.size()));
         if (first.equals("MERGE")) {
             out.append(" RETURNING merge_action");
         }
         return new Translation(out.toString().trim(), tables, informationSchema, needsUnicodeCaseFold,
                 List.of(), renderedMissingStructFields(), null, null);
+    }
+
+    /**
+     * BigQuery writes a STRUCT value into a STRUCT column by field position, where DuckDB casts it by field name and
+     * refuses an unnamed one: {@code INSERT INTO t (s) VALUES (STRUCT(['x']))} into {@code s STRUCT<b ARRAY<STRING>>}
+     * stores {@code {b: ['x']}}. Each value an {@code INSERT ... VALUES} or an {@code UPDATE ... SET} writes to a
+     * column holding a STRUCT is cast to the column's type by position, as a CAST to that type is. A target whose
+     * columns are not known is left as it is.
+     */
+    private void castDmlStructValues(String verb, int targetStart, int rest) {
+        TableRef ref = temporarySourceTable(targetStart);
+        if (ref == null) {
+            ref = projectionSourceTable(targetStart);
+        }
+        List<TableFieldSchema> columns = ref == null ? null : fieldsOf.apply(ref);
+        if (columns == null) {
+            return;
+        }
+        List<int[]> values = new ArrayList<>();
+        List<TableFieldSchema> fields = new ArrayList<>();
+        if (verb.equals("INSERT")) {
+            int next = nextSignificant(rest, tokens.size());
+            List<TableFieldSchema> order = columns;
+            if (next >= 0 && tokens.get(next).isPunct("(")) {
+                int close = matchingParen(next);
+                order = new ArrayList<>();
+                for (int[] name : argumentRanges(next, close)) {
+                    List<Token> written = significant(name[0], name[1]);
+                    order.add(written.size() == 1 ? columnNamed(columns, written.getFirst().identifierText()) : null);
+                }
+                next = nextSignificant(close + 1, tokens.size());
+            }
+            if (next >= 0 && (tokens.get(next).isKeyword("SELECT") || tokens.get(next).isKeyword("WITH")
+                    || tokens.get(next).isPunct("("))) {
+                castInsertQueryStructs(next, order);
+                return;
+            }
+            if (next < 0 || !tokens.get(next).isKeyword("VALUES")) {
+                return;
+            }
+            int tuple = nextSignificant(next + 1, tokens.size());
+            while (tuple >= 0 && tokens.get(tuple).isPunct("(")) {
+                int close = matchingParen(tuple);
+                List<int[]> items = argumentRanges(tuple, close);
+                for (int k = 0; k < items.size() && k < order.size(); k++) {
+                    values.add(items.get(k));
+                    fields.add(order.get(k));
+                }
+                int comma = nextSignificant(close + 1, tokens.size());
+                if (comma < 0 || !tokens.get(comma).isPunct(",")) {
+                    break;
+                }
+                tuple = nextSignificant(comma + 1, tokens.size());
+            }
+        } else if (verb.equals("UPDATE")) {
+            int set = -1;
+            for (int i = rest; i < tokens.size() && set < 0; i++) {
+                if (parenthesisDepth(i) == 0 && tokens.get(i).isKeyword("SET")) {
+                    set = i;
+                }
+            }
+            int start = set + 1;
+            for (int i = start; set >= 0 && i <= tokens.size(); i++) {
+                Token token = i < tokens.size() ? tokens.get(i) : null;
+                boolean ends = token == null || parenthesisDepth(i) == 0
+                        && (token.isKeyword("WHERE") || token.isKeyword("FROM"));
+                if (ends || parenthesisDepth(i) == 0 && token.isPunct(",")) {
+                    int equals = -1;
+                    for (int k = start; k < i && equals < 0; k++) {
+                        if (parenthesisDepth(k) == 0 && tokens.get(k).isPunct("=")) {
+                            equals = k;
+                        }
+                    }
+                    List<String> path = equals < 0 ? null : identifierPath(significant(start, equals));
+                    if (path != null) {
+                        values.add(new int[] {equals + 1, i});
+                        fields.add(targetColumnField(columns, path));
+                    }
+                    start = i + 1;
+                }
+                if (ends) {
+                    break;
+                }
+            }
+        }
+        for (int n = values.size() - 1; n >= 0; n--) {
+            TableFieldSchema field = fields.get(n);
+            int[] value = values.get(n);
+            List<Token> written = significant(value[0], value[1]);
+            if (!holdsStruct(field) || written.size() == 1 && (written.getFirst().isKeyword("NULL")
+                    || written.getFirst().isKeyword("DEFAULT"))) {
+                continue;
+            }
+            String cast = positionalCast("CAST", render(value[0], value[1]).trim(), structType(field),
+                    new int[] {0}, 0);
+            tokens.subList(value[0], value[1]).clear();
+            tokens.add(value[0], Token.raw(" " + cast + " "));
+        }
+    }
+
+    /**
+     * An {@code INSERT ... SELECT} into STRUCT columns: the query is read as a table whose columns take the target's
+     * order, and each STRUCT column is cast to its column's type by position, as a {@code VALUES} item is.
+     */
+    private void castInsertQueryStructs(int query, List<TableFieldSchema> order) {
+        if (order.stream().noneMatch(SqlDialectTranslator::holdsStruct)) {
+            return;
+        }
+        String source = DuckTypes.quoteIdentifier("_floci_insert");
+        List<String> names = new ArrayList<>();
+        List<String> items = new ArrayList<>();
+        for (int k = 0; k < order.size(); k++) {
+            String name = DuckTypes.quoteIdentifier("_floci_insert_" + (k + 1));
+            names.add(name);
+            TableFieldSchema field = order.get(k);
+            items.add(holdsStruct(field)
+                    ? positionalCast("CAST", source + "." + name, structType(field), new int[] {0}, 0)
+                    : source + "." + name);
+        }
+        int end = tokens.size();
+        while (end > query && (tokens.get(end - 1).kind == Kind.SPACE || tokens.get(end - 1).isPunct(";"))) {
+            end--;
+        }
+        String rewritten = "SELECT " + String.join(", ", items) + " FROM (" + render(query, end).trim() + ") AS "
+                + source + "(" + String.join(", ", names) + ")";
+        tokens.subList(query, end).clear();
+        tokens.add(query, Token.raw(rewritten));
+    }
+
+    private static boolean holdsStruct(TableFieldSchema field) {
+        return field != null && ("RECORD".equals(field.getType()) || "STRUCT".equals(field.getType()));
+    }
+
+    private static List<Token> structType(TableFieldSchema field) {
+        return splitClosingAngles(new Lexer(InformationSchema.dataType(field)).tokenize().stream()
+                .filter(token -> token.kind != Kind.SPACE).toList());
+    }
+
+    /**
+     * The target column an {@code UPDATE ... SET} path assigns, read from the target's own columns: a {@code FROM}
+     * source's column of the same name is not what SET writes. A leading target name or alias is dropped.
+     */
+    private static TableFieldSchema targetColumnField(List<TableFieldSchema> columns, List<String> path) {
+        List<String> rest = path;
+        if (path.size() > 1 && columnNamed(columns, path.getFirst()) == null) {
+            rest = path.subList(1, path.size());
+        }
+        List<TableFieldSchema> level = columns;
+        TableFieldSchema field = null;
+        for (String segment : rest) {
+            field = level == null ? null : columnNamed(level, segment);
+            if (field == null) {
+                return null;
+            }
+            level = field.getFields();
+        }
+        return field;
+    }
+
+    /** The column of {@code columns} named {@code name}, case-insensitively, or null. */
+    private static TableFieldSchema columnNamed(List<TableFieldSchema> columns, String name) {
+        for (TableFieldSchema column : columns) {
+            if (column.getName().equalsIgnoreCase(name)) {
+                return column;
+            }
+        }
+        return null;
     }
 
     /**

@@ -101,6 +101,41 @@ class ComputeContractTest {
             assertThat(routes.list(project).iterateAll()).isEmpty();
         }
     }
+    @Test void networkPeeringAndReservedRanges() throws Exception {
+        String project = TestFixtures.uniqueName("java-peering"), region = "us-central1";
+        NoCredentialsProvider auth = NoCredentialsProvider.create();
+        try (NetworksClient networks = NetworksClient.create(NetworksSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build());
+             SubnetworksClient subnets = SubnetworksClient.create(SubnetworksSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build());
+             GlobalAddressesClient addresses = GlobalAddressesClient.create(GlobalAddressesSettings.newBuilder().setEndpoint(endpoint()).setCredentialsProvider(auth).build())) {
+            for (String name : new String[]{"a", "b"}) {
+                networks.insertAsync(project, Network.newBuilder().setName(name).setAutoCreateSubnetworks(false).build()).get(20, TimeUnit.SECONDS);
+                subnets.insertAsync(project, region, Subnetwork.newBuilder().setName(name).setNetwork("global/networks/" + name)
+                        .setIpCidrRange(name.equals("a") ? "10.10.0.0/24" : "10.20.0.0/24").build()).get(20, TimeUnit.SECONDS);
+            }
+            for (String name : new String[]{"a", "b"}) {
+                String peer = name.equals("a") ? "b" : "a";
+                networks.addPeeringAsync(project, name, NetworksAddPeeringRequest.newBuilder().setNetworkPeering(NetworkPeering.newBuilder()
+                        .setName("to-" + peer).setNetwork("global/networks/" + peer).setExchangeSubnetRoutes(true)).build()).get(20, TimeUnit.SECONDS);
+            }
+            assertThat(networks.get(project, "a").getPeerings(0).getState()).isEqualTo("ACTIVE");
+            networks.updatePeeringAsync(project, "a", NetworksUpdatePeeringRequest.newBuilder().setNetworkPeering(NetworkPeering.newBuilder()
+                    .setName("to-b").setExportCustomRoutes(true)).build()).get(20, TimeUnit.SECONDS);
+            assertThat(networks.get(project, "a").getPeerings(0).getExportCustomRoutes()).isTrue();
+            assertThat(networks.listPeeringRoutes(ListPeeringRoutesNetworksRequest.newBuilder().setProject(project).setNetwork("a")
+                    .setPeeringName("to-b").setRegion(region).setDirection("INCOMING").build()).iterateAll())
+                    .extracting(ExchangedPeeringRoute::getDestRange).containsExactly("10.20.0.0/24");
+
+            addresses.insertAsync(project, Address.newBuilder().setName("services").setAddressType("INTERNAL").setPurpose("VPC_PEERING")
+                    .setNetwork("global/networks/a").setPrefixLength(16).build()).get(20, TimeUnit.SECONDS);
+            assertThat(addresses.get(project, "services").getPrefixLength()).isEqualTo(16);
+            assertThat(addresses.get(project, "services").getAddress()).isNotEmpty();
+
+            networks.removePeeringAsync(project, "b", NetworksRemovePeeringRequest.newBuilder().setName("to-a").build()).get(20, TimeUnit.SECONDS);
+            assertThat(networks.get(project, "b").getPeeringsList()).isEmpty();
+            assertThat(networks.get(project, "a").getPeerings(0).getState()).isEqualTo("INACTIVE");
+        }
+    }
+
     @Test void lifecycleImagesSnapshotsAndRetainedDisks() throws Exception {
         String project = TestFixtures.uniqueName("java-compute"), zone = "us-central1-a";
         NoCredentialsProvider auth = NoCredentialsProvider.create();

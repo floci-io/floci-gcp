@@ -695,3 +695,32 @@ resource "google_compute_route" "egress" {
   priority         = 900
   tags             = ["egress"]
 }
+
+# ── Private services access and network peering ───────────────────────────────
+resource "google_compute_global_address" "services" {
+  count         = 2
+  name          = "floci-compat-services-${count.index}"
+  network       = google_compute_network.nat.id
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 20
+}
+
+resource "google_service_networking_connection" "services" {
+  network                 = google_compute_network.nat.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = slice(google_compute_global_address.services[*].name, 0, var.connection_updated ? 2 : 1)
+}
+
+resource "google_compute_network_peering" "nat_to_vpc" {
+  name                 = "floci-compat-nat-to-vpc"
+  network              = google_compute_network.nat.self_link
+  peer_network         = google_compute_network.vpc.self_link
+  export_custom_routes = var.connection_updated
+}
+
+resource "google_compute_network_peering" "vpc_to_nat" {
+  name         = "floci-compat-vpc-to-nat"
+  network      = google_compute_network.vpc.self_link
+  peer_network = google_compute_network.nat.self_link
+}

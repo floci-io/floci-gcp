@@ -175,8 +175,8 @@ final class ComputeNetworkPeerings {
         return result;
     }
 
-    /** A subnet range behind an active peering, and whether the network has a route to it. */
-    record PeerRange(String peering, String range, boolean routed) {}
+    /** A subnet range behind an active peering, whether the network has a route to it, and whether static routes may go inside. */
+    record PeerRange(String peering, String range, boolean routed, boolean sharesRoutes) {}
 
     /** Ranges outside Google's private ones are exchanged only when one side exports and the other imports them. */
     private static boolean exchanged(JsonNode peering, String range, String publicSwitch) {
@@ -193,11 +193,19 @@ final class ComputeNetworkPeerings {
             }
             for (ObjectNode subnet : ComputeSubnetworkResources.subnets(c, peer)) {
                 for (String range : ComputeRouteResources.ranges(subnet)) {
-                    ranges.add(new PeerRange(name(peering), range, exchanged(peering, range, IMPORT_PUBLIC)));
+                    ranges.add(new PeerRange(name(peering), range, exchanged(peering, range, IMPORT_PUBLIC),
+                            ComputeSubnetworkResources.sharesRoutes(subnet)));
                 }
             }
         }
         return ranges;
+    }
+
+    /** The active peering whose network has a static route inside a range, whether or not the two exchange their routes. */
+    static Optional<String> peeringWithRouteInside(ComputeService.Context c, ObjectNode network, String range) {
+        return ComputeService.objectArray(network, "peerings").stream()
+                .filter(peering -> active(peering) && ComputeRouteResources.inside(c, peering.path("network"), range).isPresent())
+                .map(ComputeNetworkPeerings::name).findFirst();
     }
 
     /** Adds the consumer's side of a private services connection, which is active at once. */
@@ -302,23 +310,46 @@ final class ComputeNetworkPeerings {
                 .filter(peering -> peering.path("network").equals(peer.path("selfLink"))).findFirst();
     }
 
+    /** Networks cannot connect while their subnets overlap, or while a subnet of one holds a static route of the other. */
     private static void requireNoOverlap(ComputeService.Context c, ObjectNode localNetwork, ObjectNode peerNetwork) {
+        List<ObjectNode> locals = ComputeSubnetworkResources.subnets(c, localNetwork);
         for (ObjectNode remote : ComputeSubnetworkResources.subnets(c, peerNetwork)) {
-            for (ObjectNode local : ComputeSubnetworkResources.subnets(c, localNetwork)) {
-                for (String theirs : ComputeRouteResources.ranges(remote)) {
+            for (String theirs : ComputeRouteResources.ranges(remote)) {
+                for (ObjectNode local : locals) {
                     for (String ours : ComputeRouteResources.ranges(local)) {
                         if (ComputeSubnetworkResources.overlap(theirs, ours)) {
-                            String network = c.path(selfLink(localNetwork));
-                            String peer = c.path(selfLink(peerNetwork));
-                            throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", "An IP range in the peer network (" + theirs
-                                    + ") overlaps with an IP range in the local network (" + ours + ") allocated by resource ("
-                                    + relative(c, c.path(selfLink(local))) + ").", kept -> peeringWith(kept.state.resources.get(peer),
-                                    kept.state.resources.get(network)).ifPresent(waiting -> state(waiting, "INACTIVE", FAILED)));
+                            throw overlapping(c, localNetwork, peerNetwork, theirs, ours, local);
                         }
                     }
                 }
+                if (!ComputeSubnetworkResources.sharesRoutes(remote)) {
+                    ComputeRouteResources.inside(c, localNetwork.path("selfLink"), theirs).ifPresent(route -> {
+                        throw overlapping(c, localNetwork, peerNetwork, theirs, JsonNodes.text(route.path("destRange")), route);
+                    });
+                }
             }
         }
+        for (ObjectNode local : locals) {
+            if (ComputeSubnetworkResources.sharesRoutes(local)) {
+                continue;
+            }
+            for (String ours : ComputeRouteResources.ranges(local)) {
+                ComputeRouteResources.inside(c, peerNetwork.path("selfLink"), ours).ifPresent(route -> {
+                    throw overlapping(c, localNetwork, peerNetwork, JsonNodes.text(route.path("destRange")), ours, local);
+                });
+            }
+        }
+    }
+
+    /** Fails the new peering, which also changes what the waiting one of the peer network says. */
+    private static ComputeOperationFailure overlapping(ComputeService.Context c, ObjectNode localNetwork, ObjectNode peerNetwork,
+                                                       String theirs, String ours, ObjectNode holder) {
+        String network = c.path(selfLink(localNetwork));
+        String peer = c.path(selfLink(peerNetwork));
+        return new ComputeOperationFailure("UNSUPPORTED_OPERATION", "An IP range in the peer network (" + theirs
+                + ") overlaps with an IP range in the local network (" + ours + ") allocated by resource ("
+                + relative(c, c.path(selfLink(holder))) + ").", kept -> peeringWith(kept.state.resources.get(peer),
+                kept.state.resources.get(network)).ifPresent(waiting -> state(waiting, "INACTIVE", FAILED)));
     }
 
     private static ObjectNode require(ComputeService.Context c, ObjectNode network, String name) {

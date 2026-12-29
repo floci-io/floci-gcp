@@ -235,7 +235,6 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
         assertEquals("10.10.0.0/20", get(subnet).getString("ipCidrRange"));
     }
 
-    /** From the API reference, not recorded: the flag opens subnet changes only, not routes added later. */
     @Test
     void aSubnetMayOptIntoTakingInRoutes() throws Exception {
         String root = network();
@@ -254,8 +253,10 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
                 "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", "10.92.0.0/20"),
                         Map.of("rangeName", "late", "ipCidrRange", "10.93.0.0/20")))).patch(open));
 
-        failsLater(root, route(root, "inside", "10.90.2.0/24", "nextHopGateway", GATEWAY), "insert", 400, "UNSUPPORTED_OPERATION",
-                "10.90.2.0/24 hides the address space of the network (10.90.0.0/16). Cannot change the routing of packets destined for the network.");
+        for (String range : List.of("10.90.2.0/24", "10.90.0.0/16", "10.92.2.0/24")) {
+            done(root, route(root, "inside", range, "nextHopGateway", GATEWAY));
+            done(root, given().delete(root + "/global/routes/inside"));
+        }
         failsLater(root, subnet(root, "net", "closed", "10.93.0.0/16"), "insert", 400, "INVALID_USAGE",
                 "Invalid IPCidrRange: 10.93.0.0/16 conflicts with existing subnetwork 'open' in region 'us-central1'.");
     }

@@ -4474,6 +4474,53 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aDeclaredFieldNReadsThroughAPassedOnColumnOrACorrelatedSubqueryLikeBigQuery() {
+        String q = "SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s";
+        String[][] rows = {
+                {"WITH q AS (" + q + "), r AS (SELECT s FROM q) SELECT r.s._field_3 AS v FROM r", "1"},
+                {"WITH q AS (" + q + "), r AS (SELECT s AS w FROM q) SELECT r.w._field_3 AS v FROM r", "1"},
+                {"WITH q AS (" + q + ", 9 AS n), r AS (SELECT q.* FROM q) SELECT r.s._field_3 AS v FROM r", "1"},
+                {"WITH q AS (" + q + "), r AS (SELECT s FROM q), u AS (SELECT * FROM r)"
+                        + " SELECT u.s._field_3 AS v FROM u", "1"},
+                {"SELECT u.s._field_3 AS v FROM (SELECT * FROM (" + q + ")) u", "1"},
+                {"SELECT (SELECT t.s._field_3) AS v FROM (" + q + ") t", "1"},
+                {"SELECT (SELECT s._field_3) AS v FROM (" + q + ") t", "1"},
+                {"SELECT 'hit' AS v FROM (" + q + ") t"
+                        + " WHERE EXISTS (SELECT 1 FROM UNNEST([1]) WHERE t.s._field_3 = 1)", "hit"},
+                // A subquery inside a call, an implicit alias, a star with EXCEPT or REPLACE, and item.* of an UNNEST.
+                {"SELECT COALESCE((SELECT t.s._field_3), 0) AS v FROM (" + q + ") t", "1"},
+                {"WITH q AS (" + q + "), r AS (SELECT s w FROM q) SELECT r.w._field_3 AS v FROM r", "1"},
+                {"WITH q AS (" + q + ", 9 AS n), r AS (SELECT * EXCEPT (n) FROM q)"
+                        + " SELECT r.s._field_3 AS v FROM r", "1"},
+                {"WITH q AS (" + q + ", 9 AS n), r AS (SELECT * REPLACE (n + 1 AS n) FROM q)"
+                        + " SELECT r.s._field_3 AS v FROM r", "1"},
+                {"SELECT d.s._field_3 AS v FROM (SELECT item.* FROM"
+                        + " UNNEST([STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)]) AS item) d", "1"},
+                // The nearest scope that binds s wins, with or without STRUCT columns of its own.
+                {"SELECT (SELECT s._field_3 FROM (SELECT STRUCT(7 AS _field_3, 'x' AS _field_1) AS s) l) AS v"
+                        + " FROM (" + q + ") t", "7"},
+                {"SELECT (SELECT s._field_3 FROM (SELECT 7 AS _field_3) AS s) AS v FROM (" + q + ") t", "7"},
+                // Twelve CTEs, each reading the last one twice.
+                {chainOfCtes(q, 12), "1"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+    }
+    private static String chainOfCtes(String first, int length) {
+        StringBuilder query = new StringBuilder("WITH c0 AS (").append(first).append(")");
+        for (int k = 1; k <= length; k++) {
+            query.append(", c").append(k).append(" AS (SELECT a.s FROM c").append(k - 1).append(" a, c")
+                    .append(k - 1).append(" b)");
+        }
+        return query.append(" SELECT c").append(length).append(".s._field_3 AS v FROM c").append(length).toString();
+    }
+
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

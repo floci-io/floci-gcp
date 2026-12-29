@@ -10200,7 +10200,15 @@ final class SqlDialectTranslator {
      * A source's alias, null for one a path cannot name (an UNNEST element is a value, not a range of columns),
      * and the fields of each of its columns built by a STRUCT constructor, by column name.
      */
-    private record SourceStructColumns(String alias, Map<String, Map<String, List<Token>>> columns) {}
+    /** A source's STRUCT columns; an UNNEST's element is keyed by its alias, and {@code unnest} marks it. */
+    private record SourceStructColumns(String alias, Map<String, Map<String, List<Token>>> columns, boolean unnest) {}
+
+    /** The parenthesized queries {@link #queryStructColumns} is reading, so a recursive CTE does not loop. */
+    private final Set<Token> structColumnsReading = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** The bodies {@link #queryStructColumns} has read during one pass or lookup, or null outside them. */
+    private Map<Token, Map<String, Map<String, List<Token>>>> structColumnsCache;
+    /** How often {@link #queryStructColumns} stopped at a body it was already reading; such a result is not cached. */
+    private int structColumnsCuts;
 
     /**
      * Rejects a bare name in a clause that resolves against the query's sources when it names more than
@@ -10368,6 +10376,19 @@ final class SqlDialectTranslator {
      * {@code STRUCT(...) AS s} items of a subquery or CTE, or the element of an {@code UNNEST([STRUCT(...)]) e}.
      */
     private List<SourceStructColumns> sourceStructColumns(int select, int depth) {
+        if (structColumnsCache != null) {
+            return sourceStructColumnsOf(select, depth);
+        }
+        // Each body is read once for this lookup too, outside the declared-field pass.
+        structColumnsCache = new IdentityHashMap<>();
+        try {
+            return sourceStructColumnsOf(select, depth);
+        } finally {
+            structColumnsCache = null;
+        }
+    }
+
+    private List<SourceStructColumns> sourceStructColumnsOf(int select, int depth) {
         int from = namesFromClause(select, depth);
         if (from < 0 || pivotInFrom(select, depth)) {
             return List.of();
@@ -10381,8 +10402,8 @@ final class SqlDialectTranslator {
                 if (source.alias() != null) {
                     // An UNNEST alias is a name of its own, which another source's column of that name does not
                     // shadow; an element that is not a STRUCT constructor has no fields to follow.
-                    sources.add(new SourceStructColumns(null,
-                            Map.of(source.alias().toLowerCase(Locale.ROOT), element != null ? element : Map.of())));
+                    sources.add(new SourceStructColumns(null, Map.of(source.alias().toLowerCase(Locale.ROOT),
+                            element != null ? element : Map.of()), true));
                     any |= element != null;
                 }
                 continue;
@@ -10394,7 +10415,7 @@ final class SqlDialectTranslator {
                     : -1;
             Map<String, Map<String, List<Token>>> columns = body < 0 ? Map.of() : queryStructColumns(body);
             any |= !columns.isEmpty();
-            sources.add(new SourceStructColumns(source.alias(), columns));
+            sources.add(new SourceStructColumns(source.alias(), columns, false));
         }
         return any ? sources : List.of();
     }
@@ -10406,13 +10427,25 @@ final class SqlDialectTranslator {
      * level. A table's or view's column has no record of its declared names and is read as written.
      */
     private void readDeclaredFieldsThroughSources() {
+        structColumnsCache = new IdentityHashMap<>();
+        try {
+            readDeclaredFieldsThroughScopes();
+        } finally {
+            structColumnsCache = null;
+        }
+    }
+
+    private void readDeclaredFieldsThroughScopes() {
         for (int select = 0; select < tokens.size(); select++) {
             if (!tokens.get(select).isKeyword("SELECT")) {
                 continue;
             }
             int depth = parenthesisDepth(select);
-            List<SourceStructColumns> sources = sourceStructColumns(select, depth);
-            if (sources.isEmpty()) {
+            List<SourceScope> scopes = new ArrayList<>();
+            scopes.add(new SourceScope(select, depth, sourceStructColumns(select, depth)));
+            // A subquery in an expression also reads the sources of the queries around it, nearest first.
+            scopes.addAll(enclosingQueryScopes(select, depth));
+            if (scopes.stream().allMatch(scope -> scope.sources().isEmpty())) {
                 continue;
             }
             int end = queryRangeEnd(select, depth);
@@ -10456,7 +10489,7 @@ final class SqlDialectTranslator {
                 }
                 if (!segments.isEmpty()) {
                     if (!(aliasesVisible && aliases.contains(token.identifierText().toLowerCase(Locale.ROOT)))) {
-                        readDeclaredPath(sources, token.identifierText(), segments);
+                        readDeclaredPath(scopes, token.identifierText(), segments);
                     }
                     i = segments.getLast();
                 }
@@ -10464,8 +10497,154 @@ final class SqlDialectTranslator {
         }
     }
 
-    /** Rewrites the declared names a path through a source's STRUCT column reads to the keys they are stored under. */
-    private void readDeclaredPath(List<SourceStructColumns> sources, String head, List<Integer> segments) {
+    /** A query's sources with their STRUCT columns, kept apart from the scopes around it. */
+    private record SourceScope(int select, int depth, List<SourceStructColumns> sources) {}
+
+    /**
+     * The scopes of the queries around the subquery at {@code select}, nearest first, when it is an expression, also
+     * inside a call or parentheses: a derived table in a FROM clause reads only its own sources, and a query that no
+     * other one encloses has none.
+     */
+    private List<SourceScope> enclosingQueryScopes(int select, int depth) {
+        if (depth == 0) {
+            return List.of();
+        }
+        int open = enclosingParenthesis(select);
+        int outer = -1;
+        for (int k = open - 1; k >= 0 && outer < 0; k--) {
+            if (tokens.get(k).isKeyword("SELECT") && parenthesisDepth(k) < depth
+                    && queryRangeEnd(k, parenthesisDepth(k)) > open) {
+                outer = k;
+            }
+        }
+        if (outer < 0) {
+            return List.of();
+        }
+        int outerDepth = parenthesisDepth(outer);
+        int from = namesFromClause(outer, outerDepth);
+        if (from >= 0 && from < open) {
+            boolean afterFrom = false;
+            for (int k = from + 1; k < open && !afterFrom; k++) {
+                afterFrom = parenthesisDepth(k) == outerDepth && tokens.get(k).kind == Kind.IDENT
+                        && CLAUSE_END_KEYWORDS.contains(tokens.get(k).upper());
+            }
+            if (!afterFrom) {
+                return List.of();
+            }
+        }
+        List<SourceScope> scopes = new ArrayList<>();
+        scopes.add(new SourceScope(outer, outerDepth, sourceStructColumns(outer, outerDepth)));
+        scopes.addAll(enclosingQueryScopes(outer, outerDepth));
+        return scopes;
+    }
+
+    /**
+     * Whether a source of the query at {@code select} goes by {@code name} or has a column of that name, so a path
+     * starting with it binds there even when the query has no STRUCT columns to follow.
+     */
+    private boolean scopeBinds(int select, int depth, String name) {
+        int from = queryFrom(select, depth);
+        if (from < 0) {
+            return false;
+        }
+        for (ProjectionSource source : projectionSources(from, depth)) {
+            if (source.alias() != null && source.alias().equalsIgnoreCase(name) || sourceExposesColumn(source, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The columns a star's {@code EXCEPT (...)} leaves out and its {@code REPLACE (... AS c)} computes anew,
+     * lower-cased, read from the item after the star at {@code after}; null when the rest is not such a list.
+     */
+    private static Set<String> starOmittedColumns(List<Token> item, int after) {
+        Set<String> omitted = new HashSet<>();
+        int k = after;
+        while (k < item.size()) {
+            Token keyword = item.get(k);
+            if (!(keyword.isKeyword("EXCEPT") || keyword.isKeyword("REPLACE")) || k + 1 >= item.size()
+                    || !item.get(k + 1).isPunct("(")) {
+                return null;
+            }
+            int depth = 0;
+            Token last = null;
+            int j = k + 1;
+            for (; j < item.size(); j++) {
+                Token token = item.get(j);
+                if (token.isPunct("(")) {
+                    depth++;
+                } else if (token.isPunct(")")) {
+                    depth--;
+                }
+                if (depth == 0 || depth == 1 && token.isPunct(",")) {
+                    // EXCEPT lists names; each REPLACE item ends with the name it computes.
+                    if (last != null && (last.kind == Kind.IDENT || last.kind == Kind.QIDENT)) {
+                        omitted.add(last.identifierText().toLowerCase(Locale.ROOT));
+                    }
+                    if (depth == 0) {
+                        break;
+                    }
+                    last = null;
+                } else if (!(depth == 1 && token.isPunct("("))) {
+                    last = token;
+                }
+            }
+            if (j >= item.size()) {
+                return null;
+            }
+            k = j + 1;
+        }
+        return omitted;
+    }
+
+    /**
+     * The fields of the STRUCT column a select item passes on as it is, {@code s} or {@code q.s}, read from the
+     * query's sources as a path's head is read: a source's alias first, then an UNNEST alias, then a column name.
+     */
+    private static Map<String, List<Token>> passedStructColumn(List<SourceStructColumns> sources, List<String> path) {
+        if (path.size() == 2) {
+            for (SourceStructColumns source : sources) {
+                if (source.alias() != null && source.alias().equalsIgnoreCase(path.getFirst())) {
+                    return source.columns().get(path.getLast().toLowerCase(Locale.ROOT));
+                }
+            }
+            return null;
+        }
+        if (path.size() != 1) {
+            return null;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            for (SourceStructColumns source : sources) {
+                Map<String, List<Token>> fields = source.unnest() == (pass == 0)
+                        ? source.columns().get(path.getFirst().toLowerCase(Locale.ROOT)) : null;
+                if (fields != null) {
+                    return fields;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Rewrites a path through the nearest scope that binds its head: a scope whose own sources go by the head or have
+     * a column of that name keeps the path, even without STRUCT columns to follow, and outer scopes are not read.
+     */
+    private void readDeclaredPath(List<SourceScope> scopes, String head, List<Integer> segments) {
+        for (SourceScope scope : scopes) {
+            if (readDeclaredPathInSources(scope.sources(), head, segments)
+                    || scopeBinds(scope.select(), scope.depth(), head)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Rewrites the declared names a path through one of {@code sources}' STRUCT columns reads to the keys they are
+     * stored under; false when none of them binds the path's head.
+     */
+    private boolean readDeclaredPathInSources(List<SourceStructColumns> sources, String head, List<Integer> segments) {
         Map<String, List<Token>> fields = null;
         int from = 0;
         for (SourceStructColumns source : sources) {
@@ -10480,7 +10659,7 @@ final class SqlDialectTranslator {
             // An UNNEST alias is read before a column of the same name, as BigQuery reads it.
             for (int pass = 0; pass < 2 && fields == null; pass++) {
                 for (SourceStructColumns source : sources) {
-                    if ((source.alias() == null) == (pass == 0)) {
+                    if (source.unnest() == (pass == 0)) {
                         fields = source.columns().get(head.toLowerCase(Locale.ROOT));
                         if (fields != null) {
                             break;
@@ -10488,6 +10667,9 @@ final class SqlDialectTranslator {
                     }
                 }
             }
+        }
+        if (from == 0 && fields == null) {
+            return false;
         }
         for (int k = from; k < segments.size() && fields != null; k++) {
             int index = segments.get(k);
@@ -10498,6 +10680,7 @@ final class SqlDialectTranslator {
             }
             fields = nestedStructFields(fields.get(name));
         }
+        return true;
     }
 
     /** The end of the query at {@code select}: its first set operator at its depth, or the end of its parentheses. */
@@ -10514,8 +10697,35 @@ final class SqlDialectTranslator {
         return limit;
     }
 
-    /** The fields of the STRUCT constructor each {@code ... AS name} item of a parenthesized query builds. */
+    /**
+     * The fields of the STRUCT each {@code ... AS name} item of a parenthesized query builds, or passes on from its
+     * own sources as it is ({@code s}, {@code q.s AS w}, {@code *}, {@code q.*}).
+     */
     private Map<String, Map<String, List<Token>>> queryStructColumns(int open) {
+        Token key = tokens.get(open);
+        Map<String, Map<String, List<Token>>> cached = structColumnsCache == null ? null : structColumnsCache.get(key);
+        if (cached != null) {
+            // A body several sources read, as in a chain of CTEs that each read the last one twice, is read once.
+            return cached;
+        }
+        if (!structColumnsReading.add(key)) {
+            // A recursive CTE reads its own body.
+            structColumnsCuts++;
+            return Map.of();
+        }
+        int cuts = structColumnsCuts;
+        try {
+            Map<String, Map<String, List<Token>>> columns = queryStructColumnsOf(open);
+            if (structColumnsCache != null && structColumnsCuts == cuts) {
+                structColumnsCache.put(key, columns);
+            }
+            return columns;
+        } finally {
+            structColumnsReading.remove(key);
+        }
+    }
+
+    private Map<String, Map<String, List<Token>>> queryStructColumnsOf(int open) {
         int close = matchingParen(open);
         // The first set operation branch names the result, even in its own parentheses: ((SELECT ...) UNION ALL ...).
         int first = nextSignificant(open + 1, close);
@@ -10535,11 +10745,63 @@ final class SqlDialectTranslator {
                 return Map.of();
             }
             Map<String, Map<String, List<Token>>> columns = new HashMap<>();
+            List<SourceStructColumns> sources = null;
             for (int[] item : items) {
                 int as = topLevelAs(item[0], item[1]);
                 int name = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
                 int expressionEnd = as >= 0 ? as : name;
                 int head = expressionEnd < 0 ? -1 : nextSignificant(item[0], expressionEnd);
+                List<Token> written = significant(item[0], as >= 0 ? as : item[1]);
+                int starEnd = !written.isEmpty() && written.getFirst().isPunct("*") ? 1
+                        : written.size() >= 3 && written.get(1).isPunct(".") && written.get(2).isPunct("*") ? 3 : -1;
+                boolean star = starEnd > 0;
+                List<String> path = star ? null : identifierPath(written);
+                if (path == null && !star && as < 0 && name >= 0) {
+                    // An implicit alias, s w, names the column the path before it passes on.
+                    path = identifierPath(significant(item[0], name));
+                } else if (path != null && as < 0) {
+                    // A bare column item, s or q.s, is named by its last name.
+                    name = previousSignificant(item[1] - 1);
+                }
+                if (star || path != null && path.size() <= 2 && name >= 0 && isName(tokens.get(name))) {
+                    if (sources == null) {
+                        sources = sourceStructColumns(i, depth);
+                    }
+                    if (star) {
+                        String qualifier = starEnd == 3 ? written.getFirst().identifierText() : null;
+                        Set<String> omitted = starOmittedColumns(written, starEnd);
+                        if (omitted == null) {
+                            continue;
+                        }
+                        Map<String, Map<String, List<Token>>> exposed = new LinkedHashMap<>();
+                        for (SourceStructColumns source : sources) {
+                            if (qualifier == null ? !source.unnest()
+                                    : source.alias() != null && source.alias().equalsIgnoreCase(qualifier)) {
+                                source.columns().forEach(exposed::putIfAbsent);
+                            } else if (qualifier != null && source.unnest()
+                                    && source.columns().containsKey(qualifier.toLowerCase(Locale.ROOT))) {
+                                // item.* over an UNNEST of STRUCTs exposes the element's fields as columns.
+                                source.columns().get(qualifier.toLowerCase(Locale.ROOT)).forEach((field, value) -> {
+                                    Map<String, List<Token>> nested = nestedStructFields(value);
+                                    if (nested != null) {
+                                        exposed.putIfAbsent(field, nested);
+                                    }
+                                });
+                            }
+                        }
+                        exposed.forEach((column, fields) -> {
+                            if (!omitted.contains(column)) {
+                                columns.putIfAbsent(column, fields);
+                            }
+                        });
+                    } else {
+                        Map<String, List<Token>> passed = passedStructColumn(sources, path);
+                        if (passed != null) {
+                            columns.putIfAbsent(tokens.get(name).identifierText().toLowerCase(Locale.ROOT), passed);
+                        }
+                    }
+                    continue;
+                }
                 if (name < 0 || head < 0 || !isName(tokens.get(name))
                         || !(tokens.get(head).isKeyword("STRUCT") || tokens.get(head).isKeyword("CAST")
                         || tokens.get(head).isKeyword("SAFE_CAST") || tokens.get(head).isPunct("(")

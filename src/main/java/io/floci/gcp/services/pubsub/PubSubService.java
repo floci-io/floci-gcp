@@ -53,7 +53,6 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1558,8 +1557,11 @@ public class PubSubService {
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.computeIfAbsent(subName, k -> new ConcurrentHashMap<>());
         if (stream != null) {
             // Only now, or the queue could be the one of a subscription that was created again since.
-            requireOpenedOn(getSubscription(subName), stream);
-            if (sub.isEnableMessageOrdering() && !isOldestStream(subName, stream)) {
+            List<MessageListener> open = streamsOpenedOn(getSubscription(subName));
+            if (!open.contains(stream)) {
+                throw GcpException.notFound("Subscription not found: " + subName);
+            }
+            if (sub.isEnableMessageOrdering() && open.getFirst() != stream) {
                 return new PullResult(List.of(), true);
             }
         }
@@ -1631,21 +1633,12 @@ public class PubSubService {
         return new PullResult(result, sub.isEnableMessageOrdering());
     }
 
-    private boolean isOldestStream(String subName, MessageListener stream) {
-        CopyOnWriteArrayList<OpenStream> subscriptionListeners = listeners.get(subName);
-        if (subscriptionListeners == null) {
-            return true;
-        }
-        Iterator<OpenStream> open = subscriptionListeners.iterator();
-        return !open.hasNext() || open.next().listener() == stream;
-    }
-
-    // A subscription that was deleted and created again is not the one the stream was opened on.
-    private void requireOpenedOn(StoredSubscription sub, MessageListener stream) {
-        if (listeners.getOrDefault(sub.getName(), NO_STREAMS).stream().noneMatch(open -> open.listener() == stream
-                && Objects.equals(open.subscriptionCreationId(), sub.getCreationId()))) {
-            throw GcpException.notFound("Subscription not found: " + sub.getName());
-        }
+    // Oldest first. A subscription that was deleted and created again is not the one its earlier streams were opened on.
+    private List<MessageListener> streamsOpenedOn(StoredSubscription sub) {
+        return listeners.getOrDefault(sub.getName(), NO_STREAMS).stream()
+                .filter(open -> Objects.equals(open.subscriptionCreationId(), sub.getCreationId()))
+                .map(OpenStream::listener)
+                .toList();
     }
 
     private Duration streamDeliveryWait(StreamHold hold) {

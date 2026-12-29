@@ -119,20 +119,20 @@ class PubSubStreamEndServiceTest {
         assertEquals(1, service.pull(SUBSCRIPTION, 1).size());
     }
 
-    @Test
-    void pullOfAnEarlierStreamFailsWhileAStreamOfTheSubscriptionCreatedAgainIsOpen() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void earlierStreamKeepsNothingFromAStreamOfTheSubscriptionCreatedAgain(boolean ordered) {
         PubSubService.MessageListener earlier = () -> { };
         PubSubService.MessageListener current = () -> { };
         service.registerMessageListener(SUBSCRIPTION, earlier);
         service.deleteSubscription(SUBSCRIPTION);
-        create(false);
+        create(ordered);
         service.registerMessageListener(SUBSCRIPTION, current);
         publish("new");
 
-        GcpException ended = assertThrows(GcpException.class, () -> pullFor(earlier));
-
-        assertEquals("NOT_FOUND", ended.getGcpStatus());
         assertEquals(1, pullFor(current).size());
+        GcpException ended = assertThrows(GcpException.class, () -> pullFor(earlier));
+        assertEquals("NOT_FOUND", ended.getGcpStatus());
     }
 
     @ParameterizedTest

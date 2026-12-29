@@ -256,6 +256,28 @@ class PubSubTopicSchemaServiceTest {
     }
 
     @Test
+    void deadLetterKeepsTheSchemaNameOfItsSourceTopic() {
+        String source = PARENT + "/topics/source";
+        String deadLetters = PARENT + "/subscriptions/dead-letters";
+        String deadRevision = schemas.create(PARENT, "names", AVRO, record(NAME, ABBR)).revisionId();
+        create(new Values(OTHER_SCHEMA, "JSON", "", ""));
+        service.createSubscription(deadLetters, TOPIC, 10);
+        service.createTopic(source, null, null, null, new Values(SCHEMA, "JSON", r1, r1));
+        service.createSubscription(SUBSCRIPTION, source, 60, null, false, null, null, null,
+                null, null, null, TOPIC, 5, false, false);
+        service.publish(source, messages(ALASKA));
+
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            service.modifyAckDeadline(SUBSCRIPTION,
+                    List.of(service.pull(SUBSCRIPTION, 1).getFirst().getAckId()), 0);
+        }
+
+        Map<String, String> attributes = attributes(service.pull(deadLetters, 10)).getFirst();
+        assertEquals(SCHEMA, attributes.get("googclient_schemaname"));
+        assertEquals(deadRevision, attributes.get("googclient_schemarevisionid"));
+    }
+
+    @Test
     void publishToATopicWithoutSettingsAddsNothing() {
         service.createTopic(TOPIC);
         subscribe();

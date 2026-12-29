@@ -115,6 +115,20 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     @Override
     public void publish(PublishRequest request, StreamObserver<PublishResponse> responseObserver) {
         LOG.infof("publish topic=%s count=%d", request.getTopic(), request.getMessagesCount());
+        if (service.hasSchemaSettings(request.getTopic())) {
+            // Checking the messages against the revisions of the schema can take long.
+            GcpGrpcController.respondBlocking(responseObserver, () -> publish(request));
+            return;
+        }
+        try {
+            responseObserver.onNext(publish(request));
+            responseObserver.onCompleted();
+        } catch (Exception e) {
+            GcpGrpcController.grpcError(responseObserver, e);
+        }
+    }
+
+    private PublishResponse publish(PublishRequest request) {
         try {
             int requestSize = request.getSerializedSize();
             if (requestSize > MAX_PUBLISH_REQUEST_BYTES) {
@@ -125,11 +139,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                         + MAX_PUBLISH_REQUEST_BYTES + ".");
             }
             List<String> ids = service.publishRequest(request.getTopic(), request.getMessagesList());
-            responseObserver.onNext(PublishResponse.newBuilder().addAllMessageIds(ids).build());
-            responseObserver.onCompleted();
-        } catch (Exception e) {
+            return PublishResponse.newBuilder().addAllMessageIds(ids).build();
+        } catch (GcpException e) {
             LOG.warnf("publish failed: %s", e.getMessage());
-            GcpGrpcController.grpcError(responseObserver, e);
+            throw e;
         }
     }
 

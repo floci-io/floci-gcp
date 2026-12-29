@@ -403,6 +403,10 @@ public class PubSubService {
         }
     }
 
+    boolean hasSchemaSettings(String topicName) {
+        return topicStore.get(topicName).map(StoredTopic::getSchemaSettings).isPresent();
+    }
+
     /** Returns the schema settings of a topic as a response shows them, or null when the topic has none. */
     public TopicSchemaSettings.Values shownSchemaSettings(StoredTopic topic) {
         return topic.getSchemaSettings() == null ? null : schemaService.shown(topic.getSchemaSettings());

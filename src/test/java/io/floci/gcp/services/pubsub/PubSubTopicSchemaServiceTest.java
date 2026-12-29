@@ -11,6 +11,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.pubsub.TopicSchemaSettings.Values;
+import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
+import io.floci.gcp.services.pubsub.model.StoredTopic;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,7 @@ class PubSubTopicSchemaServiceTest {
     private static final String DELETED_REVISION = "_deleted-schema-revision_";
 
     private final AtomicInteger made = new AtomicInteger();
+    private final InMemoryStorage<String, StoredTopic> topics = new InMemoryStorage<>();
     private PubSubSchemaService schemas;
     private PubSubService service;
     private String r1;
@@ -64,7 +67,7 @@ class PubSubTopicSchemaServiceTest {
         MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
         schemas = new PubSubSchemaService(new InMemoryStorage<>(), clock,
                 () -> String.format("%08x", made.incrementAndGet()));
-        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+        service = new PubSubService(topics, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), null, null,
                 Duration.ZERO, BigQueryExportWriter.NONE, schemas);
         r1 = schemas.create(PARENT, "states", AVRO, record(NAME, ABBR)).revisionId();
@@ -275,6 +278,25 @@ class PubSubTopicSchemaServiceTest {
         Map<String, String> attributes = attributes(service.pull(deadLetters, 10)).getFirst();
         assertEquals(SCHEMA, attributes.get("googclient_schemaname"));
         assertEquals(deadRevision, attributes.get("googclient_schemarevisionid"));
+    }
+
+    @Test
+    void publishKeepsToTheSettingsItReadWhenAnUpdateClearsThemMeanwhile() {
+        create(json(SCHEMA));
+        subscribe();
+        topics.put(TOPIC, new ClearedAfterOneRead(service.getTopic(TOPIC)));
+
+        publish(ALASKA);
+
+        assertEquals(SCHEMA, service.pull(SUBSCRIPTION, 1).getFirst().getMessage()
+                .getAttributesOrThrow("googclient_schemaname"));
+    }
+
+    @Test
+    void shownSettingsAreTheOnesReadWhenAnUpdateClearsThemMeanwhile() {
+        create(json(SCHEMA));
+
+        assertEquals(json(SCHEMA), service.shownSchemaSettings(new ClearedAfterOneRead(service.getTopic(TOPIC))));
     }
 
     @Test
@@ -687,5 +709,22 @@ class PubSubTopicSchemaServiceTest {
         GcpException thrown = assertThrows(GcpException.class, call::run);
         assertTrue(thrown.getMessage().matches(pattern), thrown.getMessage());
         assertEquals(status, thrown.getGcpStatus());
+    }
+
+    /** A live topic whose settings another thread clears right after the first read. */
+    private static final class ClearedAfterOneRead extends StoredTopic {
+
+        private ClearedAfterOneRead(StoredTopic topic) {
+            super(topic.getName());
+            setCreationId(topic.getCreationId());
+            setSchemaSettings(topic.getSchemaSettings());
+        }
+
+        @Override
+        public StoredSchemaSettings getSchemaSettings() {
+            StoredSchemaSettings settings = super.getSchemaSettings();
+            setSchemaSettings(null);
+            return settings;
+        }
     }
 }

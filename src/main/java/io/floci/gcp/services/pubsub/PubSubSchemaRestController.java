@@ -25,11 +25,9 @@ import jakarta.ws.rs.core.Response;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /** The schema segment of a path is read as sent: Pub/Sub does not decode it, so {@code %40} names no revision. */
 @Path("/v1/projects/{project}")
@@ -40,16 +38,13 @@ public class PubSubSchemaRestController {
 
     private static final String SCHEMA_TYPE = "google.pubsub.v1.Schema.Type";
     private static final String SCHEMA_VIEW = "google.pubsub.v1.SchemaView";
-    private static final String ENCODING = "google.pubsub.v1.Encoding";
     private static final List<String> TYPES = List.of("TYPE_UNSPECIFIED", "PROTOCOL_BUFFER", "AVRO");
     private static final List<String> VIEWS = List.of("SCHEMA_VIEW_UNSPECIFIED", "BASIC", "FULL");
-    private static final List<String> ENCODINGS = List.of("ENCODING_UNSPECIFIED", "JSON", "BINARY");
     private static final String BASIC = "BASIC";
     private static final String FULL = "FULL";
     private static final Set<String> SCHEMA_FIELDS = Set.of("name", "type", "definition", "revisionId",
             "revision_id", "revisionCreateTime", "revision_create_time");
     private static final List<String> SCHEMA_SPEC = List.of("name", "schema");
-    private static final Pattern DIGITS = Pattern.compile("\\+?[0-9]{1,9}");
 
     private final PubSubSchemaService service;
     private final ProjectRegistry projects;
@@ -156,11 +151,12 @@ public class PubSubSchemaRestController {
         Map<?, ?> schema = object(body, "schema");
         String type = schema == null ? null
                 : Objects.requireNonNullElse(type(schema), PubSubSchemaService.TYPE_UNSPECIFIED);
-        String encoding = enumName(value(body, "encoding"), ENCODINGS, "encoding", ENCODING);
+        String encoding = PubSubRestJson.enumName(value(body, "encoding"), PubSubRestJson.ENCODINGS, "encoding",
+                PubSubRestJson.ENCODING);
         service.validateMessage("projects/" + project,
                 projects.canonicalResourceName(text(body, "name", "name")), type,
                 schema == null ? null : definition(schema),
-                encoding == null || encoding.equals(ENCODINGS.getFirst())
+                encoding == null || encoding.equals(PubSubRestJson.ENCODINGS.getFirst())
                         ? null : AvroMessages.Encoding.valueOf(encoding),
                 bytes(value(body, "message")));
         return Response.ok(Map.of()).build();
@@ -191,7 +187,7 @@ public class PubSubSchemaRestController {
     }
 
     private static String view(String view) {
-        return enumName(view, VIEWS, "view", SCHEMA_VIEW);
+        return PubSubRestJson.enumName(view, VIEWS, "view", SCHEMA_VIEW);
     }
 
     private static String type(Map<?, ?> schema) {
@@ -203,7 +199,7 @@ public class PubSubSchemaRestController {
                 }
             }
         }
-        return enumName(value(schema, "type"), TYPES, "schema.type", SCHEMA_TYPE);
+        return PubSubRestJson.enumName(value(schema, "type"), TYPES, "schema.type", SCHEMA_TYPE);
     }
 
     /** The name and the inline schema are one proto oneof, so a body may carry only one of them. */
@@ -243,30 +239,6 @@ public class PubSubSchemaRestController {
         return text(schema, "definition", "schema.definition");
     }
 
-    /**
-     * Reads a proto enum the way the JSON front end does: by name in any case, or by number, also as a string.
-     * A number the enum does not have reads as its first value, and is refused as a string.
-     */
-    private static String enumName(Object value, List<String> names, String path, String protoType) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof String text) {
-            String name = text.toUpperCase(Locale.ROOT);
-            if (names.contains(name)) {
-                return name;
-            }
-            if (DIGITS.matcher(text).matches() && Integer.parseInt(text) < names.size()) {
-                return names.get(Integer.parseInt(text));
-            }
-        } else if (value instanceof Number given && given.doubleValue() == given.intValue()) {
-            int number = given.intValue();
-            return number >= 0 && number < names.size() ? names.get(number) : names.getFirst();
-        }
-        throw GcpException.invalidArgument("Invalid value at '" + path + "' (type.googleapis.com/" + protoType
-                + "), " + literal(value));
-    }
-
     private static String text(Map<?, ?> body, String key, String path) {
         Object value = value(body, key);
         if (value == null) {
@@ -275,7 +247,8 @@ public class PubSubSchemaRestController {
         if (value instanceof String text) {
             return text;
         }
-        throw GcpException.invalidArgument("Invalid value at '" + path + "' (TYPE_STRING), " + literal(value));
+        throw GcpException.invalidArgument("Invalid value at '" + path + "' (TYPE_STRING), "
+                + PubSubRestJson.literal(value));
     }
 
     private static Map<?, ?> object(Map<String, Object> body, String key) {
@@ -284,9 +257,5 @@ public class PubSubSchemaRestController {
 
     private static Object value(Map<?, ?> body, String key) {
         return body == null ? null : body.get(key);
-    }
-
-    private static String literal(Object value) {
-        return value instanceof String ? "\"" + value + "\"" : String.valueOf(value);
     }
 }

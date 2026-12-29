@@ -15,6 +15,7 @@ public class StoredTopic {
     private Map<String, String> labels;
     private String messageRetentionDuration;
     private Map<String, Object> messageStoragePolicy;
+    private StoredSchemaSettings schemaSettings;
 
     public StoredTopic() {}
 
@@ -40,4 +41,7 @@ public class StoredTopic {
     public void setMessageStoragePolicy(Map<String, Object> messageStoragePolicy) {
         this.messageStoragePolicy = messageStoragePolicy;
     }
+
+    public StoredSchemaSettings getSchemaSettings() { return schemaSettings; }
+    public void setSchemaSettings(StoredSchemaSettings schemaSettings) { this.schemaSettings = schemaSettings; }
 }

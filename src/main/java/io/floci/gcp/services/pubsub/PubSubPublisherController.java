@@ -54,7 +54,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
                             ? Durations.toString(request.getMessageRetentionDuration()) : null,
-                    TopicMessageStoragePolicy.toStored(request));
+                    TopicMessageStoragePolicy.toStored(request), TopicSchemaSettings.fromProto(request));
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -115,6 +115,20 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
     @Override
     public void publish(PublishRequest request, StreamObserver<PublishResponse> responseObserver) {
         LOG.infof("publish topic=%s count=%d", request.getTopic(), request.getMessagesCount());
+        if (service.hasSchemaSettings(request.getTopic())) {
+            // Checking the messages against the revisions of the schema can take long.
+            GcpGrpcController.respondBlocking(responseObserver, () -> publish(request));
+            return;
+        }
+        try {
+            responseObserver.onNext(publish(request));
+            responseObserver.onCompleted();
+        } catch (Exception e) {
+            GcpGrpcController.grpcError(responseObserver, e);
+        }
+    }
+
+    private PublishResponse publish(PublishRequest request) {
         try {
             int requestSize = request.getSerializedSize();
             if (requestSize > MAX_PUBLISH_REQUEST_BYTES) {
@@ -125,11 +139,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
                         + MAX_PUBLISH_REQUEST_BYTES + ".");
             }
             List<String> ids = service.publishRequest(request.getTopic(), request.getMessagesList());
-            responseObserver.onNext(PublishResponse.newBuilder().addAllMessageIds(ids).build());
-            responseObserver.onCompleted();
-        } catch (Exception e) {
+            return PublishResponse.newBuilder().addAllMessageIds(ids).build();
+        } catch (GcpException e) {
             LOG.warnf("publish failed: %s", e.getMessage());
-            GcpGrpcController.grpcError(responseObserver, e);
+            throw e;
         }
     }
 
@@ -196,7 +209,7 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         }
     }
 
-    private static Topic buildTopic(StoredTopic stored) {
+    private Topic buildTopic(StoredTopic stored) {
         Topic.Builder builder = Topic.newBuilder().setName(stored.getName());
         if (stored.getLabels() != null) {
             builder.putAllLabels(stored.getLabels());
@@ -212,6 +225,10 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         MessageStoragePolicy storagePolicy = TopicMessageStoragePolicy.toProto(stored.getMessageStoragePolicy());
         if (storagePolicy != null) {
             builder.setMessageStoragePolicy(storagePolicy);
+        }
+        TopicSchemaSettings.Values schemaSettings = service.shownSchemaSettings(stored);
+        if (schemaSettings != null) {
+            builder.setSchemaSettings(TopicSchemaSettings.toProto(schemaSettings));
         }
         return builder.build();
     }

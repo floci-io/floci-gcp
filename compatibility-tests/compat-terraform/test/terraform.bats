@@ -480,6 +480,13 @@ setup() {
     assert_success
 }
 
+@test "Terraform: Pub/Sub topic keeps its schema settings" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/topics/floci-compat-schema-topic"
+    assert_success
+    assert_output --partial 'schemas/floci-compat-schema"'
+    assert_output --partial '"encoding":"JSON"'
+}
+
 # Both google_pubsub_topic_iam_member grants must survive the provider's
 # read-modify-write; a frozen etag would let the second write clobber the first.
 @test "Terraform: Pub/Sub topic IAM policy holds both member grants" {

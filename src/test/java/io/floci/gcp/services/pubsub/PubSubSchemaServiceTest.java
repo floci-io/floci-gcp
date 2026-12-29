@@ -3,6 +3,9 @@ package io.floci.gcp.services.pubsub;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
+import io.floci.gcp.services.pubsub.model.StoredSchema;
+import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
+import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
@@ -480,6 +484,53 @@ class PubSubSchemaServiceTest {
             resumed.countDown();
             thread.join(PATIENCE);
         }
+    }
+
+    @Test
+    void aRecordStoredWithoutRevisionNumbersKeepsTheOrderOfItsRevisions() {
+        InMemoryStorage<String, StoredSchema> store = new InMemoryStorage<>();
+        StoredSchema stored = new StoredSchema(NAME, AVRO);
+        stored.setRevisions(List.of(new StoredSchemaRevision("aaaaaaaa", V1, "2026-01-01T00:00:00Z"),
+                new StoredSchemaRevision("bbbbbbbb", V2, "2026-01-01T00:00:01Z")));
+        store.put(NAME, stored);
+        service = new PubSubSchemaService(store, clock, this::nextId);
+        StoredSchemaSettings last = service.bind("projects/p1/topics/topic1", null,
+                new TopicSchemaSettings.Values(NAME, "JSON", "", "bbbbbbbb"), TopicSchemaSettings.Named.ALL);
+
+        String third = service.commit(NAME, NAME, AVRO, V2).revisionId();
+        service.deleteRevision(NAME + "@bbbbbbbb");
+
+        List<Long> orders =
+                store.get(NAME).orElseThrow().getRevisions().stream().map(StoredSchemaRevision::getOrder).toList();
+        assertEquals(1L, orders.getFirst());
+        assertTrue(orders.getLast() > 2L, orders.toString());
+        assertEquals(new TopicSchemaSettings.Values(NAME, "JSON", "", "_deleted-schema-revision_"),
+                service.shown(last));
+        assertEquals(List.of("aaaaaaaa"),
+                service.revisionsFor(last, List.of("{\"name\": \"Alaska\"}".getBytes(StandardCharsets.UTF_8))));
+        assertRefused("INVALID_ARGUMENT", "You have passed an invalid argument to the service (argument=Last "
+                + "revision: aaaaaaaais older than first revision: " + third + ").",
+                () -> service.bind("projects/p1/topics/topic2", null,
+                        new TopicSchemaSettings.Values(NAME, "JSON", third, "aaaaaaaa"),
+                        TopicSchemaSettings.Named.ALL));
+    }
+
+    @Test
+    void aRevisionMadeAfterARestartSortsAfterTheStoredOnesWhileTheClockStandsStill() {
+        InMemoryStorage<String, StoredSchema> store = new InMemoryStorage<>();
+        service = new PubSubSchemaService(store, clock, this::nextId);
+        service.create(PARENT, "states", AVRO, V1);
+        service.commit(NAME, NAME, AVRO, V2);
+
+        service = new PubSubSchemaService(store, clock, this::nextId);
+        service.commit(NAME, NAME, AVRO, V2);
+        service.create(PARENT, "others", AVRO, V1);
+
+        List<Long> orders = store.scan(key -> true).stream()
+                .sorted(Comparator.comparing(StoredSchema::getName).reversed())
+                .flatMap(schema -> schema.getRevisions().stream()).map(StoredSchemaRevision::getOrder).toList();
+        assertEquals(4, orders.size());
+        assertEquals(orders.stream().sorted().distinct().toList(), orders);
     }
 
     private static void assertRefused(String status, String message, Runnable call) {

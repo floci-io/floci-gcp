@@ -251,6 +251,15 @@ resource "google_pubsub_schema" "compat" {
   })
 }
 
+resource "google_pubsub_topic" "compat_schema" {
+  name = "floci-compat-schema-topic-tofu"
+
+  schema_settings {
+    schema   = google_pubsub_schema.compat.id
+    encoding = "JSON"
+  }
+}
+
 # ── Outputs ───────────────────────────────────────────────────────────────────
 output "key_ring_name" {
   value = google_kms_key_ring.compat.name

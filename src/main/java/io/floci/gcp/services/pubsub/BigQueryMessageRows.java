@@ -30,7 +30,8 @@ final class BigQueryMessageRows {
 
     /**
      * Why the schema does not fit the config, or empty when it does. {@code use_topic_schema} is the same as no
-     * schema, since there are no topic schemas here. Names match without regard to case, as BigQuery does.
+     * schema, since the schema of the topic is not compared here. Names match without regard to case, as BigQuery
+     * does.
      */
     static Optional<String> incompatibility(TableSchema schema, BigQueryExportConfig config) {
         List<TableFieldSchema> columns = schema == null || schema.getFields() == null ? List.of() : schema.getFields();

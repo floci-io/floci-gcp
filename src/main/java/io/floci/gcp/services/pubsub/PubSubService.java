@@ -2058,6 +2058,9 @@ public class PubSubService {
         synchronized (topicLock(sub.getTopic())) {
             String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
+            // A detach or delete changes the stored subscription before it drops the messages. If this still finds the
+            // subscription attached, the copy has all of them.
+            attachedSubscription(subscriptionName);
             Instant now = clock.instant();
             // The snapshot lives 7 days from its oldest unacked message, and GCP refuses one that would expire
             // within the hour (pubsub.proto, Snapshot.expire_time and rpc CreateSnapshot).

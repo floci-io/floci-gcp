@@ -3149,6 +3149,32 @@ class PubSubServiceTest {
         }
     }
 
+    @ParameterizedTest(name = "subscription deleted: {0}")
+    @ValueSource(booleans = {false, true})
+    void snapshotIsRefusedWhenItsSubscriptionIsDetachedOrDeletedBeforeTheMessagesAreCopied(boolean deleted) {
+        InterleavingStore<StoredTopic> store = new InterleavingStore<>();
+        service.shutdownExecutors();
+        topicStore = store;
+        service = newService(PUSH_TIMEOUT);
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("unacked");
+        // The create has found the subscription attached and has not copied its messages yet.
+        store.afterNextGet = () -> {
+            if (deleted) {
+                service.deleteSubscription(SUB);
+            } else {
+                service.detachSubscription(SUB);
+            }
+        };
+
+        GcpException refused = refusal(() -> service.createSnapshot(SNAPSHOT, SUB, null));
+
+        assertNull(store.afterNextGet);
+        assertEquals(deleted ? "NOT_FOUND" : "FAILED_PRECONDITION", refused.getGcpStatus());
+        assertTrue(service.listSnapshots("p1").isEmpty());
+    }
+
     @Test
     void messagePublishedWhileItsTopicIsDeletedAndCreatedAgainGoesToTheDeletedTopic() {
         InterleavingStore<StoredTopic> store = new InterleavingStore<>();

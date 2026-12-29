@@ -6,6 +6,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -301,6 +302,53 @@ class ComputeRouterIntegrationTest extends ComputeTestSupport {
     private static Map<String, Object> secondary(String range) {
         return Map.of("name", "regions/us-central1/subnetworks/a", "sourceIpRangesToNat", List.of("LIST_OF_SECONDARY_IP_RANGES"),
                 "secondaryIpRangeNames", List.of(range));
+    }
+
+    @Test
+    void aSecondaryRangeAGatewayListsStaysOnItsSubnet() throws Exception {
+        String root = network();
+        String subnet = root + REGION + "/subnetworks/a";
+        done(root, withRanges(root, "a", 30, "pods", "services"));
+        subnet(root, "twin", "us-central1", "net", "10.77.0.0/24");
+        List<Map<String, Object>> both = get(subnet).getList("secondaryIpRanges");
+        List<Map<String, Object>> pods = both.subList(0, 1);
+        done(root, router(root, "r", Map.of("nats", List.of(listed("nat", ranges("twin", "ALL_IP_RANGES")), listed("nat2", secondary("pods"))))));
+
+        done(root, secondaries(subnet, pods));
+        assertEquals(pods, get(subnet).getList("secondaryIpRanges"));
+        failsLater(root, secondaries(subnet, List.of()), "compute.subnetworks.patch", 400, "RESOURCE_IN_USE_BY_ANOTHER_RESOURCE",
+                "The subnetwork resource '" + project(root) + REGION + "/subnetworks/a' is already being used by '" + project(root) + REGION
+                        + "/nats/r-Nat'");
+        assertEquals(pods, get(subnet).getList("secondaryIpRanges"));
+
+        done(root, given().delete(root + REGION + "/routers/r"));
+        done(root, secondaries(subnet, List.of()));
+        assertNull(get(subnet).get("secondaryIpRanges"));
+    }
+
+    @Test
+    void aRangeWithTheSameNameOnAnotherSubnetCanGo() throws Exception {
+        String root = network();
+        done(root, withRanges(root, "a", 30, "pods"));
+        done(root, router(root, "r", Map.of("nats", List.of(listed("nat", secondary("pods"))))));
+        done(root, withRanges(root, "twin", 40, "pods"));
+        String twin = root + REGION + "/subnetworks/twin";
+        done(root, secondaries(twin, List.of()));
+        assertNull(get(twin).get("secondaryIpRanges"));
+    }
+
+    private Response withRanges(String root, String name, int block, String... ranges) {
+        List<Map<String, Object>> secondary = new ArrayList<>();
+        for (String range : ranges) {
+            secondary.add(Map.of("rangeName", range, "ipCidrRange", "10." + (block + secondary.size() + 1) + ".0.0/24"));
+        }
+        return post(root + REGION + "/subnetworks", Map.of("name", name, "network", "global/networks/net",
+                "ipCidrRange", "10." + block + ".0.0/24", "secondaryIpRanges", secondary));
+    }
+
+    private Response secondaries(String subnet, List<Map<String, Object>> ranges) {
+        return given().contentType("application/json")
+                .body(Map.of("fingerprint", get(subnet).getString("fingerprint"), "secondaryIpRanges", ranges)).patch(subnet);
     }
 
     @Test

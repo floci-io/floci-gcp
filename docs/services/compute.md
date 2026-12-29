@@ -107,6 +107,7 @@ replaces `nats`; `update` replaces both. The network cannot change. `bgp` takes 
 subnets or a list, NAT rules, port allocation, timeouts and `logConfig`. A subnet range
 can use one gateway only, across all routers of the network in the region. Reserved
 addresses are `IN_USE` while a gateway uses or drains them, and cannot be deleted then.
+A secondary range that a gateway lists by name cannot be removed from its subnet.
 
 No traffic is translated, no routes are exchanged and nothing is logged, so the status
 methods never report automatic addresses or VM port mappings. Router interfaces, BGP

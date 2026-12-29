@@ -213,11 +213,12 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                 throw invalidValue("resource.secondaryIpRanges[" + i + "].ipCidrRange", value, "Existing secondary range cannot be modified: " + value + ".");
             }
         }
-        if (!added.isEmpty() && kept.size() < current.size()) {
-            List<ObjectNode> removed = current.stream().filter(o -> !kept.contains(o)).toList();
+        List<ObjectNode> removed = current.stream().filter(o -> !kept.contains(o)).toList();
+        if (!added.isEmpty() && !removed.isEmpty()) {
             throw invalidValue("resource.secondaryIpRanges", "", "Cannot add and remove secondary IP ranges in the same request. Added ranges: "
                     + ranges(added) + ". Removed ranges: " + ranges(removed) + ".");
         }
+        ComputeNatGateways.requireUnlisted(c, r, removed.stream().map(o -> JsonNodes.text(o.path("rangeName"))).toList());
         ArrayNode result = r.putArray("secondaryIpRanges");
         kept.forEach(result::add);
         for (ObjectNode range : added) {

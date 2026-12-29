@@ -279,7 +279,10 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
     }
 
-    /** Fails the operation when a range overlaps a subnet or reserved range of the subnet's network, or a peer's subnet. */
+    /**
+     * Fails the operation when a range overlaps a subnet or reserved range of the subnet's network, or a peer's subnet, or
+     * holds the whole destination of one of the network's static routes.
+     */
     private static void requireFree(ComputeService.Context c, ObjectNode subnet, String range) {
         ObjectNode network = c.require(JsonNodes.text(subnet.path("network")));
         for (ObjectNode reserved : ComputePeeringRanges.reserved(c, network)) {
@@ -304,6 +307,9 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                             + JsonNodes.text(other.path("name")) + "' in region '" + region.substring(region.lastIndexOf('/') + 1) + "'.");
                 }
             }
+        }
+        if (!JsonNodes.asBoolean(subnet.path("allowSubnetCidrRoutesOverlap"))) {
+            ComputeRouteResources.requireNoneInside(c, subnet.path("network"), range);
         }
     }
 

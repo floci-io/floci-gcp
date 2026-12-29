@@ -266,7 +266,7 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         String root = networks();
         ok(root, peer(root, "a", "to-b", "b"));
         ok(root, route(root, "over", "10.20.0.0/25"));
-        ok(root, subnet(root, "a", "same", "10.20.0.0/24"));
+        ok(root, subnet(root, "a", "same", "10.20.0.128/25"));
     }
 
     @Test

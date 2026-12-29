@@ -104,6 +104,18 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         }
     }
 
+    /** A subnet range cannot take in a static route's destination, just as no route can be created inside a subnet range. */
+    static void requireNoneInside(ComputeService.Context c, JsonNode network, String range) {
+        for (ObjectNode route : c.state.resources.values()) {
+            String destination = JsonNodes.text(route.path("destRange"));
+            if (JsonNodes.text(route.path("kind")).equals("compute#route") && route.path("network").equals(network)
+                    && contains(range, destination)) {
+                throw new ComputeOperationFailure("INVALID_USAGE", "The destination range " + destination + " of route "
+                        + JsonNodes.text(route.path("name")) + " hides the subnetwork IP range " + range + ".");
+            }
+        }
+    }
+
     private static void nextHop(ComputeService.Context c, ObjectNode r, List<String> subnets) {
         List<String> hops = NEXT_HOPS.stream().filter(r::has).toList();
         if (hops.size() != 1) {

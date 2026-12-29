@@ -191,4 +191,80 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
         done(root, given().delete(root + "/" + instance));
         assertEquals("NEXT_HOP_INSTANCE_NOT_FOUND", get(root + "/global/routes/vm").getString("warnings[0].code"));
     }
+
+    @Test
+    void subnetsCannotTakeInARoute() throws Exception {
+        String root = network();
+        String subnets = root + "/regions/us-central1/subnetworks";
+        done(root, route(root, "r", "10.90.1.0/24", "nextHopGateway", GATEWAY, "tags", List.of("t")));
+        done(root, route(root, "hop", "10.91.1.0/24", "nextHopIp", "10.10.0.9"));
+        String hides = "The destination range %s of route %s hides the subnetwork IP range %s.";
+        for (String range : List.of("10.90.1.0/24", "10.90.0.0/20")) {
+            failsLater(root, subnet(root, "net", "b", range), "insert", 400, "INVALID_USAGE", String.format(hides, "10.90.1.0/24", "r", range));
+            failsLater(root, subnet(root, "net", "b", "10.95.0.0/24", range), "insert", 400, "INVALID_USAGE",
+                    String.format(hides, "10.90.1.0/24", "r", range));
+            given().get(subnets + "/b").then().statusCode(404);
+        }
+        failsLater(root, subnet(root, "net", "b", "10.91.0.0/16"), "insert", 400, "INVALID_USAGE",
+                String.format(hides, "10.91.1.0/24", "hop", "10.91.0.0/16"));
+
+        Map<String, Object> pods = Map.of("rangeName", "pods", "ipCidrRange", "10.11.0.0/24");
+        failsLater(root, given().contentType("application/json").body(Map.of("fingerprint", get(subnets + "/a").getString("fingerprint"),
+                "secondaryIpRanges", List.of(pods, Map.of("rangeName", "more", "ipCidrRange", "10.90.0.0/20")))).patch(subnets + "/a"),
+                "compute.subnetworks.patch", 400, "INVALID_USAGE", String.format(hides, "10.90.1.0/24", "r", "10.90.0.0/20"));
+        assertEquals(List.of(pods), get(subnets + "/a").getList("secondaryIpRanges"));
+
+        // A subnet inside a route's destination is allowed, and so is any range of another network.
+        done(root, subnet(root, "net", "inside", "10.90.1.0/25"));
+        assertEquals("10.90.1.0/25", get(subnets + "/inside").getString("ipCidrRange"));
+        done(root, post(root + "/global/networks", Map.of("name", "other", "autoCreateSubnetworks", false)));
+        done(root, subnet(root, "other", "free", "10.90.1.0/24"));
+        assertEquals("10.90.1.0/24", get(subnets + "/free").getString("ipCidrRange"));
+    }
+
+    @Test
+    void subnetsCannotGrowOverARoute() throws Exception {
+        String root = network();
+        String subnet = root + "/regions/us-central1/subnetworks/a";
+        done(root, route(root, "r", "10.10.1.0/24", "nextHopGateway", GATEWAY));
+        failsLater(root, post(subnet + "/expandIpCidrRange", Map.of("ipCidrRange", "10.10.0.0/20")), "expandIpCidrRange", 400, "INVALID_USAGE",
+                "The destination range 10.10.1.0/24 of route r hides the subnetwork IP range 10.10.0.0/20.");
+        assertEquals("10.10.0.0/24", get(subnet).getString("ipCidrRange"));
+        done(root, given().delete(root + "/global/routes/r"));
+        done(root, post(subnet + "/expandIpCidrRange", Map.of("ipCidrRange", "10.10.0.0/20")));
+        assertEquals("10.10.0.0/20", get(subnet).getString("ipCidrRange"));
+    }
+
+    /** From the API reference, not recorded: the flag opens subnet changes only, not routes added later. */
+    @Test
+    void aSubnetMayOptIntoTakingInRoutes() throws Exception {
+        String root = network();
+        String open = root + "/regions/us-central1/subnetworks/open";
+        done(root, route(root, "r", "10.90.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "wide", "10.90.16.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "more", "10.92.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "late", "10.93.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "open", "network", "global/networks/net",
+                "ipCidrRange", "10.90.0.0/20", "allowSubnetCidrRoutesOverlap", true,
+                "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", "10.92.0.0/20")))));
+        assertTrue(get(open).getBoolean("allowSubnetCidrRoutesOverlap"));
+        done(root, post(open + "/expandIpCidrRange", Map.of("ipCidrRange", "10.90.0.0/16")));
+        assertEquals("10.90.0.0/16", get(open).getString("ipCidrRange"));
+        done(root, given().contentType("application/json").body(Map.of("fingerprint", get(open).getString("fingerprint"),
+                "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", "10.92.0.0/20"),
+                        Map.of("rangeName", "late", "ipCidrRange", "10.93.0.0/20")))).patch(open));
+
+        failsLater(root, route(root, "inside", "10.90.2.0/24", "nextHopGateway", GATEWAY), "insert", 400, "UNSUPPORTED_OPERATION",
+                "10.90.2.0/24 hides the address space of the network (10.90.0.0/16). Cannot change the routing of packets destined for the network.");
+        failsLater(root, subnet(root, "net", "closed", "10.93.0.0/16"), "insert", 400, "INVALID_USAGE",
+                "Invalid IPCidrRange: 10.93.0.0/16 conflicts with existing subnetwork 'open' in region 'us-central1'.");
+    }
+
+    private Response subnet(String root, String network, String name, String range, String... secondary) {
+        Map<String, Object> body = new HashMap<>(Map.of("name", name, "network", "global/networks/" + network, "ipCidrRange", range));
+        for (String extra : secondary) {
+            body.put("secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", extra)));
+        }
+        return post(root + "/regions/us-central1/subnetworks", body);
+    }
 }

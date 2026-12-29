@@ -457,6 +457,14 @@ setup() {
     assert_output --partial 'floci-compat-sub'
 }
 
+@test "Terraform: Pub/Sub schema created" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema"
+    assert_success
+    assert_output --partial 'floci-compat-schema'
+    assert_output --partial '"type":"AVRO"'
+    assert_output --partial 'post_abbr'
+}
+
 @test "Terraform: Pub/Sub BigQuery subscription is ACTIVE" {
     run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/subscriptions/floci-compat-bq-sub"
     assert_success
@@ -739,6 +747,44 @@ setup() {
         -target=google_compute_router_nat.nat -target=google_compute_route.egress \
         -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
         -var="nat_updated=true" \
+        -input=false -no-color
+    assert_success
+}
+
+@test "Terraform: private services connection and peerings are active and update in place" {
+    network="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/global/networks/floci-compat-nat"
+    result=$(gcp_curl "$network")
+    assert_equal "$(echo "$result" | jq -r '[.peerings[].name] | sort | join(",")')" "floci-compat-nat-to-vpc,servicenetworking-googleapis-com"
+    assert_equal "$(echo "$result" | jq -r '[.peerings[].state] | unique | join(",")')" "ACTIVE"
+
+    run terraform plan -detailed-exitcode \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -input=false -no-color
+    assert_success
+
+    run terraform apply \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -var="connection_updated=true" \
+        -input=false -auto-approve -no-color
+    assert_success
+
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/services/servicenetworking.googleapis.com/connections?network=projects/${FLOCI_PROJECT}/global/networks/floci-compat-nat")
+    assert_equal "$(echo "$result" | jq -r '.connections[0].reservedPeeringRanges | length')" "2"
+    result=$(gcp_curl "$network")
+    assert_equal "$(echo "$result" | jq -r '.peerings[] | select(.name == "floci-compat-nat-to-vpc") | .exportCustomRoutes')" "true"
+
+    run terraform plan -detailed-exitcode \
+        -target=google_service_networking_connection.services \
+        -target=google_compute_network_peering.nat_to_vpc -target=google_compute_network_peering.vpc_to_nat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="network_updated=true" \
+        -var="connection_updated=true" \
         -input=false -no-color
     assert_success
 }

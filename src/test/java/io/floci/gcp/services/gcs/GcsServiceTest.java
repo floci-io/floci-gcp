@@ -2031,7 +2031,7 @@ class GcsServiceTest {
     }
 
     @Test
-    void deleteBucketWithOnlySoftDeletedObjectsPurgesTheirArchivedState() {
+    void deleteBucketWithOnlySoftDeletedObjectsHidesThemFromANewBucket() {
         service.createBucket("bucket", "p1", BASE_URL,
                 Map.of("softDeletePolicy", Map.of("retentionDurationSeconds", "604800")));
         service.putObject("bucket", "obj.txt", "text/plain", new byte[]{1},
@@ -2085,8 +2085,8 @@ class GcsServiceTest {
             objectDeletion.get(5, TimeUnit.SECONDS);
             bucketDeletion.get(5, TimeUnit.SECONDS);
 
-            assertTrue(metadataStore.keys().isEmpty());
-            assertTrue(dataStore.keys().isEmpty());
+            assertTrue(metadataStore.keys().stream().allMatch(key -> key.startsWith("bucket#")));
+            assertTrue(dataStore.keys().stream().allMatch(key -> key.startsWith("bucket#")));
             service.createBucket("bucket", "p1", BASE_URL, Map.of());
             assertTrue(service.listObjects("bucket").isEmpty());
             assertTrue(service.listSoftDeletedObjects("bucket", null).isEmpty());
@@ -2213,8 +2213,8 @@ class GcsServiceTest {
             composition.get(5, TimeUnit.SECONDS);
             deletion.get(5, TimeUnit.SECONDS);
 
-            assertTrue(metadataStore.keys().isEmpty());
-            assertTrue(dataStore.keys().isEmpty());
+            assertTrue(metadataStore.keys().stream().allMatch(key -> key.startsWith("bucket#")));
+            assertTrue(dataStore.keys().stream().allMatch(key -> key.startsWith("bucket#")));
             GcpException ex = assertThrows(GcpException.class, () -> service.getBucket("bucket"));
             assertEquals("NOT_FOUND", ex.getGcpStatus());
         } finally {

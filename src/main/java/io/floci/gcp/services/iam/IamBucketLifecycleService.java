@@ -8,9 +8,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.Map;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -43,8 +43,14 @@ public class IamBucketLifecycleService {
         return iamService.createResourceAndPolicy(policyResource(bucket), initialPolicy, createBucket);
     }
 
-    public boolean deleteBucketIfEmpty(String bucket, BooleanSupplier deleteBucket) {
+    /** {@code deleteBucket} receives the bucket's stored policy, null when it has none. */
+    public boolean deleteBucketIfEmpty(String bucket, Predicate<StoredPolicy> deleteBucket) {
         return iamService.deleteResourceAndPolicyIf(policyResource(bucket), deleteBucket);
+    }
+
+    /** {@code restoreBucket} passes on the policy the bucket was deleted with, null when it had none. */
+    public <T> T restoreBucket(String bucket, Function<Consumer<StoredPolicy>, T> restoreBucket) {
+        return iamService.restoreResourceAndPolicy(policyResource(bucket), restoreBucket);
     }
 
     public <T> T updateBucket(String bucket, Supplier<T> updateBucket) {

@@ -52,9 +52,7 @@ final class ReadRowsAssembler {
                         assertTrue(chunk.hasFamilyName(), "new row without a family");
                         assertTrue(chunk.hasQualifier(), "new row without a qualifier");
                         if (lastKey != null) {
-                            int cmp = ByteString.unsignedLexicographicalComparator()
-                                    .compare(chunk.getRowKey(), lastKey);
-                            assertTrue(reversed ? cmp < 0 : cmp > 0, "row keys out of order");
+                            assertAfter(chunk.getRowKey(), lastKey, reversed, "row keys out of order");
                         }
                         row = Row.newBuilder().setKey(chunk.getRowKey());
                     } else if (!chunk.getRowKey().isEmpty()) {
@@ -67,7 +65,8 @@ final class ReadRowsAssembler {
                     if (chunk.hasQualifier()) {
                         qualifier = chunk.getQualifier().getValue();
                     }
-                    cell = Cell.newBuilder().setTimestampMicros(chunk.getTimestampMicros()).setValue(chunk.getValue());
+                    cell = Cell.newBuilder().setTimestampMicros(chunk.getTimestampMicros()).setValue(chunk.getValue())
+                            .addAllLabels(chunk.getLabelsList());
                     valueSize = chunk.getValueSize();
                     if (valueSize > 0) {
                         assertFalse(chunk.getCommitRow(), "commit with value_size set");
@@ -89,9 +88,22 @@ final class ReadRowsAssembler {
                     row = null;
                 }
             }
+            if (!response.getLastScannedRowKey().isEmpty()) {
+                assertEquals(null, row, "last scanned row key inside a row");
+                if (lastKey != null) {
+                    assertAfter(response.getLastScannedRowKey(), lastKey, reversed,
+                            "last scanned row key out of order");
+                }
+                lastKey = response.getLastScannedRowKey();
+            }
         }
         assertEquals(null, row, "stream ended inside a row");
         return rows;
+    }
+
+    private static void assertAfter(ByteString key, ByteString previous, boolean reversed, String message) {
+        int cmp = ByteString.unsignedLexicographicalComparator().compare(key, previous);
+        assertTrue(reversed ? cmp < 0 : cmp > 0, message);
     }
 
     private static void add(Row.Builder row, String family, ByteString qualifier, Cell cell) {

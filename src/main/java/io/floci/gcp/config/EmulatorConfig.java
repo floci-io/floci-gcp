@@ -245,6 +245,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         BillingBudgetsServiceConfig billingbudgets();
 
+        ServiceNetworkingServiceConfig servicenetworking();
+
         CloudDnsServiceConfig clouddns();
 
         CloudFtpServiceConfig cloudftp();
@@ -331,6 +333,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface CloudBillingServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ServiceNetworkingServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

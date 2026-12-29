@@ -20,6 +20,7 @@ public class GcsBucket {
     private String selfLink;
     private String name;
     private String projectNumber;
+    private String generation;
     private String metageneration = "1";
     private String location;
     private Map<String, Object> customPlacementConfig;
@@ -38,6 +39,9 @@ public class GcsBucket {
     private Map<String, Object> softDeletePolicy;
     private Map<String, Object> iamConfiguration;
     private Boolean defaultEventBasedHold;
+    // Set only on a soft-deleted bucket.
+    private String softDeleteTime;
+    private String hardDeleteTime;
 
     public String getKind() { return kind; }
     public void setKind(String kind) { this.kind = kind; }
@@ -55,6 +59,9 @@ public class GcsBucket {
         return projectId != null ? ProjectNumbers.of(projectId) : projectNumber;
     }
     public void setProjectNumber(String projectNumber) { this.projectNumber = projectNumber; }
+
+    public String getGeneration() { return generation; }
+    public void setGeneration(String generation) { this.generation = generation; }
 
     public String getMetageneration() { return metageneration; }
     public void setMetageneration(String metageneration) { this.metageneration = metageneration; }
@@ -159,6 +166,12 @@ public class GcsBucket {
         }
         this.iamConfiguration = canonical;
     }
+
+    public String getSoftDeleteTime() { return softDeleteTime; }
+    public void setSoftDeleteTime(String softDeleteTime) { this.softDeleteTime = softDeleteTime; }
+
+    public String getHardDeleteTime() { return hardDeleteTime; }
+    public void setHardDeleteTime(String hardDeleteTime) { this.hardDeleteTime = hardDeleteTime; }
 
     public Boolean getDefaultEventBasedHold() { return defaultEventBasedHold; }
     public void setDefaultEventBasedHold(Boolean defaultEventBasedHold) { this.defaultEventBasedHold = defaultEventBasedHold; }

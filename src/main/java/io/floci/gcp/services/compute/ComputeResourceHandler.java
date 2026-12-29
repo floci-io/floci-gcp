@@ -17,6 +17,8 @@ public interface ComputeResourceHandler {
                         ObjectNode input, Map<String, String> query) {
         throw GcpException.unimplemented("Action " + action + " is not implemented for " + context.collection());
     }
+    /** The HTTP method a custom action takes. */
+    default String actionVerb(String action) { return "POST"; }
     /** A read below a resource, such as {@code getRouterStatus}. */
     default ObjectNode read(ComputeService.Context context, ObjectNode resource, String action, Map<String, String> query) {
         throw GcpException.unimplemented("Unsupported read action: " + action);

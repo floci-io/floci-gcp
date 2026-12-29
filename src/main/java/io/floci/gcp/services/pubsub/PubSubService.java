@@ -147,6 +147,7 @@ public class PubSubService {
     private final GrpcServerManager grpcServerManager;
     private final IamService iamService;
     private final IamCredentialsService iamCredentialsService;
+    private final PubSubSchemaService schemaService;
     private final HttpClient httpClient;
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
@@ -168,13 +169,15 @@ public class PubSubService {
     @Inject
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
-            IamCredentialsService iamCredentialsService, Instance<PubSubBigQueryWriter> bigQueryWriters) {
+            IamCredentialsService iamCredentialsService, PubSubSchemaService schemaService,
+            Instance<PubSubBigQueryWriter> bigQueryWriters) {
         this.bigQueryWriter = bigQueryWriters::get;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.schemaService = schemaService;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
@@ -259,6 +262,7 @@ public class PubSubService {
         this.snapshotStore = snapshotStore;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.schemaService = null;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = pushRetryExecutor;
@@ -293,11 +297,14 @@ public class PubSubService {
                 .storageKey("pubsub")
                 .protocol(ServiceProtocol.GRPC)
                 .resourceClasses(PubSubPublisherController.class, PubSubSubscriberController.class,
-                        PubSubRestController.class)
+                        PubSubSchemaController.class, PubSubRestController.class,
+                        PubSubSchemaRestController.class)
                 .api("pubsub.googleapis.com", "Cloud Pub/Sub API")
+                .usageAdapter(new PubSubServiceUsageAdapter())
                 .build());
         grpcServerManager.bind(new PubSubPublisherController(this));
         grpcServerManager.bind(new PubSubSubscriberController(this));
+        grpcServerManager.bind(new PubSubSchemaController(schemaService));
         registerPolicyResolvers();
         leaseExpiryExecutor.scheduleWithFixedDelay(this::expireLeasesSafely,
                 LEASE_EXPIRY_INTERVAL.toMillis(), LEASE_EXPIRY_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);

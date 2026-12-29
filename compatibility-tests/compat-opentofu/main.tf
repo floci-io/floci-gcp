@@ -238,6 +238,19 @@ resource "google_pubsub_subscription_iam_member" "subscriber" {
   member       = "serviceAccount:${google_service_account.compat.email}"
 }
 
+resource "google_pubsub_schema" "compat" {
+  name = "floci-compat-schema-tofu"
+  type = "AVRO"
+  definition = jsonencode({
+    type = "record"
+    name = "State"
+    fields = [
+      { name = "name", type = "string" },
+      { name = "post_abbr", type = "string" },
+    ]
+  })
+}
+
 # ── Outputs ───────────────────────────────────────────────────────────────────
 output "key_ring_name" {
   value = google_kms_key_ring.compat.name
@@ -681,4 +694,33 @@ resource "google_compute_route" "egress" {
   next_hop_gateway = "default-internet-gateway"
   priority         = 900
   tags             = ["egress"]
+}
+
+# ── Private services access and network peering ───────────────────────────────
+resource "google_compute_global_address" "services" {
+  count         = 2
+  name          = "floci-compat-services-tofu-${count.index}"
+  network       = google_compute_network.nat.id
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 20
+}
+
+resource "google_service_networking_connection" "services" {
+  network                 = google_compute_network.nat.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = slice(google_compute_global_address.services[*].name, 0, var.connection_updated ? 2 : 1)
+}
+
+resource "google_compute_network_peering" "nat_to_vpc" {
+  name                 = "floci-compat-nat-to-vpc-tofu"
+  network              = google_compute_network.nat.self_link
+  peer_network         = google_compute_network.vpc.self_link
+  export_custom_routes = var.connection_updated
+}
+
+resource "google_compute_network_peering" "vpc_to_nat" {
+  name         = "floci-compat-vpc-to-nat-tofu"
+  network      = google_compute_network.vpc.self_link
+  peer_network = google_compute_network.nat.self_link
 }

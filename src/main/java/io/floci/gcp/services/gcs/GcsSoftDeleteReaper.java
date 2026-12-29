@@ -14,9 +14,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Permanently deletes soft-deleted GCS objects once their {@code hardDeleteTime} passes, so the
+ * Permanently deletes soft-deleted GCS objects and buckets once their {@code hardDeleteTime} passes, so the
  * default seven-day soft delete policy does not hold deleted bytes for the life of the process.
- * Listing and restore already treat an expired object as gone; the sweep reclaims its storage.
+ * Listing and restore already treat an expired one as gone; the sweep reclaims its storage.
  */
 @ApplicationScoped
 public class GcsSoftDeleteReaper {
@@ -63,6 +63,6 @@ public class GcsSoftDeleteReaper {
     }
 
     int sweep(Instant now) {
-        return gcsService.purgeExpiredSoftDeletedObjects(now);
+        return gcsService.purgeExpiredSoftDeletedObjects(now) + gcsService.purgeExpiredSoftDeletedBuckets(now);
     }
 }

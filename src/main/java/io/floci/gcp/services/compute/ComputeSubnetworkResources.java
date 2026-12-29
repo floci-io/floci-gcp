@@ -280,9 +280,22 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
     }
 
-    /** Fails the operation when a range overlaps any primary or secondary range already in the subnet's network. */
+    /** Fails the operation when a range overlaps a subnet or reserved range of the subnet's network, or a peer's subnet. */
     private static void requireFree(ComputeService.Context c, ObjectNode subnet, String range) {
-        for (ObjectNode other : subnets(c, c.require(JsonNodes.text(subnet.path("network"))))) {
+        ObjectNode network = c.require(JsonNodes.text(subnet.path("network")));
+        for (ObjectNode reserved : ComputePeeringRanges.reserved(c, network)) {
+            String taken = ComputePeeringRanges.range(reserved);
+            if (overlap(range, taken)) {
+                throw new ComputeOperationFailure("INVALID_USAGE", "Invalid IPCidrRange: " + range + " conflicts with reserved IP range '" + taken + "'.");
+            }
+        }
+        for (ComputeNetworkPeerings.PeerRange peer : ComputeNetworkPeerings.activeRanges(c, network)) {
+            if (overlap(range, peer.range())) {
+                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", "New subnetwork IP range (" + range
+                        + ") overlaps with an active peer network (" + peer.peering() + ").");
+            }
+        }
+        for (ObjectNode other : subnets(c, network)) {
             List<String> used = new ArrayList<>(ranges(objectArray(other, "secondaryIpRanges")));
             if (other.has("ipCidrRange")) { used.add(JsonNodes.text(other.path("ipCidrRange"))); }
             for (String taken : used) {
@@ -295,7 +308,7 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
     }
 
-    private static List<ObjectNode> subnets(ComputeService.Context c, ObjectNode network) {
+    static List<ObjectNode> subnets(ComputeService.Context c, ObjectNode network) {
         return c.state.resources.values().stream().filter(s -> JsonNodes.text(s.path("kind")).equals("compute#subnetwork")
                 && s.path("network").equals(network.path("selfLink"))).toList();
     }
@@ -330,7 +343,7 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
 
     private static int prefix(String range) { return Integer.parseInt(range.substring(range.indexOf('/') + 1)); }
 
-    private static boolean overlap(String a, String b) {
+    static boolean overlap(String a, String b) {
         long[] first = cidr(a), second = cidr(b);
         return first[0] <= second[1] && second[0] <= first[1];
     }

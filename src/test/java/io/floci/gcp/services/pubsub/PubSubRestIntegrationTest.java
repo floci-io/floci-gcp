@@ -2733,6 +2733,17 @@ class PubSubRestIntegrationTest {
                 .body("detached", equalTo(true));
         given().when().get(base + "/topics/events/subscriptions").then().statusCode(200)
                 .body("$", anEmptyMap());
+        Map<String, String> bodies = Map.of(
+                "detach", "{}",
+                "pull", "{\"maxMessages\": 1}",
+                "acknowledge", "{\"ackIds\": [\"x\"]}",
+                "modifyAckDeadline", "{\"ackIds\": [\"x\"], \"ackDeadlineSeconds\": 10}",
+                "seek", "{\"time\": \"2026-01-01T00:00:00Z\"}");
+        bodies.forEach((method, body) -> given().urlEncodingEnabled(false).contentType("application/json").body(body)
+                .when().post(base + "/subscriptions/reader:" + method)
+                .then().statusCode(400)
+                .body("error.status", equalTo("FAILED_PRECONDITION"))
+                .body("error.message", equalTo("This method is not supported on detached subscriptions.")));
         given().urlEncodingEnabled(false)
                 .when().post(base + "/subscriptions/missing:detach")
                 .then().statusCode(404).body("error.status", equalTo("NOT_FOUND"));

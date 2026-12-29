@@ -476,6 +476,12 @@ On a subscription of a deleted topic, `CreateSnapshot` is `FAILED_PRECONDITION` 
 
 A subscription that an older release stored stays on the topic with its name until that topic is deleted.
 
+## Detached Subscriptions
+
+`DetachSubscription` drops the messages of a subscription for good. After it, `Pull`, `StreamingPull`, `Acknowledge`,
+`ModifyAckDeadline`, `Seek`, `CreateSnapshot` and a second `DetachSubscription` are `FAILED_PRECONDITION`. Get, update,
+`ModifyPushConfig` and delete still work.
+
 ## Subscription Expiration Policy
 
 A subscription created without an `expirationPolicy` gets a TTL of 31 days, and get and list return it.
@@ -516,8 +522,8 @@ redelivery after a seek starts counting its attempts again from one.
 
 A snapshot expires 7 days after the oldest unacknowledged message it captured (7 days after creation
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
-hour away. Seeking to an expired snapshot returns `NOT_FOUND`, to a snapshot of another topic
-`FAILED_PRECONDITION`, and seeking a detached subscription `FAILED_PRECONDITION`.
+hour away. Seeking to an expired snapshot returns `NOT_FOUND`, and to a snapshot of another topic
+`FAILED_PRECONDITION`.
 
 `CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
 names it `{subscription ID}-{16 hex digits}`.

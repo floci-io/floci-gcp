@@ -590,6 +590,17 @@ public class PubSubService {
         return sub;
     }
 
+    private StoredSubscription attachedSubscription(String name) {
+        return requireAttached(getSubscription(name));
+    }
+
+    private static StoredSubscription requireAttached(StoredSubscription subscription) {
+        if (subscription.isDetached()) {
+            throw GcpException.failedPrecondition("This method is not supported on detached subscriptions.");
+        }
+        return subscription;
+    }
+
     public StoredSubscription getSubscription(String name) {
         LOG.debugf("getSubscription name=%s", name);
         requireSubscriptionName(name);
@@ -1179,8 +1190,7 @@ public class PubSubService {
     public void detachSubscription(String name) {
         LOG.infof("detachSubscription name=%s", name);
         requireSubscriptionName(name);
-        StoredSubscription sub = subStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
+        StoredSubscription sub = attachedSubscription(name);
         if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
             throw GcpException.notFound("Topic not found: " + sub.getTopic());
         }
@@ -1530,6 +1540,7 @@ public class PubSubService {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
             return GcpException.notFound("Subscription not found: " + subName);
         });
+        requireAttached(sub);
         int ackDeadlineSeconds = streamAckDeadlineSeconds > 0
                 ? Math.clamp(streamAckDeadlineSeconds, MIN_STREAM_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS)
                 : sub.getAckDeadlineSeconds();
@@ -1686,7 +1697,7 @@ public class PubSubService {
     Runnable acknowledgeWithoutNotification(String subName, List<String> ackIds) {
         requireSubscriptionName(subName);
         requireAckIds(ackIds);
-        getSubscription(subName);
+        attachedSubscription(subName);
         AckId.requireOf(subName, ackIds);
         return applyAcks(subName, ackIds);
     }
@@ -1719,7 +1730,7 @@ public class PubSubService {
     public void modifyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
         requireSubscriptionName(subName);
         requireAckIds(ackIds);
-        getSubscription(subName);
+        attachedSubscription(subName);
         requireAckDeadlineInRange(ackDeadlineSeconds);
         AckId.requireOf(subName, ackIds);
         applyAckDeadline(subName, ackIds, ackDeadlineSeconds).run();
@@ -2039,7 +2050,7 @@ public class PubSubService {
         if (named && snapshotStore.get(snapshotName).isPresent()) {
             throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
         }
-        StoredSubscription sub = getSubscription(subscriptionName);
+        StoredSubscription sub = attachedSubscription(subscriptionName);
         if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
             throw GcpException.failedPrecondition("The operation could not be completed because the requested"
                     + " subscription is attached to a deleted topic.");
@@ -2047,6 +2058,9 @@ public class PubSubService {
         synchronized (topicLock(sub.getTopic())) {
             String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
+            // A detach or delete changes the stored subscription before it drops the messages. If this still finds the
+            // subscription attached, the copy has all of them.
+            attachedSubscription(subscriptionName);
             Instant now = clock.instant();
             // The snapshot lives 7 days from its oldest unacked message, and GCP refuses one that would expire
             // within the hour (pubsub.proto, Snapshot.expire_time and rpc CreateSnapshot).
@@ -2144,10 +2158,7 @@ public class PubSubService {
 
     public void seek(String subscriptionName, String snapshotName, Timestamp time) {
         LOG.infof("seek subscription=%s snapshot=%s time=%s", subscriptionName, snapshotName, describe(time));
-        StoredSubscription sub = getSubscription(subscriptionName);
-        if (sub.isDetached()) {
-            throw GcpException.failedPrecondition("Subscription " + subscriptionName + " is detached");
-        }
+        StoredSubscription sub = attachedSubscription(subscriptionName);
         if (snapshotName != null) {
             StoredSnapshot snapshot = getSnapshot(snapshotName);
             if (!Objects.equals(snapshot.getTopic(), sub.getTopic())

@@ -310,7 +310,8 @@ abstract class PubSubIamEnforcementContract {
         publisher.detachSubscription(request);
         assertTrue(service.getSubscription(subscription).isDetached());
         given().urlEncodingEnabled(false).header("Authorization", credential)
-                .post("/v1/" + subscription + ":detach").then().statusCode(200);
+                .post("/v1/" + subscription + ":detach")
+                .then().statusCode(400).body("error.status", equalTo("FAILED_PRECONDITION"));
     }
 
     @Test

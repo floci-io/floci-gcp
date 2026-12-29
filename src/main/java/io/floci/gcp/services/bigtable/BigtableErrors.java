@@ -1,10 +1,12 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.protobuf.ByteString;
 import io.floci.gcp.core.common.GcpException;
 
 /**
  * Every Bigtable error in one place. Codes follow the protos and AIP-193; messages follow Google's Bigtable
- * emulator where its code matches. Errors a live Bigtable session settled (2026-12-13) use its code and message.
+ * emulator where its code matches. Errors that live Bigtable sessions settled (2026-12-13, 2026-12-22) use their code
+ * and message.
  */
 final class BigtableErrors {
 
@@ -47,6 +49,21 @@ final class BigtableErrors {
 
     static GcpException failedPrecondition(String message) {
         return GcpException.failedPrecondition(message);
+    }
+
+    /**
+     * Bigtable's error for a row whose cells, as the read returns them, pass the 256 MiB row read limit. {@code read}
+     * names what is read, such as {@code table 'projects/p/instances/i/tables/t'}; like Bigtable, the message rounds
+     * the size to the nearest MiB.
+     */
+    static GcpException rowTooLarge(String read, ByteString rowKey, long bytes) {
+        return GcpException.failedPrecondition("Error while reading " + read + " : Read returned "
+                + Math.round(bytes / (double) (1 << 20)) + "MiB from row '" + rowKey.toStringUtf8()
+                + "' which exceeds the limit of 256MiB."
+                + " Make sure you are setting an appropriate request filter to retrieve only recent versions and only"
+                + " the columns you want. If columns are accumulating more versions than you need to read, you can"
+                + " also create a garbage collection policy:"
+                + " https://cloud.google.com/bigtable/docs/configuring-garbage-collection#versions");
     }
 
     static GcpException unimplemented(String message) {

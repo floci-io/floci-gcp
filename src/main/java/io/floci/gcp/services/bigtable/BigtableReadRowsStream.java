@@ -29,6 +29,9 @@ import java.util.Map;
  * <p>A row the filter leaves without cells is not sent. When the client accepts {@code last_scanned_row_key}, a
  * response that carries only that key tells it how far the scan got past such rows: after a run of them that ends
  * the stream, and every {@link #SCANNED_ROWS_PER_REPORT} of them.
+ *
+ * <p>A row whose cells, as the read returns them, pass Bigtable's 256 MiB row read limit fails the read, with or
+ * without a filter.
  */
 final class BigtableReadRowsStream implements Runnable {
 
@@ -37,6 +40,7 @@ final class BigtableReadRowsStream implements Runnable {
     static final int SCANNED_ROWS_PER_REPORT = 1000;
 
     private final ServerCallStreamObserver<ReadRowsResponse> observer;
+    private final String read;
     private final Iterator<Map.Entry<String, byte[]>> rows;
     private final int prefixLength;
     private final long rowsLimit;
@@ -54,16 +58,18 @@ final class BigtableReadRowsStream implements Runnable {
     private volatile boolean done;
 
     /**
+     * @param read what the read limit's error says is read, such as {@code table 'projects/p/instances/i/tables/t'}
      * @param rows the rows to send, keyed by row-store key
      * @param prefixLength the length of the row-store key prefix in front of the hex row key
      * @param rowsLimit the most rows to send; 0 for no limit
      * @param filter the row filter; null passes every cell
      * @param reportLastScanned whether the client accepts {@code last_scanned_row_key} responses
      */
-    BigtableReadRowsStream(ServerCallStreamObserver<ReadRowsResponse> observer,
+    BigtableReadRowsStream(ServerCallStreamObserver<ReadRowsResponse> observer, String read,
             Iterator<Map.Entry<String, byte[]>> rows, int prefixLength, long rowsLimit, boolean requestStats,
             BigtableFilter filter, boolean reportLastScanned) {
         this.observer = observer;
+        this.read = read;
         this.rows = rows;
         this.prefixLength = prefixLength;
         this.rowsLimit = rowsLimit;
@@ -183,6 +189,10 @@ final class BigtableReadRowsStream implements Runnable {
             lastScanned = rowKey;
             scannedSinceReport++;
             return true;
+        }
+        long bytes = BigtableFilter.outputBytes(cells);
+        if (bytes > BigtableFilter.MAX_ROW_OUTPUT_BYTES) {
+            throw BigtableErrors.rowTooLarge(read, rowKey, bytes);
         }
         lastScanned = null;
         scannedSinceReport = 0;

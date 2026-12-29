@@ -66,6 +66,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -1712,25 +1713,26 @@ public class GcsService {
      * soft-deleted, and objects.restore reaches them again. The generation does not change.
      */
     public GcsBucket restoreBucket(String name, String generation) {
-        // A soft-deleted record never changes, so its policy can be read before the locks are held;
-        // the record itself is looked up again under them.
-        StoredPolicy policy = requireSoftDeletedBucket(name, generation).getIamPolicy();
         if (bucketLifecycleService == null) {
-            return restoreBucketUncoordinated(name, generation, () -> { });
+            return restoreBucketUncoordinated(name, generation, policy -> { });
         }
-        return bucketLifecycleService.restoreBucket(name, policy,
+        return bucketLifecycleService.restoreBucket(name,
                 establishPolicy -> restoreBucketUncoordinated(name, generation, establishPolicy));
     }
 
-    private GcsBucket restoreBucketUncoordinated(String name, String generation, Runnable establishPolicy) {
+    private GcsBucket restoreBucketUncoordinated(String name, String generation,
+            Consumer<StoredPolicy> establishPolicy) {
         synchronized (bucketLock(name)) {
-            GcsBucket deleted = requireSoftDeletedBucket(name, generation).getBucket();
+            // Read under the locks: a bucket restored and deleted again has a new record, with the
+            // policy it had then, under the same key.
+            SoftDeletedBucket record = requireSoftDeletedBucket(name, generation);
+            GcsBucket deleted = record.getBucket();
             if (bucketStore.get(name).isPresent()) {
                 throw GcpException.alreadyExists("Bucket " + name
                         + " cannot be restored because a live bucket with the same name exists.")
                         .withReason("conflict");
             }
-            establishPolicy.run();
+            establishPolicy.accept(record.getIamPolicy());
             String key = softDeletedBucketKey(name, generation);
             // A copy, so a reader holding the soft-deleted record does not see it change.
             GcsBucket restored = copyBucket(deleted);

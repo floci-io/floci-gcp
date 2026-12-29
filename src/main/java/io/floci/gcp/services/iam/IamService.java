@@ -473,14 +473,15 @@ public class IamService {
 
     /**
      * Restores a deleted resource and the policy it had, etag included, as one lifecycle transition.
-     * The policy was accepted when it was set, so it is stored back without being validated again.
+     * The resource callback passes the policy to the supplied transition, null for none, so it can be
+     * read under the lock that guards the deleted resource. The policy was accepted when it was set,
+     * so it is stored back without being validated again.
      */
-    public <T> T restoreResourceAndPolicy(String resource, StoredPolicy policy,
-            Function<Runnable, T> restoreResource) {
+    public <T> T restoreResourceAndPolicy(String resource, Function<Consumer<StoredPolicy>, T> restoreResource) {
         String key = policyKey(resource);
         synchronized (policyLock(key)) {
             Optional<StoredPolicy> previousPolicy = policyStore.get(key);
-            return restoreResource.apply(() -> {
+            return restoreResource.apply(policy -> {
                 try {
                     if (policy == null) {
                         policyStore.delete(key);

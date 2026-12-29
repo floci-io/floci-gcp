@@ -11,6 +11,8 @@ import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;
 import io.floci.gcp.services.gcs.model.SoftDeletedBucket;
 import io.floci.gcp.services.gcs.model.StoredAcl;
+import io.floci.gcp.services.iam.IamBucketLifecycleService;
+import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -30,6 +32,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -388,6 +394,73 @@ class GcsBucketSoftDeleteServiceTest {
                     directory.resolve(name + ".json"), type, Duration.ofMinutes(10).toMillis());
             storage.load();
             return storage;
+        }
+    }
+
+    @Test
+    void restoreOvertakenByAnotherRestoreAndDeleteBringsBackTheLatestPolicy() {
+        PolicyLifecycle lifecycle = new PolicyLifecycle();
+        gcs = new GcsService(buckets, deletedBuckets, objects, data, acls, uploads, PROJECT, lifecycle);
+        String generation = create().getGeneration();
+        lifecycle.live = policy("before");
+        gcs.deleteBucket(BUCKET);
+        lifecycle.beforeNextRestoreLocks = () -> {
+            gcs.restoreBucket(BUCKET, generation);
+            assertEquals("before", lifecycle.live.getEtag());
+            lifecycle.live = policy("after");
+            gcs.deleteBucket(BUCKET);
+        };
+
+        gcs.restoreBucket(BUCKET, generation);
+
+        assertEquals("after", lifecycle.live.getEtag());
+    }
+
+    private static StoredPolicy policy(String etag) {
+        StoredPolicy policy = new StoredPolicy();
+        policy.setEtag(etag);
+        return policy;
+    }
+
+    /** Holds one bucket's IAM policy, and can run other requests before a restore takes its locks. */
+    private static final class PolicyLifecycle extends IamBucketLifecycleService {
+
+        private StoredPolicy live;
+        private Runnable beforeNextRestoreLocks = () -> { };
+
+        PolicyLifecycle() {
+            super(null, null);
+        }
+
+        @Override
+        public void registerBucketResolver(Consumer<String> requireBucketExists) {
+        }
+
+        @Override
+        public <T> T createBucket(String bucket, String authorization, Function<Runnable, T> createBucket) {
+            return createBucket.apply(() -> live = null);
+        }
+
+        @Override
+        public <T> T updateBucket(String bucket, Supplier<T> updateBucket) {
+            return updateBucket.get();
+        }
+
+        @Override
+        public boolean deleteBucketIfEmpty(String bucket, Predicate<StoredPolicy> deleteBucket) {
+            boolean deleted = deleteBucket.test(live);
+            if (deleted) {
+                live = null;
+            }
+            return deleted;
+        }
+
+        @Override
+        public <T> T restoreBucket(String bucket, Function<Consumer<StoredPolicy>, T> restoreBucket) {
+            Runnable competitors = beforeNextRestoreLocks;
+            beforeNextRestoreLocks = () -> { };
+            competitors.run();
+            return restoreBucket.apply(policy -> live = policy);
         }
     }
 

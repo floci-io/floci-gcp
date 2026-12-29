@@ -74,6 +74,28 @@ A destination inside a subnet range fails the operation. Any other route also ke
 network from being deleted. Routes are stored, not applied: they never change where
 an instance's traffic goes.
 
+### Network peering
+
+`networks` supports `addPeering`, `updatePeering`, `removePeering` and `listPeeringRoutes`.
+A peering is `INACTIVE` until the other network has one back, then both are `ACTIVE`.
+`connectionStatus` shows the routes the two sides agree on, for example custom routes that
+one side exports and the other imports.
+
+An active peering adds a route for each subnet range of the peer. Subnets of the two
+networks cannot overlap, and a static route cannot go inside a peer's subnet. Deleting a
+network removes its peerings too. Both networks must be in the same project, and
+`updateStrategy: CONSENSUS` returns 501. No traffic moves between the networks.
+
+### Reserved ranges for private services access
+
+A global address with `addressType: INTERNAL` and `purpose: VPC_PEERING` reserves a range
+of `/8` to `/30` in a network. Without an `address`, the emulator picks a free private
+range, which is not always the one Google would pick. Subnets, routes and other
+reserved ranges cannot use a reserved range. In an auto mode network the range must
+stay out of `10.128.0.0/9`. [Service Networking](service-networking.md)
+connects the network with it. Other global internal addresses, such as Private Service
+Connect endpoints, are not implemented.
+
 ### Cloud Router and Cloud NAT
 
 Regional `routers` support insert/get/list/aggregatedList/patch/update/delete,

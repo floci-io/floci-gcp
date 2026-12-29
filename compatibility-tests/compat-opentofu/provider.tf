@@ -52,6 +52,11 @@ variable "nat_updated" {
   default = false
 }
 
+variable "connection_updated" {
+  type    = bool
+  default = false
+}
+
 # Credentials are provided via GOOGLE_OAUTH_ACCESS_TOKEN env var (fake value —
 # floci-gcp ignores auth headers unconditionally).
 #
@@ -85,6 +90,9 @@ provider "google" {
   service_usage_custom_endpoint    = "${var.endpoint}/v1/"
   resource_manager_custom_endpoint = "${var.endpoint}/v1/"
   cloud_billing_custom_endpoint    = "${var.endpoint}/v1/"
+
+  # Private services access. The connection also looks its project up in Resource Manager.
+  service_networking_custom_endpoint = "${var.endpoint}/v1/"
 
   # Cloud DNS keeps its real /dns/v1/ base path.
   dns_custom_endpoint = "${var.endpoint}/dns/v1/"

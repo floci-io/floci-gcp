@@ -10,6 +10,7 @@ import com.google.protobuf.UnsafeByteOperations;
 
 import java.io.IOException;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -91,6 +92,13 @@ final class BigtableRow {
                 families.remove(family);
             }
         }
+    }
+
+    /** The column's newest cell as timestamp and value, or null. */
+    Map.Entry<Long, ByteString> latestCell(String family, ByteString qualifier) {
+        TreeMap<ByteString, TreeMap<Long, ByteString>> columns = families.get(family);
+        TreeMap<Long, ByteString> cells = columns == null ? null : columns.get(qualifier);
+        return cells == null ? null : cells.firstEntry();
     }
 
     /** Whether the row had a cell in any of the families. */

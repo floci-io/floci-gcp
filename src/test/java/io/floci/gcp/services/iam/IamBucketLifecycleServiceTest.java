@@ -40,7 +40,7 @@ class IamBucketLifecycleServiceTest {
         CountDownLatch allowDeleteToFinish = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            Future<Boolean> deletion = executor.submit(() -> lifecycleService.deleteBucketIfEmpty(BUCKET, () -> {
+            Future<Boolean> deletion = executor.submit(() -> lifecycleService.deleteBucketIfEmpty(BUCKET, policy -> {
                 bucketExists.set(false);
                 bucketDeleted.countDown();
                 await(allowDeleteToFinish);
@@ -85,7 +85,7 @@ class IamBucketLifecycleServiceTest {
             AtomicReference<Thread> deleter = new AtomicReference<>();
             Future<Boolean> deletion = executor.submit(() -> {
                 deleter.set(Thread.currentThread());
-                return lifecycleService.deleteBucketIfEmpty(BUCKET, () -> {
+                return lifecycleService.deleteBucketIfEmpty(BUCKET, policy -> {
                     bucketExists.set(false);
                     return true;
                 });

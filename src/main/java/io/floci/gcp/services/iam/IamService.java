@@ -60,9 +60,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -471,6 +471,32 @@ public class IamService {
         }
     }
 
+    /**
+     * Restores a deleted resource and the policy it had, etag included, as one lifecycle transition.
+     * The resource callback passes the policy to the supplied transition, null for none, so it can be
+     * read under the lock that guards the deleted resource. The policy was accepted when it was set,
+     * so it is stored back without being validated again.
+     */
+    public <T> T restoreResourceAndPolicy(String resource, Function<Consumer<StoredPolicy>, T> restoreResource) {
+        String key = policyKey(resource);
+        synchronized (policyLock(key)) {
+            Optional<StoredPolicy> previousPolicy = policyStore.get(key);
+            return restoreResource.apply(policy -> {
+                try {
+                    if (policy == null) {
+                        policyStore.delete(key);
+                    } else {
+                        policyStore.put(key, policy.copy());
+                    }
+                    policyStore.checkpoint();
+                } catch (RuntimeException | Error failure) {
+                    rollbackPolicyCreation(key, previousPolicy, failure);
+                    throw failure;
+                }
+            });
+        }
+    }
+
     private void establishInitialPolicy(String resource, String key, StoredPolicy initialPolicy,
             Optional<StoredPolicy> previousPolicy) {
         try {
@@ -524,11 +550,15 @@ public class IamService {
         }
     }
 
-    /** Deletes the policy only when the owning service actually deletes the resource. */
-    public boolean deleteResourceAndPolicyIf(String resource, BooleanSupplier deleteResource) {
+    /**
+     * Deletes the policy only when the owning service actually deletes the resource.
+     * {@code deleteResource} receives the stored policy, or null, so a service that can restore the
+     * resource keeps it.
+     */
+    public boolean deleteResourceAndPolicyIf(String resource, Predicate<StoredPolicy> deleteResource) {
         String key = policyKey(resource);
         synchronized (policyLock(key)) {
-            if (!deleteResource.getAsBoolean()) {
+            if (!deleteResource.test(policyStore.get(key).orElse(null))) {
                 return false;
             }
             policyStore.delete(key);

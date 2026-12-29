@@ -95,7 +95,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_GCS_ENABLED` | `true` | Cloud Storage (GCS) |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable or streaming upload session is dropped (defaults to the real GCS seven-day session window) |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | How often abandoned upload sessions are swept; `0` disables the sweeper |
-| `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
+| `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects and buckets past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
 | `FLOCI_GCP_SERVICES_PUBSUB_ENABLED` | `true` | Pub/Sub |
 | `FLOCI_GCP_SERVICES_PUBSUB_STREAM_DELIVERY_DELAY` | `10ms` | How long after Publish a message stays out of StreamingPull. `0` delivers it at once |
 | `FLOCI_GCP_SERVICES_FIRESTORE_ENABLED` | `true` | Firestore |
@@ -141,6 +141,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_RESOURCEMANAGER_ENABLED` | `true` | Cloud Resource Manager v1 projects API |
 | `FLOCI_GCP_SERVICES_CLOUDBILLING_ENABLED` | `true` | Cloud Billing stub (project billing info) |
 | `FLOCI_GCP_SERVICES_BILLINGBUDGETS_ENABLED` | `true` | Cloud Billing Budget API (budgets under a billing account) |
+| `FLOCI_GCP_SERVICES_SERVICENETWORKING_ENABLED` | `true` | Service Networking API (private services access connections) |
 | `FLOCI_GCP_SERVICES_CLOUDDNS_ENABLED` | `true` | Cloud DNS API (managed zones, record sets and changes) |
 | `FLOCI_GCP_SERVICES_CLOUDFTP_ENABLED` | `true` | Cloud FTP API (SFTP servers and users, control plane only) |
 | `FLOCI_GCP_SERVICES_FIREBASEAUTH_ENABLED` | `true` | Firebase Auth (Identity Platform) |

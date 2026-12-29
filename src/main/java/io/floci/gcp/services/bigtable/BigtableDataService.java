@@ -1,6 +1,11 @@
 package io.floci.gcp.services.bigtable;
 
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.v2.Cell;
+import com.google.bigtable.v2.CheckAndMutateRowRequest;
+import com.google.bigtable.v2.CheckAndMutateRowResponse;
+import com.google.bigtable.v2.Column;
+import com.google.bigtable.v2.Family;
 import com.google.bigtable.v2.FeatureFlags;
 import com.google.bigtable.v2.MutateRowRequest;
 import com.google.bigtable.v2.MutateRowResponse;
@@ -9,9 +14,12 @@ import com.google.bigtable.v2.MutateRowsResponse;
 import com.google.bigtable.v2.Mutation;
 import com.google.bigtable.v2.PingAndWarmRequest;
 import com.google.bigtable.v2.PingAndWarmResponse;
+import com.google.bigtable.v2.ReadModifyWriteRowRequest;
+import com.google.bigtable.v2.ReadModifyWriteRowResponse;
+import com.google.bigtable.v2.ReadModifyWriteRule;
 import com.google.bigtable.v2.ReadRowsRequest;
 import com.google.bigtable.v2.ReadRowsResponse;
-import com.google.bigtable.v2.RowFilter;
+import com.google.bigtable.v2.Row;
 import com.google.bigtable.v2.SampleRowKeysRequest;
 import com.google.bigtable.v2.SampleRowKeysResponse;
 import com.google.protobuf.ByteString;
@@ -19,12 +27,14 @@ import com.google.protobuf.CodedOutputStream;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.bigtable.BigtableFilter.FilterCell;
 import io.floci.gcp.services.bigtable.model.StoredTable;
 import io.grpc.stub.ServerCallStreamObserver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -33,6 +43,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.TreeMap;
 import java.util.concurrent.locks.Lock;
 
 /**
@@ -48,6 +59,8 @@ public class BigtableDataService {
 
     static final int MAX_MUTATIONS = 100_000;
     static final int MAX_ROW_KEY_BYTES = 4096;
+    /** Bigtable's hard limit on a cell value, which {@code data.proto} gives as 100MiB. */
+    static final int MAX_CELL_VALUE_BYTES = 100 << 20;
     static final int MAX_READ_ROWS_REQUEST_BYTES = 512 << 10;
     static final int MAX_MUTATE_ROWS_RESPONSE_BYTES = 1 << 20;
     /** Roughly how many bytes of rows SampleRowKeys puts between two samples. */
@@ -164,16 +177,15 @@ public class BigtableDataService {
             throw BigtableErrors.unimplemented("Client doesn't support reverse scans yet");
         }
         checkReadRequest(request);
-        if (request.hasFilter() && request.getFilter().getFilterCase() != RowFilter.FilterCase.PASS_ALL_FILTER) {
-            throw BigtableErrors.unimplemented("Row filters are not supported yet");
-        }
+        BigtableFilter filter = request.hasFilter() ? BigtableFilter.compile(request.getFilter()) : null;
         StoredTable table = tables.requireTable(name);
         List<BigtableRowSet.Interval> intervals = BigtableRowSet.plan(request.getRows());
         Iterator<Map.Entry<String, byte[]>> selected = BigtableRowSet.rows(rows.rows(table),
                 BigtableRowStore.prefix(table), intervals, request.getReversed());
         return new BigtableReadRowsStream(observer, selected, BigtableRowStore.prefix(table).length(),
                 request.getRowsLimit(),
-                request.getRequestStatsView() == ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL);
+                request.getRequestStatsView() == ReadRowsRequest.RequestStatsView.REQUEST_STATS_FULL,
+                filter, features.getLastScannedRowResponses());
     }
 
     /**
@@ -225,6 +237,107 @@ public class BigtableDataService {
         }
         samples.add(sample(range.end() == null ? "" : range.end(), offset));
         return samples;
+    }
+
+    /**
+     * Applies the true or the false mutations, depending on whether the predicate filter outputs any cell of the
+     * row (without a predicate: whether the row has any cell). Predicate and mutations run atomically on the row.
+     */
+    public CheckAndMutateRowResponse checkAndMutateRow(CheckAndMutateRowRequest request) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        if (request.getTrueMutationsCount() + request.getFalseMutationsCount() == 0) {
+            throw BigtableErrors.invalidArgument("No true_mutations or false_mutations provided");
+        }
+        // The limit applies to each branch on its own.
+        for (int count : new int[] {request.getTrueMutationsCount(), request.getFalseMutationsCount()}) {
+            if (count > MAX_MUTATIONS) {
+                throw BigtableErrors.invalidArgument("Too many mutations: " + count + ", at most " + MAX_MUTATIONS);
+            }
+        }
+        BigtableFilter predicate = request.hasPredicateFilter()
+                ? BigtableFilter.compile(request.getPredicateFilter()) : null;
+        Lock lock = locks.table(name).readLock();
+        lock.lock();
+        try {
+            StoredTable table = tables.requireTable(name);
+            Table schema = BigtableTableService.schemaOf(table);
+            checkRowKey(request.getRowKey());
+            request.getTrueMutationsList().forEach(mutation -> checkMutation(schema, mutation));
+            request.getFalseMutationsList().forEach(mutation -> checkMutation(schema, mutation));
+            String key = BigtableRowStore.key(table, request.getRowKey());
+            synchronized (locks.row(key)) {
+                byte[] stored = rows.get(table, key);
+                List<FilterCell> cells = stored == null ? List.of() : BigtableFilter.cells(BigtableRow.parse(stored));
+                boolean matched = predicate == null
+                        ? !cells.isEmpty() : predicate.matches(request.getRowKey(), cells);
+                List<Mutation> mutations = matched ? request.getTrueMutationsList() : request.getFalseMutationsList();
+                if (!mutations.isEmpty()) {
+                    writeRow(table, schema, key, stored, mutations, serverTimestamp(schema.getGranularity()));
+                }
+                return CheckAndMutateRowResponse.newBuilder().setPredicateMatched(matched).build();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Applies the rules in order, each seeing the results of the ones before, and answers with the new cells. A new
+     * cell's timestamp is the server time, or the column's latest timestamp when that is later.
+     */
+    public ReadModifyWriteRowResponse readModifyWriteRow(ReadModifyWriteRowRequest request) {
+        String name = dataTableName(request.getTableName(), request.getAuthorizedViewName(), "");
+        if (request.getRulesCount() == 0) {
+            throw BigtableErrors.invalidArgument("No rules provided");
+        }
+        if (request.getRulesCount() > MAX_MUTATIONS) {
+            throw BigtableErrors.invalidArgument("Too many rules: " + request.getRulesCount() + ", at most "
+                    + MAX_MUTATIONS);
+        }
+        Lock lock = locks.table(name).readLock();
+        lock.lock();
+        try {
+            StoredTable table = tables.requireTable(name);
+            Table schema = BigtableTableService.schemaOf(table);
+            checkRowKey(request.getRowKey());
+            for (ReadModifyWriteRule rule : request.getRulesList()) {
+                requireFamily(schema, rule.getFamilyName());
+                if (rule.getRuleCase() == ReadModifyWriteRule.RuleCase.RULE_NOT_SET) {
+                    throw BigtableErrors.invalidArgument("Rule sets neither append_value nor increment_amount");
+                }
+            }
+            long now = serverTimestamp(schema.getGranularity());
+            String key = BigtableRowStore.key(table, request.getRowKey());
+            synchronized (locks.row(key)) {
+                BigtableRow row = BigtableRow.decode(rows.get(table, key));
+                TreeMap<String, TreeMap<ByteString, Cell>> written = new TreeMap<>();
+                for (ReadModifyWriteRule rule : request.getRulesList()) {
+                    String family = rule.getFamilyName();
+                    ByteString qualifier = rule.getColumnQualifier();
+                    Map.Entry<Long, ByteString> latest = row.latestCell(family, qualifier);
+                    ByteString value = switch (rule.getRuleCase()) {
+                        case APPEND_VALUE -> append(family, qualifier, latest, rule.getAppendValue());
+                        case INCREMENT_AMOUNT -> increment(family, qualifier, latest, rule.getIncrementAmount());
+                        case RULE_NOT_SET -> throw new IllegalStateException("Unchecked rule");
+                    };
+                    long timestamp = latest == null ? now : Math.max(now, latest.getKey());
+                    row.setCell(family, qualifier, timestamp, value);
+                    written.computeIfAbsent(family, f -> new TreeMap<>(ByteString.unsignedLexicographicalComparator()))
+                            .put(qualifier, Cell.newBuilder().setTimestampMicros(timestamp).setValue(value).build());
+                }
+                rows.write(table, key, row.encode());
+                Row.Builder result = Row.newBuilder()
+                        .setKey(request.getRowKey());
+                written.forEach((family, columns) -> {
+                    Family.Builder out = result.addFamiliesBuilder().setName(family);
+                    columns.forEach((qualifier, cell) -> out.addColumns(Column.newBuilder().setQualifier(qualifier)
+                            .addCells(cell)));
+                });
+                return ReadModifyWriteRowResponse.newBuilder().setRow(result).build();
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     public PingAndWarmResponse pingAndWarm(PingAndWarmRequest request) {
@@ -295,16 +408,51 @@ public class BigtableDataService {
         long now = serverTimestamp(schema.getGranularity());
         String key = BigtableRowStore.key(table, rowKey);
         synchronized (locks.row(key)) {
-            byte[] stored = rows.get(table, key);
-            BigtableRow row = BigtableRow.decode(stored);
-            for (Mutation mutation : mutations) {
-                apply(row, mutation, schema.getGranularity(), now);
-            }
-            byte[] encoded = row.encode();
-            if (stored != null || encoded != null) {
-                rows.write(table, key, encoded);
-            }
+            writeRow(table, schema, key, rows.get(table, key), mutations, now);
         }
+    }
+
+    /** Applies checked mutations to the stored row; the caller holds the row's monitor. */
+    private void writeRow(StoredTable table, Table schema, String key, byte[] stored, List<Mutation> mutations,
+            long now) {
+        BigtableRow row = BigtableRow.decode(stored);
+        for (Mutation mutation : mutations) {
+            apply(row, mutation, schema.getGranularity(), now);
+        }
+        byte[] encoded = row.encode();
+        if (stored != null || encoded != null) {
+            rows.write(table, key, encoded);
+        }
+    }
+
+    /** Appends to the latest value; earlier rules of the request have already appended to it. */
+    private static ByteString append(String family, ByteString qualifier, Map.Entry<Long, ByteString> latest,
+            ByteString suffix) {
+        ByteString current = latest == null ? ByteString.EMPTY : latest.getValue();
+        if ((long) current.size() + suffix.size() > MAX_CELL_VALUE_BYTES) {
+            throw BigtableErrors.failedPrecondition("Append produced a cell value above the maximum size of 100MiB"
+                    + " (family=" + family + ", qualifier=" + qualifier.toStringUtf8() + ")");
+        }
+        return current.concat(suffix);
+    }
+
+    /**
+     * The column's latest value plus {@code amount}; a missing or empty value counts as 0, as on Bigtable. Any
+     * other value must be a 64-bit big-endian integer.
+     */
+    private static ByteString increment(String family, ByteString qualifier, Map.Entry<Long, ByteString> latest,
+            long amount) {
+        long current = 0;
+        if (latest != null && !latest.getValue().isEmpty()) {
+            ByteString value = latest.getValue();
+            if (value.size() != Long.BYTES) {
+                throw BigtableErrors.failedPrecondition("Cannot increment value '" + value.toStringUtf8()
+                        + "' (family=" + family + ", qualifier=" + qualifier.toStringUtf8()
+                        + "). The increment operation can only be performed on 64-bit values");
+            }
+            current = ByteBuffer.wrap(value.toByteArray()).getLong();
+        }
+        return ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES).putLong(current + amount).array());
     }
 
     /**

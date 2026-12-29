@@ -29,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -357,6 +358,17 @@ public class ComputeService {
                 || (GLOBAL_AGGREGATED_COLLECTIONS.contains(collection) && key.matches("global" + resource));
     }
 
+    /** Reads this project's networking for another service. */
+    synchronized <T> T inspect(String project, Function<Context, T> read) {
+        return read.apply(context(project, "global/networks", state(project)));
+    }
+    /** Runs another service's change to this project's networking, saved unless it throws. */
+    synchronized <T> T change(String project, Function<Context, T> change) {
+        Context c = context(project, "global/networks", state(project));
+        T result = change.apply(c);
+        save(project, c.state);
+        return result;
+    }
     public synchronized ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query) {
         if (ComputePublicImages.isPublicProject(project)) {
             throw GcpException.permissionDenied("Required 'compute.images.create' permission for 'projects/" + project + "'");
@@ -405,6 +417,7 @@ public class ComputeService {
             kept.sequence = Math.max(kept.sequence, change.context.state.sequence);
             change.context = context(project, change.context.key(), kept);
             change.context.failure = failure.fields();
+            failure.leaveTrace(change.context);
         }
         return operation(change.context, change.resource, change.operationType, requestId, requestKey);
     }
@@ -462,7 +475,7 @@ public class ComputeService {
                 resource.set("labels", body.has("labels") ? body.get("labels") : object());
                 resource.put("labelFingerprint", fingerprint());
                 operationType = "setLabels";
-            } else if (verb.equals("POST") && c.action != null) {
+            } else if (c.action != null && verb.equals(handler.actionVerb(c.action))) {
                 operationType = c.action;
                 change.set(c, resource, operationType);
                 handler.action(c, resource, c.action, body, query);
@@ -879,7 +892,7 @@ public class ComputeService {
             if (node.isString()) { return JsonNodes.text(node).equals(target); }
             if (node.isContainer()) {
                 for (var entry : node.properties()) {
-                    if (Set.of("sourceDisk", "sourceImage", "sourceSnapshot", "nextHopInstance").contains(entry.getKey())) { continue; }
+                    if (Set.of("sourceDisk", "sourceImage", "sourceSnapshot", "nextHopInstance", "peerings").contains(entry.getKey())) { continue; }
                     if (references(entry.getValue(), target)) { return true; }
                 }
                 if (node.isArray()) { for (JsonNode value : node) { if (references(value, target)) { return true; } } }

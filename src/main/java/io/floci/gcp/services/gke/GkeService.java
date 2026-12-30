@@ -83,6 +83,8 @@ public class GkeService implements ContainerTeardown, Resettable {
     /** One lock per cluster keeps its node reconciliation apart from the delete, reset and shutdown that remove its
      * containers, so no agent starts for a cluster that is going away. Taken before {@link #lifecycleLock}. */
     private final Map<String, Object> nodeLocks = new ConcurrentHashMap<>();
+    /** Clusters whose containers are being removed: a pass that holds their lock starts no more agents. */
+    private final Set<String> tearingDown = ConcurrentHashMap.newKeySet();
     /** Apart from the poller: starting agents takes seconds, which would hold up the create operations. */
     private final ScheduledExecutorService nodeReconciler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "gke-node-reconciler");
@@ -271,14 +273,26 @@ public class GkeService implements ContainerTeardown, Resettable {
             return;
         }
         for (StoredCluster cluster : clusterStore.scan(k -> true)) {
-            synchronized (nodeLock(clusterKey(cluster.getProject(), cluster.getLocation(), cluster.getName()))) {
+            tearDown(clusterKey(cluster.getProject(), cluster.getLocation(), cluster.getName()), () -> {
                 try {
                     clusterManager.stopCluster(cluster);
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not remove the containers of GKE cluster {0}: {1}",
                             cluster.getName(), e.getMessage());
                 }
+            });
+        }
+    }
+
+    /** Removes containers of a cluster under its node lock, ending a pass that is starting agents under it. */
+    private void tearDown(String clusterKey, Runnable removal) {
+        tearingDown.add(clusterKey);
+        try {
+            synchronized (nodeLock(clusterKey)) {
+                removal.run();
             }
+        } finally {
+            tearingDown.remove(clusterKey);
         }
     }
 
@@ -306,14 +320,24 @@ public class GkeService implements ContainerTeardown, Resettable {
                 try {
                     clusterStore.get(key)
                             .filter(cluster -> "RUNNING".equals(cluster.getStatus()))
-                            .ifPresent(cluster -> clusterManager.reconcileAgents(cluster, listNodePools(
-                                    cluster.getProject(), cluster.getLocation(), cluster.getName())));
+                            .ifPresent(cluster -> clusterManager.reconcileAgents(cluster, pooledNodes(cluster),
+                                    () -> tearingDown.contains(key)));
                 } catch (RuntimeException e) {
                     LOG.warnv("Could not reconcile the nodes of GKE cluster {0}: {1}",
                             seen.getName(), e.getMessage());
                 }
             }
         }
+    }
+
+    /**
+     * The pools that are to run as agent containers. With node agents off there are none, which also removes the
+     * agents a run with them on left behind.
+     */
+    private List<StoredNodePool> pooledNodes(StoredCluster cluster) {
+        return config.services().gke().nodeAgents()
+                ? listNodePools(cluster.getProject(), cluster.getLocation(), cluster.getName())
+                : List.of();
     }
 
     private void reconcileNodesSoon() {
@@ -451,7 +475,7 @@ public class GkeService implements ContainerTeardown, Resettable {
         String key = clusterKey(project, location, clusterId);
         StoredCluster cluster = clusterStore.get(key)
                 .orElseThrow(() -> GcpException.notFound("Not found: cluster " + clusterId));
-        synchronized (nodeLock(key)) {
+        tearDown(key, () -> {
             if (!mock()) {
                 clusterManager.stopCluster(cluster);
             }
@@ -463,7 +487,7 @@ public class GkeService implements ContainerTeardown, Resettable {
                 operationService.completeOperation(cluster.getCreateOperation(), operationError(Status.Code.CANCELLED,
                         "Cluster " + clusterId + " was deleted before it finished creating"));
             }
-        }
+        });
         return operationService.createOperation(project, location, clusterId, OperationType.DELETE_CLUSTER);
     }
 

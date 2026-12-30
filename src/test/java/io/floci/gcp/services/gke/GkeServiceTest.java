@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -85,6 +88,7 @@ class GkeServiceTest {
         when(config.services()).thenReturn(services);
         when(services.gke()).thenReturn(gkeConfig);
         when(gkeConfig.mock()).thenReturn(true);
+        when(gkeConfig.nodeAgents()).thenReturn(true);
         when(config.baseUrl()).thenReturn("http://localhost:4588");
 
         operationStore = new InMemoryStorage<>();
@@ -134,7 +138,7 @@ class GkeServiceTest {
             reconciling.countDown();
             assertTrue(finish.await(10, TimeUnit.SECONDS));
             return null;
-        }).when(clusterManager).reconcileAgents(any(), any());
+        }).when(clusterManager).reconcileAgents(any(), any(), any());
         Thread reconcile = new Thread(service::reconcileNodes);
         reconcile.start();
         assertTrue(reconciling.await(10, TimeUnit.SECONDS));
@@ -160,7 +164,18 @@ class GkeServiceTest {
 
         service.reconcileNodes();
 
-        verify(clusterManager, never()).reconcileAgents(any(), any());
+        verify(clusterManager, never()).reconcileAgents(any(), any(), any());
+    }
+
+    @Test
+    void withNodeAgentsOffNoPoolAsksForAnAgent() {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        when(gkeConfig.mock()).thenReturn(false);
+        when(gkeConfig.nodeAgents()).thenReturn(false);
+
+        service.reconcileNodes();
+
+        verify(clusterManager).reconcileAgents(any(), eq(List.of()), any());
     }
 
     @Test
@@ -180,7 +195,7 @@ class GkeServiceTest {
         service.setNodePoolSize(PROJECT, LOCATION, "my-cluster", "default-pool", Map.of("nodeCount", 2));
 
         verify(clusterManager, timeout(5000)).reconcileAgents(any(),
-                argThat(pools -> pools.getFirst().getInitialNodeCount() == 2));
+                argThat(pools -> pools.getFirst().getInitialNodeCount() == 2), any());
     }
 
     @Test
@@ -190,13 +205,15 @@ class GkeServiceTest {
         when(gkeConfig.mock()).thenReturn(false);
         CountDownLatch reconciling = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
+        AtomicReference<BooleanSupplier> abandoned = new AtomicReference<>();
         doAnswer(inv -> {
             if ("my-cluster".equals(inv.<StoredCluster>getArgument(0).getName())) {
+                abandoned.set(inv.getArgument(2));
                 reconciling.countDown();
                 assertTrue(finish.await(10, TimeUnit.SECONDS));
             }
             return null;
-        }).when(clusterManager).reconcileAgents(any(), any());
+        }).when(clusterManager).reconcileAgents(any(), any(), any());
         Thread reconcile = new Thread(service::reconcileNodes);
         reconcile.start();
         assertTrue(reconciling.await(10, TimeUnit.SECONDS));
@@ -207,6 +224,8 @@ class GkeServiceTest {
         }
 
         verify(clusterManager, never()).stopCluster(any());
+        // The pass learns that a removal waits for it.
+        assertTrue(abandoned.get().getAsBoolean());
         // The lock is per cluster: another one is deleted while my-cluster reconciles.
         service.deleteCluster(PROJECT, LOCATION, "other");
         finish.countDown();
@@ -216,7 +235,7 @@ class GkeServiceTest {
         verify(clusterManager, times(2)).stopCluster(any());
         clearInvocations(clusterManager);
         service.reconcileNodes();
-        verify(clusterManager, never()).reconcileAgents(any(), any());
+        verify(clusterManager, never()).reconcileAgents(any(), any(), any());
     }
 
     @Test

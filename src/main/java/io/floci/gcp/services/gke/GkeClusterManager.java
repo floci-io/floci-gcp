@@ -48,6 +48,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -520,9 +521,10 @@ public class GkeClusterManager {
     /**
      * Brings the cluster's agent containers in line with its node pools: one running agent per pool node. Agents
      * that stopped, that no pool asks for, or whose pool has other labels or taints now are removed with their
-     * Kubernetes nodes, and the missing ones start. Nothing starts while the k3s server is not running.
+     * Kubernetes nodes, and the missing ones start. Nothing starts while the k3s server is not running, or once
+     * {@code abandoned} says that something waits to remove the cluster's containers.
      */
-    void reconcileAgents(StoredCluster cluster, List<StoredNodePool> pools) {
+    void reconcileAgents(StoredCluster cluster, List<StoredNodePool> pools, BooleanSupplier abandoned) {
         Map<String, StoredNodePool> missing = new LinkedHashMap<>();
         for (StoredNodePool pool : pools) {
             for (int index = 0; index < pool.getInitialNodeCount(); index++) {
@@ -563,10 +565,17 @@ public class GkeClusterManager {
         }
         String token = runInNode(cluster, List.of("cat", K3S_NODE_TOKEN_PATH)).trim();
         String serverUrl = "https://" + serverAddress.get() + ":" + K3S_API_SERVER_PORT;
-        // Every missing agent starts before a waiting delete or shutdown gets the cluster's lock, about 0.3 s each.
-        // Check for one between starts if pools grow to dozens of nodes.
-        missing.forEach((node, pool) -> startAgent(
-                cluster, node, pool, agentCmd(pool, node, serverUrl, token), serverNetworks.keySet()));
+        // The server's image, so that a server kept across an upgrade never gets agents of a newer release.
+        String image = lifecycleManager.getDockerClient().inspectContainerCmd(cluster.getContainerId()).exec()
+                .getConfig().getImage();
+        for (Map.Entry<String, StoredNodePool> entry : missing.entrySet()) {
+            if (abandoned.getAsBoolean()) {
+                return;
+            }
+            String node = entry.getKey();
+            startAgent(cluster, node, entry.getValue(), image,
+                    agentCmd(entry.getValue(), node, serverUrl, token), serverNetworks.keySet());
+        }
     }
 
     /**
@@ -587,7 +596,7 @@ public class GkeClusterManager {
      * Starts an agent on the server's networks: Docker's default one, and the configured or detected one the server
      * joined after it. A node that fails to start is logged and left to the next reconciliation.
      */
-    private void startAgent(StoredCluster cluster, String node, StoredNodePool pool, List<String> cmd,
+    private void startAgent(StoredCluster cluster, String node, StoredNodePool pool, String image, List<String> cmd,
                             Set<String> networks) {
         String containerName = serverContainerName(cluster) + "." + node;
         LOG.infov("Starting k3s agent container {0}", containerName);
@@ -597,7 +606,7 @@ public class GkeClusterManager {
         String containerId = null;
         try {
             lifecycleManager.removeWithVolumes(containerName);
-            ContainerSpec spec = containerBuilder.newContainer(config.services().gke().defaultImage())
+            ContainerSpec spec = containerBuilder.newContainer(image)
                     .withName(containerName)
                     .withCmd(cmd)
                     .withLabels(labels)

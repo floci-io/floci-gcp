@@ -204,9 +204,10 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 |---|---|---|
 | `FLOCI_GCP_SERVICES_GKE_MOCK` | `false` | When `true`, emulate the GKE control plane only: no real `k3s` clusters are started |
 | `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:v1.37.2-k3s1` | Image used for spawned k3s control-plane containers |
+| `FLOCI_GCP_SERVICES_GKE_NODE_AGENTS` | `false` | When `true`, run every node of a node pool as its own k3s agent container (see [GKE node pools](../services/gke.md#node-pools)) |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_BASE_PORT` | `6550` | Lowest host port assigned to a cluster's Kubernetes API server |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_MAX_PORT` | `6599` | Highest host port assigned to a cluster's Kubernetes API server |
-| `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | When `true`, leave spawned k3s containers running after floci-gcp shuts down |
+| `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | When `true`, leave spawned k3s containers running after floci-gcp shuts down. With a storage mode other than `memory` they always keep running |
 | `FLOCI_GCP_SERVICES_GKE_ENDPOINT_MODE` | `host` | How the cluster endpoint is advertised to `kubectl`: `host` (a reachable `host:port`) or `network` (the container's network address, for emulator-in-Docker setups) |
 | `FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for GKE/k3s sidecars only |
 | `FLOCI_GCP_SERVICES_COMPUTE_MOCK` | `true` | When `false`, run each Compute Engine instance as a Docker container (see [Compute Engine](../services/compute.md#instance-containers)) |

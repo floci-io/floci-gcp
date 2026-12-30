@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -46,6 +47,7 @@ class GkeClusterManagerNodeTest {
 
     private ContainerLifecycleManager lifecycleManager;
     private DockerClient docker;
+    private ContainerBuilder containerBuilder;
     private ContainerBuilder.Builder builder;
     private InspectContainerResponse server;
     private EmulatorConfig config;
@@ -59,11 +61,12 @@ class GkeClusterManagerNodeTest {
         server = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         when(docker.inspectContainerCmd("server").exec()).thenReturn(server);
+        when(server.getConfig().getImage()).thenReturn("rancher/k3s:server");
         when(server.getNetworkSettings().getNetworks())
                 .thenReturn(Map.of("bridge", new ContainerNetwork().withIpv4Address("172.17.0.10")));
         when(lifecycleManager.exec(anyString(), anyList(), anyList())).thenReturn(new ExecResult(0, "token\n", ""));
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(any())).thenReturn(builder);
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
@@ -74,7 +77,7 @@ class GkeClusterManagerNodeTest {
 
     @Test
     void reconcileStartsOneAgentPerPoolNode() {
-        manager.reconcileAgents(cluster(), List.of(pool("a", 2)));
+        manager.reconcileAgents(cluster(), List.of(pool("a", 2)), () -> false);
 
         verify(lifecycleManager).exec("server", List.of(), List.of("kubectl", "delete", "--ignore-not-found",
                 "--namespace", "kube-system", "node/gke-c1-a-0", "secret/gke-c1-a-0.node-password.k3s",
@@ -82,6 +85,7 @@ class GkeClusterManagerNodeTest {
         verify(builder).withCmd(List.of("agent", "--server", "https://172.17.0.10:6443", "--token", "token",
                 "--node-name", "gke-c1-a-1", "--node-label=cloud.google.com/gke-nodepool=a"));
         verify(lifecycleManager, times(2)).startCreated(any(), any());
+        verify(containerBuilder, times(2)).newContainer("rancher/k3s:server");
         // The next pass finds the agents by their labels.
         ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
         verify(builder, times(2)).withLabels(labels.capture());
@@ -91,12 +95,25 @@ class GkeClusterManagerNodeTest {
     }
 
     @Test
+    void noMoreAgentsStartOnceThePassIsAbandoned() {
+        AtomicBoolean abandoned = new AtomicBoolean();
+        when(lifecycleManager.create(any())).thenAnswer(invocation -> {
+            abandoned.set(true);
+            return "agent";
+        });
+
+        manager.reconcileAgents(cluster(), List.of(pool("a", 3)), abandoned::get);
+
+        verify(lifecycleManager).create(any());
+    }
+
+    @Test
     void reconcileReplacesAnAgentWhosePoolHasOtherLabelsNow() {
         agents(agent("old", "gke-c1-a-0", "running"));
         StoredNodePool pool = pool("a", 1);
         pool.setConfig(Map.of("labels", Map.of("team", "data")));
 
-        manager.reconcileAgents(cluster(), List.of(pool));
+        manager.reconcileAgents(cluster(), List.of(pool), () -> false);
 
         verify(lifecycleManager).removeWithVolumes("old");
         verify(lifecycleManager).startCreated(any(), any());
@@ -117,7 +134,7 @@ class GkeClusterManagerNodeTest {
         agents(agent("keep", "gke-c1-a-0", "running"), agent("stopped", "gke-c1-a-1", "exited"),
                 agent("extra", "gke-c1-gone-0", "running"));
 
-        manager.reconcileAgents(cluster(), List.of(pool("a", 2)));
+        manager.reconcileAgents(cluster(), List.of(pool("a", 2)), () -> false);
 
         // The nodes are deleted first, so a failure leaves the containers for the next pass.
         InOrder order = inOrder(lifecycleManager);
@@ -147,7 +164,7 @@ class GkeClusterManagerNodeTest {
         StoredCluster cluster = cluster();
         cluster.setExtraConfig(Map.of("workloadIdentityConfig", Map.of("workloadPool", "p1.svc.id.goog")));
 
-        manager.reconcileAgents(cluster, List.of(pool("a", 1)));
+        manager.reconcileAgents(cluster, List.of(pool("a", 1)), () -> false);
 
         verify(builder).withCmd(argThat((List<String> cmd) -> cmd.contains("https://172.17.0.10:6443")));
         verify(lifecycleManager).connectToNetwork("agent", "app_default");
@@ -160,7 +177,7 @@ class GkeClusterManagerNodeTest {
     void reconcileOfAConvergedClusterRunsNothingInIt() {
         agents(agent("keep", "gke-c1-a-0", "running"));
 
-        manager.reconcileAgents(cluster(), List.of(pool("a", 1)));
+        manager.reconcileAgents(cluster(), List.of(pool("a", 1)), () -> false);
 
         verify(lifecycleManager, never()).exec(anyString(), anyList(), anyList());
         verify(lifecycleManager, never()).create(any());
@@ -171,7 +188,7 @@ class GkeClusterManagerNodeTest {
         when(server.getNetworkSettings().getNetworks())
                 .thenReturn(Map.of("bridge", new ContainerNetwork().withIpv4Address("")));
 
-        manager.reconcileAgents(cluster(), List.of(pool("a", 1)));
+        manager.reconcileAgents(cluster(), List.of(pool("a", 1)), () -> false);
 
         verify(lifecycleManager, never()).exec(anyString(), anyList(), anyList());
         verify(lifecycleManager, never()).create(any());

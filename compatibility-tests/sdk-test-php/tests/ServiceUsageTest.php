@@ -17,6 +17,7 @@ final class ServiceUsageTest extends CompatTestCase
     public function testServiceIsEnabledAndDisabled(): void
     {
         $client = new ServiceUsageClient(self::emulatorOptions('rest'));
+        // Not the project of the other tests, which would lose Cloud Run when this one disables it.
         $project = 'projects/' . self::uniqueName('php-usage');
         $name = "$project/services/run.googleapis.com";
 

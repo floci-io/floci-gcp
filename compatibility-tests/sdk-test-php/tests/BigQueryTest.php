@@ -60,14 +60,16 @@ final class BigQueryTest extends CompatTestCase
         ]);
         $bucket = $storage->createBucket(self::uniqueName('php-bigquery'));
         $file = $bucket->upload("Ada,36\nBob,17\n", ['name' => 'people.csv']);
+        try {
+            $this->people->runJob($this->people->loadFromStorage($file)->sourceFormat('CSV'));
 
-        $this->people->runJob($this->people->loadFromStorage($file)->sourceFormat('CSV'));
-
-        $this->assertEqualsCanonicalizing(
-            [['name' => 'Ada', 'age' => 36], ['name' => 'Bob', 'age' => 17]],
-            iterator_to_array($this->people->rows(), false),
-        );
-        $file->delete();
-        $bucket->delete();
+            $this->assertEqualsCanonicalizing(
+                [['name' => 'Ada', 'age' => 36], ['name' => 'Bob', 'age' => 17]],
+                iterator_to_array($this->people->rows(), false),
+            );
+        } finally {
+            $file->delete();
+            $bucket->delete();
+        }
     }
 }

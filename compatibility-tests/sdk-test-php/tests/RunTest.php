@@ -34,15 +34,17 @@ final class RunTest extends CompatTestCase
                 'ports' => [new ContainerPort(['container_port' => 80])],
             ])]])]),
         ])), Service::class);
-        $this->assertSame($name, $created->getName());
-        $this->assertStringContainsString($id, $created->getUri());
+        try {
+            $this->assertSame($name, $created->getName());
+            $this->assertStringContainsString($id, $created->getUri());
 
-        $list = $services->listServices(new ListServicesRequest(['parent' => $parent]));
-        $this->assertContains($name, $this->names($list));
-        $list = $revisions->listRevisions(new ListRevisionsRequest(['parent' => $name]));
-        $this->assertSame([$created->getLatestReadyRevision()], $this->names($list));
-
-        $this->waitFor($services->deleteService(new DeleteServiceRequest(['name' => $name])));
+            $list = $services->listServices(new ListServicesRequest(['parent' => $parent]));
+            $this->assertContains($name, $this->names($list));
+            $list = $revisions->listRevisions(new ListRevisionsRequest(['parent' => $name]));
+            $this->assertSame([$created->getLatestReadyRevision()], $this->names($list));
+        } finally {
+            $this->waitFor($services->deleteService(new DeleteServiceRequest(['name' => $name])));
+        }
         $this->assertStatus('NOT_FOUND', fn () => $services->getService(new GetServiceRequest(['name' => $name])));
     }
 }

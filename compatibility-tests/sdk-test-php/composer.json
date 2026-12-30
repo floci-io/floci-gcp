@@ -2,7 +2,7 @@
     "name": "floci-io/floci-gcp-compatibility-tests-php",
     "description": "Google Cloud client libraries for PHP against floci-gcp",
     "type": "project",
-    "license": "Apache-2.0",
+    "license": "MIT",
     "require": {
         "php": "^8.4.1",
         "ext-bcmath": "*",

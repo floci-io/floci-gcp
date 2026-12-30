@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -65,6 +66,7 @@ class DockerRegistryRouteTest {
     private final ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
     private final ServiceUsageGate serviceUsageGate = mock(ServiceUsageGate.class);
     private final List<String> forwarded = new CopyOnWriteArrayList<>();
+    private final List<HttpServer> registryServers = new CopyOnWriteArrayList<>();
     private final CountDownLatch registryRequestClosed = new CountDownLatch(1);
     private final CountDownLatch clientArrived = new CountDownLatch(1);
     private final CountDownLatch clientLeft = new CountDownLatch(1);
@@ -245,6 +247,8 @@ class DockerRegistryRouteTest {
     void refusalsAreRegistryErrors() throws Exception {
         assertError(404, "UNSUPPORTED", send("GET", IMAGE + "referrers/sha256:a", null));
         assertError(400, "NAME_INVALID", send("GET", "/v2/us-docker.pkg.dev/p1/app/manifests/v1", null));
+        assertError(405, "UNSUPPORTED", send("DELETE", IMAGE + "manifests/sha256:a", null));
+        assertError(405, "UNSUPPORTED", send("DELETE", IMAGE + "blobs/sha256:a", null));
 
         when(service.storedImageName(any())).thenThrow(GcpException.notFound("Repository \"app\" not found"));
         assertError(404, "NAME_UNKNOWN", send("POST", IMAGE + "blobs/uploads/", "x".repeat(1_000_000)));
@@ -268,6 +272,22 @@ class DockerRegistryRouteTest {
     void aRegistryThatCannotStartIsUnavailable() throws Exception {
         when(registry.ensureReady()).thenThrow(new IllegalStateException("no Docker"));
         assertError(503, "UNAVAILABLE", send("GET", IMAGE + "tags/list", null));
+    }
+
+    @Test
+    void anUploadCanBeCancelled() throws Exception {
+        assertEquals(204, send("DELETE", IMAGE + "blobs/uploads/id", null).statusCode());
+    }
+
+    @Test
+    void aRegistryThatCannotBeReachedIsAskedAgainNextTime() throws Exception {
+        int closed = listen(request -> { });
+        registryServers.getLast().close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        when(registry.ensureReady()).thenReturn("http://localhost:" + closed);
+
+        assertError(503, "UNAVAILABLE", send("GET", IMAGE + "tags/list", null));
+
+        verify(registry).distrustLastAnswer();
     }
 
     @Test
@@ -299,7 +319,9 @@ class DockerRegistryRouteTest {
             return;
         }
         request.body().onSuccess(body -> {
-            if (request.method() == HttpMethod.PATCH) {
+            if (request.method() == HttpMethod.DELETE) {
+                request.response().setStatusCode(204).end();
+            } else if (request.method() == HttpMethod.PATCH) {
                 request.response().setStatusCode(202).end(String.valueOf(body.length()));
             } else if (request.path().endsWith("sha256:big")) {
                 request.response().putHeader("Content-Length", "3000000");
@@ -322,6 +344,7 @@ class DockerRegistryRouteTest {
 
     private int listen(Handler<HttpServerRequest> handler) throws Exception {
         HttpServer server = vertx.createHttpServer().requestHandler(handler);
+        registryServers.add(server);
         return server.listen(0).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
     }
 

@@ -48,14 +48,17 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Artifact Registry API v1 ({@code artifactregistry.googleapis.com}): Docker-format standard repositories and their
@@ -264,33 +267,39 @@ public class ArtifactRegistryService {
         String registryUrl = registry.ensureReady();
         synchronized (this) {
             String storedName = storedImageName(image);
-            String prefix = image.repository() + DOCKER_IMAGES + escape(image.image()) + "@";
-            String name = prefix + sha256(manifest);
-            boolean isTag = !reference.contains(":");
-            Optional<DockerImage> tagged = dockerImages(prefix).stream()
-                    .filter(other -> isTag && other.getTagsList().contains(reference) && !other.getName().equals(name))
-                    .findFirst();
-            require(tagged.isEmpty() || !requireRepository(image.repository()).getDockerConfig().getImmutableTags(),
-                    "cannot update tag " + reference + ". The repository has enabled tag immutability");
+            String digest = sha256(manifest);
+            String tag = reference.contains(":") ? null : reference;
+            if (tag != null && requireRepository(image.repository()).getDockerConfig().getImmutableTags()) {
+                // The registry knows, while a crash can leave the records without its last push.
+                Optional<String> current = registry.manifestDigest(registryUrl, storedName, tag);
+                require(current.isEmpty() || current.get().equals(digest),
+                        "cannot update tag " + tag + ". The repository has enabled tag immutability");
+            }
             HttpResponse<String> answer =
                     registry.putManifest(registryUrl, storedName, reference, mediaType, manifest);
             if (answer.statusCode() == 201) {
-                tagged.ifPresent(other -> saveDockerImage(withoutTag(other, reference)));
-                recordPush(image, name, isTag ? reference : null, mediaType, manifest);
-                // The registry has it on disk already, and an immutable tag is only protected by its record.
-                dockerImages.checkpoint();
+                recordPush(image, digest, tag, mediaType, manifest);
             }
             return answer;
         }
     }
 
-    private void recordPush(DockerImagePath image, String name, String tag, String mediaType, byte[] manifest) {
+    /** Records a pushed image and moves its tag in one change, so that a list always finds the tag on one image. */
+    private void recordPush(DockerImagePath image, String digest, String tag, String mediaType, byte[] manifest) {
+        String prefix = image.repository() + DOCKER_IMAGES + escape(image.image()) + "@";
+        String name = prefix + digest;
         DockerImage.Builder pushed = dockerImages.get(name).map(ArtifactRegistryService::parseDockerImage)
                 .orElseGet(() -> describe(image, name, mediaType, MAPPER.readTree(manifest))).toBuilder();
+        Map<String, String> changed = new HashMap<>();
         if (tag != null && !pushed.getTagsList().contains(tag)) {
             pushed.addTags(tag);
+            dockerImages(prefix).stream().filter(other -> other.getTagsList().contains(tag))
+                    .forEach(other -> changed.put(other.getName(), updated(withoutTag(other, tag))));
         }
-        saveDockerImage(pushed);
+        changed.put(name, updated(pushed));
+        dockerImages.putAllAtomically(changed);
+        // The registry has it on disk already.
+        dockerImages.checkpoint();
         LOG.infof("push %s", name);
     }
 
@@ -330,12 +339,17 @@ public class ArtifactRegistryService {
 
     /** Only the records: the registry cannot delete a repository, and storedImageName hides what it keeps. */
     private void deleteDockerImages(String repository) {
-        dockerImages.keys().stream().filter(key -> key.startsWith(repository + DOCKER_IMAGES)).toList()
-                .forEach(dockerImages::delete);
+        Set<String> names = dockerImages.keys().stream()
+                .filter(key -> key.startsWith(repository + DOCKER_IMAGES)).collect(Collectors.toSet());
+        if (!names.isEmpty()) {
+            dockerImages.deleteAllAtomically(names);
+            // Before a new repository of the name is on disk, which would take them for its own after a crash.
+            dockerImages.checkpoint();
+        }
     }
 
-    private void saveDockerImage(DockerImage.Builder image) {
-        dockerImages.put(image.getName(), ProtoJson.print(image.setUpdateTime(now())));
+    private static String updated(DockerImage.Builder image) {
+        return ProtoJson.print(image.setUpdateTime(now()));
     }
 
     /** The images whose names start with the prefix, by name. */

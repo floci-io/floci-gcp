@@ -5,6 +5,7 @@ import com.google.devtools.artifactregistry.v1.ListDockerImagesResponse;
 import com.google.longrunning.Operation;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.iam.IamServices;
@@ -22,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -116,7 +118,12 @@ class DockerImagesServiceTest {
     void anImmutableTagKeepsItsImage() {
         service.updateRepository(REPOSITORY, IMMUTABLE, "dockerConfig");
         push(WEB, "v1", manifest("one"));
+        String digest = list(0, null).getDockerImages(0).getName().replaceFirst(".*@", "");
+        when(registry.manifestDigest(anyString(), eq(service.storedImageName(WEB)), eq("v1")))
+                .thenReturn(Optional.of(digest));
         push(WEB, "v1", manifest("one"));
+        // The registry knows the tag even when a crash lost its record.
+        images.clear();
 
         GcpException refused = assertThrows(GcpException.class, () -> push(WEB, "v1", manifest("two")));
 
@@ -125,7 +132,36 @@ class DockerImagesServiceTest {
         verify(registry, never())
                 .putManifest(anyString(), anyString(), eq("v1"), anyString(), eq(bytes(manifest("two"))));
         push(WEB, "v2", manifest("two"));
-        assertEquals(2, list(0, null).getDockerImagesCount());
+        assertEquals(1, list(0, null).getDockerImagesCount());
+    }
+
+    @Test
+    void aTagIsNeverOnNoImageWhileItMoves() {
+        List<Long> tagged = new ArrayList<>();
+        images = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, String value) {
+                super.put(key, value);
+                count();
+            }
+
+            @Override
+            public void apply(StorageBatch<String, String> batch) {
+                super.apply(batch);
+                count();
+            }
+
+            private void count() {
+                tagged.add(scan(key -> true).stream().filter(image -> image.contains("latest")).count());
+            }
+        };
+        service = service(new InMemoryStorage<>());
+        create("{\"format\":\"DOCKER\"}");
+
+        push(WEB, "latest", manifest("one"));
+        push(WEB, "latest", manifest("two"));
+
+        assertEquals(List.of(1L, 1L), tagged);
     }
 
     @Test
@@ -138,9 +174,9 @@ class DockerImagesServiceTest {
             }
 
             @Override
-            public void delete(String key) {
-                writes.add("image deleted");
-                super.delete(key);
+            public void deleteAllAtomically(Set<String> keys) {
+                writes.add("images deleted");
+                super.deleteAllAtomically(keys);
             }
         };
         service = service(new InMemoryStorage<>() {
@@ -155,7 +191,7 @@ class DockerImagesServiceTest {
         push(WEB, "v1", manifest("one"));
         service.deleteRepository(REPOSITORY);
 
-        assertEquals(List.of("images saved", "repository deleted", "image deleted"), writes);
+        assertEquals(List.of("images saved", "repository deleted", "images deleted", "images saved"), writes);
     }
 
     @Test
@@ -248,9 +284,11 @@ class DockerImagesServiceTest {
         Gate gate = new Gate();
         images = new InMemoryStorage<>() {
             @Override
-            public void put(String key, String value) {
-                gate.pass();
-                super.put(key, value);
+            public void apply(StorageBatch<String, String> batch) {
+                if (!batch.puts().isEmpty()) {
+                    gate.pass();
+                }
+                super.apply(batch);
             }
         };
         service = service(new InMemoryStorage<>());

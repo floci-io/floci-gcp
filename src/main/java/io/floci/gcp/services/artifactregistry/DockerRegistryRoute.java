@@ -49,6 +49,7 @@ public class DockerRegistryRoute {
     private static final Pattern IMAGE_REQUEST = Pattern.compile("/v2/(?<name>.+)/"
             + "(?<operation>(?:manifests|blobs)/\\w[\\w.:+=-]*|tags/list|blobs/uploads/[\\w=-]*)");
     private static final String MANIFESTS = "manifests/";
+    private static final String UPLOADS = "blobs/uploads/";
     /** The registry's own limit. */
     private static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final Set<String> NOT_FORWARDED = Set.of("host", "authorization", "expect", "connection",
@@ -119,6 +120,11 @@ public class DockerRegistryRoute {
             return;
         }
         String operation = parts.group("operation");
+        if (request.method() == HttpMethod.DELETE && !operation.startsWith(UPLOADS)) {
+            // Not left to the registry, which can be another image: the record of the image would stay.
+            error(ctx, 405, "UNSUPPORTED", "Images cannot be deleted one by one");
+            return;
+        }
         if (request.method() == HttpMethod.PUT && operation.startsWith(MANIFESTS)) {
             pushManifest(ctx, image.get(), operation.substring(MANIFESTS.length()));
             return;
@@ -188,7 +194,10 @@ public class DockerRegistryRoute {
                         .setPort(registryUrl.getPort())
                         .setURI("/v2/" + stored.name() + "/" + operation + query))
                 .onSuccess(upstream -> forward(ctx, image, operation, stored, upstream))
-                .onFailure(failure -> fail(ctx, failure));
+                .onFailure(failure -> {
+                    registry.distrustLastAnswer();
+                    fail(ctx, failure);
+                });
     }
 
     private void forward(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored,

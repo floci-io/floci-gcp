@@ -63,6 +63,7 @@ class DockerRegistryTest {
     private final ContainerDetector detector = mock(ContainerDetector.class);
     private final DockerClient client = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final AtomicInteger missedAnswers = new AtomicInteger();
+    private final AtomicInteger pings = new AtomicInteger();
     private HttpServer server;
     private DockerRegistry registry;
 
@@ -94,9 +95,50 @@ class DockerRegistryTest {
     void aServingContainerIsKeptWithoutAskingDocker() {
         String url = registry.ensureReady();
 
+        registry.distrustLastAnswer();
         assertEquals(url, registry.ensureReady());
         verify(docker, times(1)).create(any());
         verify(docker, never()).isContainerRunning(anyString());
+    }
+
+    @Test
+    void aRecentAnswerIsTrusted() {
+        registry.ensureReady();
+        int asked = pings.get();
+
+        registry.ensureReady();
+        assertEquals(asked, pings.get());
+
+        registry.distrustLastAnswer();
+        registry.ensureReady();
+        assertEquals(asked + 1, pings.get());
+    }
+
+    @Test
+    void aTagIsLookedUpInTheRegistry() {
+        String url = registry.ensureReady();
+
+        assertEquals(Optional.of("sha256:a"), registry.manifestDigest(url, "p1/app/web", "v1"));
+        assertEquals(Optional.empty(), registry.manifestDigest(url, "p1/app/web", "new"));
+        // Not knowing is not the same as a new tag.
+        assertEquals("UNAVAILABLE", assertThrows(GcpException.class,
+                () -> registry.manifestDigest(url, "p1/app/web", "broken")).getGcpStatus());
+    }
+
+    @Test
+    void aContainerThatNeverAnswersIsRemoved() {
+        missedAnswers.set(Integer.MAX_VALUE);
+        when(docker.startCreated(eq("id"), any())).thenAnswer(call -> {
+            server = serve();
+            // In place of the time a start can take.
+            Thread.currentThread().interrupt();
+            return new ContainerInfo("id", Map.of(5000, new EndpointInfo("localhost", server.getAddress().getPort())));
+        });
+
+        assertThrows(GcpException.class, registry::ensureReady);
+
+        assertTrue(Thread.interrupted(), "the interrupt was lost");
+        verify(docker).removeIfExists("id");
     }
 
     @Test
@@ -134,6 +176,7 @@ class DockerRegistryTest {
     @Test
     void oneMissedAnswerDoesNotReplaceTheContainer() {
         String url = registry.ensureReady();
+        registry.distrustLastAnswer();
         missedAnswers.set(1);
 
         assertEquals(url, registry.ensureReady());
@@ -156,6 +199,7 @@ class DockerRegistryTest {
     @Test
     void anInterruptedRequestLeavesTheContainerAlone() {
         String url = registry.ensureReady();
+        registry.distrustLastAnswer();
 
         Thread.currentThread().interrupt();
         assertThrows(GcpException.class, registry::ensureReady);
@@ -187,6 +231,7 @@ class DockerRegistryTest {
 
         when(detector.isRunningInContainer()).thenReturn(true);
         server.stop(0);
+        registry.distrustLastAnswer();
         registry.ensureReady();
         verify(builder).withExposedPort(5000);
     }
@@ -195,6 +240,8 @@ class DockerRegistryTest {
     void aContainerThatNoLongerAnswersIsReplacedWithItsImages() {
         String url = registry.ensureReady();
         server.stop(0);
+        // As after a request that did not reach it.
+        assertThrows(GcpException.class, () -> registry.manifestDigest(url, "p1/app/web", "v1"));
 
         assertNotEquals(url, registry.ensureReady());
         // Only the first start empties the volume.
@@ -246,7 +293,12 @@ class DockerRegistryTest {
                         + exchange.getRequestBody().readAllBytes().length).getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(201, answer.length);
                 exchange.getResponseBody().write(answer);
+            } else if (exchange.getRequestMethod().equals("HEAD")) {
+                String tag = exchange.getRequestURI().getPath().replaceFirst(".*/", "");
+                exchange.getResponseHeaders().add("Docker-Content-Digest", "sha256:a");
+                exchange.sendResponseHeaders(tag.equals("v1") ? 200 : tag.equals("new") ? 404 : 500, -1);
             } else {
+                pings.incrementAndGet();
                 exchange.sendResponseHeaders(missedAnswers.getAndDecrement() > 0 ? 503 : 200, -1);
             }
             exchange.close();

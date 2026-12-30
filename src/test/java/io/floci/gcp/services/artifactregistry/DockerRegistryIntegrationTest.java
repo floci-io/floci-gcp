@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -34,6 +35,7 @@ class DockerRegistryIntegrationTest {
 
     private static final String REPOSITORIES = "/v1/projects/ar-docker/locations/us-central1/repositories";
     private static final String MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json";
+    private static final String INDEX_TYPE = "application/vnd.oci.image.index.v1+json";
 
     public static class RegistryProfile implements QuarkusTestProfile {
         @Override
@@ -95,7 +97,19 @@ class DockerRegistryIntegrationTest {
 
         // A container that is gone is started again, with the images it had.
         containers.removeIfExists("floci-gcp-ar-docker-it-artifact-registry");
+        // The first request may still trust the container's last answer. Docker tries again.
+        given().when().get(image + "manifests/v1");
         given().accept(MANIFEST_TYPE).when().get(image + "manifests/v1").then().statusCode(200);
+
+        // The registry knows an immutable tag, whether or not it was pushed as an index.
+        given().contentType("application/json").queryParam("updateMask", "dockerConfig")
+                .body("{\"dockerConfig\":{\"immutableTags\":true}}")
+                .when().patch(REPOSITORIES + "/app").then().statusCode(200);
+        String index = "{\"schemaVersion\":2,\"mediaType\":\"" + INDEX_TYPE + "\",\"manifests\":[]}";
+        pushIndex(image, "v1", index).statusCode(400).body("errors[0].code", equalTo("MANIFEST_INVALID"));
+        pushIndex(image, "v2", index).statusCode(201);
+        pushIndex(image, "v2", index).statusCode(201);
+        pushIndex(image, "v2", index + "\n").statusCode(400);
 
         given().when().delete(REPOSITORIES + "/app").then().statusCode(200);
         given().when().get(image + "manifests/v1").then().statusCode(404)
@@ -104,6 +118,11 @@ class DockerRegistryIntegrationTest {
         given().when().get(image + "manifests/v1").then().statusCode(404)
                 .body("errors[0].code", equalTo("MANIFEST_UNKNOWN"));
         given().when().get(REPOSITORIES + "/app/dockerImages").then().statusCode(200).body("dockerImages", nullValue());
+    }
+
+    private static ValidatableResponse pushIndex(String image, String tag, String index) {
+        return given().contentType(INDEX_TYPE).body(index.getBytes(StandardCharsets.UTF_8))
+                .when().put(image + "manifests/" + tag).then();
     }
 
     private static void createRepository() {

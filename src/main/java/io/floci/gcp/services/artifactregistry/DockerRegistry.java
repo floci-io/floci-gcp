@@ -26,6 +26,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Optional;
 
 /**
  * The one {@code registry:2} container that stores the images of every Docker repository. It starts on first use
@@ -46,6 +47,14 @@ public class DockerRegistry implements ContainerTeardown {
     private static final String DATA_PATH = "/var/lib/registry";
     private static final int PORT = 5000;
     private static final Duration PING_TIMEOUT = Duration.ofSeconds(5);
+    /** So that the many requests of a push do not each wait for a ping. */
+    private static final Duration ANSWER_TRUSTED_FOR = Duration.ofSeconds(1);
+    /** Asked without the type of a manifest, the registry answers that there is none. */
+    private static final String MANIFEST_TYPES = String.join(",",
+            "application/vnd.oci.image.index.v1+json",
+            "application/vnd.oci.image.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.list.v2+json",
+            "application/vnd.docker.distribution.manifest.v2+json");
     private static final Duration START_TIMEOUT = Duration.ofSeconds(30);
     private static final long START_POLL_MS = 100;
     private static final String USER = "floci-gcp";
@@ -69,6 +78,15 @@ public class DockerRegistry implements ContainerTeardown {
     private String containerId;
     private String url;
     private boolean stopped;
+    private volatile Answer lastAnswer;
+
+    /** That the registry answered at a URL, and the {@link System#nanoTime} it did. */
+    private record Answer(String url, long time) {
+
+        boolean isRecent() {
+            return System.nanoTime() - time < ANSWER_TRUSTED_FOR.toNanos();
+        }
+    }
 
     @Inject
     public DockerRegistry(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -99,33 +117,67 @@ public class DockerRegistry implements ContainerTeardown {
      * is asked and not Docker, whose own failures must not replace a container that is serving, and asked twice,
      * since replacing one that is only slow would break the transfers it is serving.
      */
-    public synchronized String ensureReady() {
+    public String ensureReady() {
+        Answer last = lastAnswer;
+        return last != null && last.isRecent() ? last.url() : askOrStart();
+    }
+
+    private synchronized String askOrStart() {
         if (stopped) {
             throw GcpException.unavailable("The registry container is shutting down");
+        }
+        // Another request may have asked while this one waited.
+        Answer last = lastAnswer;
+        if (last != null && last.isRecent()) {
+            return last.url();
         }
         if (url == null || !answers(url) && !answers(url)) {
             start();
         }
+        lastAnswer = new Answer(url, System.nanoTime());
         return url;
+    }
+
+    /** Makes the next request ask the registry again, after one that could not reach it. */
+    public void distrustLastAnswer() {
+        lastAnswer = null;
+    }
+
+    /** The digest of the manifest that a tag names, or none for a new tag. */
+    public Optional<String> manifestDigest(String registryUrl, String name, String tag) {
+        HttpResponse<Void> answer = send(HttpRequest.newBuilder(manifestUri(registryUrl, name, tag))
+                .header("Accept", MANIFEST_TYPES)
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()), HttpResponse.BodyHandlers.discarding());
+        return switch (answer.statusCode()) {
+            case 200 -> answer.headers().firstValue("Docker-Content-Digest");
+            case 404 -> Optional.empty();
+            default -> throw GcpException.unavailable("The registry container answered " + answer.statusCode()
+                    + " for the tag " + tag);
+        };
     }
 
     /** Stores a manifest under a tag or its digest, and returns the registry's answer. */
     public HttpResponse<String> putManifest(String registryUrl, String name, String reference, String mediaType,
                                             byte[] manifest) {
-        HttpRequest request = HttpRequest.newBuilder(
-                        URI.create(registryUrl + "/v2/" + name + "/manifests/" + reference))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", authorization)
+        return send(HttpRequest.newBuilder(manifestUri(registryUrl, name, reference))
                 .header("Content-Type", mediaType)
-                .PUT(HttpRequest.BodyPublishers.ofByteArray(manifest))
-                .build();
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(manifest)), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static URI manifestUri(String registryUrl, String name, String reference) {
+        return URI.create(registryUrl + "/v2/" + name + "/manifests/" + reference);
+    }
+
+    private <T> HttpResponse<T> send(HttpRequest.Builder request, HttpResponse.BodyHandler<T> body) {
         try {
-            return http.send(request, HttpResponse.BodyHandlers.ofString());
+            return http.send(request.timeout(Duration.ofSeconds(30)).header("Authorization", authorization).build(),
+                    body);
         } catch (IOException e) {
-            throw GcpException.unavailable("The registry container did not store the manifest: " + e.getMessage());
+            distrustLastAnswer();
+            throw GcpException.unavailable("The registry container did not answer: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw GcpException.unavailable("Interrupted while storing the manifest");
+            throw GcpException.unavailable("Interrupted while waiting for the registry container");
         }
     }
 
@@ -164,20 +216,19 @@ public class DockerRegistry implements ContainerTeardown {
 
         url = null;
         ContainerSpec spec = builder.build();
-        String created = lifecycleManager.create(spec);
-        ContainerInfo container;
+        containerId = lifecycleManager.create(spec);
         try {
-            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), created, HTPASSWD_DIRECTORY,
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, HTPASSWD_DIRECTORY,
                     HTPASSWD_FILE, htpasswd, 0444);
-            container = lifecycleManager.startCreated(created, spec);
+            ContainerInfo container = lifecycleManager.startCreated(containerId, spec);
+            String started = "http://" + container.getEndpoint(PORT);
+            awaitReady(started);
+            url = started;
         } catch (RuntimeException e) {
-            lifecycleManager.removeIfExists(created);
+            // Its ID is kept: a next start must not take the volume for one that an earlier run left.
+            lifecycleManager.removeIfExists(containerId);
             throw e;
         }
-        containerId = created;
-        String started = "http://" + container.getEndpoint(PORT);
-        awaitReady(started);
-        url = started;
         LOG.infof("Registry container is ready at %s", url);
     }
 
@@ -223,6 +274,7 @@ public class DockerRegistry implements ContainerTeardown {
         lifecycleManager.stopAndRemove(containerId, null);
         containerId = null;
         url = null;
+        lastAnswer = null;
         if (ContainerStorageHelper.isNamedVolumeMode(config) && isMemoryMode()) {
             lifecycleManager.removeVolume(volumeName());
         }

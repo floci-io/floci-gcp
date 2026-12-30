@@ -74,20 +74,26 @@ class CloudRunWorkerPoolRuntimeTest {
 
     @Test
     void aRevisionKeepsItsImageWhenTheTagIsPushedAgain() {
-        when(runtimeService.pullAddress("busybox")).thenReturn("busybox@sha256:1", "busybox@sha256:2");
+        Revision second = ONE_REPLICA.revision().toBuilder().setName(POOL + "/revisions/wp-00002-def").build();
+        when(runtimeService.pullAddress("busybox"))
+                .thenReturn("busybox@sha256:1", "busybox@sha256:2", "busybox@sha256:3");
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                 "c1", Map.of()));
 
         runtime.apply(ONE_REPLICA);
         runtime.apply(workers(ONE_REPLICA.revision(), 0));
         runtime.apply(ONE_REPLICA);
-        runtime.apply(workers(ONE_REPLICA.revision().toBuilder().setName(POOL + "/revisions/wp-00002-def").build(), 1));
+        runtime.apply(workers(second, 1));
+        // Back to the first revision, and then a pool that was deleted.
+        runtime.apply(ONE_REPLICA);
+        runtime.apply(workers(null, 0));
+        runtime.apply(ONE_REPLICA);
 
         ArgumentCaptor<Container> containers = ArgumentCaptor.forClass(Container.class);
-        verify(runtimeService, times(3)).buildWorkloadSpec(any(), any(), any(), any(), containers.capture(), any(),
+        verify(runtimeService, times(5)).buildWorkloadSpec(any(), any(), any(), any(), containers.capture(), any(),
                 any(), any());
-        assertEquals(List.of("busybox@sha256:1", "busybox@sha256:1", "busybox@sha256:2"),
-                containers.getAllValues().stream().map(Container::getImage).toList());
+        assertEquals(List.of("busybox@sha256:1", "busybox@sha256:1", "busybox@sha256:2", "busybox@sha256:1",
+                "busybox@sha256:3"), containers.getAllValues().stream().map(Container::getImage).toList());
     }
 
     private static DesiredWorkers workers(Revision revision, int count) {

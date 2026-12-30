@@ -198,7 +198,8 @@ final class SqlDialectTranslator {
 
     private static final Set<String> SHIMMED_FUNCTIONS = Set.of(
             "CAST", "SAFE_CAST", "EXTRACT", "STRUCT", "SAFE_DIVIDE", "IEEE_DIVIDE", "DIV", "IF", "COUNTIF", "CONCAT",
-            "LOGICAL_AND", "LOGICAL_OR", "ARRAY_LENGTH", "ARRAY_REVERSE", "ARRAY_AGG", "ARRAY_CONCAT_AGG", "CONTAINS_SUBSTR",
+            "LOGICAL_AND", "LOGICAL_OR", "ARRAY_LENGTH", "ARRAY_REVERSE", "ARRAY_TO_STRING",
+            "ARRAY_AGG", "ARRAY_CONCAT_AGG", "CONTAINS_SUBSTR",
             "FARM_FINGERPRINT", "APPROX_COUNT_DISTINCT", "BYTE_LENGTH", "TO_HEX", "MD5", "SHA1", "SHA256",
             "LENGTH", "RAND", "INITCAP", "ANY_VALUE",
             "GENERATE_ARRAY", "GENERATE_DATE_ARRAY", "GENERATE_TIMESTAMP_ARRAY", "SPLIT", "FORMAT",
@@ -19514,6 +19515,15 @@ final class SqlDialectTranslator {
             case "LOGICAL_OR" -> "bool_or(" + String.join(", ", a) + ")";
             case "ARRAY_LENGTH" -> "len(" + String.join(", ", a) + ")";
             case "ARRAY_REVERSE" -> "list_reverse(" + String.join(", ", a) + ")";
+            // DuckDB's array_to_string takes no null text; each NULL element is replaced by it first. The array and
+            // the null text are bound once outside the element lambda, which takes no subquery and would evaluate
+            // RAND() per element; the separator stays as written, since DuckDB needs it constant.
+            case "ARRAY_TO_STRING" -> a.size() == 3
+                    ? "list_extract(list_transform([struct_pack(a := (" + at(a, 0) + "), n := (" + at(a, 2)
+                            + "))], _floci_array_to_string -> array_to_string(list_transform(_floci_array_to_string.a,"
+                            + " _floci_array_to_string_element -> COALESCE(_floci_array_to_string_element,"
+                            + " _floci_array_to_string.n)), " + at(a, 1) + ")), 1)"
+                    : "array_to_string(" + String.join(", ", a) + ")";
             case "ARRAY_SLICE" -> args(a, 3, name, "array_slice(" + at(a, 0) + ", " + sliceOffset(at(a, 1)) + ", "
                     + sliceOffset(at(a, 2)) + ")");
             // DuckDB's generate_series is integral-only. Build the integral positions first,

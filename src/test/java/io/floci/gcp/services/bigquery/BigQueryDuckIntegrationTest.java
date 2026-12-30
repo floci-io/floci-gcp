@@ -4355,6 +4355,32 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void arrayToStringReplacesNullElementsWithItsNullTextLikeBigQuery() {
+        String[][] rows = {
+                {"SELECT ARRAY_TO_STRING(['a', NULL, 'c'], ',', 'N') AS v", "a,N,c"},
+                {"SELECT ARRAY_TO_STRING(['a', NULL, 'c'], ',') AS v", "a,c"},
+                {"SELECT ARRAY_TO_STRING([NULL, 'b'], '-', '') AS v", "-b"},
+                {"SELECT ARRAY_TO_STRING(a, '|', '?') AS v FROM (SELECT ['x', NULL] AS a)", "x|?"},
+                {"SELECT ARRAY_TO_STRING(['a', NULL], ',', (SELECT 'N')) AS v", "a,N"},
+                {"SELECT ARRAY_TO_STRING(['a', NULL], ',', _floci_array_to_string_element) AS v"
+                        + " FROM (SELECT 'Z' AS _floci_array_to_string_element)", "a,Z"},
+                // The null text is read once per call, so every NULL element gets the same RAND().
+                {"SELECT (SELECT COUNT(DISTINCT p) FROM UNNEST(SPLIT(ARRAY_TO_STRING(ARRAY<STRING>[NULL, NULL, NULL],"
+                        + " ',', CAST(RAND() AS STRING)), ',')) AS p) AS v", "1"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+        query(Map.of("query", "SELECT ARRAY_TO_STRING(CAST(NULL AS ARRAY<STRING>), ',', 'N') AS v",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", nullValue());
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

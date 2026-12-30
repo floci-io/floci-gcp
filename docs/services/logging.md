@@ -338,8 +338,6 @@ external credentials retain the emulator's bypass behavior. Disabled mode skips 
 Project sinks evaluate the project's IAM policy and inherit an organization policy when
 Resource Manager has recorded that organization as the project's direct parent.
 Project parents include domain-scoped IDs such as `projects/example.com:my-project`.
-For those IDs, evaluated callers cannot use the shared IAM mixin to read or write the
-project policy; trusted policy setup remains available.
 Organization sinks evaluate the policy stored under the organization name. Trusted setup can
 write that policy through the shared IAM policy gRPC mixin. Unknown or folder ancestry does
 not grant an organization policy, and project policy bindings do not grant access to

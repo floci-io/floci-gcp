@@ -38,8 +38,9 @@ REST and gRPC; see the [sink IAM inventory](services/logging.md#sink-management-
    Create/list operations usually check the parent; verify the exact upstream
    contract. Do not guess permissions from method names. Each check is conjunctive.
 5. Implement `resource` with exact accepted names, service/type/name CEL attributes,
-   and the existing policy storage key. Return empty for resources owned by other
-   adapters. Use `IamResource.projectChild` for project inheritance; do not expose
+   and the existing policy storage key. A project ID can be domain-scoped, such as
+   `example.com:p`, so let the project segment of a name contain a colon. Return empty
+   for resources owned by other adapters. Use `IamResource.projectChild` for project inheritance; do not expose
    internal policy keys to CEL. Versioned resources can have a parent policy key.
    Set `IamResource.inheritOrganizationPolicy` only when recorded organization
    ancestry is supported by the service. It defaults to false for existing adapters.

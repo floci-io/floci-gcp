@@ -166,6 +166,7 @@ jobs:
         test:
           - sdk-test-java
           - sdk-test-ruby
+          - sdk-test-php
           - sdk-test-node
           - sdk-test-python
           - sdk-test-go

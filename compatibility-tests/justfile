@@ -21,6 +21,7 @@ default:
 test-all:
     just test-java
     just test-ruby
+    just test-php
     just test-python
     just test-node
     just test-go
@@ -81,6 +82,16 @@ test-rust:
 setup-rust:
     cargo fetch
 
+# ── PHP ──────────────────────────────────────────────────────────────────────
+
+[working-directory: 'sdk-test-php']
+test-php:
+    vendor/bin/phpunit
+
+[working-directory: 'sdk-test-php']
+setup-php:
+    composer install
+
 # ── gcloud CLI ───────────────────────────────────────────────────────────────
 
 [working-directory: 'sdk-test-gcloud']
@@ -123,7 +134,7 @@ setup-opentofu:
 
 # ── Combined setup ───────────────────────────────────────────────────────────
 
-setup: setup-java setup-ruby setup-python setup-node setup-go setup-rust
+setup: setup-java setup-ruby setup-php setup-python setup-node setup-go setup-rust
 
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 

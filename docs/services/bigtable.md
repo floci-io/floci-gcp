@@ -42,7 +42,7 @@ FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE=268435456
 floci-gcp applies Bigtable's limits on cells and rows, with Bigtable's status codes and messages:
 
 - A `SetCell` value over 100 MiB fails the request with `INVALID_ARGUMENT`. A `ReadModifyWriteRow` append that would grow a cell past 100 MiB fails with `FAILED_PRECONDITION`.
-- Writes do not limit the size of a row. A read fails with `FAILED_PRECONDITION` when the cells it returns for one row pass 256 MiB, with or without a filter, so a filter that strips values or picks fewer columns or versions can still read such a row. floci-gcp counts a family, qualifier and value plus 64 bytes per cell, and its message gives that count rounded to the nearest MiB, as Bigtable's message rounds its own count.
+- Writes do not limit the size of a row. A read fails with `FAILED_PRECONDITION` when the cells it returns for one row pass 256 MiB, with or without a filter, so a filter that strips values or picks fewer columns or versions can still read such a row. floci-gcp counts a family, qualifier and value plus 64 bytes per cell, and its message gives that count rounded to the nearest MiB, as Bigtable's message rounds its own count. The error ends the read: the client gets the rows of the responses sent before it, not the rows of the response being filled. Like Bigtable, floci-gcp sends a response once its chunks take 64 KiB, so a response ends with the row that passes that size.
 
 ## Emulator Variable
 

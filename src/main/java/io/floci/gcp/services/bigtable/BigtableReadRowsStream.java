@@ -6,6 +6,7 @@ import com.google.bigtable.v2.ReadRowsResponse;
 import com.google.bigtable.v2.ReadRowsResponse.CellChunk;
 import com.google.bigtable.v2.RequestStats;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.BytesValue;
 import com.google.protobuf.StringValue;
 import io.floci.gcp.core.common.GcpGrpcController;
@@ -36,7 +37,12 @@ import java.util.Map;
 final class BigtableReadRowsStream implements Runnable {
 
     static final int MAX_CHUNK_VALUE_BYTES = 1 << 20;
-    private static final int MAX_RESPONSE_BYTES = 1 << 20;
+    /**
+     * Bigtable sends a response once its chunks take 64 KiB, each counted as serialized in the response. A read that
+     * fails on a row past the read limit loses the rows of the response being filled, so this decides which earlier
+     * rows still reach the client.
+     */
+    static final int MAX_RESPONSE_BYTES = 1 << 16;
     static final int SCANNED_ROWS_PER_REPORT = 1000;
 
     private final ServerCallStreamObserver<ReadRowsResponse> observer;
@@ -155,7 +161,7 @@ final class BigtableReadRowsStream implements Runnable {
             }
             CellChunk chunk = pending.poll();
             response.addChunks(chunk);
-            size += chunk.getSerializedSize();
+            size += CodedOutputStream.computeMessageSize(ReadRowsResponse.CHUNKS_FIELD_NUMBER, chunk);
         }
         if (response.getChunksCount() > 0) {
             return response.build();

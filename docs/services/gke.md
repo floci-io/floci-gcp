@@ -116,8 +116,8 @@ gcloud container clusters get-credentials my-cluster --region=us-central1
 kubectl get nodes
 ```
 
-`kubectl get nodes` shows the k3s server plus one agent per node pool node (see
-[Node Pools](#node-pools)), all schedulable.
+`kubectl get nodes` lists one node per node pool node, plus the k3s server (see
+[Node Pools](#node-pools)).
 
 `get-credentials` writes a kubeconfig that authenticates with the GCP access token produced by
 the `gke-gcloud-auth-plugin`. k3s forwards any bearer token it does not recognise to floci-gcp's
@@ -190,8 +190,8 @@ service account impersonation they
 ["always use the standard format"](https://docs.cloud.google.com/kubernetes-engine/security/about-agent-identity#limitations);
 only Agent Identity, which floci-gcp does not emulate, has a full format.
 
-The k3s node hides the addresses of its pods from floci-gcp, so floci-gcp reads the pod that opened a
-connection from the node's connection tracking table. A pod therefore cannot ask for the token of
+Each k3s node hides the addresses of its pods from floci-gcp, so floci-gcp reads the pod that opened
+a connection from that node's connection tracking table. A pod therefore cannot ask for the token of
 another one. The pod is looked up once per connection and its service account for every request, so a
 changed annotation counts from the next request on.
 
@@ -201,8 +201,9 @@ Limits:
   clusters, or directly on a Linux host. Behind Docker Desktop's proxy, requests get 404.
 - The pool is read when the cluster is created. Clusters that get one by an update have no metadata
   server, and `workloadMetadataConfig.mode` of the node pools is not read.
-- The redirect is set once, when the cluster becomes ready. If floci-gcp then gets another address, or the
-  k3s container is restarted, create the cluster again.
+- The redirect is set once per node, when the node starts (on the server, when the cluster becomes
+  ready). If floci-gcp then gets another address, or the k3s server container is restarted, create the
+  cluster again.
 - Pods on the host network (`hostNetwork: true`) are not served. On GKE they reach the Compute
   metadata server and get the node's service account.
 - The metadata name is added to the cluster's DNS through k3s's `coredns-custom` ConfigMap. A
@@ -227,33 +228,23 @@ and replaced with separately-managed pools — the standard
 `remove_default_node_pool = true` + standalone `google_container_node_pool` pattern used by
 Terraform, OpenTofu, and Pulumi all work end to end.
 
-In real (non-mock) mode every node pool runs its node count as real k3s **agent containers**
-joined to the cluster's k3s server, so `kubectl get nodes` shows the server plus one schedulable
-node per pool node, and scheduling constraints that need distinct nodes (a required
-`podAntiAffinity` on `kubernetes.io/hostname`, for example) behave as on real GKE:
+In real (non-mock) mode every node of a node pool is a k3s **agent container** joined to the
+cluster's server, so a required `podAntiAffinity` on `kubernetes.io/hostname`, for example,
+spreads pods across nodes as on GKE. The server is a node too, and runs pods.
 
-- A pool's `initialNodeCount` (default 3) is the number of agent containers;
-  `SetNodePoolSize` starts or removes agents to match the new count, and startup brings the
-  pools of clusters that persisted across a restart back to their count.
-- `nodeConfig.labels` map to k3s `--node-label` flags and `nodeConfig.taints` to
-  `--node-taint` flags, so node labels and taints reach the Kubernetes nodes. Node names are
-  `gke-<cluster>-<pool>-<index>`, cut to Kubernetes' 63-character DNS label limit with a hash
-  suffix when cluster and pool names together run past it.
-- Agents join the server with its node token, by the server container's name on a user-defined
-  Docker network or through the Docker host's published API-server port when no such network is
-  in effect (the default bridge network carries no embedded DNS, so container names do not
-  resolve there, and a server container name past the 63-character DNS label limit does not
-  resolve either); the server's serving certificate covers both addresses.
-- Deleting a pool removes its agents; deleting the cluster, stopping floci-gcp or resetting
-  its state removes the agents together with the server container, unless
-  `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true` leaves the whole fleet running.
-- An agent that fails to start is logged and skipped, not surfaced in the pool's status: the
-  pool reports `RUNNING` with fewer nodes. The next reconcile (a `SetNodePoolSize` call, or a
-  new pool on the same cluster) retries it.
-- Every k3s node holds a few dozen inotify instances, and the kernel's default
-  `fs.inotify.max_user_instances` (128) fits only the server plus one or two agents. Multi-node
-  clusters need the Docker host's limit raised, as with any Kubernetes-in-Docker setup
-  (`sudo sysctl -w fs.inotify.max_user_instances=1024` on the host or VM running the daemon).
+- A pool's `initialNodeCount` (default 3) is its number of nodes, whatever the cluster's location:
+  a regional cluster does not multiply it by zones, as GKE does. `SetNodePoolSize` adds or removes
+  nodes.
+- Nodes are reconciled after every change and every 30 seconds, so one that fails to start or stops
+  is replaced. The pool reports `RUNNING` meanwhile.
+- Nodes are named `gke-<cluster>-<pool>-<index>`, cut to 63 characters with a hash suffix. They have
+  the [`cloud.google.com/gke-nodepool` label](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-pools#deploy)
+  that workloads select a pool by, and the pool's `nodeConfig.labels` and `nodeConfig.taints`.
+- Deleting a pool or a cluster, or resetting floci-gcp's state, removes the containers. So does
+  stopping floci-gcp, unless `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true`.
+- Each node is a privileged container that runs a kubelet, so size pools to the Docker host. If
+  nodes fail with `too many open files`, raise the inotify limits
+  [as kind documents](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files).
 
 `config`, `autoscaling`, `management`, `upgradeSettings` and `placementPolicy` are stored
 verbatim from the create/update request and echoed back unchanged on every read — floci-gcp does

@@ -1,5 +1,7 @@
 package io.floci.gcp.services.gke;
 
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -42,7 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class GkeService {
+public class GkeService implements ContainerTeardown, Resettable {
 
     private static final Logger LOG = Logger.getLogger(GkeService.class);
 
@@ -78,6 +80,9 @@ public class GkeService {
      * one, and the readiness poller's outcome) so a pass that read an older record never writes
      * over a deleted or recreated one. Never held across Docker calls. */
     private final Object lifecycleLock = new Object();
+    /** Keeps node reconciliation apart from the cluster delete, reset and shutdown that remove containers, so no
+     * agent starts for a cluster that is going away. One lock for all clusters. */
+    private final Object nodeLock = new Object();
     /** Create operations whose cluster has an unreadable {@code createTime}, already logged once. */
     private final Set<String> unreadableCreateTimes = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -147,6 +152,8 @@ public class GkeService {
         refreshPersistedNodeVersionAggregates();
         if (!mock()) {
             poller.scheduleAtFixedRate(this::pollReadiness, 2, 3, TimeUnit.SECONDS);
+            // The first pass also starts the nodes of clusters persisted across a restart.
+            poller.scheduleWithFixedDelay(this::reconcileNodes, 2, 30, TimeUnit.SECONDS);
         }
     }
 
@@ -232,13 +239,69 @@ public class GkeService {
         }
     }
 
+    /** Removes the containers of every cluster, unless they are to keep running. Runs during the shutdown event,
+     * before bean destruction takes away the executor that Docker calls run on. */
+    @Override
+    public void stopManagedContainers() {
+        // Not shutdownNow: an interrupted Docker call resets the client that the removal below needs.
+        poller.shutdown();
+        if (config.services().gke().keepRunningOnShutdown()) {
+            LOG.info("Leaving the k3s containers of GKE clusters running");
+            return;
+        }
+        removeClusterContainers();
+    }
+
+    /** A state reset wipes the cluster records, so their containers go with them. */
+    @Override
+    public void clear() {
+        removeClusterContainers();
+    }
+
+    private void removeClusterContainers() {
+        if (mock()) {
+            return;
+        }
+        synchronized (nodeLock) {
+            for (StoredCluster cluster : clusterStore.scan(k -> true)) {
+                try {
+                    clusterManager.stopCluster(cluster);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not remove the containers of GKE cluster {0}: {1}",
+                            cluster.getName(), e.getMessage());
+                }
+            }
+        }
+    }
+
     @PreDestroy
     public void shutdown() {
         poller.shutdownNow();
-        if (!mock()) {
-            for (StoredCluster cluster : clusterStore.scan(k -> true)) {
-                clusterManager.stopCluster(cluster);
+    }
+
+    /**
+     * Brings the k3s agents of every running cluster in line with its node pools. Runs on the poller thread, after
+     * each change and every 30 seconds, which replaces agents that stopped and retries failed starts and removals.
+     */
+    void reconcileNodes() {
+        for (StoredCluster seen : clusterStore.scan(k -> true)) {
+            synchronized (nodeLock) {
+                try {
+                    clusterStore.get(clusterKey(seen.getProject(), seen.getLocation(), seen.getName()))
+                            .filter(cluster -> "RUNNING".equals(cluster.getStatus()))
+                            .ifPresent(cluster -> clusterManager.reconcileAgents(cluster, listNodePools(
+                                    cluster.getProject(), cluster.getLocation(), cluster.getName())));
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not reconcile the nodes of GKE cluster {0}: {1}",
+                            seen.getName(), e.getMessage());
+                }
             }
+        }
+    }
+
+    private void reconcileNodesSoon() {
+        if (!mock() && !poller.isShutdown()) {
+            poller.execute(this::reconcileNodes);
         }
     }
 
@@ -371,16 +434,18 @@ public class GkeService {
         String key = clusterKey(project, location, clusterId);
         StoredCluster cluster = clusterStore.get(key)
                 .orElseThrow(() -> GcpException.notFound("Not found: cluster " + clusterId));
-        if (!mock()) {
-            clusterManager.stopCluster(cluster);
-        }
-        for (StoredNodePool pool : listNodePools(project, location, clusterId)) {
-            nodePoolStore.delete(nodePoolKey(project, location, clusterId, pool.getName()));
-        }
-        synchronized (lifecycleLock) {
-            clusterStore.delete(key);
-            operationService.completeOperation(cluster.getCreateOperation(), operationError(Status.Code.CANCELLED,
-                    "Cluster " + clusterId + " was deleted before it finished creating"));
+        synchronized (nodeLock) {
+            if (!mock()) {
+                clusterManager.stopCluster(cluster);
+            }
+            for (StoredNodePool pool : listNodePools(project, location, clusterId)) {
+                nodePoolStore.delete(nodePoolKey(project, location, clusterId, pool.getName()));
+            }
+            synchronized (lifecycleLock) {
+                clusterStore.delete(key);
+                operationService.completeOperation(cluster.getCreateOperation(), operationError(Status.Code.CANCELLED,
+                        "Cluster " + clusterId + " was deleted before it finished creating"));
+            }
         }
         return operationService.createOperation(project, location, clusterId, OperationType.DELETE_CLUSTER);
     }
@@ -583,9 +648,9 @@ public class GkeService {
 
     /** {@code CompleteNodePoolUpgrade} returns {@code google.protobuf.Empty}, not an Operation
      * (cluster_service.proto#L382-L388) — unlike {@code RollbackNodePoolUpgrade}, which really
-     * does return one. No real node-version upgrade is in flight in this emulator (node pools
-     * don't run real node VMs), so this is a validated acknowledgment with no state to change
-     * and no operation to report. */
+     * does return one. No real node-version upgrade is in flight in this emulator (every agent
+     * container runs the single supported version), so this is a validated acknowledgment with
+     * no state to change and no operation to report. */
     public void completeNodePoolUpgrade(String project, String location, String clusterId,
                                         String nodePoolId) {
         requireNodePool(project, location, clusterId, nodePoolId);
@@ -694,6 +759,7 @@ public class GkeService {
         StoredNodePool pool = createNodePoolInternal(project, location, clusterId, nodePoolMap);
         logIgnoredBetaFields("node pool " + pool.getName(), GkeBetaFields.setOnNodePool(nodePoolMap));
         refreshCurrentNodeVersion(project, location, clusterId, cluster);
+        reconcileNodesSoon();
         return operationService.createNodePoolOperation(
                 project, location, clusterId, pool.getName(), OperationType.CREATE_NODE_POOL);
     }
@@ -716,6 +782,7 @@ public class GkeService {
             throw GcpException.notFound("Not found: nodePool " + nodePoolId);
         }
         nodePoolStore.delete(key);
+        reconcileNodesSoon();
         clusterStore.get(clusterKey(project, location, clusterId))
                 .ifPresent(cluster -> refreshCurrentNodeVersion(project, location, clusterId, cluster));
         return operationService.createNodePoolOperation(
@@ -779,6 +846,7 @@ public class GkeService {
         }
         pool.setEtag(newFingerprint());
         nodePoolStore.put(nodePoolKey(project, location, clusterId, nodePoolId), pool);
+        reconcileNodesSoon();
         return operationService.createNodePoolOperation(
                 project, location, clusterId, nodePoolId, OperationType.SET_NODE_POOL_SIZE);
     }
@@ -1104,6 +1172,7 @@ public class GkeService {
         }
         if (failure == null) {
             LOG.infov("GKE cluster {0} is now RUNNING", seen.getName());
+            reconcileNodesSoon();
         } else {
             LOG.warnv("GKE cluster {0} failed to start: {1}", seen.getName(), failure);
         }

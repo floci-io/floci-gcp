@@ -21,6 +21,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -30,8 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -84,6 +90,62 @@ class GkeServiceTest {
         service = new GkeService(clusterStore,
                 new InMemoryStorage<String, StoredNodePool>(), config,
                 clusterManager, operationService, null);
+    }
+
+    @Test
+    void shutdownAndResetRemoveClusterContainersButOnlyShutdownCanKeepThem() {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        when(gkeConfig.mock()).thenReturn(false);
+        when(gkeConfig.keepRunningOnShutdown()).thenReturn(true);
+
+        service.stopManagedContainers();
+
+        verify(clusterManager, never()).stopCluster(any());
+
+        service.clear();
+
+        verify(clusterManager).stopCluster(any());
+    }
+
+    @Test
+    void resizingANodePoolReconcilesTheNodesOfTheCluster() {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        when(gkeConfig.mock()).thenReturn(false);
+
+        service.setNodePoolSize(PROJECT, LOCATION, "my-cluster", "default-pool", Map.of("nodeCount", 2));
+
+        verify(clusterManager, timeout(5000)).reconcileAgents(any(),
+                argThat(pools -> pools.getFirst().getInitialNodeCount() == 2));
+    }
+
+    @Test
+    void deletingAClusterWaitsForItsNodeReconciliationAndLaterPassesSkipIt() throws Exception {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        when(gkeConfig.mock()).thenReturn(false);
+        CountDownLatch reconciling = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        doAnswer(inv -> {
+            reconciling.countDown();
+            assertTrue(finish.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(clusterManager).reconcileAgents(any(), any());
+        Thread reconcile = new Thread(service::reconcileNodes);
+        reconcile.start();
+        assertTrue(reconciling.await(10, TimeUnit.SECONDS));
+        Thread delete = new Thread(() -> service.deleteCluster(PROJECT, LOCATION, "my-cluster"));
+        delete.start();
+        while (delete.isAlive() && delete.getState() != Thread.State.BLOCKED) {
+            Thread.onSpinWait();
+        }
+
+        verify(clusterManager, never()).stopCluster(any());
+        finish.countDown();
+        reconcile.join();
+        delete.join();
+
+        verify(clusterManager).stopCluster(any());
+        service.reconcileNodes();
+        verify(clusterManager).reconcileAgents(any(), any());
     }
 
     @Test

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -216,6 +218,20 @@ class GkeClusterManagerMetadataTest {
 
         verify(inspect, times(1)).exec();
         verify(lifecycleManager, never()).exec(anyString(), anyList(), anyList());
+    }
+
+    @Test
+    void aPodOnAnAgentNodeIsLookedUpInThatNodesConnectionTable() {
+        Container agent = mock(Container.class, RETURNS_DEEP_STUBS);
+        when(agent.getId()).thenReturn("agent-1");
+        when(agent.getNetworkSettings().getNetworks())
+                .thenReturn(Map.of("bridge", new ContainerNetwork().withIpv4Address("172.17.0.11")));
+        when(lifecycleManager.listContainersByLabels(anyString(), anyMap())).thenReturn(List.of(agent));
+        when(lifecycleManager.exec(eq("agent-1"), anyList(), anyList()))
+                .thenReturn(new ExecResult(0, TRACKED.replace(NODE, "172.17.0.11"), ""));
+        onExec("pods", ONE_POD);
+
+        assertEquals(new GkePod("node-1", "backup", "velero"), podBehind("172.17.0.11").orElseThrow());
     }
 
     @Test

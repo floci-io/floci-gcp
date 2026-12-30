@@ -211,6 +211,24 @@ public class ContainerLifecycleManager {
         }
     }
 
+    /**
+     * Kills and removes the container, by ID or name, with the anonymous volumes its image declares, which
+     * {@link #forceRemove} leaves behind. A missing container is not an error.
+     */
+    public void removeWithVolumes(String containerIdOrName) {
+        try {
+            dockerApi("remove container " + containerIdOrName, () -> {
+                dockerClient().removeContainerCmd(containerIdOrName).withForce(true).withRemoveVolumes(true).exec();
+                return null;
+            });
+            LOG.debugv("Removed container {0} and its anonymous volumes", containerIdOrName);
+        } catch (NotFoundException e) {
+            LOG.debugv("Container {0} not found (already removed)", containerIdOrName);
+        } catch (Exception e) {
+            LOG.warnv("Error removing container {0}: {1}", containerIdOrName, e.getMessage());
+        }
+    }
+
     private void closeLogStream(Closeable logStream) {
         if (logStream == null) {
             return;

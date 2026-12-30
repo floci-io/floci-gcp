@@ -91,7 +91,7 @@ curl -X POST 'http://localhost:4588/v2/projects/my-project/locations/us-central1
 
 - This holds for services, jobs, worker pools and instances, when floci-gcp has the repository. Any other image is pulled by its name, as before.
 - The tag is looked up when a revision starts, so a new revision runs what was pushed last. As [on Google Cloud](https://docs.cloud.google.com/run/docs/deploying), a revision keeps its image when the tag is pushed again. To deploy the same tag again, update the service with `updateMask=template`.
-- Jobs look the tag up for every task attempt, instances on every start, and worker pools again after a restart of floci-gcp.
+- Jobs look the tag up for every task attempt, where Google Cloud uses one image for the whole execution. Instances look it up on every start, and worker pools again after a restart of floci-gcp.
 - An image that is not in the repository fails the operation with `Image '...' not found.`
 - Docker pulls through floci-gcp's own port. When floci-gcp runs in a container, publish that port; it can be another one on the host.
 

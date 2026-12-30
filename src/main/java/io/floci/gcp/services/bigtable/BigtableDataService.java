@@ -678,7 +678,8 @@ public class BigtableDataService {
                 + MAX_MUTATIONS);
     }
 
-    private static String dataTableName(String tableName, String authorizedViewName, String materializedViewName) {
+    /** The table a data request names. IAM enforcement resolves it the same way, so every caller sees its errors. */
+    static String dataTableName(String tableName, String authorizedViewName, String materializedViewName) {
         if (!authorizedViewName.isEmpty()) {
             throw BigtableErrors.unimplemented("Authorized views are not supported");
         }

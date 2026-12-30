@@ -11,17 +11,24 @@ import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -41,12 +48,14 @@ class DockerRegistryTest {
 
     private final ContainerLifecycleManager docker = mock(ContainerLifecycleManager.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+    private final ContainerDetector detector = mock(ContainerDetector.class);
+    private final AtomicInteger missedAnswers = new AtomicInteger();
     private HttpServer server;
     private DockerRegistry registry;
 
     @BeforeEach
     void setUp() throws IOException {
-        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         ContainerBuilder containers = mock(ContainerBuilder.class);
         when(containers.newContainer(any())).thenReturn(builder);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
@@ -57,7 +66,7 @@ class DockerRegistryTest {
             server = serve();
             return new ContainerInfo("id", Map.of(5000, new EndpointInfo("localhost", server.getAddress().getPort())));
         });
-        registry = new DockerRegistry(containers, docker, mock(ContainerDetector.class), config);
+        registry = new DockerRegistry(containers, docker, detector, config);
     }
 
     @AfterEach
@@ -74,6 +83,66 @@ class DockerRegistryTest {
         assertEquals(url, registry.ensureReady());
         verify(docker, times(1)).createAndStart(any());
         verify(docker, never()).isContainerRunning(anyString());
+    }
+
+    @Test
+    void oneMissedAnswerDoesNotReplaceTheContainer() {
+        String url = registry.ensureReady();
+        missedAnswers.set(1);
+
+        assertEquals(url, registry.ensureReady());
+        verify(docker, times(1)).createAndStart(any());
+    }
+
+    @Test
+    void manifestsAreStoredWithTheirType() {
+        String url = registry.ensureReady();
+
+        HttpResponse<String> answer = registry.putManifest(url, "p1/app/web", "v1", "application/json", new byte[3]);
+
+        assertEquals(201, answer.statusCode());
+        assertEquals("PUT /v2/p1/app/web/manifests/v1 application/json 3", answer.body());
+        server.stop(0);
+        assertEquals("UNAVAILABLE", assertThrows(GcpException.class,
+                () -> registry.putManifest(url, "p1/app/web", "v1", "application/json", new byte[3])).getGcpStatus());
+    }
+
+    @Test
+    void anInterruptedRequestLeavesTheContainerAlone() {
+        String url = registry.ensureReady();
+
+        Thread.currentThread().interrupt();
+        assertThrows(GcpException.class, registry::ensureReady);
+        assertThrows(GcpException.class,
+                () -> registry.putManifest(url, "p1/app/web", "v1", "application/json", new byte[3]));
+
+        assertTrue(Thread.interrupted(), "the interrupt was lost");
+        verify(docker, times(1)).createAndStart(any());
+    }
+
+    @Test
+    void anAbsoluteHostPathIsUsedInPlaceOfAVolume(@TempDir Path data) {
+        when(config.storage().hostPersistentPath()).thenReturn(data.toString());
+
+        registry.ensureReady();
+        registry.stopManagedContainers();
+
+        String images = data.resolve("artifactregistry/registry").toString();
+        verify(builder).withBind(images, "/var/lib/registry");
+        assertTrue(Files.isDirectory(Path.of(images)));
+        verify(docker, never()).ensureVolume(anyString());
+        verify(docker, never()).removeVolume(anyString());
+    }
+
+    @Test
+    void theContainerIsPublishedOnlyWhenFlociRunsOnTheHost() {
+        registry.ensureReady();
+        verify(builder).withLoopbackDynamicPort(5000);
+
+        when(detector.isRunningInContainer()).thenReturn(true);
+        server.stop(0);
+        registry.ensureReady();
+        verify(builder).withExposedPort(5000);
     }
 
     @Test
@@ -120,10 +189,18 @@ class DockerRegistryTest {
         order.verify(docker).createAndStart(any());
     }
 
-    private static HttpServer serve() throws IOException {
+    private HttpServer serve() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/v2/", exchange -> {
-            exchange.sendResponseHeaders(200, -1);
+            if (exchange.getRequestMethod().equals("PUT")) {
+                byte[] answer = ("PUT " + exchange.getRequestURI() + " "
+                        + exchange.getRequestHeaders().getFirst("Content-Type") + " "
+                        + exchange.getRequestBody().readAllBytes().length).getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(201, answer.length);
+                exchange.getResponseBody().write(answer);
+            } else {
+                exchange.sendResponseHeaders(missedAnswers.getAndDecrement() > 0 ? 503 : 200, -1);
+            }
             exchange.close();
         });
         server.start();

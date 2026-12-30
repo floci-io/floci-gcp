@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
@@ -125,6 +126,36 @@ class DockerImagesServiceTest {
                 .putManifest(anyString(), anyString(), eq("v1"), anyString(), eq(bytes(manifest("two"))));
         push(WEB, "v2", manifest("two"));
         assertEquals(2, list(0, null).getDockerImagesCount());
+    }
+
+    @Test
+    void aPushIsRecordedOnDiskAndADeleteRemovesTheRepositoryFirst() {
+        List<String> writes = new ArrayList<>();
+        images = new InMemoryStorage<>() {
+            @Override
+            public void checkpoint() {
+                writes.add("images saved");
+            }
+
+            @Override
+            public void delete(String key) {
+                writes.add("image deleted");
+                super.delete(key);
+            }
+        };
+        service = service(new InMemoryStorage<>() {
+            @Override
+            public void deleteDurably(String key) {
+                writes.add("repository deleted");
+                super.deleteDurably(key);
+            }
+        });
+        create("{\"format\":\"DOCKER\"}");
+
+        push(WEB, "v1", manifest("one"));
+        service.deleteRepository(REPOSITORY);
+
+        assertEquals(List.of("images saved", "repository deleted", "image deleted"), writes);
     }
 
     @Test

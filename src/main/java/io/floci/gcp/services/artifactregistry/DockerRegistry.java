@@ -65,13 +65,14 @@ public class DockerRegistry implements ContainerTeardown {
 
     /**
      * The registry's base URL. Starts the container on first use, and again when it no longer answers. The registry
-     * is asked and not Docker, whose own failures must not replace a container that is serving.
+     * is asked and not Docker, whose own failures must not replace a container that is serving, and asked twice,
+     * since replacing one that is only slow would break the transfers it is serving.
      */
     public synchronized String ensureReady() {
         if (stopped) {
             throw GcpException.unavailable("The registry container is shutting down");
         }
-        if (url == null || !answers(url)) {
+        if (url == null || !answers(url) && !answers(url)) {
             start();
         }
         return url;

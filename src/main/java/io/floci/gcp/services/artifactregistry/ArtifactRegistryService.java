@@ -63,8 +63,8 @@ import java.util.regex.Pattern;
  *
  * <p>Invariant: a repository starts without an IAM policy and without images, and none outlives it. Every
  * repository mutation and every push of a manifest runs under this object's monitor. A policy write checks the
- * repository under IAM's lock for that policy, which create and delete also take, after the monitor; a push takes
- * the {@link DockerRegistry}'s lock after the monitor. Nothing takes the monitor under either lock.
+ * repository under IAM's lock for that policy, which create and delete also take, after the monitor; nothing takes
+ * the monitor under a policy lock. A push takes and releases the {@link DockerRegistry}'s lock before the monitor.
  */
 @ApplicationScoped
 public class ArtifactRegistryService {
@@ -202,8 +202,10 @@ public class ArtifactRegistryService {
 
     public synchronized Operation deleteRepository(String name) {
         requireRepository(name);
+        // The repository first, and on disk: after a crash, records without it are harmless, and images without a
+        // record are not listed and lose their immutable tags.
+        iamService.deleteResourceAndPolicy(name, () -> repositories.deleteDurably(name));
         deleteDockerImages(name);
-        iamService.deleteResourceAndPolicy(name, () -> repositories.delete(name));
         return done(name, "delete", Empty.getDefaultInstance());
     }
 

@@ -8,38 +8,50 @@ import io.floci.gcp.core.common.ServiceUsageGate;
 import io.floci.gcp.services.cloudrun.CloudRunUrlService;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The route on a real port, in front of a stand-in for the registry container. */
+/**
+ * The route on a real port, in front of a stand-in for the registry container. {@code HttpClient} is the JDK's;
+ * Vert.x's is named in full.
+ */
 class DockerRegistryRouteTest {
 
     private static final String IMAGE = "/v2/us-central1-docker.pkg.dev/p1/app/web/";
@@ -93,8 +105,51 @@ class DockerRegistryRouteTest {
 
         assertEquals(202, answer.statusCode());
         assertEquals(IMAGE + "blobs/uploads/id?_state=x", answer.headers().firstValue("Location").orElseThrow());
-        // The credentials of the client are not for the container.
-        assertEquals(List.of("POST " + STORED + "blobs/uploads/ auth=null type=text/plain layer"), forwarded);
+        // Neither the client's credentials nor a layer to mount, in the query or as a form, are for the container.
+        assertEquals(List.of("POST " + STORED + "blobs/uploads/ auth=null type=null layer"), forwarded);
+    }
+
+    @Test
+    void aPushedManifestIsAnsweredWithTheClientsName() throws Exception {
+        HttpResponse<String> stored = mock();
+        when(stored.statusCode()).thenReturn(201);
+        when(stored.body()).thenReturn("");
+        when(stored.headers()).thenReturn(HttpHeaders.of(
+                Map.of("Docker-Content-Digest", List.of("sha256:a"), "Location", List.of(STORED)), (k, v) -> true));
+        when(service.pushManifest(any(), eq("v1"), eq("text/plain"), eq("{}".getBytes(StandardCharsets.UTF_8))))
+                .thenReturn(stored);
+
+        HttpResponse<String> answer = send("PUT", IMAGE + "manifests/v1", "{}");
+
+        assertEquals(201, answer.statusCode());
+        assertEquals("sha256:a", answer.headers().firstValue("Docker-Content-Digest").orElseThrow());
+        assertEquals(IMAGE + "manifests/sha256:a", answer.headers().firstValue("Location").orElseThrow());
+    }
+
+    /** Docker uses HTTP/2 when floci-gcp serves TLS. */
+    @Test
+    void refusalsOverHttp2AreWholeAnswers() throws Exception {
+        List<Throwable> unhandled = new CopyOnWriteArrayList<>();
+        vertx.exceptionHandler(unhandled::add);
+        when(service.storedImageName(any())).thenThrow(GcpException.notFound("Repository \"app\" not found"));
+        when(service.pushManifest(any(), anyString(), any(), any()))
+                .thenThrow(GcpException.invalidArgument("cannot update tag v1."));
+        io.vertx.core.http.HttpClient http2 = vertx.createHttpClient(new HttpClientOptions()
+                .setProtocolVersion(HttpVersion.HTTP_2).setHttp2ClearTextUpgrade(false));
+
+        assertEquals("404 HTTP_2 0", refusal(http2, HttpMethod.HEAD, Buffer.buffer()));
+        assertTrue(refusal(http2, HttpMethod.PUT, Buffer.buffer("{}")).startsWith("400 HTTP_2 "));
+        // A later answer on the connection, so that anything the first ones left behind has been reported.
+        assertEquals("404 HTTP_2 0", refusal(http2, HttpMethod.HEAD, Buffer.buffer()));
+        assertEquals(List.of(), unhandled);
+    }
+
+    private String refusal(io.vertx.core.http.HttpClient client, HttpMethod method, Buffer body) throws Exception {
+        return client.request(method, port, "localhost", IMAGE + "manifests/v1")
+                .compose(request -> request.send(body))
+                .compose(answer -> answer.body().map(content ->
+                        answer.statusCode() + " " + answer.version() + " " + content.length()))
+                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 
     @Test
@@ -133,8 +188,10 @@ class DockerRegistryRouteTest {
     }
 
     @Test
+    @Timeout(20)
     void aLayerTheRegistryBreaksOffIsNotTakenForAWholeOne() {
-        assertThrows(IOException.class, () -> send("GET", IMAGE + "blobs/sha256:broken", null));
+        IOException broken = assertThrows(IOException.class, () -> send("GET", IMAGE + "blobs/sha256:broken", null));
+        assertFalse(broken instanceof HttpTimeoutException, "the client was left waiting");
     }
 
     @Test

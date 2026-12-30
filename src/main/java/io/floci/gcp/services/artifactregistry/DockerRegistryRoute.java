@@ -177,8 +177,9 @@ public class DockerRegistryRoute {
 
     private void forward(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored) {
         HttpServerRequest request = ctx.request();
-        // An upload starts without its query: a mount names its source by the client's name, and would otherwise
-        // reach the images of a deleted repository. The registry answers with an upload, as for a missing source.
+        // A POST starts an upload, and could name an image to mount a layer from: by the client's name, which the
+        // registry does not know, or by the stored one of a deleted repository. Without its query and the type of
+        // a form, it always starts an empty upload, as for a missing source.
         String query = request.query() == null || request.method() == HttpMethod.POST ? "" : "?" + request.query();
         URI registryUrl = URI.create(stored.registryUrl());
         client.request(new RequestOptions()
@@ -193,6 +194,8 @@ public class DockerRegistryRoute {
     private void forward(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored,
                          HttpClientRequest upstream) {
         HttpServerRequest request = ctx.request();
+        // Without a handler Vert.x logs an error for every client that goes away.
+        upstream.exceptionHandler(failure -> LOG.debugf(failure, "Request to the registry container failed"));
         if (ctx.response().closed()) {
             // The client left while the registry was looked up, and Vert.x does not tell a handler set afterwards.
             upstream.reset();
@@ -201,11 +204,10 @@ public class DockerRegistryRoute {
         boolean hasBody = request.method() == HttpMethod.POST || request.method() == HttpMethod.PUT
                 || request.method() == HttpMethod.PATCH;
         ctx.response().closeHandler(closed -> upstream.reset());
-        // Without a handler Vert.x logs an error for every client that goes away.
-        upstream.exceptionHandler(failure -> LOG.debugf(failure, "Request to the registry container failed"));
         request.headers().forEach((name, value) -> {
             String header = name.toLowerCase(Locale.ROOT);
-            if (!NOT_FORWARDED.contains(header) && (hasBody || !header.equals("content-length"))) {
+            if (!NOT_FORWARDED.contains(header) && (hasBody || !header.equals("content-length"))
+                    && !(request.method() == HttpMethod.POST && header.equals("content-type"))) {
                 upstream.headers().add(name, value);
             }
         });
@@ -269,7 +271,7 @@ public class DockerRegistryRoute {
             return;
         }
         LOG.warnf(failure, "%s %s failed", ctx.request().method(), ctx.request().path());
-        error(ctx, 503, "UNAVAILABLE", "The registry container is unavailable: " + failure.getMessage());
+        error(ctx, 503, "UNAVAILABLE", "The registry is unavailable: " + failure.getMessage());
     }
 
     private static void error(RoutingContext ctx, int status, String code, String message) {

@@ -67,8 +67,8 @@ Exact test counts change frequently. The checked-in suites currently cover:
 | Rust | GCS media upload and download through the official Rust client |
 
 The PHP clients use gRPC when the `grpc` extension is installed and REST with JSON when it is
-not, so the PHP suite runs its tests over both where floci-gcp serves both. Firestore and
-Datastore run over gRPC only: floci-gcp serves no REST for Firestore, and for Datastore only
+not, so the PHP suite runs its tests over both where the client and floci-gcp offer both. Firestore
+and Datastore run over gRPC only: floci-gcp serves no REST for Firestore, and for Datastore only
 HTTP/protobuf. The Cloud client libraries for PHP have none for Cloud DNS, Firebase Auth, Service
 Networking, STS, and IAM service accounts, and the one for Resource Manager uses v3, while
 floci-gcp serves v1.

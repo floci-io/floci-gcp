@@ -203,6 +203,29 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     @Test
+    void capacityIsReadFromTheStringsProtobufJsonWritesForInt64() {
+        KafkaService service = service(Duration.ofSeconds(5));
+
+        service.createCluster(P, L, "c1",
+                Map.of("capacityConfig", Map.of("vcpuCount", "6", "memoryBytes", "6442450944")));
+
+        StoredCluster cluster = clusters.get(NAME).orElseThrow();
+        assertEquals(6, cluster.getVcpuCount());
+        assertEquals(6442450944L, cluster.getMemoryBytes());
+    }
+
+    @Test
+    void capacityThatIsNotAPositiveIntegerIsInvalid() {
+        KafkaService service = service(Duration.ofSeconds(5));
+
+        for (Object bad : List.of("three", "3.5", 0, true)) {
+            assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class, () -> service.createCluster(P, L, "c1",
+                    Map.of("capacityConfig", Map.of("vcpuCount", bad)))).getGcpStatus());
+        }
+        assertTrue(clusters.get(NAME).isEmpty());
+    }
+
+    @Test
     void updateIsMetadataOnlyAndFinishesAtOnce() {
         KafkaService service = activeCluster();
 

@@ -792,10 +792,12 @@ public class KafkaService {
         Map<String, Object> capacity = (Map<String, Object>) body.get("capacityConfig");
         if (capacity != null) {
             if (capacity.containsKey("vcpuCount")) {
-                cluster.setVcpuCount(((Number) capacity.get("vcpuCount")).longValue());
+                cluster.setVcpuCount(KafkaConnectService.requirePositiveLong(
+                        capacity.get("vcpuCount"), "capacityConfig.vcpuCount"));
             }
             if (capacity.containsKey("memoryBytes")) {
-                cluster.setMemoryBytes(((Number) capacity.get("memoryBytes")).longValue());
+                cluster.setMemoryBytes(KafkaConnectService.requirePositiveLong(
+                        capacity.get("memoryBytes"), "capacityConfig.memoryBytes"));
             }
         }
     }

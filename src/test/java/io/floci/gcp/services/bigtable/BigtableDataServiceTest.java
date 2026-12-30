@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -872,12 +873,51 @@ class BigtableDataServiceTest {
     }
 
     @Test
+    void readRowsSendsAResponseOnceItsChunksTake64KiB() {
+        writeRows("k100", 4, 100 << 10);
+        writeRows("k010", 20, 10 << 10);
+        writeRows("k001", 100, 1 << 10);
+        writeRows("t", 5000, 1);
+        mutate("m", IntStream.range(0, 8).mapToObj(i -> set("a", "q" + i, 1000,
+                ByteString.copyFrom(new byte[100 << 10]))).toArray(Mutation[]::new));
+
+        // Live Bigtable grouped rows of these sizes the same way: a response goes out with the row that makes its
+        // chunks, counted with their field tags and lengths, take 64 KiB.
+        assertEquals(List.of(1, 1, 1, 1), rowsPerResponse("k100"));
+        assertEquals(List.of(7, 7, 6), rowsPerResponse("k010"));
+        assertEquals(List.of(63, 37), rowsPerResponse("k001"));
+        assertEquals(List.of(2341, 2341, 318), rowsPerResponse("t"));
+        assertEquals(List.of(1), rowsPerResponse("m"));
+    }
+
+    private void writeRows(String prefix, int rows, int size) {
+        ByteString value = ByteString.copyFrom(new byte[size]);
+        MutateRowsRequest.Builder request = MutateRowsRequest.newBuilder().setTableName(TABLE);
+        for (int i = 0; i < rows; i++) {
+            request.addEntries(entry(String.format("%s-%04d", prefix, i), set("a", "q", 1000, value)));
+        }
+        data.mutateRows(request.build());
+    }
+
+    /** The rows each response of a read of the keys starting with {@code prefix} completes. */
+    private List<Integer> rowsPerResponse(String prefix) {
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        data.readRows(request().setRows(RowSet.newBuilder().addRowRanges(RowRange.newBuilder()
+                        .setStartKeyClosed(bytes(prefix)).setEndKeyOpen(bytes(prefix + "~")))).build(),
+                FeatureFlags.getDefaultInstance(), observer).run();
+        return observer.messages.stream().map(response -> (int) response.getChunksList().stream()
+                .filter(ReadRowsResponse.CellChunk::getCommitRow).count()).toList();
+    }
+
+    @Test
     void readRowsFailsOnARowPastThe256MiBReadLimitWithOrWithoutAFilter() {
         ByteString ninetyMiB = ByteString.copyFrom(new byte[90 << 20]);
         // 256.75 MiB of values, which Bigtable's message rounds to 257MiB.
         mutate("big", set("a", "q1", 1000, ninetyMiB), set("a", "q2", 1000, ninetyMiB),
                 set("a", "q3", 1000, ninetyMiB.substring(0, (76 << 20) + (768 << 10))));
         mutate("small", set("a", "q", 1000, "v"));
+        mutate("a", set("a", "q", 1000, "abc"));
+        mutate("b", set("a", "q", 1000, ByteString.copyFrom(new byte[BigtableReadRowsStream.MAX_RESPONSE_BYTES])));
         RowFilter passAll = RowFilter.newBuilder().setPassAllFilter(true).build();
         RowFilter strippedCopies = RowFilter.newBuilder().setChain(RowFilter.Chain.newBuilder()
                 .addFilters(RowFilter.newBuilder().setInterleave(RowFilter.Interleave.newBuilder()
@@ -889,16 +929,20 @@ class BigtableDataServiceTest {
                 + " than you need to read, you can also create a garbage collection policy:"
                 + " https://cloud.google.com/bigtable/docs/configuring-garbage-collection#versions";
 
-        Status unfiltered = readFailure(request().build());
+        RecordingStreamObserver<ReadRowsResponse> observer = new RecordingStreamObserver<>(Integer.MAX_VALUE);
+        data.readRows(request().build(), FeatureFlags.getDefaultInstance(), observer).run();
+        Status unfiltered = Status.fromThrowable(observer.error);
         Status filtered = readFailure(request().setFilter(passAll).build());
         List<Row> stripped = read(request().setFilter(strippedCopies).build(), FeatureFlags.getDefaultInstance());
 
         assertEquals(Status.Code.FAILED_PRECONDITION, unfiltered.getCode());
         assertEquals(tooLarge, unfiltered.getDescription());
+        // As on Bigtable, rows that filled a response before the failing row reach the client.
+        assertEquals(List.of("a", "b"), keys(ReadRowsAssembler.rows(observer.messages, false)));
         assertEquals(Status.Code.FAILED_PRECONDITION, filtered.getCode());
         assertEquals(tooLarge, filtered.getDescription());
-        assertEquals(List.of("big", "small"), keys(stripped));
-        assertEquals(6, stripped.getFirst().getFamilies(0).getColumnsList().stream()
+        assertEquals(List.of("a", "b", "big", "small"), keys(stripped));
+        assertEquals(6, stripped.get(2).getFamilies(0).getColumnsList().stream()
                 .mapToInt(Column::getCellsCount).sum());
     }
 

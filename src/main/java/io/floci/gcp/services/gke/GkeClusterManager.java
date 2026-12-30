@@ -5,11 +5,15 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.RetryingTarCopier;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -20,6 +24,9 @@ import io.floci.gcp.services.gke.model.StoredCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,8 +37,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages the Docker lifecycle of {@code rancher/k3s} containers for real-mode GKE clusters.
@@ -67,6 +79,26 @@ public class GkeClusterManager {
             "backendconfigs.cloud.google.com",
             "frontendconfigs.networking.gke.io",
             "serviceattachments.networking.gke.io");
+
+    static final String METADATA_DNS_MANIFEST = "server/manifests/floci-gke-metadata-dns.yaml";
+    static final String METADATA_DNS_RESOURCE = "gke/gke-metadata-dns.yaml";
+    /**
+     * Sends the pods' requests for the metadata address to floci-gcp ({@code $1}:{@code $2}), as GKE redirects them
+     * to its own metadata server on every node. A host name resolves from the container's hosts file, where Docker
+     * writes {@code host.docker.internal}. Pods on the host network do not pass PREROUTING, so they are not
+     * redirected, as on GKE.
+     */
+    static final String METADATA_REDIRECT_SCRIPT = """
+            target=$1
+            case "$target" in
+              *[!0-9.]*) target=$(awk -v name="$1" '$2 == name && $1 ~ /^[0-9.]+$/ {print $1; exit}' /etc/hosts) ;;
+            esac
+            [ -n "$target" ] || { echo "no IPv4 address for $1" >&2; exit 1; }
+            rule="PREROUTING -d 169.254.169.254/32 -p tcp --dport 80 -j DNAT --to-destination $target:$2"
+            iptables -t nat -C $rule 2>/dev/null || iptables -t nat -A $rule
+            """;
+    private static final Pattern CONNTRACK_SOURCE = Pattern.compile("^tcp\\s.*?\\bsrc=(\\S+)", Pattern.MULTILINE);
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -163,8 +195,11 @@ public class GkeClusterManager {
                 .withDockerNetwork(config.services().gke().dockerNetwork())
                 .withPrivileged(true)
                 .withLogRotation();
-        if (webhookLocalFile != null) {
+        boolean servesMetadata = servesMetadata(cluster);
+        if (webhookLocalFile != null || servesMetadata) {
             specBuilder.withHostDockerInternalOnLinux();
+        }
+        if (webhookLocalFile != null) {
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-config-file=" + WEBHOOK_CONFIG_PATH);
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-version=v1");
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-cache-ttl=30s");
@@ -178,6 +213,10 @@ public class GkeClusterManager {
             copyWebhookIntoContainer(containerId, webhookLocalFile, cluster.getName());
         }
         copyGkeCrdsIntoContainer(containerId);
+        if (servesMetadata) {
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, K3S_DATA_DIR,
+                    METADATA_DNS_MANIFEST, bundledManifest(METADATA_DNS_RESOURCE), 0644);
+        }
         ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
 
         cluster.setEndpoint(resolvePublicEndpoint(
@@ -290,6 +329,118 @@ public class GkeClusterManager {
             LOG.warnv("Could not extract kubeconfig for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
         }
+        if (servesMetadata(cluster)) {
+            redirectMetadataRequests(cluster);
+        }
+    }
+
+    /**
+     * Whether the cluster's pods get a metadata server, which GKE runs in clusters with a workload identity pool.
+     * It is the same server as the one of the Compute instances, and off when that one is.
+     */
+    private boolean servesMetadata(StoredCluster cluster) {
+        return cluster.workloadPool() != null && config.services().compute().enabled()
+                && config.services().compute().metadataServer().enabled();
+    }
+
+    private void redirectMetadataRequests(StoredCluster cluster) {
+        try {
+            runInNode(cluster, List.of("sh", "-c", METADATA_REDIRECT_SCRIPT, "redirect-metadata",
+                    dockerHostResolver.resolve(), String.valueOf(config.port())));
+        } catch (RuntimeException e) {
+            LOG.warnv("The metadata server is not reachable from the pods of cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+        }
+    }
+
+    /**
+     * The pod at the other end of a connection that floci-gcp ({@code serverAddress}) accepted from the cluster's
+     * node, or empty when the connection comes from elsewhere or from a pod on the host network. The node
+     * masquerades its pods, so all of them arrive with its address; its connection tracking table still has the
+     * address of the pod that opened each connection.
+     *
+     * @throws GcpException INTERNAL when the pod cannot be read, for example because the control plane is down or
+     *     the pod's address is not in its status yet
+     */
+    Optional<GkePod> podBehind(StoredCluster cluster, String nodeAddress, int nodePort,
+                               String serverAddress, int serverPort) {
+        List<String> nodeAddresses = nodeAddresses(cluster);
+        if (!nodeAddresses.contains(nodeAddress)) {
+            return Optional.empty();
+        }
+        Matcher source = CONNTRACK_SOURCE.matcher(runInNode(cluster, List.of("conntrack", "-L", "-p", "tcp",
+                "--reply-src", serverAddress, "--reply-port-src", String.valueOf(serverPort),
+                "--reply-dst", nodeAddress, "--reply-port-dst", String.valueOf(nodePort))));
+        if (!source.find() || nodeAddresses.contains(source.group(1))) {
+            return Optional.empty();
+        }
+        JsonNode pod = podAt(cluster, source.group(1));
+        return Optional.of(new GkePod(JsonNodes.text(pod.path("spec").path("nodeName")),
+                JsonNodes.text(pod.path("metadata").path("namespace")),
+                JsonNodes.text(pod.path("spec").path("serviceAccountName"))));
+    }
+
+    /**
+     * The pod's Kubernetes service account as it is now.
+     *
+     * @throws GcpException INTERNAL when it cannot be read
+     */
+    GkeServiceAccount serviceAccountOf(StoredCluster cluster, GkePod pod) {
+        JsonNode account = kubectlJson(cluster, "get", "serviceaccount", pod.serviceAccount(),
+                "--namespace", pod.namespace()).path("metadata");
+        Map<String, String> annotations = new LinkedHashMap<>();
+        account.path("annotations").properties()
+                .forEach(entry -> annotations.put(entry.getKey(), JsonNodes.text(entry.getValue())));
+        return new GkeServiceAccount(JsonNodes.text(account.path("uid")), annotations);
+    }
+
+    /** A finished pod keeps its address in its status after another pod got it, so only live pods count. */
+    private JsonNode podAt(StoredCluster cluster, String address) {
+        JsonNode pods = kubectlJson(cluster, "get", "pods", "--all-namespaces", "--field-selector",
+                "status.podIP=" + address + ",status.phase!=Succeeded,status.phase!=Failed").path("items");
+        if (pods.size() != 1) {
+            throw GcpException.internal("Found " + pods.size() + " running pods with the address " + address
+                    + " in cluster " + cluster.getName());
+        }
+        return pods.get(0);
+    }
+
+    private List<String> nodeAddresses(StoredCluster cluster) {
+        if (cluster.getContainerId() == null) {
+            return List.of();
+        }
+        try {
+            return lifecycleManager.getDockerClient().inspectContainerCmd(cluster.getContainerId()).exec()
+                    .getNetworkSettings().getNetworks().values().stream()
+                    .map(ContainerNetwork::getIpAddress)
+                    .filter(address -> address != null && !address.isBlank())
+                    .toList();
+        } catch (NotFoundException e) {
+            LOG.debugv("The k3s container of cluster {0} is gone", cluster.getName());
+            return List.of();
+        }
+    }
+
+    private JsonNode kubectlJson(StoredCluster cluster, String... args) {
+        List<String> command = new ArrayList<>(List.of("kubectl"));
+        command.addAll(List.of(args));
+        command.addAll(List.of("--output", "json"));
+        try {
+            return JSON.readTree(runInNode(cluster, command));
+        } catch (JacksonException e) {
+            throw GcpException.internal("Unreadable kubectl output in cluster " + cluster.getName() + ": "
+                    + e.getMessage());
+        }
+    }
+
+    private String runInNode(StoredCluster cluster, List<String> command) {
+        ContainerLifecycleManager.ExecResult result =
+                lifecycleManager.exec(cluster.getContainerId(), List.of(), command);
+        if (result.exitCode() != 0) {
+            throw GcpException.internal(command.getFirst() + " failed in cluster " + cluster.getName() + ": "
+                    + result.stderr().trim());
+        }
+        return result.stdout();
     }
 
     /** Stops and removes the k3s container and its data volume. */
@@ -366,7 +517,7 @@ public class GkeClusterManager {
      * temp file and returns its path, or {@code null} if it could not be written (the caller then
      * skips the webhook so cluster creation still succeeds).
      */
-    private String writeWebhookKubeconfig(String clusterName) {
+    String writeWebhookKubeconfig(String clusterName) {
         try {
             Path dir = Files.createTempDirectory("floci-gke-webhook-");
             Path file = dir.resolve(WEBHOOK_CONFIG_FILE);
@@ -401,13 +552,17 @@ public class GkeClusterManager {
     }
 
     static byte[] gkeCrdsManifest() {
-        try (InputStream in = GkeClusterManager.class.getClassLoader().getResourceAsStream(GKE_CRDS_RESOURCE)) {
+        return bundledManifest(GKE_CRDS_RESOURCE);
+    }
+
+    static byte[] bundledManifest(String resource) {
+        try (InputStream in = GkeClusterManager.class.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException("Missing bundled resource " + GKE_CRDS_RESOURCE);
+                throw new IllegalStateException("Missing bundled resource " + resource);
             }
             return in.readAllBytes();
         } catch (IOException e) {
-            throw new UncheckedIOException("Cannot read " + GKE_CRDS_RESOURCE, e);
+            throw new UncheckedIOException("Cannot read " + resource, e);
         }
     }
 

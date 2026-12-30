@@ -481,7 +481,7 @@ class GkeServiceTest {
     @Test
     void extraConfigRoundTripsUnknownClusterFieldsFromCreation() {
         // ip_allocation_policy / private_cluster_config / workload_identity_config style blocks:
-        // the emulator doesn't act on them, but must echo them back unchanged.
+        // they must come back unchanged, whether or not the emulator acts on them.
         service.createCluster(PROJECT, LOCATION, Map.of(
                 "name", "full-config",
                 "ipAllocationPolicy", Map.of("useIpAliases", true, "clusterSecondaryRangeName", "pods"),

@@ -552,8 +552,11 @@ have Google's shape, with the requested `aud` and, with `format=full`, the
 code that skips signature verification accepts them. An instance created without
 `serviceAccounts` has none, as on GCE.
 
-**Limitations.** `169.254.169.254` and `metadata.google.internal` are not routed;
-use `GCE_METADATA_HOST`. Identifying the caller by address needs the container's
+Pods of GKE clusters with a workload identity pool are served too, see
+[Workload Identity Federation for GKE](gke.md#workload-identity-federation-for-gke).
+
+**Limitations.** In instance containers, `169.254.169.254` and `metadata.google.internal` are not
+routed; use `GCE_METADATA_HOST`. Identifying the caller by address needs the container's
 own IP to reach floci-gcp. That holds when floci-gcp runs in Docker on the same
 network, or directly on a Linux host. With floci-gcp on the host under Docker
 Desktop, requests arrive from a proxy address and get 404.

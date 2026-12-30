@@ -260,6 +260,11 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         given().get(root + "/global/routes/hides").then().statusCode(404);
     }
 
+    /**
+     * Recorded from Compute Engine on 2026-12-29: the peer's route conflicts whether or not the two networks exchange
+     * custom routes, and a tagged route or one to the internet gateway conflicts too. The VPC peering page ties the
+     * conflict to importing the route and says tagged routes cannot be imported, which is not what the API does.
+     */
     @Test
     void aSubnetCannotTakeInAStaticRouteOfAPeer() throws Exception {
         String root = networks();
@@ -268,8 +273,12 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         ok(root, routeIn(root, "b", "tagged", "10.78.1.0/24", "tags", List.of("t")));
         String own = root + "/regions/us-central1/subnetworks/a";
 
-        for (String range : List.of("10.77.0.0/16", "10.77.1.0/24", "10.78.0.0/16")) {
-            overlapsPeer(root, subnet(root, "a", "late", range), "insert", range);
+        for (boolean exchanged : List.of(false, true)) {
+            ok(root, update(root, "b", Map.of("name", "to-a", "exportCustomRoutes", exchanged)));
+            ok(root, update(root, "a", Map.of("name", "to-b", "importCustomRoutes", exchanged)));
+            for (String range : List.of("10.77.0.0/16", "10.77.1.0/24", "10.78.0.0/16")) {
+                overlapsPeer(root, subnet(root, "a", "late", range), "insert", range);
+            }
         }
         overlapsPeer(root, secondary(own, "10.77.0.0/16"), "compute.subnetworks.patch", "10.77.0.0/16");
         ok(root, routeIn(root, "b", "near", "10.10.1.0/24"));

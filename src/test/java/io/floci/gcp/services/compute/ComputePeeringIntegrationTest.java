@@ -77,8 +77,7 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
     }
 
     private Response route(String root, String name, String range) {
-        return post(root + "/global/routes", Map.of("name", name, "network", "global/networks/a", "destRange", range,
-                "nextHopGateway", "global/gateways/default-internet-gateway"));
+        return routeIn(root, "a", name, range);
     }
 
     private JsonPath get(String path) {
@@ -262,11 +261,99 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
     }
 
     @Test
+    void aSubnetCannotTakeInAStaticRouteOfAPeer() throws Exception {
+        String root = networks();
+        peerBoth(root);
+        ok(root, routeIn(root, "b", "plain", "10.77.1.0/24"));
+        ok(root, routeIn(root, "b", "tagged", "10.78.1.0/24", "tags", List.of("t")));
+        String own = root + "/regions/us-central1/subnetworks/a";
+
+        for (String range : List.of("10.77.0.0/16", "10.77.1.0/24", "10.78.0.0/16")) {
+            overlapsPeer(root, subnet(root, "a", "late", range), "insert", range);
+        }
+        overlapsPeer(root, secondary(own, "10.77.0.0/16"), "compute.subnetworks.patch", "10.77.0.0/16");
+        ok(root, routeIn(root, "b", "near", "10.10.1.0/24"));
+        overlapsPeer(root, post(own + "/expandIpCidrRange", Map.of("ipCidrRange", "10.10.0.0/20")), "expandIpCidrRange", "10.10.0.0/20");
+
+        ok(root, subnet(root, "a", "inside", "10.77.1.0/25"));
+        ok(root, given().delete(root + "/regions/us-central1/subnetworks/inside"));
+        ok(root, routeIn(root, "a", "same", "10.77.1.0/24"));
+        overlapsPeer(root, subnet(root, "a", "late", "10.77.0.0/16"), "insert", "10.77.0.0/16");
+        ok(root, given().delete(root + "/global/routes/same"));
+        ok(root, remove(root, "a", "to-b"));
+        ok(root, subnet(root, "a", "late", "10.77.0.0/16"));
+    }
+
+    @Test
+    void aSubnetThatSharesItsRangeAllowsRoutesOfAPeerInside() throws Exception {
+        String root = networks();
+        peerBoth(root);
+        ok(root, routeIn(root, "b", "before", "10.77.1.0/24"));
+        ok(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "open", "network", "global/networks/a",
+                "ipCidrRange", "10.77.0.0/16", "allowSubnetCidrRoutesOverlap", true)));
+        ok(root, routeIn(root, "b", "after", "10.77.2.0/24"));
+        failsLater(root, subnet(root, "b", "twin", "10.77.3.0/24"), "insert", 400, "UNSUPPORTED_OPERATION",
+                "New subnetwork IP range (10.77.3.0/24) overlaps with an active peer network (to-a).");
+
+        ok(root, remove(root, "a", "to-b"));
+        ok(root, remove(root, "b", "to-a"));
+        peerBoth(root);
+        ok(root, remove(root, "a", "to-b"));
+        ok(root, remove(root, "b", "to-a"));
+        ok(root, peer(root, "b", "to-a", "a"));
+        ok(root, peer(root, "a", "to-b", "b"));
+    }
+
+    @Test
+    void networksCannotConnectWhileASubnetHoldsARouteOfTheOther() throws Exception {
+        String root = networks();
+        ok(root, subnet(root, "a", "wide", "10.77.0.0/16"));
+        ok(root, routeIn(root, "b", "inside", "10.77.1.0/24"));
+        ok(root, peer(root, "a", "to-b", "b"));
+        failsLater(root, peer(root, "b", "to-a", "a"), "addPeering", 400, "UNSUPPORTED_OPERATION", "An IP range in the peer network "
+                + "(10.77.0.0/16) overlaps with an IP range in the local network (10.77.1.0/24) allocated by resource ("
+                + project(root) + "/global/routes/inside).");
+        assertNull(get(root + "/global/networks/b").get("peerings"));
+        assertEquals("INACTIVE", peering(root, "a").get("state"));
+        assertTrue(peering(root, "a").get("stateDetails").toString().endsWith("]: Peer network tried to connect and failed."));
+        ok(root, remove(root, "a", "to-b"));
+
+        ok(root, peer(root, "b", "to-a", "a"));
+        failsLater(root, peer(root, "a", "to-b", "b"), "addPeering", 400, "UNSUPPORTED_OPERATION", "An IP range in the peer network "
+                + "(10.77.1.0/24) overlaps with an IP range in the local network (10.77.0.0/16) allocated by resource ("
+                + project(root) + "/regions/us-central1/subnetworks/wide).");
+        ok(root, given().delete(root + "/global/routes/inside"));
+        ok(root, peer(root, "a", "to-b", "b"));
+        assertEquals("ACTIVE", peering(root, "b").get("state"));
+    }
+
+    private Response routeIn(String root, String network, String name, String range, Object... fields) {
+        Map<String, Object> body = new HashMap<>(Map.of("name", name, "network", "global/networks/" + network, "destRange", range,
+                "nextHopGateway", "global/gateways/default-internet-gateway"));
+        for (int i = 0; i < fields.length; i += 2) {
+            body.put((String) fields[i], fields[i + 1]);
+        }
+        return post(root + "/global/routes", body);
+    }
+
+    private Response secondary(String subnet, String range) {
+        return given().contentType("application/json").body(Map.of("fingerprint", get(subnet).getString("fingerprint"),
+                "secondaryIpRanges", List.of(Map.of("rangeName", "extra", "ipCidrRange", range)))).patch(subnet);
+    }
+
+    private void overlapsPeer(String root, Response response, String type, String range) throws Exception {
+        failsLater(root, response, type, 400, "UNSUPPORTED_OPERATION",
+                "New subnetwork IP range (" + range + ") overlaps with an active peer network (to-b).");
+    }
+
+    @Test
     void aWaitingPeeringDoesNotBlockTheOtherNetworksRanges() throws Exception {
         String root = networks();
         ok(root, peer(root, "a", "to-b", "b"));
         ok(root, route(root, "over", "10.20.0.0/25"));
         ok(root, subnet(root, "a", "same", "10.20.0.128/25"));
+        ok(root, routeIn(root, "b", "far", "10.77.1.0/24"));
+        ok(root, subnet(root, "a", "around", "10.77.0.0/16"));
     }
 
     @Test

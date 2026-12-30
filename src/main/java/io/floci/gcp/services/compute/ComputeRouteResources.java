@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.gcp.services.compute.ComputeFieldErrors.dropEmpty;
@@ -80,13 +81,18 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         }
         List<String> subnets = subnetRanges(c, c.link(network));
         nextHop(c, r, subnets);
-        for (String subnet : subnets) {
-            if (contains(subnet, range)) {
-                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the network (" + subnet
-                        + "). Cannot change the routing of packets destined for the network.");
+        ObjectNode owner = c.state.resources.get(network);
+        for (ObjectNode subnet : ComputeSubnetworkResources.subnets(c, owner)) {
+            if (ComputeSubnetworkResources.sharesRoutes(subnet)) {
+                continue;
+            }
+            for (String taken : ranges(subnet)) {
+                if (contains(taken, range)) {
+                    throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the network (" + taken
+                            + "). Cannot change the routing of packets destined for the network.");
+                }
             }
         }
-        ObjectNode owner = c.state.resources.get(network);
         for (ObjectNode reserved : ComputePeeringRanges.reserved(c, owner)) {
             String taken = ComputePeeringRanges.range(reserved);
             if (contains(taken, range)) {
@@ -94,7 +100,7 @@ public class ComputeRouteResources implements ComputeResourceHandler {
             }
         }
         for (ComputeNetworkPeerings.PeerRange peer : ComputeNetworkPeerings.activeRanges(c, owner)) {
-            if (contains(peer.range(), range)) {
+            if (!peer.sharesRoutes() && contains(peer.range(), range)) {
                 throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", range + " hides the address space of the peer network from peering ("
                         + peer.peering() + "). Cannot change the routing of packets destined for the peer network.");
             }
@@ -104,16 +110,18 @@ public class ComputeRouteResources implements ComputeResourceHandler {
         }
     }
 
-    /** A subnet range cannot take in a static route's destination, just as no route can be created inside a subnet range. */
+    /** A subnet range cannot take in a static route's destination, just as no route can be created inside one. */
     static void requireNoneInside(ComputeService.Context c, JsonNode network, String range) {
-        for (ObjectNode route : c.state.resources.values()) {
-            String destination = JsonNodes.text(route.path("destRange"));
-            if (JsonNodes.text(route.path("kind")).equals("compute#route") && route.path("network").equals(network)
-                    && contains(range, destination)) {
-                throw new ComputeOperationFailure("INVALID_USAGE", "The destination range " + destination + " of route "
-                        + JsonNodes.text(route.path("name")) + " hides the subnetwork IP range " + range + ".");
-            }
-        }
+        inside(c, network, range).ifPresent(route -> {
+            throw new ComputeOperationFailure("INVALID_USAGE", "The destination range " + JsonNodes.text(route.path("destRange")) + " of route "
+                    + JsonNodes.text(route.path("name")) + " hides the subnetwork IP range " + range + ".");
+        });
+    }
+
+    /** A static route of a network whose whole destination lies in a range. */
+    static Optional<ObjectNode> inside(ComputeService.Context c, JsonNode network, String range) {
+        return c.state.resources.values().stream().filter(route -> JsonNodes.text(route.path("kind")).equals("compute#route")
+                && route.path("network").equals(network) && contains(range, JsonNodes.text(route.path("destRange")))).findFirst();
     }
 
     private static void nextHop(ComputeService.Context c, ObjectNode r, List<String> subnets) {

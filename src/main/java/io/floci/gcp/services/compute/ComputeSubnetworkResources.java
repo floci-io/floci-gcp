@@ -282,10 +282,11 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
 
     /**
      * Fails the operation when a range overlaps a subnet or reserved range of the subnet's network, or a peer's subnet, or
-     * holds the whole destination of one of the network's static routes.
+     * holds the whole destination of a static route of the network or of a peer.
      */
     private static void requireFree(ComputeService.Context c, ObjectNode subnet, String range) {
         ObjectNode network = c.require(JsonNodes.text(subnet.path("network")));
+        boolean sharesRoutes = sharesRoutes(subnet);
         for (ObjectNode reserved : ComputePeeringRanges.reserved(c, network)) {
             String taken = ComputePeeringRanges.range(reserved);
             if (overlap(range, taken)) {
@@ -294,9 +295,13 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
         for (ComputeNetworkPeerings.PeerRange peer : ComputeNetworkPeerings.activeRanges(c, network)) {
             if (overlap(range, peer.range())) {
-                throw new ComputeOperationFailure("UNSUPPORTED_OPERATION", "New subnetwork IP range (" + range
-                        + ") overlaps with an active peer network (" + peer.peering() + ").");
+                throw overlapsPeer(range, peer.peering());
             }
+        }
+        if (!sharesRoutes) {
+            ComputeNetworkPeerings.peeringWithRouteInside(c, network, range).ifPresent(peering -> {
+                throw overlapsPeer(range, peering);
+            });
         }
         for (ObjectNode other : subnets(c, network)) {
             List<String> used = new ArrayList<>(ranges(objectArray(other, "secondaryIpRanges")));
@@ -309,9 +314,19 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
                 }
             }
         }
-        if (!JsonNodes.asBoolean(subnet.path("allowSubnetCidrRoutesOverlap"))) {
+        if (!sharesRoutes) {
             ComputeRouteResources.requireNoneInside(c, subnet.path("network"), range);
         }
+    }
+
+    private static ComputeOperationFailure overlapsPeer(String range, String peering) {
+        return new ComputeOperationFailure("UNSUPPORTED_OPERATION", "New subnetwork IP range (" + range
+                + ") overlaps with an active peer network (" + peering + ").");
+    }
+
+    /** Whether the subnet's ranges may hold the destinations of static routes. */
+    static boolean sharesRoutes(ObjectNode subnet) {
+        return JsonNodes.asBoolean(subnet.path("allowSubnetCidrRoutesOverlap"));
     }
 
     static List<ObjectNode> subnets(ComputeService.Context c, ObjectNode network) {

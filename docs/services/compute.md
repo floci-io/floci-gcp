@@ -70,9 +70,10 @@ network. Local routes follow their subnet and cannot be deleted.
 | `nextHopVpnTunnel`, `nextHopIlb` | The operation fails with `RESOURCE_NOT_FOUND`: VPN tunnels and internal load balancers are not implemented |
 
 `warnings` reports an address no instance has, or an instance that does not exist.
-A destination inside a subnet range fails the operation. Any other route also keeps its
-network from being deleted. Routes are stored, not applied: they never change where
-an instance's traffic goes.
+A destination inside a subnet range fails the operation, unless the subnet sets
+`allowSubnetCidrRoutesOverlap`. Any route but the default one keeps
+its network from being deleted. Routes are stored, not applied: they never change
+where an instance's traffic goes.
 
 ### Network peering
 
@@ -82,9 +83,13 @@ A peering is `INACTIVE` until the other network has one back, then both are `ACT
 one side exports and the other imports.
 
 An active peering adds a route for each subnet range of the peer. Subnets of the two
-networks cannot overlap, and a static route cannot go inside a peer's subnet. Deleting a
-network removes its peerings too. Both networks must be in the same project, and
-`updateStrategy: CONSENSUS` returns 501. No traffic moves between the networks.
+networks cannot overlap. A static route cannot go inside a peer's subnet, and a subnet
+cannot take in a peer's static route, whether or not the two exchange custom routes.
+Networks with such a conflict cannot connect either. `allowSubnetCidrRoutesOverlap` lifts
+the limits on static routes for that subnet.
+
+Deleting a network removes its peerings too. Both networks must be in the same project,
+and `updateStrategy: CONSENSUS` returns 501. No traffic moves between the networks.
 
 ### Reserved ranges for private services access
 

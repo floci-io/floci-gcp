@@ -28,7 +28,7 @@ environment only (no `gcloud config` mutation):
 | Cloud Scheduler | `scheduler jobs create/list/describe/pause/resume/run` |
 | Pub/Sub | `pubsub topics list-subscriptions/detach-subscription`, `pubsub subscriptions modify-push-config` |
 | Cloud FTP | `alpha storage ftp servers create/describe/list/update/start/stop/delete`, `alpha storage ftp users create/describe/delete` |
-| Artifact Registry | `artifacts repositories create/describe/list/update/delete/add-iam-policy-binding/get-iam-policy` |
+| Artifact Registry | `artifacts repositories create/describe/list/update/delete/add-iam-policy-binding/get-iam-policy`, `artifacts docker images list` |
 
 ## Known limitations (gcloud-surfaced gaps)
 

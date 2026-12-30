@@ -45,6 +45,25 @@ setup() {
     refute_output --partial "$AR_REPOSITORY"
 }
 
+@test "artifacts: pushed image is listed with its tag" {
+    local registry="${AR_LOCATION}-docker.pkg.dev/${CLOUDSDK_CORE_PROJECT}/${AR_REPOSITORY}"
+    local image="${FLOCI_GCP_ENDPOINT}/v2/${registry}/web"
+    local type="application/vnd.oci.image.manifest.v1+json"
+    local config_digest="sha256:$(printf '{}' | sha256sum | cut -d' ' -f1)"
+    local upload
+    upload="$(curl -sf -X POST -D - -o /dev/null "$image/blobs/uploads/" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
+    curl -sf -X PUT -H 'Content-Type: application/octet-stream' -d '{}' \
+        "${FLOCI_GCP_ENDPOINT}${upload}&digest=${config_digest}"
+    curl -sf -X PUT -H "Content-Type: $type" -d '{"schemaVersion":2,"mediaType":"'"$type"'","layers":[],
+        "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"'"$config_digest"'","size":2}}' \
+        "$image/manifests/v1"
+
+    run --separate-stderr gcloud artifacts docker images list "$registry" --include-tags --format=json
+    assert_success
+    [ "$(json_get "$output" '.[0].package')" = "$registry/web" ]
+    [ "$(json_get "$output" '.[0].tags[0]')" = "v1" ]
+}
+
 @test "artifacts: update changes only what it names" {
     run gcloud_cmd artifacts repositories update "$AR_REPOSITORY" --location="$AR_LOCATION" --immutable-tags
     assert_success

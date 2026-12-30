@@ -43,7 +43,7 @@ floci-gcp is a fast, free, and open-source local GCP emulator built for develope
 | **Service Networking** | REST | Private services access connections (`google_service_networking_connection`); no traffic forwarding |
 | **Cloud DNS** | REST | Managed zones, resource record sets and atomic changes; zones addressed by name or numeric ID |
 | **Cloud FTP** | REST | SFTP server and user CRUD, start/stop, LRO polling; control plane only, no SFTP endpoint |
-| **Artifact Registry** | REST | Docker repository CRUD, IAM policies, LRO polling; control plane only, no push or pull |
+| **Artifact Registry** | REST, Docker Registry API | Docker repository CRUD, IAM policies, LRO polling; `docker push` and `docker pull` with a `registry:2` container or mock mode |
 
 ## Why floci-gcp?
 

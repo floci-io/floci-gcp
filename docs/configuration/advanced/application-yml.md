@@ -167,6 +167,8 @@ floci-gcp:
       enabled: true
     artifactregistry:
       enabled: true
+      mock: false
+      default-image: "registry:2"
     firebaseauth:
       enabled: true
     # docker-network:                 # shared Docker network for all spawned sidecars (FLOCI_GCP_DOCKER_NETWORK)

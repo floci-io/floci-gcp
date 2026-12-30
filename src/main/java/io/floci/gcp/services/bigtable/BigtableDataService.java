@@ -1,5 +1,6 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.Table;
 import com.google.bigtable.v2.Cell;
 import com.google.bigtable.v2.CheckAndMutateRowRequest;
@@ -69,12 +70,19 @@ public class BigtableDataService {
     private final BigtableTableService tables;
     private final BigtableRowStore rows;
     private final BigtableLocks locks;
+    private final BigtableGcSchedule gcSchedule;
 
     @Inject
-    public BigtableDataService(BigtableTableService tables, BigtableRowStore rows, BigtableLocks locks) {
+    public BigtableDataService(BigtableTableService tables, BigtableRowStore rows, BigtableLocks locks,
+            BigtableGcSchedule gcSchedule) {
         this.tables = tables;
         this.rows = rows;
         this.locks = locks;
+        this.gcSchedule = gcSchedule;
+    }
+
+    BigtableDataService(BigtableTableService tables, BigtableRowStore rows, BigtableLocks locks) {
+        this(tables, rows, locks, new BigtableGcSchedule());
     }
 
     /** Checks the request in Bigtable's order: mutation count, row key and cell values, then the table. */
@@ -87,7 +95,8 @@ public class BigtableDataService {
         lock.lock();
         try {
             StoredTable table = tables.requireTable(name);
-            mutate(table, BigtableTableService.schemaOf(table), request.getRowKey(), request.getMutationsList());
+            Table schema = BigtableTableService.schemaOf(table);
+            mutate(table, schema, BigtableGc.Policy.of(schema), request.getRowKey(), request.getMutationsList());
         } finally {
             lock.unlock();
         }
@@ -121,6 +130,7 @@ public class BigtableDataService {
         try {
             StoredTable table = tables.requireTable(name);
             Table schema = BigtableTableService.schemaOf(table);
+            BigtableGc.Policy gc = BigtableGc.Policy.of(schema);
             for (int i = 0; i < request.getEntriesCount(); i++) {
                 checkEntryMutations(schema, request.getEntries(i), i);
             }
@@ -137,7 +147,7 @@ public class BigtableDataService {
                 MutateRowsRequest.Entry entry = request.getEntries(i);
                 Status.Builder status = Status.newBuilder();
                 try {
-                    mutate(table, schema, entry.getRowKey(), entry.getMutationsList());
+                    mutate(table, schema, gc, entry.getRowKey(), entry.getMutationsList());
                 } catch (GcpException e) {
                     status.setCode(e.getGrpcCode().value()).setMessage(e.getMessage());
                 } catch (RuntimeException e) {
@@ -287,7 +297,8 @@ public class BigtableDataService {
                         ? !cells.isEmpty() : predicate.matches(request.getRowKey(), cells);
                 List<Mutation> mutations = matched ? request.getTrueMutationsList() : request.getFalseMutationsList();
                 if (!mutations.isEmpty()) {
-                    writeRow(table, schema, key, stored, mutations, serverTimestamp(schema.getGranularity()));
+                    writeRow(table, schema, BigtableGc.Policy.of(schema), key, stored, mutations,
+                            serverTimestamp(schema.getGranularity()));
                 }
                 return CheckAndMutateRowResponse.newBuilder().setPredicateMatched(matched).build();
             }
@@ -340,7 +351,20 @@ public class BigtableDataService {
                     written.computeIfAbsent(family, f -> new TreeMap<>(ByteString.unsignedLexicographicalComparator()))
                             .put(qualifier, Cell.newBuilder().setTimestampMicros(timestamp).setValue(value).build());
                 }
+                BigtableGc.Policy gc = BigtableGc.Policy.of(schema);
+                row.collectGarbage(gc.rules(), now);
                 rows.write(table, key, row.encode());
+                Map<String, long[]> ages = gc.ages();
+                long due = Long.MAX_VALUE;
+                for (Map.Entry<String, TreeMap<ByteString, Cell>> family : written.entrySet()) {
+                    long[] familyAges = ages.get(family.getKey());
+                    if (familyAges != null) {
+                        for (Cell cell : family.getValue().values()) {
+                            due = Math.min(due, BigtableGc.dueAfter(cell.getTimestampMicros(), familyAges, now));
+                        }
+                    }
+                }
+                reportDue(table, due);
                 Row.Builder result = Row.newBuilder()
                         .setKey(request.getRowKey());
                 written.forEach((family, columns) -> {
@@ -424,27 +448,50 @@ public class BigtableDataService {
     }
 
     /** Applies the mutations of one row; the caller has checked its row key. */
-    private void mutate(StoredTable table, Table schema, ByteString rowKey, List<Mutation> mutations) {
+    private void mutate(StoredTable table, Table schema, BigtableGc.Policy gc, ByteString rowKey,
+            List<Mutation> mutations) {
         for (Mutation mutation : mutations) {
             checkMutation(schema, mutation);
         }
         long now = serverTimestamp(schema.getGranularity());
         String key = BigtableRowStore.key(table, rowKey);
         synchronized (locks.row(key)) {
-            writeRow(table, schema, key, rows.get(table, key), mutations, now);
+            writeRow(table, schema, gc, key, rows.get(table, key), mutations, now);
         }
     }
 
-    /** Applies checked mutations to the stored row; the caller holds the row's monitor. */
-    private void writeRow(StoredTable table, Table schema, String key, byte[] stored, List<Mutation> mutations,
-            long now) {
+    /**
+     * Applies checked mutations to the stored row, then the families' GC rules; the caller holds the row's
+     * monitor.
+     */
+    private void writeRow(StoredTable table, Table schema, BigtableGc.Policy gc, String key, byte[] stored,
+            List<Mutation> mutations, long now) {
         BigtableRow row = BigtableRow.decode(stored);
         for (Mutation mutation : mutations) {
             apply(row, mutation, schema.getGranularity(), now);
         }
+        row.collectGarbage(gc.rules(), now);
         byte[] encoded = row.encode();
         if (stored != null || encoded != null) {
             rows.write(table, key, encoded);
+        }
+        long due = Long.MAX_VALUE;
+        for (Mutation mutation : mutations) {
+            if (mutation.hasSetCell()) {
+                long[] ages = gc.ages().get(mutation.getSetCell().getFamilyName());
+                if (ages != null) {
+                    due = Math.min(due, BigtableGc.dueAfter(cellTimestamp(mutation, schema.getGranularity(), now),
+                            ages, now));
+                }
+            }
+        }
+        reportDue(table, due);
+    }
+
+    /** Tells the GC schedule when a cell just written can first be garbage by age. */
+    private void reportDue(StoredTable table, long due) {
+        if (due != Long.MAX_VALUE) {
+            gcSchedule.written(BigtableRowStore.prefix(table), due);
         }
     }
 

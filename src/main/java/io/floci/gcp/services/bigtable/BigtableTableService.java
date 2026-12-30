@@ -514,6 +514,16 @@ public class BigtableTableService {
         return CheckConsistencyResponse.newBuilder().setConsistent(true).build();
     }
 
+    /** Every table, in no particular order. */
+    List<StoredTable> tables() {
+        return tableStore.scan(name -> true);
+    }
+
+    /** The table, or null when it does not exist. */
+    StoredTable findTable(String name) {
+        return tableStore.get(name).orElse(null);
+    }
+
     StoredTable requireTable(String name) {
         return tableStore.get(name).orElseThrow(() -> BigtableErrors.tableNotFound(name));
     }

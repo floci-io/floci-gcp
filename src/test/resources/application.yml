@@ -36,6 +36,7 @@ floci-gcp:
       enabled: true
     bigtable:
       enabled: true
+      gc-sweep-interval-seconds: 0
     kafka:
       enabled: true
       mock: true

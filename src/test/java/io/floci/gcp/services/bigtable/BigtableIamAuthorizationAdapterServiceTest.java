@@ -203,6 +203,26 @@ class BigtableIamAuthorizationAdapterServiceTest {
     }
 
     @Test
+    void domainScopedProjectNamesKeepTheirProject() {
+        String project = "projects/example.com:p";
+        String instance = project + "/instances/i";
+        String table = instance + "/tables/t";
+
+        IamResource read = adapter.checks(new IamOperation("ReadRows", table)).getFirst().resource();
+        assertEquals(table, read.name());
+        assertEquals(table, read.policyResource());
+        assertEquals(project, read.projectResource());
+        IamResource create = adapter.checks(new IamOperation("CreateTable", instance)).getFirst().resource();
+        assertEquals(instance, create.name());
+        assertEquals(project, create.policyResource());
+        assertTrue(adapter.resource(table).isPresent());
+        IamResource view = adapter.requireResource(table + "/authorizedViews/v");
+        assertEquals(table + "/authorizedViews/v", view.policyResource());
+        assertEquals(List.of(table), view.parentPolicyResources());
+        assertEquals(project, view.projectResource());
+    }
+
+    @Test
     void rolesGrantOnlyPermissionsTheAdapterChecks() {
         Set<String> checked = Set.of("bigtable.authorizedViews.create", "bigtable.authorizedViews.delete",
                 "bigtable.authorizedViews.get", "bigtable.authorizedViews.getIamPolicy",

@@ -343,6 +343,29 @@ abstract class BigtableIamEnforcementContract {
         expectDenied(() -> callerAdmin.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(table).build()));
     }
 
+    @Test
+    void domainScopedProjectsAreCheckedLikeOthers() {
+        String domainProject = "projects/example.com:bt-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String domainInstance = domainProject + "/instances/i";
+        String readable = createTable(domainInstance, "readable");
+        String sibling = createTable(domainInstance, "sibling");
+        String view = createView(sibling, "v", "r");
+        data.mutateRow(setCell(readable, "r1"));
+        data.mutateRow(setCell(sibling, "r1"));
+        grant(readable, "roles/bigtable.reader", null);
+        grant(view, "roles/bigtable.reader", null);
+        grant(domainProject, "roles/bigtable.viewer", null);
+
+        assertEquals(List.of("r1"), readKeys(caller, readable));
+        expectDenied(() -> caller.mutateRow(setCell(readable, "r2")));
+        expectDenied(() -> readKeys(caller, sibling));
+        assertEquals(List.of("r1"), readViewKeys(caller, view));
+        expectDenied(() -> caller.mutateRow(viewSetCell(view, "r2")));
+        assertEquals(2, callerAdmin.listTables(ListTablesRequest.newBuilder().setParent(domainInstance).build())
+                .getTablesCount());
+        expectDenied(() -> caller.pingAndWarm(PingAndWarmRequest.newBuilder().setName(domainInstance).build()));
+    }
+
     private void expectDenied(Executable call) {
         if (enforced()) {
             StatusRuntimeException error = assertThrows(StatusRuntimeException.class, call);

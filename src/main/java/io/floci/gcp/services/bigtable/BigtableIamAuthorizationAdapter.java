@@ -54,10 +54,11 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
     static final String SERVICE = "bigtableadmin.googleapis.com";
     static final Set<String> NOT_GRANTABLE = Set.of("allUsers", "allAuthenticatedUsers");
 
-    private static final Pattern INSTANCE = Pattern.compile("projects/[^/:]+/instances/[^/:]+");
-    private static final Pattern TABLE = Pattern.compile("projects/[^/:]+/instances/[^/:]+/tables/[^/:]+");
+    // The project may be domain-scoped, such as example.com:p.
+    private static final Pattern INSTANCE = Pattern.compile("projects/[^/]+/instances/[^/:]+");
+    private static final Pattern TABLE = Pattern.compile("projects/[^/]+/instances/[^/:]+/tables/[^/:]+");
     private static final Pattern VIEW = Pattern.compile(
-            "(projects/[^/:]+/instances/[^/:]+/tables/[^/:]+)/authorizedViews/[^/:]+");
+            "(projects/[^/]+/instances/[^/:]+/tables/[^/:]+)/authorizedViews/[^/:]+");
 
     private static final Set<String> VIEWER = Set.of(
             "bigtable.authorizedViews.get", "bigtable.authorizedViews.getIamPolicy", "bigtable.authorizedViews.list",

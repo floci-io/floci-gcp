@@ -3,6 +3,9 @@ package io.floci.gcp.core.common;
 /**
  * Fluent, allocation-efficient XML builder backed by a plain {@link StringBuilder}.
  * Used by GCS for bucket listing and multipart upload XML responses.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-gcp/issues/1101">#1101</a>.
  */
 public final class XmlBuilder {
 

@@ -4,6 +4,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * Registers docker-java classes for GraalVM native image reflection.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @RegisterForReflection(classNames = {
     "com.github.dockerjava.api.DockerClient",

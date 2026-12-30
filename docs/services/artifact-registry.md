@@ -31,6 +31,8 @@ another host name, add it to the `insecure-registries` of the Docker daemon.
 
 - The images are in one `registry:2` container, which floci-gcp starts on the first push or pull and serves on its
   own port. This needs access to Docker: when floci-gcp runs in a container, mount `/var/run/docker.sock`.
+- Only floci-gcp can use that container, by a password that is new in every run. Other containers on its Docker
+  network cannot push past the checks below.
 - The repository must exist. As on Google Cloud, a push does not create it.
 - With `dockerConfig.immutableTags`, a tag cannot move to another image. Pushing the same image again works.
 - In `memory` storage mode, the images are removed when floci-gcp stops. In the other modes they are kept in the

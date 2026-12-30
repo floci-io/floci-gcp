@@ -74,6 +74,7 @@ class DockerRegistryRouteTest {
     void setUp() throws Exception {
         int registryPort = listen(this::answerAsRegistry);
         when(registry.ensureReady()).thenReturn("http://localhost:" + registryPort);
+        when(registry.authorization()).thenReturn("Basic registry");
         when(service.storedImageName(any())).thenReturn("us-central1/p1/app/1-2/web");
         Router router = Router.router(vertx);
         router.route().order(Integer.MIN_VALUE).handler(ctx -> {
@@ -106,7 +107,7 @@ class DockerRegistryRouteTest {
         assertEquals(202, answer.statusCode());
         assertEquals(IMAGE + "blobs/uploads/id?_state=x", answer.headers().firstValue("Location").orElseThrow());
         // Neither the client's credentials nor a layer to mount, in the query or as a form, are for the container.
-        assertEquals(List.of("POST " + STORED + "blobs/uploads/ auth=null type=null layer"), forwarded);
+        assertEquals(List.of("POST " + STORED + "blobs/uploads/ auth=Basic registry type=null layer"), forwarded);
     }
 
     @Test

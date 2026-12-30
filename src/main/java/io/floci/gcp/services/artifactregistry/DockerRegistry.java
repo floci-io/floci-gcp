@@ -2,15 +2,18 @@ package io.floci.gcp.services.artifactregistry;
 
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
+import io.floci.gcp.core.common.docker.ContainerSpec;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -18,11 +21,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Base64;
+import java.util.HexFormat;
 
 /**
  * The one {@code registry:2} container that stores the images of every Docker repository. It starts on first use
- * and is not meant to be reached directly: {@link DockerRegistryRoute} serves it on floci-gcp's own port.
+ * and answers only floci-gcp, by a password that is new in every run, so that nothing skips the checks of
+ * {@link DockerRegistryRoute}, which serves it on floci-gcp's own port.
  *
  * <p>Its volume holds the images. Memory mode has a volume of its own, which is removed with the container, since
  * the repositories do not survive a restart either.
@@ -40,6 +48,12 @@ public class DockerRegistry implements ContainerTeardown {
     private static final Duration PING_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration START_TIMEOUT = Duration.ofSeconds(30);
     private static final long START_POLL_MS = 100;
+    private static final String USER = "floci-gcp";
+    /** In a directory that every image has. */
+    private static final String HTPASSWD_DIRECTORY = "/etc";
+    private static final String HTPASSWD_FILE = "floci-gcp-htpasswd";
+    /** The lowest: the registry checks the hash on every request, and a random password cannot be guessed. */
+    private static final int BCRYPT_COST = 4;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -49,6 +63,8 @@ public class DockerRegistry implements ContainerTeardown {
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+    private final String authorization;
+    private final byte[] htpasswd;
 
     private String containerId;
     private String url;
@@ -61,6 +77,21 @@ public class DockerRegistry implements ContainerTeardown {
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.config = config;
+        SecureRandom random = new SecureRandom();
+        byte[] secret = new byte[32];
+        random.nextBytes(secret);
+        byte[] salt = new byte[16];
+        random.nextBytes(salt);
+        String password = HexFormat.of().formatHex(secret);
+        this.authorization = "Basic " + Base64.getEncoder()
+                .encodeToString((USER + ":" + password).getBytes(StandardCharsets.UTF_8));
+        this.htpasswd = (USER + ":" + OpenBSDBCrypt.generate("2y", password.toCharArray(), salt, BCRYPT_COST) + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** The {@code Authorization} header that every request to the registry needs. */
+    public String authorization() {
+        return authorization;
     }
 
     /**
@@ -84,6 +115,7 @@ public class DockerRegistry implements ContainerTeardown {
         HttpRequest request = HttpRequest.newBuilder(
                         URI.create(registryUrl + "/v2/" + name + "/manifests/" + reference))
                 .timeout(Duration.ofSeconds(30))
+                .header("Authorization", authorization)
                 .header("Content-Type", mediaType)
                 .PUT(HttpRequest.BodyPublishers.ofByteArray(manifest))
                 .build();
@@ -107,6 +139,9 @@ public class DockerRegistry implements ContainerTeardown {
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("artifactregistry", null, null, null))
                 // Upload locations without a host, so that the client stays on floci-gcp's port.
                 .withEnv("REGISTRY_HTTP_RELATIVEURLS", "true")
+                .withEnv("REGISTRY_AUTH", "htpasswd")
+                .withEnv("REGISTRY_AUTH_HTPASSWD_REALM", "floci-gcp")
+                .withEnv("REGISTRY_AUTH_HTPASSWD_PATH", HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE)
                 .withDockerNetwork(config.docker().network())
                 .withLogRotation();
         if (containerDetector.isRunningInContainer()) {
@@ -128,8 +163,18 @@ public class DockerRegistry implements ContainerTeardown {
         }
 
         url = null;
-        ContainerInfo container = lifecycleManager.createAndStart(builder.build());
-        containerId = container.containerId();
+        ContainerSpec spec = builder.build();
+        String created = lifecycleManager.create(spec);
+        ContainerInfo container;
+        try {
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), created, HTPASSWD_DIRECTORY,
+                    HTPASSWD_FILE, htpasswd, 0444);
+            container = lifecycleManager.startCreated(created, spec);
+        } catch (RuntimeException e) {
+            lifecycleManager.removeIfExists(created);
+            throw e;
+        }
+        containerId = created;
         String started = "http://" + container.getEndpoint(PORT);
         awaitReady(started);
         url = started;
@@ -137,7 +182,10 @@ public class DockerRegistry implements ContainerTeardown {
     }
 
     private boolean answers(String baseUrl) {
-        HttpRequest ping = HttpRequest.newBuilder(URI.create(baseUrl + "/v2/")).timeout(PING_TIMEOUT).build();
+        HttpRequest ping = HttpRequest.newBuilder(URI.create(baseUrl + "/v2/"))
+                .timeout(PING_TIMEOUT)
+                .header("Authorization", authorization)
+                .build();
         try {
             return http.send(ping, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
         } catch (IOException e) {

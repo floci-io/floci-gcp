@@ -1,5 +1,7 @@
 package io.floci.gcp.services.artifactregistry;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.gcp.config.EmulatorConfig;
@@ -8,6 +10,7 @@ import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,22 +18,30 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.inOrder;
@@ -50,6 +61,7 @@ class DockerRegistryTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
     private final ContainerDetector detector = mock(ContainerDetector.class);
+    private final DockerClient client = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final AtomicInteger missedAnswers = new AtomicInteger();
     private HttpServer server;
     private DockerRegistry registry;
@@ -62,7 +74,9 @@ class DockerRegistryTest {
         when(config.storage().hostPersistentPath()).thenReturn("./data");
         when(config.storage().mode()).thenReturn("memory");
         // Each start of the container answers on a port of its own, as Docker assigns them.
-        when(docker.createAndStart(any())).thenAnswer(call -> {
+        when(docker.create(any())).thenReturn("id");
+        when(docker.getDockerClient()).thenReturn(client);
+        when(docker.startCreated(eq("id"), any())).thenAnswer(call -> {
             server = serve();
             return new ContainerInfo("id", Map.of(5000, new EndpointInfo("localhost", server.getAddress().getPort())));
         });
@@ -81,8 +95,40 @@ class DockerRegistryTest {
         String url = registry.ensureReady();
 
         assertEquals(url, registry.ensureReady());
-        verify(docker, times(1)).createAndStart(any());
+        verify(docker, times(1)).create(any());
         verify(docker, never()).isContainerRunning(anyString());
+    }
+
+    @Test
+    void theContainerGetsTheHashOfThePasswordAndNotThePassword() throws IOException {
+        List<byte[]> copied = new ArrayList<>();
+        when(client.copyArchiveToContainerCmd("id").withRemotePath("/etc").withTarInputStream(any()))
+                .thenAnswer(call -> {
+                    copied.add(call.getArgument(0, InputStream.class).readAllBytes());
+                    return mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+                });
+
+        registry.ensureReady();
+
+        String file = new String(copied.getFirst(), StandardCharsets.UTF_8);
+        String credential = new String(Base64.getDecoder()
+                .decode(registry.authorization().substring("Basic ".length())), StandardCharsets.UTF_8);
+        String password = credential.substring("floci-gcp:".length());
+        Matcher entry = Pattern.compile("floci-gcp:(\\$2y\\$\\S+)\n").matcher(file);
+        assertTrue(entry.find(), file);
+        assertTrue(OpenBSDBCrypt.checkPassword(entry.group(1), password.toCharArray()));
+        assertFalse(file.contains(password));
+        verify(builder).withEnv("REGISTRY_AUTH", "htpasswd");
+        verify(builder).withEnv("REGISTRY_AUTH_HTPASSWD_PATH", "/etc/floci-gcp-htpasswd");
+    }
+
+    @Test
+    void aContainerThatDoesNotStartIsRemoved() {
+        when(docker.startCreated(eq("id"), any())).thenThrow(new IllegalStateException("port is taken"));
+
+        assertThrows(IllegalStateException.class, registry::ensureReady);
+
+        verify(docker).removeIfExists("id");
     }
 
     @Test
@@ -91,7 +137,7 @@ class DockerRegistryTest {
         missedAnswers.set(1);
 
         assertEquals(url, registry.ensureReady());
-        verify(docker, times(1)).createAndStart(any());
+        verify(docker, times(1)).create(any());
     }
 
     @Test
@@ -117,7 +163,7 @@ class DockerRegistryTest {
                 () -> registry.putManifest(url, "p1/app/web", "v1", "application/json", new byte[3]));
 
         assertTrue(Thread.interrupted(), "the interrupt was lost");
-        verify(docker, times(1)).createAndStart(any());
+        verify(docker, times(1)).create(any());
     }
 
     @Test
@@ -153,7 +199,7 @@ class DockerRegistryTest {
         assertNotEquals(url, registry.ensureReady());
         // Only the first start empties the volume.
         verify(docker, times(1)).removeVolume(MEMORY_VOLUME);
-        verify(docker, times(2)).createAndStart(any());
+        verify(docker, times(2)).create(any());
     }
 
     @Test
@@ -186,13 +232,15 @@ class DockerRegistryTest {
         order.verify(docker).removeIfExists("floci-gcp-artifact-registry");
         order.verify(docker).removeVolume(MEMORY_VOLUME);
         order.verify(docker).ensureVolume(MEMORY_VOLUME);
-        order.verify(docker).createAndStart(any());
+        order.verify(docker).create(any());
     }
 
     private HttpServer serve() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/v2/", exchange -> {
-            if (exchange.getRequestMethod().equals("PUT")) {
+            if (!registry.authorization().equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                exchange.sendResponseHeaders(401, -1);
+            } else if (exchange.getRequestMethod().equals("PUT")) {
                 byte[] answer = ("PUT " + exchange.getRequestURI() + " "
                         + exchange.getRequestHeaders().getFirst("Content-Type") + " "
                         + exchange.getRequestBody().readAllBytes().length).getBytes(StandardCharsets.UTF_8);

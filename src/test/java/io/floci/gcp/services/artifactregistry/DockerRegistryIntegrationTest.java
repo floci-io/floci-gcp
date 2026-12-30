@@ -56,6 +56,9 @@ class DockerRegistryIntegrationTest {
     @Inject
     ContainerLifecycleManager containers;
 
+    @Inject
+    DockerRegistry registry;
+
     @Test
     void imagesArePushedPulledAndGoneWithTheirRepository() throws Exception {
         String image = "/v2/us-central1-docker.pkg.dev/ar-docker/app/team/web/";
@@ -86,6 +89,9 @@ class DockerRegistryIntegrationTest {
         given().urlEncodingEnabled(false)
                 .when().get(REPOSITORIES + "/app/dockerImages/team%2Fweb@" + digest)
                 .then().statusCode(200).body("tags", contains("v1"));
+
+        // The container itself refuses everyone else.
+        given().when().get(registry.ensureReady() + "/v2/").then().statusCode(401);
 
         // A container that is gone is started again, with the images it had.
         containers.removeIfExists("floci-gcp-ar-docker-it-artifact-registry");

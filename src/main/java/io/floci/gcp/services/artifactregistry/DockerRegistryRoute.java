@@ -211,6 +211,7 @@ public class DockerRegistryRoute {
                 upstream.headers().add(name, value);
             }
         });
+        upstream.putHeader("Authorization", registry.authorization());
         upstream.response()
                 .onSuccess(response -> answer(ctx, image, operation, stored, response))
                 .onFailure(failure -> fail(ctx, failure));

@@ -59,14 +59,15 @@ public class ContainerBuilder {
     /**
      * Resolves an image reference under the configured registry base
      * ({@code floci-gcp.docker.image-registry-base}), so every image floci-gcp launches can be
-     * redirected to a mirror or private registry. Already-prefixed references pass through.
+     * redirected to a mirror or private registry. Already-prefixed references pass through, and so
+     * do those of a registry on {@code localhost}, whose port cannot be part of a mirrored name.
      */
     static String resolveImage(String image, Optional<String> imageRegistryBase) {
         if (image == null || image.isBlank()) {
             return image;
         }
         return normalizeImageRegistryBase(imageRegistryBase)
-                .filter(base -> !image.startsWith(base + "/"))
+                .filter(base -> !image.startsWith(base + "/") && !image.startsWith("localhost:"))
                 .map(base -> base + "/" + image)
                 .orElse(image);
     }

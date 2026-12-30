@@ -30,9 +30,9 @@ import java.util.concurrent.Executors;
 /**
  * Runs worker pool replica containers.
  *
- * <p>Callers must serialize {@link #apply} per worker pool name. The replica map is keyed by pool name and
- * each entry is only read or written by the call currently holding that pool's turn, so no two calls ever
- * touch the same pool's replicas concurrently.
+ * <p>Callers must serialize {@link #apply} per worker pool name. The replica and image maps are keyed by pool
+ * name and each entry is only read or written by the call currently holding that pool's turn, so no two calls
+ * ever touch the same pool's replicas concurrently.
  *
  * <p>Every started container is also registered in {@code started}, under {@code lifecycle}, together with
  * the {@code closed} check. {@link #shutdown} sets {@code closed} and takes the registered containers under
@@ -49,6 +49,8 @@ public class CloudRunWorkerPoolRuntime {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final Map<String, List<WorkerReplica>> replicas = new ConcurrentHashMap<>();
+    /** The image of each pool's revision, which later replicas run too when its tag was pushed again. */
+    private final Map<String, RevisionImage> images = new ConcurrentHashMap<>();
     private final Object lifecycle = new Object();
     private final Map<String, WorkerReplica> started = new HashMap<>();
     private boolean closed;
@@ -73,6 +75,7 @@ public class CloudRunWorkerPoolRuntime {
         if (desired.revision() == null) {
             stopReplicas(current);
             replicas.remove(poolName);
+            images.remove(poolName);
             return;
         }
 
@@ -192,7 +195,7 @@ public class CloudRunWorkerPoolRuntime {
             }
         }
         Revision revision = desired.revision();
-        Container container = revision.getContainers(0);
+        Container container = revision.getContainers(0).toBuilder().setImage(image(desired)).build();
         String poolId = CloudRunRuntimeService.lastSegment(desired.poolName());
         String revisionId = CloudRunRuntimeService.lastSegment(revision.getName());
         String containerName = runtimeService.workloadContainerName("wp", desired.project(), desired.location(),
@@ -230,6 +233,17 @@ public class CloudRunWorkerPoolRuntime {
             runtimeService.releaseGcsVolumeMounts(mounts);
         }
         throw new IllegalStateException("Cloud Run worker pool runtime is shutting down");
+    }
+
+    private String image(DesiredWorkers desired) {
+        String revisionName = desired.revision().getName();
+        RevisionImage known = images.get(desired.poolName());
+        if (known == null || !known.revisionName().equals(revisionName)) {
+            known = new RevisionImage(revisionName,
+                    runtimeService.pullAddress(desired.revision().getContainers(0).getImage()));
+            images.put(desired.poolName(), known);
+        }
+        return known.pullAddress();
     }
 
     private void stopReplicas(List<WorkerReplica> toStop) {
@@ -286,6 +300,8 @@ public class CloudRunWorkerPoolRuntime {
 
     private record WorkerReplica(String revisionName, int index, String containerId,
                                  List<CloudRunRuntimeVolumeMount> mounts) {}
+
+    private record RevisionImage(String revisionName, String pullAddress) {}
 
     private record LeftoverContainer(String id, Map<String, String> labels) {}
 }

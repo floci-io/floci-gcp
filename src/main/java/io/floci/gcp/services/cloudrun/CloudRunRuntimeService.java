@@ -15,6 +15,7 @@ import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerSpec;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
+import io.floci.gcp.services.artifactregistry.ArtifactRegistryService;
 import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeInstance;
 import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeVolumeMount;
 import io.floci.gcp.services.gcs.GcsService;
@@ -54,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 @ApplicationScoped
@@ -76,6 +78,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final GcsService gcsService;
+    private final UnaryOperator<String> pullAddress;
     /** Docker calls one start makes under {@code startLock}: create, start, network connect, remove on failure. */
     private static final int DOCKER_CALLS_PER_START = 4;
     /** Set when teardown begins with {@code memory} storage; no service container starts after it. */
@@ -88,10 +91,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                                   ContainerBuilder containerBuilder,
                                   ContainerLifecycleManager lifecycleManager,
                                   EmulatorConfig config,
-                                  GcsService gcsService) {
+                                  GcsService gcsService,
+                                  ArtifactRegistryService artifactRegistry) {
         this(storageFactory.createGlobal("cloudrun-runtime-instances", "cloudrun-runtime-instances.json",
                         new TypeReference<Map<String, CloudRunRuntimeInstance>>() {}),
-                containerBuilder, lifecycleManager, config, gcsService);
+                containerBuilder, lifecycleManager, config, gcsService, artifactRegistry::pullAddress);
     }
 
     CloudRunRuntimeService(StorageBackend<String, CloudRunRuntimeInstance> runtimeStore,
@@ -106,11 +110,26 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                            ContainerLifecycleManager lifecycleManager,
                            EmulatorConfig config,
                            GcsService gcsService) {
+        this(runtimeStore, containerBuilder, lifecycleManager, config, gcsService, UnaryOperator.identity());
+    }
+
+    CloudRunRuntimeService(StorageBackend<String, CloudRunRuntimeInstance> runtimeStore,
+                           ContainerBuilder containerBuilder,
+                           ContainerLifecycleManager lifecycleManager,
+                           EmulatorConfig config,
+                           GcsService gcsService,
+                           UnaryOperator<String> pullAddress) {
         this.runtimeStore = runtimeStore;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.gcsService = gcsService;
+        this.pullAddress = pullAddress;
+    }
+
+    /** An image of a local Artifact Registry repository as Docker can pull it now, any other image unchanged. */
+    String pullAddress(String image) {
+        return pullAddress.apply(image);
     }
 
     public void initialize() {
@@ -132,10 +151,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         String containerName = containerName(service.getName(), revision);
         List<CloudRunRuntimeVolumeMount> gcsVolumeMounts = prepareGcsVolumeMounts(revision, container);
 
-        ContainerSpec spec = buildSpec(project, location, service, revision, container, containerPort, containerName,
-                gcsVolumeMounts);
         String containerId = null;
         try {
+            // Fails when the image is not in its repository, and the volumes must not stay then.
+            ContainerSpec spec = buildSpec(project, location, service, revision, container, containerPort,
+                    containerName, gcsVolumeMounts);
             ContainerLifecycleManager.EndpointInfo endpoint;
             CloudRunRuntimeInstance starting;
             // The container and its record appear together for teardown; see stopManagedContainers.
@@ -371,7 +391,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         }
         env.putAll(injectedEnv);
 
-        ContainerBuilder.Builder builder = containerBuilder.newContainer(container.getImage())
+        ContainerBuilder.Builder builder = containerBuilder.newContainer(pullAddress(container.getImage()))
                 .withName(containerName);
         if (publishedPort != null) {
             builder.withLoopbackDynamicPort(publishedPort);

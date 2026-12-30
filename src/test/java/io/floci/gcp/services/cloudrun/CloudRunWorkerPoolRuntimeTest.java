@@ -10,6 +10,7 @@ import io.floci.gcp.services.cloudrun.CloudRunWorkerPoolRuntime.DesiredWorkers;
 import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeVolumeMount;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +19,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -27,6 +29,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,6 +54,7 @@ class CloudRunWorkerPoolRuntimeTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().cloudrun().execution().maxWorkerInstances()).thenReturn(2);
         runtimeService = mock(CloudRunRuntimeService.class);
+        when(runtimeService.pullAddress(anyString())).thenAnswer(returnsFirstArg());
         runtime = new CloudRunWorkerPoolRuntime(runtimeService, lifecycleManager, config);
     }
 
@@ -66,6 +70,28 @@ class CloudRunWorkerPoolRuntimeTest {
 
         verify(runtimeService).releaseGcsVolumeMounts(mounts);
         verify(lifecycleManager, never()).createAndStart(any());
+    }
+
+    @Test
+    void aRevisionKeepsItsImageWhenTheTagIsPushedAgain() {
+        when(runtimeService.pullAddress("busybox")).thenReturn("busybox@sha256:1", "busybox@sha256:2");
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "c1", Map.of()));
+
+        runtime.apply(ONE_REPLICA);
+        runtime.apply(workers(ONE_REPLICA.revision(), 0));
+        runtime.apply(ONE_REPLICA);
+        runtime.apply(workers(ONE_REPLICA.revision().toBuilder().setName(POOL + "/revisions/wp-00002-def").build(), 1));
+
+        ArgumentCaptor<Container> containers = ArgumentCaptor.forClass(Container.class);
+        verify(runtimeService, times(3)).buildWorkloadSpec(any(), any(), any(), any(), containers.capture(), any(),
+                any(), any());
+        assertEquals(List.of("busybox@sha256:1", "busybox@sha256:1", "busybox@sha256:2"),
+                containers.getAllValues().stream().map(Container::getImage).toList());
+    }
+
+    private static DesiredWorkers workers(Revision revision, int count) {
+        return new DesiredWorkers("p", "l", POOL, 1, revision, count);
     }
 
     @Test

@@ -411,7 +411,8 @@ public class PubSubService {
 
     /** Returns the schema settings of a topic as a response shows them, or null when the topic has none. */
     public TopicSchemaSettings.Values shownSchemaSettings(StoredTopic topic) {
-        return topic.getSchemaSettings() == null ? null : schemaService.shown(topic.getSchemaSettings());
+        StoredSchemaSettings settings = topic.getSchemaSettings();
+        return settings == null ? null : schemaService.shown(settings);
     }
 
     // What the topic stores after an update: new settings, or the ones it has when the mask leaves them alone.
@@ -1303,8 +1304,10 @@ public class PubSubService {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
-        List<PubsubMessage> checked = topic.getSchemaSettings() == null ? messages
-                : checkedAgainstSchema(topic.getSchemaSettings(), messages);
+        // Read once, because an update can clear the settings of a live topic meanwhile.
+        StoredSchemaSettings schemaSettings = topic.getSchemaSettings();
+        List<PubsubMessage> checked = schemaSettings == null ? messages
+                : checkedAgainstSchema(schemaSettings, messages);
         StreamHold hold = streamDeliveryDelay.isZero() ? null : new StreamHold();
         try {
             return publish(topic, checked, hold);

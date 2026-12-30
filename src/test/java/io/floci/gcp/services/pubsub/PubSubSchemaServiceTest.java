@@ -496,6 +496,11 @@ class PubSubSchemaServiceTest {
         service = new PubSubSchemaService(store, clock, this::nextId);
         StoredSchemaSettings last = service.bind("projects/p1/topics/topic1", null,
                 new TopicSchemaSettings.Values(NAME, "JSON", "", "bbbbbbbb"), TopicSchemaSettings.Named.ALL);
+        assertRefused("INVALID_ARGUMENT", "You have passed an invalid argument to the service (argument=Last "
+                + "revision: aaaaaaaais older than first revision: bbbbbbbb).",
+                () -> service.bind("projects/p1/topics/topic2", null,
+                        new TopicSchemaSettings.Values(NAME, "JSON", "bbbbbbbb", "aaaaaaaa"),
+                        TopicSchemaSettings.Named.ALL));
 
         String third = service.commit(NAME, NAME, AVRO, V2).revisionId();
         service.deleteRevision(NAME + "@bbbbbbbb");

@@ -15,6 +15,7 @@
         <!-- Defaults: a variable that is already set wins. Without them, the clients would call Google Cloud. -->
         <env name="FLOCI_GCP_ENDPOINT" value="http://localhost:4588"/>
         <env name="FLOCI_GCP_PROJECT" value="test-project"/>
+        <env name="GKE_EMULATOR_ENDPOINT" value="http://container.localhost:4588"/>
         <env name="PUBSUB_EMULATOR_HOST" value="localhost:4588"/>
         <env name="FIRESTORE_EMULATOR_HOST" value="localhost:4588"/>
         <env name="DATASTORE_EMULATOR_HOST" value="localhost:4588"/>

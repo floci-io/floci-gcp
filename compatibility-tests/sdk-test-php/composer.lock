@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "00e81078aeef37951484cefc6cb33529",
+    "content-hash": "76be057ffc6ce8b9c1d596461ef3c1b4",
     "packages": [
         {
             "name": "brick/math",
@@ -214,6 +214,377 @@
             "published-time": "2026-12-16T02:56:35+00:00"
         },
         {
+            "name": "google/cloud-artifact-registry",
+            "version": "v1.9.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-artifact-registry.git",
+                "reference": "e31f82ca01f70796c30a7e949eb7f8174b8d884d"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-artifact-registry/zipball/e31f82ca01f70796c30a7e949eb7f8174b8d884d",
+                "reference": "e31f82ca01f70796c30a7e949eb7f8174b8d884d",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-artifact-registry",
+                    "path": "ArtifactRegistry",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-artifact-registry.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\ArtifactRegistry\\": "src",
+                    "GPBMetadata\\Google\\Devtools\\Artifactregistry\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Artifact Registry Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-artifact-registry/tree/v1.9.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T01:59:00+00:00"
+        },
+        {
+            "name": "google/cloud-bigquery",
+            "version": "v1.40.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-bigquery.git",
+                "reference": "3999e16c59bc0f1f03bebaa743d9324f980591b8"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-bigquery/zipball/3999e16c59bc0f1f03bebaa743d9324f980591b8",
+                "reference": "3999e16c59bc0f1f03bebaa743d9324f980591b8",
+                "shasum": ""
+            },
+            "require": {
+                "google/cloud-core": "^1.72.4",
+                "php": "^8.2",
+                "ramsey/uuid": "^3.0|^4.0"
+            },
+            "require-dev": {
+                "erusev/parsedown": "^1.6",
+                "google/cloud-bigquery-connection": "^2.1",
+                "google/cloud-bigquery-reservation": "^2.0",
+                "google/cloud-bigquery-storage": "^2.6",
+                "google/cloud-storage": "^2.0",
+                "nikic/php-parser": "^5.0",
+                "phpdocumentor/reflection": "^5.3.3||^6.0",
+                "phpdocumentor/reflection-docblock": "^5.3.3||^6.0",
+                "phpspec/prophecy-phpunit": "^2.0",
+                "phpunit/phpunit": "^9.0",
+                "squizlabs/php_codesniffer": "3.*"
+            },
+            "suggest": {
+                "ext-grpc": "Required for streaming Apache Arrow query results via BigQueryClient::runQueryArrow()",
+                "google/cloud-bigquery-storage": "Enables streaming Apache Arrow query results via BigQueryClient::runQueryArrow()",
+                "google/cloud-storage": "Makes it easier to load data from Cloud Storage into BigQuery"
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-bigquery",
+                    "path": "BigQuery",
+                    "entry": "src/BigQueryClient.php",
+                    "target": "googleapis/google-cloud-php-bigquery.git",
+                    "displayName": "Google Cloud BigQuery"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\BigQuery\\": "src"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "BigQuery Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-bigquery/tree/v1.40.0"
+            },
+            "time": "2026-12-16T02:48:32+00:00",
+            "published-time": "2026-12-16T02:56:46+00:00"
+        },
+        {
+            "name": "google/cloud-bigtable",
+            "version": "v2.35.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-bigtable.git",
+                "reference": "f124c5943dfc087c23604f12eef5911ba73643d3"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-bigtable/zipball/f124c5943dfc087c23604f12eef5911ba73643d3",
+                "reference": "f124c5943dfc087c23604f12eef5911ba73643d3",
+                "shasum": ""
+            },
+            "require": {
+                "google/cloud-core": "^1.57",
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "dg/bypass-finals": "^1.7",
+                "erusev/parsedown": "^1.6",
+                "phpdocumentor/reflection": "^5.3.3||^6.0",
+                "phpdocumentor/reflection-docblock": "^5.3.3||^6.0",
+                "phpspec/prophecy-phpunit": "^2.0",
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-bigtable",
+                    "path": "Bigtable",
+                    "entry": "src/BigtableClient.php",
+                    "target": "googleapis/google-cloud-php-bigtable.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Bigtable\\": "src",
+                    "GPBMetadata\\Google\\Bigtable\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Cloud Bigtable Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-bigtable/tree/v2.35.0"
+            },
+            "time": "2026-12-16T02:48:32+00:00",
+            "published-time": "2026-12-16T02:56:57+00:00"
+        },
+        {
+            "name": "google/cloud-billing",
+            "version": "v2.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-billing.git",
+                "reference": "57bab9a28a072067b602c57c6286bd91b583e3a1"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-billing/zipball/57bab9a28a072067b602c57c6286bd91b583e3a1",
+                "reference": "57bab9a28a072067b602c57c6286bd91b583e3a1",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-billing",
+                    "path": "Billing",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-billing.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Billing\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Billing\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Billing Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-billing/tree/v2.4.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:01:26+00:00"
+        },
+        {
+            "name": "google/cloud-billing-budgets",
+            "version": "v2.3.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-billing-budgets.git",
+                "reference": "9a0f12de56fd6407a88d892dabe56e8a8f363585"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-billing-budgets/zipball/9a0f12de56fd6407a88d892dabe56e8a8f363585",
+                "reference": "9a0f12de56fd6407a88d892dabe56e8a8f363585",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-billing-budgets",
+                    "path": "BillingBudgets",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-billing-budgets.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Billing\\Budgets\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Billing\\Budgets\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Billing Budgets Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-billing-budgets/tree/v2.3.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:01:31+00:00"
+        },
+        {
+            "name": "google/cloud-compute",
+            "version": "v2.20.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-compute.git",
+                "reference": "0fb431cb74a724f88c70db272b585edbe98960e4"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-compute/zipball/0fb431cb74a724f88c70db272b585edbe98960e4",
+                "reference": "0fb431cb74a724f88c70db272b585edbe98960e4",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "google/cloud-core": "^1.52.7",
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-compute",
+                    "path": "Compute",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-compute.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Compute\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Compute\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Compute Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-compute/tree/v2.20.0"
+            },
+            "time": "2026-12-07T23:48:04+00:00",
+            "published-time": "2026-12-08T00:01:33+00:00"
+        },
+        {
+            "name": "google/cloud-container",
+            "version": "v2.13.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-container.git",
+                "reference": "3d9e9ae5d41ecd18829012a09dfc4345c0b9ad30"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-container/zipball/3d9e9ae5d41ecd18829012a09dfc4345c0b9ad30",
+                "reference": "3d9e9ae5d41ecd18829012a09dfc4345c0b9ad30",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "google/cloud-core": "^1.52.7",
+                "phpunit/phpunit": "^9.0"
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-container",
+                    "path": "Container",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-container.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Container\\": "src",
+                    "GPBMetadata\\Google\\Container\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Container Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-container/tree/v2.13.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:03:08+00:00"
+        },
+        {
             "name": "google/cloud-core",
             "version": "v1.75.1",
             "source": {
@@ -336,6 +707,57 @@
             "published-time": "2026-12-09T01:22:11+00:00"
         },
         {
+            "name": "google/cloud-eventarc",
+            "version": "v2.5.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-eventarc.git",
+                "reference": "d89addc04f69009e126fe042fdb8a29a4858f1c0"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-eventarc/zipball/d89addc04f69009e126fe042fdb8a29a4858f1c0",
+                "reference": "d89addc04f69009e126fe042fdb8a29a4858f1c0",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-eventarc",
+                    "path": "Eventarc",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-eventarc.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Eventarc\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Eventarc\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Eventarc Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-eventarc/tree/v2.5.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:06:27+00:00"
+        },
+        {
             "name": "google/cloud-firestore",
             "version": "v2.4.2",
             "source": {
@@ -393,6 +815,158 @@
             },
             "time": "2026-12-16T02:48:32+00:00",
             "published-time": "2026-12-16T02:57:35+00:00"
+        },
+        {
+            "name": "google/cloud-ftp",
+            "version": "v0.2.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-ftp.git",
+                "reference": "d1f3cc5f5ad634f55912c166138694982acfc9de"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-ftp/zipball/d1f3cc5f5ad634f55912c166138694982acfc9de",
+                "reference": "d1f3cc5f5ad634f55912c166138694982acfc9de",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.49.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-ftp",
+                    "path": "Ftp",
+                    "target": "googleapis/google-cloud-php-ftp"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Ftp\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Ftp\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Ftp Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-ftp/tree/v0.2.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:07:00+00:00"
+        },
+        {
+            "name": "google/cloud-functions",
+            "version": "v2.3.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-functions.git",
+                "reference": "4bfffdd7f9878775b6b394675c5d4efabe3b1791"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-functions/zipball/4bfffdd7f9878775b6b394675c5d4efabe3b1791",
+                "reference": "4bfffdd7f9878775b6b394675c5d4efabe3b1791",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-functions",
+                    "path": "Functions",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-functions.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Functions\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Functions\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Functions Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-functions/tree/v2.3.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:07:05+00:00"
+        },
+        {
+            "name": "google/cloud-iam-credentials",
+            "version": "v2.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-iam-credentials.git",
+                "reference": "166df79ce587e0495bf78d88adf5e5a8dc01af1e"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-iam-credentials/zipball/166df79ce587e0495bf78d88adf5e5a8dc01af1e",
+                "reference": "166df79ce587e0495bf78d88adf5e5a8dc01af1e",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-iam-credentials",
+                    "path": "IamCredentials",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-iam-credentials.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Iam\\Credentials\\": "src",
+                    "GPBMetadata\\Google\\Iam\\Credentials\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Iam Credentials Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-iam-credentials/tree/v2.4.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:08:04+00:00"
         },
         {
             "name": "google/cloud-kms",
@@ -516,6 +1090,107 @@
             "published-time": "2026-11-17T19:16:08+00:00"
         },
         {
+            "name": "google/cloud-managedkafka",
+            "version": "v0.10.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-managedkafka.git",
+                "reference": "df4f240402efeecd2f43b2164e2801c36e35a1d6"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-managedkafka/zipball/df4f240402efeecd2f43b2164e2801c36e35a1d6",
+                "reference": "df4f240402efeecd2f43b2164e2801c36e35a1d6",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-managedkafka",
+                    "path": "ManagedKafka",
+                    "target": "googleapis/google-cloud-php-managedkafka"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\ManagedKafka\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Managedkafka\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Managed Kafka Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-managedkafka/tree/v0.10.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:09:34+00:00"
+        },
+        {
+            "name": "google/cloud-monitoring",
+            "version": "v2.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-monitoring.git",
+                "reference": "4e1a031b7f48b672608943d28ab79833d892fcc5"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-monitoring/zipball/4e1a031b7f48b672608943d28ab79833d892fcc5",
+                "reference": "4e1a031b7f48b672608943d28ab79833d892fcc5",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "google/cloud-core": "^1.52.7",
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-monitoring",
+                    "path": "Monitoring",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-monitoring.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Monitoring\\": "src",
+                    "GPBMetadata\\Google\\Monitoring\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Stackdriver Monitoring Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-monitoring/tree/v2.4.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:10:38+00:00"
+        },
+        {
             "name": "google/cloud-pubsub",
             "version": "v2.26.0",
             "source": {
@@ -573,6 +1248,109 @@
             "published-time": "2026-12-09T01:22:36+00:00"
         },
         {
+            "name": "google/cloud-run",
+            "version": "v1.15.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-run.git",
+                "reference": "e55ff33d17ef4b590929a4fd858eca03dc6afffe"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-run/zipball/e55ff33d17ef4b590929a4fd858eca03dc6afffe",
+                "reference": "e55ff33d17ef4b590929a4fd858eca03dc6afffe",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-run",
+                    "path": "Run",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-run.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Run\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Run\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Run Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-run/tree/v1.15.0"
+            },
+            "time": "2026-12-03T00:17:29+00:00",
+            "published-time": "2026-12-03T16:38:32+00:00"
+        },
+        {
+            "name": "google/cloud-scheduler",
+            "version": "v2.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-scheduler.git",
+                "reference": "88b9ff4a32377bfcf8edfa58880fcf3d28692f96"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-scheduler/zipball/88b9ff4a32377bfcf8edfa58880fcf3d28692f96",
+                "reference": "88b9ff4a32377bfcf8edfa58880fcf3d28692f96",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "google/cloud-core": "^1.52.7",
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-scheduler",
+                    "path": "Scheduler",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-scheduler.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Scheduler\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Scheduler\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Cloud Scheduler Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-scheduler/tree/v2.4.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:14:07+00:00"
+        },
+        {
             "name": "google/cloud-secret-manager",
             "version": "v2.8.0",
             "source": {
@@ -623,6 +1401,108 @@
             },
             "time": "2026-12-07T23:48:04+00:00",
             "published-time": "2026-12-08T00:02:37+00:00"
+        },
+        {
+            "name": "google/cloud-service-usage",
+            "version": "v2.2.4",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-service-usage.git",
+                "reference": "7d7a72107836b1d25ee363185c51a203e6625f54"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-service-usage/zipball/7d7a72107836b1d25ee363185c51a203e6625f54",
+                "reference": "7d7a72107836b1d25ee363185c51a203e6625f54",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-service-usage",
+                    "path": "ServiceUsage",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-service-usage.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\ServiceUsage\\": "src",
+                    "GPBMetadata\\Google\\Api\\Serviceusage\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Service Usage Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-service-usage/tree/v2.2.4"
+            },
+            "time": "2026-09-28T17:51:46+00:00",
+            "published-time": "2026-09-28T18:14:58+00:00"
+        },
+        {
+            "name": "google/cloud-sql-admin",
+            "version": "v1.17.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-sql-admin.git",
+                "reference": "8034963e7b89640795f8c0555c8c6d0b05171e55"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-sql-admin/zipball/8034963e7b89640795f8c0555c8c6d0b05171e55",
+                "reference": "8034963e7b89640795f8c0555c8c6d0b05171e55",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-sql-admin",
+                    "path": "SqlAdmin",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-sql-admin.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Sql\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Sql\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Sql Admin Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-sql-admin/tree/v1.17.0"
+            },
+            "time": "2026-12-03T00:17:29+00:00",
+            "published-time": "2026-12-03T16:38:47+00:00"
         },
         {
             "name": "google/cloud-storage",
@@ -682,6 +1562,58 @@
             },
             "time": "2026-12-16T02:48:32+00:00",
             "published-time": "2026-12-16T02:58:19+00:00"
+        },
+        {
+            "name": "google/cloud-tasks",
+            "version": "v2.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/googleapis/google-cloud-php-tasks.git",
+                "reference": "03fb373a52ccb273d95ad9aba9d12764f953683b"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/googleapis/google-cloud-php-tasks/zipball/03fb373a52ccb273d95ad9aba9d12764f953683b",
+                "reference": "03fb373a52ccb273d95ad9aba9d12764f953683b",
+                "shasum": ""
+            },
+            "require": {
+                "google/gax": "^1.38.0",
+                "php": "^8.2"
+            },
+            "require-dev": {
+                "google/cloud-core": "^1.52.7",
+                "phpunit/phpunit": "^9.0"
+            },
+            "suggest": {
+                "ext-grpc": "Enables use of gRPC, a universal high-performance RPC framework created by Google.",
+                "ext-protobuf": "Provides a significant increase in throughput over the pure PHP protobuf implementation. See https://cloud.google.com/php/grpc for installation instructions."
+            },
+            "type": "library",
+            "extra": {
+                "component": {
+                    "id": "cloud-tasks",
+                    "path": "Tasks",
+                    "entry": null,
+                    "target": "googleapis/google-cloud-php-tasks.git"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Google\\Cloud\\Tasks\\": "src",
+                    "GPBMetadata\\Google\\Cloud\\Tasks\\": "metadata"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "description": "Google Cloud Tasks Client for PHP",
+            "support": {
+                "source": "https://github.com/googleapis/google-cloud-php-tasks/tree/v2.4.0"
+            },
+            "time": "2026-10-28T01:51:30+00:00",
+            "published-time": "2026-10-28T02:17:20+00:00"
         },
         {
             "name": "google/common-protos",

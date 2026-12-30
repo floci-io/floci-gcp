@@ -11,6 +11,7 @@ COPY tests/ tests/
 
 ENV FLOCI_GCP_ENDPOINT=http://floci-gcp:4588
 ENV FLOCI_GCP_PROJECT=test-project
+ENV GKE_EMULATOR_ENDPOINT=http://container.localhost.floci.io:4588
 ENV PUBSUB_EMULATOR_HOST=floci-gcp:4588
 ENV FIRESTORE_EMULATOR_HOST=floci-gcp:4588
 ENV DATASTORE_EMULATOR_HOST=floci-gcp:4588

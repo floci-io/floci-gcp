@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Floci\Gcp\Compat;
 
-use Google\ApiCore\ApiException;
 use Google\Cloud\SecretManager\V1\AccessSecretVersionRequest;
 use Google\Cloud\SecretManager\V1\AddSecretVersionRequest;
 use Google\Cloud\SecretManager\V1\Client\SecretManagerServiceClient;
@@ -17,7 +16,6 @@ use Google\Cloud\SecretManager\V1\Replication;
 use Google\Cloud\SecretManager\V1\Replication\Automatic;
 use Google\Cloud\SecretManager\V1\Secret;
 use Google\Cloud\SecretManager\V1\SecretPayload;
-use Google\Cloud\SecretManager\V1\SecretVersion;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 final class SecretManagerTest extends CompatTestCase
@@ -48,28 +46,13 @@ final class SecretManagerTest extends CompatTestCase
         $latest = new AccessSecretVersionRequest(['name' => "$secret/versions/latest"]);
         $this->assertSame("\x00\xffsecond", $client->accessSecretVersion($latest)->getPayload()?->getData());
         $versions = $client->listSecretVersions(new ListSecretVersionsRequest(['parent' => $secret, 'page_size' => 1]));
-        $names = [];
-        foreach ($versions->iterateAllElements() as $version) {
-            $this->assertInstanceOf(SecretVersion::class, $version);
-            $names[] = basename($version->getName());
-        }
         // In any order: Google Cloud lists the newest first, floci-gcp the oldest.
-        $this->assertEqualsCanonicalizing(['1', '2'], $names);
+        $this->assertEqualsCanonicalizing(["$secret/versions/1", "$secret/versions/2"], $this->names($versions));
 
         $client->disableSecretVersion(new DisableSecretVersionRequest(['name' => "$secret/versions/2"]));
-        $this->assertStatus('FAILED_PRECONDITION', fn () => $client->accessSecretVersion($latest));
+        $disabled = new AccessSecretVersionRequest(['name' => "$secret/versions/2"]);
+        $this->assertStatus('FAILED_PRECONDITION', fn () => $client->accessSecretVersion($disabled));
         $client->deleteSecret(new DeleteSecretRequest(['name' => $secret]));
         $this->assertStatus('NOT_FOUND', fn () => $client->getSecret(new GetSecretRequest(['name' => $secret])));
-    }
-
-    private function assertStatus(string $status, callable $call): void
-    {
-        try {
-            $call();
-        } catch (ApiException $e) {
-            $this->assertSame($status, $e->getStatus());
-            return;
-        }
-        $this->fail("expected $status");
     }
 }

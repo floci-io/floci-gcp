@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Floci\Gcp\Compat;
 
-use Google\ApiCore\ApiException;
 use Google\Cloud\Kms\V1\AsymmetricSignRequest;
 use Google\Cloud\Kms\V1\Client\KeyManagementServiceClient;
 use Google\Cloud\Kms\V1\CreateCryptoKeyRequest;
@@ -38,8 +37,8 @@ final class KmsTest extends CompatTestCase
         $this->assertStringNotContainsString($plaintext, $ciphertext);
         $decrypted = $client->decrypt(new DecryptRequest(['name' => $key, 'ciphertext' => $ciphertext]));
         $this->assertSame($plaintext, $decrypted->getPlaintext());
-        $this->expectException(ApiException::class);
-        $client->decrypt(new DecryptRequest(['name' => $other, 'ciphertext' => $ciphertext]));
+        $wrong = new DecryptRequest(['name' => $other, 'ciphertext' => $ciphertext]);
+        $this->assertStatus('INVALID_ARGUMENT', fn () => $client->decrypt($wrong));
     }
 
     #[DataProvider('transports')]

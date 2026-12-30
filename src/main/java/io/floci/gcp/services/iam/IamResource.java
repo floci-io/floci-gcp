@@ -1,5 +1,6 @@
 package io.floci.gcp.services.iam;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -7,9 +8,12 @@ import java.util.Objects;
  *
  * <p>The policy lookup key is deliberately distinct from the IAM resource name. Storage keys
  * remain an implementation detail and must not be exposed to CEL expressions.</p>
+ *
+ * <p>{@code parentPolicyResources} are the policies between the resource's own and its project's, nearest first,
+ * for resources nested in another resource that has a policy (a Bigtable authorized view inherits its table's).</p>
  */
 public record IamResource(String service, String type, String name, String policyResource, String projectResource,
-        boolean inheritOrganizationPolicy) {
+        boolean inheritOrganizationPolicy, List<String> parentPolicyResources) {
 
     private static final String STORAGE_SERVICE = "storage.googleapis.com";
     private static final String BUCKET_TYPE = STORAGE_SERVICE + "/Bucket";
@@ -20,6 +24,12 @@ public record IamResource(String service, String type, String name, String polic
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(policyResource, "policyResource");
+        parentPolicyResources = parentPolicyResources == null ? List.of() : List.copyOf(parentPolicyResources);
+    }
+
+    public IamResource(String service, String type, String name, String policyResource, String projectResource,
+            boolean inheritOrganizationPolicy) {
+        this(service, type, name, policyResource, projectResource, inheritOrganizationPolicy, List.of());
     }
 
     public IamResource(String service, String type, String name, String policyResource, String projectResource) {

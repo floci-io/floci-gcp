@@ -19,8 +19,10 @@ final class BigtableErrors {
     }
 
     /**
-     * Bigtable's answer for a missing table on DeleteTable. Bigtable names the project by its number, in braces;
-     * floci-gcp has no project numbers and names the resource as the request did.
+     * Bigtable's answer for a missing table on DeleteTable, and on the view admin and policy RPCs for a missing view
+     * or a view of a missing table; CreateAuthorizedView and ListAuthorizedViews name their missing table. Bigtable
+     * names the project by its number, in braces; floci-gcp has no project numbers and names the resource as the
+     * request did.
      */
     static GcpException failedToRead(String name) {
         return GcpException.notFound("Failed to read: " + name);
@@ -50,6 +52,38 @@ final class BigtableErrors {
     /** A mutation's family is not in the table. NOT_FOUND per AIP-193; the emulator answers UNKNOWN. */
     static GcpException unknownFamily(String family) {
         return GcpException.notFound("unknown family \"" + family + "\"");
+    }
+
+    /** Bigtable's answer for a missing view on the data RPCs. */
+    static GcpException authorizedViewNotFound(String name) {
+        return GcpException.notFound("AuthorizedView " + name + " is not found.");
+    }
+
+    /** Bigtable's SetIamPolicy answer for a view of a missing table, where GetIamPolicy answers "Failed to read". */
+    static GcpException viewTableNotFound() {
+        return GcpException.notFound("Table not found");
+    }
+
+    static GcpException authorizedViewAlreadyExists(String name) {
+        return GcpException.alreadyExists("authorized view \"" + name + "\" already exists");
+    }
+
+    static GcpException authorizedViewProtected(String name) {
+        return GcpException.failedPrecondition("authorized view \"" + name + "\" is protected from deletion");
+    }
+
+    /** "The parent Table ... cannot be deleted if an AuthorizedView has this bit set" (table.proto). */
+    static GcpException tableHasProtectedView(String name, String view) {
+        return GcpException.failedPrecondition("table \"" + name + "\" cannot be deleted: authorized view \""
+                + view + "\" is protected from deletion");
+    }
+
+    static GcpException etagMismatch(String name) {
+        return GcpException.aborted("etag does not match the current etag of authorized view \"" + name + "\"");
+    }
+
+    static GcpException permissionDenied(String message) {
+        return GcpException.permissionDenied(message);
     }
 
     static GcpException invalidArgument(String message) {

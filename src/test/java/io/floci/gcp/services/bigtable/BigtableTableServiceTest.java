@@ -1,13 +1,17 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
 import com.google.bigtable.admin.v2.ChangeStreamConfig;
 import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.ColumnFamily;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
+import com.google.bigtable.admin.v2.DeleteAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
 import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GcRule;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
+import com.google.bigtable.admin.v2.GetAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
 import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.ListTablesResponse;
@@ -718,6 +722,11 @@ class BigtableTableServiceTest {
                 .addInitialSplits(CreateTableRequest.Split.newBuilder().setKey(ByteString.copyFromUtf8("m")))
                 .build());
         String token = token(tables, "t1");
+        Operation view = new BigtableAuthorizedViewService(tables, new BigtableLocks(), IamServices.inMemory())
+                .createAuthorizedView(CreateAuthorizedViewRequest.newBuilder().setParent(name("t1"))
+                        .setAuthorizedViewId("v1").setAuthorizedView(AuthorizedView.newBuilder()
+                                .setSubsetView(AuthorizedView.SubsetView.newBuilder()
+                                        .addRowPrefixes(ByteString.copyFromUtf8("r")))).build());
         BigtableDataService data = new BigtableDataService(tables, new BigtableRowStore(before), new BigtableLocks());
         data.mutateRows(MutateRowsRequest.newBuilder().setTableName(name("t1"))
                 .addEntries(row("r1", "v1")).addEntries(row("r2", "v2")).build());
@@ -742,6 +751,9 @@ class BigtableTableServiceTest {
         assertEquals(List.of("m"), reloaded.requireTable(name("t1")).initialSplits().stream()
                 .map(key -> new String(key, StandardCharsets.UTF_8)).toList());
         assertEquals(token, token(reloaded, "t1"));
+        assertEquals(unpack(view), new BigtableAuthorizedViewService(reloaded, new BigtableLocks(),
+                IamServices.inMemory()).getAuthorizedView(GetAuthorizedViewRequest.newBuilder()
+                .setName(name("t1") + "/authorizedViews/v1").build()));
         assertEquals(List.of("r1"), readKeys(new BigtableDataService(reloaded, rows, new BigtableLocks()), "t1"));
         // The table's max_num_versions(3) rule ran on the writes; the collected cell stays gone.
         assertEquals(List.of(4000L, 3000L, 2000L), cellTimestamps(new BigtableDataService(reloaded, rows,
@@ -840,6 +852,38 @@ class BigtableTableServiceTest {
     }
 
     @Test
+    void inHybridModeADeletedViewLeavesItsFileBeforeItsPolicyIsRemoved(@TempDir Path dataDir) throws Exception {
+        StorageFactory factory = storageFactory("hybrid", dataDir,
+                Optional.of(StorageSettings.DEFAULT_FLUSH_INTERVAL.multipliedBy(720)));
+        BigtableLocks locks = new BigtableLocks();
+        IamService iam = IamServices.inMemory();
+        BigtableTableService tables = new BigtableTableService(factory, new BigtableRowStore(factory), locks, iam);
+        BigtableAuthorizedViewService views = new BigtableAuthorizedViewService(tables, locks, iam);
+        create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
+        views.createAuthorizedView(CreateAuthorizedViewRequest.newBuilder().setParent(name("t1"))
+                .setAuthorizedViewId("v1").setAuthorizedView(AuthorizedView.newBuilder().setSubsetView(
+                        AuthorizedView.SubsetView.newBuilder().addRowPrefixes(ByteString.copyFromUtf8("r"))))
+                .build());
+        // A new family writes the tables file, which then holds the view.
+        tables.modifyColumnFamilies(ModifyColumnFamiliesRequest.newBuilder().setName(name("t1"))
+                .addModifications(Modification.newBuilder().setId("cf2").setCreate(ColumnFamily.getDefaultInstance()))
+                .build());
+        assertEquals(Set.of("v1"), storedViews(dataDir, name("t1")));
+
+        views.deleteAuthorizedView(DeleteAuthorizedViewRequest.newBuilder()
+                .setName(name("t1") + "/authorizedViews/v1").build());
+
+        assertEquals(Set.of(), storedViews(dataDir, name("t1")));
+        factory.shutdownAll();
+    }
+
+    private static Set<String> storedViews(Path dataDir, String table) {
+        Map<String, StoredTable> storedTables = new ObjectMapper().readValue(
+                dataDir.resolve("bigtable-tables.json").toFile(), new TypeReference<Map<String, StoredTable>>() {});
+        return storedTables.get(table).authorizedViews().keySet();
+    }
+
+    @Test
     void createTableDropsAPolicyLeftByAnEarlierTableOfTheName() {
         IamService iam = IamServices.inMemory();
         StoredPolicy leftOver = new StoredPolicy();
@@ -852,6 +896,23 @@ class BigtableTableServiceTest {
         create("t1", Table.newBuilder().putColumnFamilies("cf", ColumnFamily.getDefaultInstance()).build(), tables);
 
         assertTrue(iam.getPolicy(name("t1")).getBindings().isEmpty());
+    }
+
+    @Test
+    void viewPoliciesNeedAnExistingViewBeforeAnyViewAdminRpc() {
+        // No BigtableAuthorizedViewService exists here, as after a start before the first view admin RPC.
+        create("t", Table.getDefaultInstance());
+        Policy policy = Policy.newBuilder().addBindings(Binding.newBuilder().setRole("roles/bigtable.reader")
+                .addMembers("user:reader@example.com")).build();
+        String missingView = name("t") + "/authorizedViews/missing";
+        String viewOfMissingTable = name("nope") + "/authorizedViews/v";
+
+        for (String view : List.of(missingView, viewOfMissingTable)) {
+            assertCode(Status.Code.NOT_FOUND, () -> service.getIamPolicy(GetIamPolicyRequest.newBuilder()
+                    .setResource(view).build()), view);
+            assertCode(Status.Code.NOT_FOUND, () -> service.setIamPolicy(SetIamPolicyRequest.newBuilder()
+                    .setResource(view).setPolicy(policy).build()), view);
+        }
     }
 
     @Test
@@ -868,11 +929,13 @@ class BigtableTableServiceTest {
                 .setResource(table).build()).getBindings(0).getRole());
         assertEquals(List.of("bigtable.tables.get"), service.testIamPermissions(TestIamPermissionsRequest.newBuilder()
                 .setResource(table).addPermissions("bigtable.tables.get").build()).getPermissionsList());
-        for (String resource : List.of(table + "/authorizedViews/v", table + "/schemaBundles/s",
+        for (String resource : List.of(table + "/schemaBundles/s",
                 "projects/backups/instances/schemaBundles/clusters/c/backups/b")) {
             assertCode(Status.Code.UNIMPLEMENTED, () -> service.getIamPolicy(GetIamPolicyRequest.newBuilder()
                     .setResource(resource).build()));
         }
+        assertFalse(BigtableTableService.isViewResource("projects/authorizedViews/instances/i/tables/t"));
+        assertTrue(BigtableTableService.isViewResource(table + "/authorizedViews/v"));
     }
 
     @Test
@@ -910,6 +973,14 @@ class BigtableTableServiceTest {
 
         assertEquals(1, rowBackend.keys().size());
         assertEquals(1, rows.rows(tables.requireTable(instance + "/tables/t1")).size());
+    }
+
+    private static AuthorizedView unpack(Operation operation) {
+        try {
+            return operation.getResponse().unpack(AuthorizedView.class);
+        } catch (InvalidProtocolBufferException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static BigtableTableService tableService(StorageFactory factory) {

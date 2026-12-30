@@ -1,0 +1,15 @@
+# Resolves the metadata server's name in pods, through the CoreDNS import that k3s documents for custom
+# configuration: https://docs.k3s.io/advanced#coredns-custom-configuration-imports
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  floci-gke-metadata.server: |
+    metadata.google.internal:53 {
+        errors
+        hosts {
+            169.254.169.254 metadata.google.internal
+        }
+    }

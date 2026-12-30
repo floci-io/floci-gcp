@@ -20,7 +20,8 @@ import java.util.Map;
  * name (e.g. {@code "networkPolicy"}, {@code "ipAllocationPolicy"}). They are
  * stored verbatim from the create/update request body and echoed back unchanged
  * on every read, so Terraform/gcloud plan-refresh diffs stay consistent without
- * the emulator needing to hand-model every nested proto message.
+ * the emulator needing to hand-model every nested proto message. One of them is read:
+ * {@code workloadIdentityConfig}, see {@link #workloadPool()}.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -337,6 +338,12 @@ public class StoredCluster {
 
     public Map<String, Object> getExtraConfig() {
         return extraConfig;
+    }
+
+    /** The workload identity pool of {@code workloadIdentityConfig}, or null when the cluster has none. */
+    public String workloadPool() {
+        return extraConfig != null && extraConfig.get("workloadIdentityConfig") instanceof Map<?, ?> identity
+                && identity.get("workloadPool") instanceof String pool && !pool.isBlank() ? pool : null;
     }
 
     public void setExtraConfig(Map<String, Object> extraConfig) {

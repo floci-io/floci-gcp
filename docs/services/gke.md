@@ -142,6 +142,72 @@ unknown fields and wrong types as GKE does. No controller acts on these objects:
 CRDs are installed when a cluster is created, so clusters created by an earlier floci-gcp version
 do not have them.
 
+## Workload Identity Federation for GKE
+
+Pods of a real cluster created with a workload identity pool get Google credentials from the
+[GKE metadata server](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#metadata_server),
+so the Google client libraries, `gcloud` and `curl` work in a pod without a credential file:
+
+```bash
+curl -X POST "http://localhost:4588/container/v1/projects/floci-local/locations/us-central1/clusters" \
+  -H "Content-Type: application/json" \
+  -d '{"cluster":{"name":"my-cluster","workloadIdentityConfig":{"workloadPool":"floci-local.svc.id.goog"}}}'
+
+kubectl run demo --image=curlimages/curl --restart=Never --command -- sleep 600
+kubectl exec demo -- curl -s -H 'Metadata-Flavor: Google' \
+  http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+```
+
+`metadata.google.internal` and `169.254.169.254` lead to floci-gcp's
+[metadata server](compute.md#metadata-server), which answers for the pod's Kubernetes service account:
+
+| Path | Value |
+|---|---|
+| `instance/service-accounts/default/token` | A federated token for the Kubernetes service account. With the annotation `iam.gke.io/gcp-service-account`, a token of that IAM service account |
+| `instance/service-accounts/default/email` | The annotated IAM service account, or else the pool (`PROJECT_ID.svc.id.goog`). With the annotation `iam.gke.io/return-principal-id-as-email: "true"`, the `principal://` identifier |
+| `instance/service-accounts/default/identity?audience=AUD` | An ID token of the annotated IAM service account, which must exist in floci-gcp. Without the annotation, 404. `format=full` and `licenses` add no claims, see below |
+| `instance/service-accounts/default/{aliases,scopes}` | `default`, and the `cloud-platform` scope |
+| `instance/attributes/{cluster-name,cluster-location,cluster-uid}` | The cluster |
+| `instance/{hostname,id,zone}` | The node, in the first zone of the cluster's `locations` |
+| `project/{project-id,numeric-project-id}` | The cluster's project |
+
+Other paths get 404, as on GKE. With [IAM enforcement](iam.md#opt-in-enforcement) on:
+
+- The annotated IAM service account is impersonated only when the Kubernetes service account holds
+  `iam.serviceAccounts.getAccessToken` on it, usually through `roles/iam.workloadIdentityUser`.
+  Otherwise the token request gets 403.
+- Allow policies can name the Kubernetes service account by
+  `serviceAccount:PROJECT_ID.svc.id.goog[NAMESPACE/KSA]` and by the `principal://` and
+  `principalSet://` identifiers GKE documents: `subject/ns/NAMESPACE/sa/KSA`,
+  `kubernetes.serviceaccount.uid/UID`, `namespace/NAMESPACE` and `kubernetes.cluster/URL`.
+
+ID tokens have no `google.compute_engine` claims, whatever the `format`. GKE documents that with IAM
+service account impersonation they
+["always use the standard format"](https://docs.cloud.google.com/kubernetes-engine/security/about-agent-identity#limitations);
+only Agent Identity, which floci-gcp does not emulate, has a full format.
+
+The k3s node hides the addresses of its pods from floci-gcp, so floci-gcp reads the pod that opened a
+connection from the node's connection tracking table. A pod therefore cannot ask for the token of
+another one. The pod is looked up once per connection and its service account for every request, so a
+changed annotation counts from the next request on.
+
+Limits:
+
+- floci-gcp must see the node's own address: it has to run in Docker on the same network as the
+  clusters, or directly on a Linux host. Behind Docker Desktop's proxy, requests get 404.
+- The pool is read when the cluster is created. Clusters that get one by an update have no metadata
+  server, and `workloadMetadataConfig.mode` of the node pools is not read.
+- The redirect is set once, when the cluster becomes ready. If floci-gcp then gets another address, or the
+  k3s container is restarted, create the cluster again.
+- Pods on the host network (`hostNetwork: true`) are not served. On GKE they reach the Compute
+  metadata server and get the node's service account.
+- The metadata name is added to the cluster's DNS through k3s's `coredns-custom` ConfigMap. A
+  manifest that replaces this ConfigMap has to keep the entry.
+- A strict egress `NetworkPolicy` has to allow floci-gcp's address and port instead of
+  `169.254.169.252:988`.
+- `FLOCI_GCP_SERVICES_COMPUTE_METADATA_SERVER_ENABLED=false` or a disabled Compute service turns this
+  metadata server off too.
+
 ## Mock Mode
 
 Set `FLOCI_GCP_SERVICES_GKE_MOCK=true` to create clusters in memory that report `RUNNING`

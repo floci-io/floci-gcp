@@ -2,6 +2,7 @@ package io.floci.gcp.services.compute;
 
 import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.compute.ComputeMetadataTree.Dir;
@@ -10,9 +11,11 @@ import io.floci.gcp.services.compute.ComputeMetadataTree.Node;
 import io.smallrye.common.annotation.Blocking;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServerRequest;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
@@ -45,7 +48,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * The GCE metadata server, served on the emulator's main port under {@code /computeMetadata/v1}. Instance
  * containers reach it through {@code GCE_METADATA_HOST}, which the Google client libraries honour. The calling
  * instance is the one whose container has the request's source address, as on GCE, where the server knows the VM
- * that asks. Requests need {@code Metadata-Flavor: Google} and must not carry {@code X-Forwarded-For}.
+ * that asks; the {@link MetadataCallerResolver}s know the other callers. Requests need
+ * {@code Metadata-Flavor: Google} and must not carry {@code X-Forwarded-For}.
  *
  * <p>Status codes for those rejections and for unknown keys are not in the docs; this uses 403 and 404, and the
  * client libraries rely only on 404 meaning "not defined".
@@ -61,6 +65,7 @@ public class ComputeMetadataController {
     private final ComputeService compute;
     private final ComputeInstanceRuntime runtime;
     private final EmulatorConfig config;
+    private final Instance<MetadataCallerResolver> otherCallers;
     /** Re-checks waiting wait_for_change requests, so a waiter never holds an HTTP worker. */
     private final ScheduledExecutorService waits = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "compute-metadata-wait");
@@ -69,7 +74,9 @@ public class ComputeMetadataController {
     });
 
     @Inject
-    public ComputeMetadataController(ComputeService compute, ComputeInstanceRuntime runtime, EmulatorConfig config) {
+    public ComputeMetadataController(ComputeService compute, ComputeInstanceRuntime runtime, EmulatorConfig config,
+                                     Instance<MetadataCallerResolver> otherCallers) {
+        this.otherCallers = otherCallers;
         this.compute = compute;
         this.runtime = runtime;
         this.config = config;
@@ -107,17 +114,22 @@ public class ComputeMetadataController {
         // The path parameter loses a trailing slash, which decides between a value and a directory listing.
         boolean slash = path.isEmpty() || request.path().endsWith("/");
         String address = request.remoteAddress() == null ? "" : request.remoteAddress().hostAddress();
-        Optional<ComputeInstanceRuntime.InstanceRef> caller = runtime.instanceAt(address);
-        if (caller.isEmpty()) {
-            return now(plain(404, "No Compute instance container has the address " + address + "."));
+        Optional<MetadataCaller> found;
+        try {
+            found = caller(address, request);
+        } catch (GcpException e) {
+            return now(plain(e.getHttpStatus(), e.getMessage()));
         }
-        ComputeInstanceRuntime.InstanceRef instance = caller.get();
+        if (found.isEmpty()) {
+            return now(plain(404, "No Compute instance container or GKE pod was found at the address " + address + "."));
+        }
+        MetadataCaller caller = found.get();
         MultiMap query = request.params();
         boolean recursive = "true".equalsIgnoreCase(query.get("recursive"));
         String alt = query.get("alt");
         boolean wait = "true".equalsIgnoreCase(query.get("wait_for_change"));
 
-        Optional<Rendered> first = render(instance, path, slash, recursive, alt, query.get("audience"),
+        Optional<Rendered> first = render(caller, path, slash, recursive, alt, query.get("audience"),
                 query.get("format"), query.get("licenses"), request.query());
         if (first.isEmpty()) { return now(plain(404, "Not Found")); }
         Rendered rendered = first.get();
@@ -132,7 +144,7 @@ public class ComputeMetadataController {
                 return now(plain(400, "Invalid request: timeout_sec must be a positive integer."));
             }
             if (lastEtag == null || lastEtag.equals(rendered.etag())) {
-                return waitForChange(instance, path, slash, recursive, alt, rendered.etag(),
+                return waitForChange(caller, path, slash, recursive, alt, rendered.etag(),
                         System.nanoTime() + timeout.toNanos());
             }
         }
@@ -143,13 +155,13 @@ public class ComputeMetadataController {
      * Answers once the value's ETag differs from {@code baseline} or the deadline passes, checking every
      * {@link #POLL_MILLIS} on the wait scheduler; a caller that disconnects stops the checks.
      */
-    private Uni<Response> waitForChange(ComputeInstanceRuntime.InstanceRef instance, String path, boolean slash,
+    private Uni<Response> waitForChange(MetadataCaller caller, String path, boolean slash,
                                         boolean recursive, String alt, String baseline, long deadline) {
         return Uni.createFrom().emitter(emitter -> {
             AtomicReference<ScheduledFuture<?>> tick = new AtomicReference<>();
             tick.set(waits.scheduleWithFixedDelay(() -> {
                 try {
-                    Optional<Rendered> next = render(instance, path, slash, recursive, alt, null, null, null);
+                    Optional<Rendered> next = render(caller, path, slash, recursive, alt, null, null, null);
                     if (next.isEmpty()) {
                         emitter.complete(plain(404, "Not Found"));
                     } else if (!next.get().etag().equals(baseline) || System.nanoTime() >= deadline) {
@@ -186,16 +198,16 @@ public class ComputeMetadataController {
     private record Rendered(String body, String contentType, String etag, boolean directory, boolean generated,
                             Response response) {}
 
-    private Optional<Rendered> render(ComputeInstanceRuntime.InstanceRef instance, String path, boolean slash, boolean recursive,
+    private Optional<Rendered> render(MetadataCaller caller, String path, boolean slash, boolean recursive,
                                       String alt, String audience, String format, String licenses) {
-        return render(instance, path, slash, recursive, alt, audience, format, licenses, null);
+        return render(caller, path, slash, recursive, alt, audience, format, licenses, null);
     }
 
-    private Optional<Rendered> render(ComputeInstanceRuntime.InstanceRef instance, String path, boolean slash, boolean recursive,
+    private Optional<Rendered> render(MetadataCaller caller, String path, boolean slash, boolean recursive,
                                       String alt, String audience, String format, String licenses, String rawQuery) {
-        Optional<ComputeService.MetadataView> view = compute.metadataView(instance.project(), instance.zone(), instance.name());
-        if (view.isEmpty()) { return Optional.empty(); }
-        Dir tree = ComputeMetadataTree.build(instance.project(), instance.zone(), view.get());
+        Optional<Dir> metadata = caller.tree();
+        if (metadata.isEmpty()) { return Optional.empty(); }
+        Dir tree = metadata.get();
         String trimmed = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
         Node node = tree;
         if (!trimmed.isEmpty()) {
@@ -207,14 +219,17 @@ public class ComputeMetadataController {
         if (node instanceof Leaf leaf && leaf.generated()) {
             String[] parts = trimmed.split("/");
             String email = accountEmail(tree, parts[parts.length - 2]);
-            if (trimmed.endsWith("/token")) {
-                return Optional.of(generated(token(), JSON_TYPE));
+            try {
+                if (trimmed.endsWith("/token")) {
+                    return Optional.of(generated(token(caller.accessToken(email)), JSON_TYPE));
+                }
+                if (audience == null || audience.isBlank()) {
+                    return Optional.of(refused(400, "non-empty audience parameter required"));
+                }
+                return Optional.of(generated(caller.identityToken(email, audience, format, licenses), TEXT));
+            } catch (GcpException e) {
+                return Optional.of(refused(e.getHttpStatus(), e.getMessage()));
             }
-            if (audience == null || audience.isBlank()) {
-                return Optional.of(new Rendered(null, null, null, false, true,
-                        plain(400, "non-empty audience parameter required")));
-            }
-            return Optional.of(generated(identity(instance, view.get(), email, audience, format, licenses), TEXT));
         }
         if (node instanceof Dir dir) {
             if (!slash) {
@@ -254,6 +269,10 @@ public class ComputeMetadataController {
         return new Rendered(body, type, etag(body), false, true, null);
     }
 
+    private static Rendered refused(int status, String message) {
+        return new Rendered(null, null, null, false, true, plain(status, message));
+    }
+
     private Duration waitTimeout(String value) {
         if (value == null) { return config.services().compute().metadataServer().defaultWaitTimeout(); }
         try {
@@ -265,13 +284,59 @@ public class ComputeMetadataController {
         }
     }
 
-    /** A stub access token: floci-gcp accepts any credential, so only the shape matters to clients. */
-    private static String token() {
-        ObjectNode token = JSON.createObjectNode()
-                .put("access_token", "ya29.floci-" + UUID.randomUUID().toString().replace("-", ""))
-                .put("expires_in", 3599)
-                .put("token_type", "Bearer");
-        return write(token);
+    /** Other callers are found by the connection's own addresses, which no forwarding header can change. */
+    private Optional<MetadataCaller> caller(String address, HttpServerRequest request) {
+        Optional<ComputeInstanceRuntime.InstanceRef> instance = runtime.instanceAt(address);
+        if (instance.isPresent()) {
+            return Optional.of(new InstanceCaller(instance.get()));
+        }
+        HttpConnection connection = request.connection();
+        if (connection.remoteAddress() == null || connection.localAddress() == null) {
+            return Optional.empty();
+        }
+        for (MetadataCallerResolver resolver : otherCallers) {
+            Optional<MetadataCaller> found = resolver.resolve(connection);
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static String token(MetadataCaller.AccessToken token) {
+        return write(JSON.createObjectNode()
+                .put("access_token", token.value())
+                .put("expires_in", token.expiresInSeconds())
+                .put("token_type", "Bearer"));
+    }
+
+    private final class InstanceCaller implements MetadataCaller {
+        private final ComputeInstanceRuntime.InstanceRef instance;
+
+        InstanceCaller(ComputeInstanceRuntime.InstanceRef instance) {
+            this.instance = instance;
+        }
+
+        @Override
+        public Optional<Dir> tree() {
+            return view().map(view -> ComputeMetadataTree.build(instance.project(), instance.zone(), view));
+        }
+
+        /** A stub access token: floci-gcp accepts any credential, so only the shape matters to clients. */
+        @Override
+        public AccessToken accessToken(String email) {
+            return new AccessToken("ya29.floci-" + UUID.randomUUID().toString().replace("-", ""), 3599);
+        }
+
+        @Override
+        public String identityToken(String email, String audience, String format, String licenses) {
+            ComputeService.MetadataView view = view().orElseThrow(() -> GcpException.notFound("Not Found"));
+            return identity(instance, view, email, audience, format, licenses);
+        }
+
+        private Optional<ComputeService.MetadataView> view() {
+            return compute.metadataView(instance.project(), instance.zone(), instance.name());
+        }
     }
 
     /**
@@ -321,7 +386,7 @@ public class ComputeMetadataController {
         }
     }
 
-    private static Response plain(int status, String body) {
+    static Response plain(int status, String body) {
         return Response.status(status).entity(body).type(TEXT).header("Metadata-Flavor", "Google").build();
     }
 }

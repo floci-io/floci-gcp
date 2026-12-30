@@ -19,28 +19,28 @@ import java.util.Map;
  * Values: {@code instance/zone} is {@code projects/NUMBER/zones/ZONE}, {@code instance/tags} a JSON array, numbers
  * JSON numbers in recursive output. {@code token} and {@code identity} are listed but generated per request.
  */
-final class ComputeMetadataTree {
+public final class ComputeMetadataTree {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
 
-    sealed interface Node permits Dir, Leaf {}
+    public sealed interface Node permits Dir, Leaf {}
 
     /**
      * A directory; {@code rawKeys} keeps user-chosen keys out of the camelCase conversion, and {@code indexed}
      * marks one keyed 0, 1, 2..., which recursive JSON renders as an array (Compute docs, querying metadata:
      * {@code disks/?recursive=true} is {@code [{"deviceName":"boot",...}]}).
      */
-    record Dir(Map<String, Node> children, boolean rawKeys, boolean indexed) implements Node {
-        Dir() { this(new LinkedHashMap<>(), false, false); }
-        static Dir raw() { return new Dir(new LinkedHashMap<>(), true, false); }
+    public record Dir(Map<String, Node> children, boolean rawKeys, boolean indexed) implements Node {
+        public Dir() { this(new LinkedHashMap<>(), false, false); }
+        public static Dir raw() { return new Dir(new LinkedHashMap<>(), true, false); }
         static Dir indexedList() { return new Dir(new LinkedHashMap<>(), false, true); }
-        Dir put(String key, Node node) { children.put(key, node); return this; }
-        Dir put(String key, String text) { return put(key, Leaf.text(text)); }
+        public Dir put(String key, Node node) { children.put(key, node); return this; }
+        public Dir put(String key, String text) { return put(key, Leaf.text(text)); }
     }
 
     /** A value: its plain-text form and its JSON form. A generated leaf is served by the controller instead. */
-    record Leaf(String text, JsonNode json, boolean generated) implements Node {
+    public record Leaf(String text, JsonNode json, boolean generated) implements Node {
         static Leaf text(String value) { return new Leaf(value, JSON.textNode(value), false); }
-        static Leaf number(String value) {
+        public static Leaf number(String value) {
             JsonNode json;
             try { json = JSON.numberNode(Long.parseLong(value)); } catch (NumberFormatException e) { json = JSON.textNode(value); }
             return new Leaf(value, json, false);
@@ -144,17 +144,22 @@ final class ComputeMetadataTree {
             if (email.isEmpty() || email.equals("default")) { email = number + "-compute@developer.gserviceaccount.com"; }
             List<String> scopes = new ArrayList<>();
             account.path("scopes").forEach(scope -> scopes.add(JsonNodes.text(scope)));
-            Dir dir = new Dir()
-                    .put("aliases", Leaf.list(first ? List.of("default") : List.of()))
-                    .put("email", email)
-                    .put("identity", Leaf.dynamic())
-                    .put("scopes", Leaf.list(scopes))
-                    .put("token", Leaf.dynamic());
+            Dir dir = serviceAccount(email, first ? List.of("default") : List.of(), scopes);
             if (first) { accounts.put("default", dir); }
             accounts.put(email, dir);
             first = false;
         }
         return accounts;
+    }
+
+    /** The directory of one service account, as listed under {@code instance/service-accounts/}. */
+    public static Dir serviceAccount(String email, List<String> aliases, List<String> scopes) {
+        return new Dir()
+                .put("aliases", Leaf.list(aliases))
+                .put("email", email)
+                .put("identity", Leaf.dynamic())
+                .put("scopes", Leaf.list(scopes))
+                .put("token", Leaf.dynamic());
     }
 
     /** A stable locally administered MAC address derived from the instance id and interface index. */

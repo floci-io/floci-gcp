@@ -354,6 +354,13 @@ public class GkeService {
                 .toList();
     }
 
+    /** Every cluster, of any project, whose pods Workload Identity Federation for GKE gives an identity. */
+    List<StoredCluster> workloadIdentityClusters() {
+        return clusterStore.scan(k -> true).stream()
+                .filter(cluster -> cluster.workloadPool() != null)
+                .toList();
+    }
+
     private StoredCluster withNodePools(StoredCluster stored) {
         StoredCluster view = new StoredCluster(stored);
         view.setNodePools(listNodePools(stored.getProject(), stored.getLocation(), stored.getName()));

@@ -262,6 +262,11 @@ class ComputeNetworkUpdateIntegrationTest extends ComputeTestSupport {
         }
         patchFresh(a, Map.of("logConfig", Map.of("enable", true), "secondaryIpRanges", List.of(range("z", "10.25.0.0/24")))).then()
                 .statusCode(400).body("error.message", containsString("Only one field at a time can be modified in the request."));
+        patchFresh(a, Map.of("logConfig", Map.of("enable", true), "allowSubnetCidrRoutesOverlap", true)).then().statusCode(400)
+                .body("error.message", containsString("The modified fields were: [allowSubnetCidrRoutesOverlap, logConfig]."));
+        patchFresh(a, Map.of("logConfig", Map.of("enable", true), "allowSubnetCidrRoutesOverlap", true,
+                "secondaryIpRanges", List.of(range("z", "10.25.0.0/24")))).then().statusCode(400).body("error.message",
+                containsString("The modified fields were: [secondaryIpRanges, allowSubnetCidrRoutesOverlap, logConfig]."));
         patchFresh(a, Map.of("stackType", "IPV4_IPV6")).then().statusCode(501);
         // Clients that send the whole resource back change nothing.
         String before = get(a).getString("fingerprint");

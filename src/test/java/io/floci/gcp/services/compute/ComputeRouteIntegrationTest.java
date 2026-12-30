@@ -13,6 +13,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Static routes and the routes a network has by itself, checked against answers recorded from Compute Engine. */
@@ -259,6 +261,55 @@ class ComputeRouteIntegrationTest extends ComputeTestSupport {
         }
         failsLater(root, subnet(root, "net", "closed", "10.93.0.0/16"), "insert", 400, "INVALID_USAGE",
                 "Invalid IPCidrRange: 10.93.0.0/16 conflicts with existing subnetwork 'open' in region 'us-central1'.");
+    }
+
+    @Test
+    void takingInRoutesCanBeTurnedOnAndOff() throws Exception {
+        String root = network();
+        String subnet = root + "/regions/us-central1/subnetworks/late";
+        done(root, post(root + "/regions/us-central1/subnetworks", Map.of("name", "late", "network", "global/networks/net",
+                "ipCidrRange", "10.90.0.0/16", "secondaryIpRanges", List.of(Map.of("rangeName", "x", "ipCidrRange", "10.92.0.0/16"),
+                        Map.of("rangeName", "y", "ipCidrRange", "10.93.0.0/16")))));
+        String closed = get(subnet).getString("fingerprint");
+        done(root, overlap(subnet, true));
+        assertTrue(get(subnet).getBoolean("allowSubnetCidrRoutesOverlap"));
+        String open = get(subnet).getString("fingerprint");
+        assertNotEquals(closed, open);
+        done(root, overlap(subnet, null));
+        assertEquals(open, get(subnet).getString("fingerprint"));
+        assertTrue(get(subnet).getBoolean("allowSubnetCidrRoutesOverlap"));
+
+        done(root, route(root, "around", "10.88.0.0/13", "nextHopGateway", GATEWAY));
+        for (String range : List.of("10.90.1.0/24", "10.90.0.0/16", "10.93.1.0/24")) {
+            done(root, route(root, "inside", range, "nextHopGateway", GATEWAY, "tags", List.of("t")));
+            staysOpen(root, subnet, range.startsWith("10.93.") ? "10.93.0.0/16" : "10.90.0.0/16");
+            done(root, given().delete(root + "/global/routes/inside"));
+        }
+        done(root, route(root, "primary", "10.90.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "second", "10.93.1.0/24", "nextHopGateway", GATEWAY));
+        done(root, route(root, "first", "10.92.1.0/24", "nextHopGateway", GATEWAY));
+        staysOpen(root, subnet, "10.92.0.0/16");
+        assertEquals(open, get(subnet).getString("fingerprint"));
+        for (String name : List.of("primary", "second", "first")) {
+            done(root, given().delete(root + "/global/routes/" + name));
+        }
+
+        done(root, overlap(subnet, false));
+        assertFalse(get(subnet).getBoolean("allowSubnetCidrRoutesOverlap"));
+        failsLater(root, route(root, "inside", "10.90.1.0/24", "nextHopGateway", GATEWAY), "insert", 400, "UNSUPPORTED_OPERATION",
+                "10.90.1.0/24 hides the address space of the network (10.90.0.0/16). Cannot change the routing of packets destined for the network.");
+    }
+
+    private void staysOpen(String root, String subnet, String range) throws Exception {
+        failsLater(root, overlap(subnet, false), "compute.subnetworks.patch", 400, "INVALID_USAGE",
+                "Subnetwork secondary ranges: " + range + " conflict with user created route.");
+        assertTrue(get(subnet).getBoolean("allowSubnetCidrRoutesOverlap"));
+    }
+
+    private Response overlap(String subnet, Boolean allowed) {
+        Map<String, Object> body = new HashMap<>(Map.of("fingerprint", get(subnet).getString("fingerprint")));
+        body.put("allowSubnetCidrRoutesOverlap", allowed);
+        return given().contentType("application/json").body(body).patch(subnet);
     }
 
     private Response subnet(String root, String network, String name, String range, String... secondary) {

@@ -226,6 +226,16 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     @Test
+    void anUpdateRefusedForOneCapacityValueChangesNeither() {
+        KafkaService service = activeCluster();
+
+        assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class, () -> service.updateCluster(P, L, "c1",
+                Map.of("capacityConfig", Map.of("vcpuCount", "6", "memoryBytes", "lots")))).getGcpStatus());
+
+        assertEquals(3, service.getCluster(P, L, "c1").getVcpuCount());
+    }
+
+    @Test
     void updateIsMetadataOnlyAndFinishesAtOnce() {
         KafkaService service = activeCluster();
 

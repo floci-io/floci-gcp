@@ -791,14 +791,15 @@ public class KafkaService {
         }
         Map<String, Object> capacity = (Map<String, Object>) body.get("capacityConfig");
         if (capacity != null) {
-            if (capacity.containsKey("vcpuCount")) {
-                cluster.setVcpuCount(KafkaConnectService.requirePositiveLong(
-                        capacity.get("vcpuCount"), "capacityConfig.vcpuCount"));
-            }
-            if (capacity.containsKey("memoryBytes")) {
-                cluster.setMemoryBytes(KafkaConnectService.requirePositiveLong(
-                        capacity.get("memoryBytes"), "capacityConfig.memoryBytes"));
-            }
+            // Both are read before either is set, so that a refused update leaves the stored cluster as it was.
+            long vcpuCount = capacity.containsKey("vcpuCount")
+                    ? KafkaConnectService.requirePositiveLong(capacity.get("vcpuCount"), "capacityConfig.vcpuCount")
+                    : cluster.getVcpuCount();
+            long memoryBytes = capacity.containsKey("memoryBytes")
+                    ? KafkaConnectService.requirePositiveLong(capacity.get("memoryBytes"), "capacityConfig.memoryBytes")
+                    : cluster.getMemoryBytes();
+            cluster.setVcpuCount(vcpuCount);
+            cluster.setMemoryBytes(memoryBytes);
         }
     }
 

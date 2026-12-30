@@ -5,6 +5,7 @@ import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.core.common.ServiceUsageGate;
 import io.floci.gcp.services.cloudrun.CloudRunUrlService;
 import io.vertx.core.Vertx;
+import io.vertx.core.WorkerExecutor;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -59,13 +60,18 @@ public class DockerRegistryRoute {
      * control window that the uploads holding the connections need to finish.
      */
     private static final int MAX_REGISTRY_CONNECTIONS = 1024;
+    /**
+     * Threads for the lookups and manifest pushes, which wait while the container starts or does not answer. Any
+     * number of such requests leaves Quarkus's shared threads to the other APIs.
+     */
+    private static final int WORKER_THREADS = 20;
 
     private final ArtifactRegistryService service;
     private final DockerRegistry registry;
     private final CloudRunUrlService cloudRunUrls;
     private final ServiceRegistry serviceRegistry;
     private final ServiceUsageGate serviceUsageGate;
-    private final Vertx vertx;
+    private final WorkerExecutor workers;
     private final HttpClient client;
 
     @Inject
@@ -77,7 +83,7 @@ public class DockerRegistryRoute {
         this.cloudRunUrls = cloudRunUrls;
         this.serviceRegistry = serviceRegistry;
         this.serviceUsageGate = serviceUsageGate;
-        this.vertx = vertx;
+        this.workers = vertx.createSharedWorkerExecutor("docker-registry", WORKER_THREADS);
         this.client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5_000),
                 new PoolOptions().setHttp1MaxSize(MAX_REGISTRY_CONNECTIONS));
     }
@@ -130,7 +136,7 @@ public class DockerRegistryRoute {
             return;
         }
         request.pause();
-        vertx.executeBlocking(() -> {
+        workers.executeBlocking(() -> {
             requireApiEnabled(image.get());
             String storedName = service.storedImageName(image.get());
             return new StoredImage(registry.ensureReady(), storedName);
@@ -165,7 +171,7 @@ public class DockerRegistryRoute {
                 error(ctx, 413, "MANIFEST_INVALID", "The manifest is larger than " + MAX_MANIFEST_BYTES + " bytes");
                 return;
             }
-            vertx.executeBlocking(() -> {
+            workers.executeBlocking(() -> {
                 requireApiEnabled(image);
                 return service.pushManifest(image, reference, request.getHeader("Content-Type"), manifest.getBytes());
             }, false).onSuccess(answer -> answerPush(ctx, image, answer)).onFailure(failure -> fail(ctx, failure));

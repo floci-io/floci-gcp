@@ -633,6 +633,8 @@ resource "google_compute_subnetwork" "vpc" {
   ip_cidr_range            = var.network_updated ? "10.60.0.0/23" : "10.60.0.0/24"
   private_ip_google_access = var.network_updated
 
+  allow_subnet_cidr_routes_overlap = var.network_updated
+
   secondary_ip_range {
     range_name    = var.network_updated ? "services" : "pods"
     ip_cidr_range = var.network_updated ? "10.62.0.0/20" : "10.61.0.0/20"

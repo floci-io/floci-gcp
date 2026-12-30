@@ -713,6 +713,7 @@ setup() {
     assert_equal "$(echo "$result" | jq -r '.id')" "$before"
     assert_equal "$(echo "$result" | jq -r '.ipCidrRange')" "10.60.0.0/23"
     assert_equal "$(echo "$result" | jq -r '.privateIpGoogleAccess')" "true"
+    assert_equal "$(echo "$result" | jq -r '.allowSubnetCidrRoutesOverlap')" "true"
     assert_equal "$(echo "$result" | jq -r '.logConfig.flowSampling')" "0.7"
     assert_equal "$(echo "$result" | jq -r '.secondaryIpRanges[].rangeName')" "services"
     result=$(gcp_curl "${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/global/networks/floci-compat-vpc-tofu")

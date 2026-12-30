@@ -563,8 +563,8 @@ public class GkeClusterManager {
         }
         String token = runInNode(cluster, List.of("cat", K3S_NODE_TOKEN_PATH)).trim();
         String serverUrl = "https://" + serverAddress.get() + ":" + K3S_API_SERVER_PORT;
-        // ponytail: starts every missing agent before a waiting delete or shutdown gets the cluster's lock, about
-        // 0.3 s each. Check for one between starts if pools grow to dozens of nodes.
+        // Every missing agent starts before a waiting delete or shutdown gets the cluster's lock, about 0.3 s each.
+        // Check for one between starts if pools grow to dozens of nodes.
         missing.forEach((node, pool) -> startAgent(
                 cluster, node, pool, agentCmd(pool, node, serverUrl, token), serverNetworks.keySet()));
     }

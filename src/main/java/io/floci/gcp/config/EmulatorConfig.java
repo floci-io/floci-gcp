@@ -362,6 +362,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ArtifactRegistryServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** When true, no registry container is started and Docker images can be neither pushed nor pulled. */
+        @WithDefault("false")
+        boolean mock();
+
+        /** The registry image. Env: FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_DEFAULT_IMAGE */
+        @WithDefault("registry:2")
+        String defaultImage();
     }
 
     interface ProjectsConfig {

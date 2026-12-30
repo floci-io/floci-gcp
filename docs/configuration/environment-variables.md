@@ -145,7 +145,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_SERVICENETWORKING_ENABLED` | `true` | Service Networking API (private services access connections) |
 | `FLOCI_GCP_SERVICES_CLOUDDNS_ENABLED` | `true` | Cloud DNS API (managed zones, record sets and changes) |
 | `FLOCI_GCP_SERVICES_CLOUDFTP_ENABLED` | `true` | Cloud FTP API (SFTP servers and users, control plane only) |
-| `FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_ENABLED` | `true` | Artifact Registry API (Docker repositories, control plane only) |
+| `FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_ENABLED` | `true` | Artifact Registry API (Docker repositories and images) |
 | `FLOCI_GCP_SERVICES_FIREBASEAUTH_ENABLED` | `true` | Firebase Auth (Identity Platform) |
 | `FLOCI_GCP_SERVICES_EVENTARC_ENABLED` | `true` | Eventarc |
 
@@ -157,6 +157,13 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 |---|---|---|
 | `FLOCI_GCP_DOCKER_NETWORK` | _(none)_ | Shared Docker network attached to spawned sidecar containers so floci-gcp and your SDKs can reach them by name. Set this to your Compose/CI network |
 | `FLOCI_GCP_DOCKER_RESOURCE_NAMESPACE` | – | Namespace inserted into sidecar container/volume names (`floci-gcp-<ns>-…`) so parallel emulator instances on one Docker host don't collide |
+
+### Artifact Registry
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_MOCK` | `false` | When `true`, no registry container is started and Docker images can be neither pushed nor pulled |
+| `FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_DEFAULT_IMAGE` | `registry:2` | Image of the registry container that stores Docker images |
 
 ### Managed Kafka
 

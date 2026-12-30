@@ -133,6 +133,18 @@ class ArtifactRegistryRestIntegrationTest {
                 .then().statusCode(200).body("bindings", nullValue());
     }
 
+    @Test
+    void mockModeServesNoRegistry() {
+        String parent = parent("ar-mock");
+        createRepository(parent, "app");
+
+        given().when().get("/v1/" + parent + "/repositories/app/dockerImages")
+                .then().statusCode(200).body("dockerImages", nullValue());
+        given().when().get("/v2/").then().statusCode(503).body("errors[0].code", equalTo("UNAVAILABLE"));
+        given().when().get("/v2/us-central1-docker.pkg.dev/ar-mock/app/web/manifests/v1")
+                .then().statusCode(503).body("errors[0].code", equalTo("UNAVAILABLE"));
+    }
+
     /** The live API can only get and cancel an operation. */
     @Test
     void operationsAreNeitherListedNorDeleted() {

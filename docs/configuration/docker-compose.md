@@ -12,7 +12,7 @@ docker run --rm -p 4588:4588 \
 
 All emulated GCP APIs are immediately available at `http://localhost:4588`. Docker-backed Kafka, PostgreSQL, and Kubernetes data planes expose their own generated endpoints.
 
-The Docker socket mount lets floci-gcp spawn sidecar containers for the Docker-backed services (Cloud Run execution, Cloud SQL, Managed Kafka, GKE). Omit it if you only need the in-process services, or set the per-service `*_MOCK` flags to `true`.
+The Docker socket mount lets floci-gcp spawn sidecar containers for the Docker-backed services (Cloud Run execution, Cloud SQL, Managed Kafka, GKE, Artifact Registry). Omit it if you only need the in-process services, or set the per-service `*_MOCK` flags to `true`.
 
 ## Docker Compose
 

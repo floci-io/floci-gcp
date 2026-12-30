@@ -1,5 +1,8 @@
 package io.floci.gcp.services.artifactregistry;
 
+import com.google.devtools.artifactregistry.v1.DockerImage;
+import com.google.devtools.artifactregistry.v1.ImageManifest;
+import com.google.devtools.artifactregistry.v1.ListDockerImagesResponse;
 import com.google.devtools.artifactregistry.v1.ListRepositoriesResponse;
 import com.google.devtools.artifactregistry.v1.OperationMetadata;
 import com.google.devtools.artifactregistry.v1.Repository;
@@ -14,11 +17,13 @@ import com.google.protobuf.Message;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.Value;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProtoFieldMasks;
@@ -35,28 +40,41 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.net.http.HttpResponse;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * Artifact Registry API v1 ({@code artifactregistry.googleapis.com}): Docker-format standard repositories. Control
- * plane only: no registry serves images, so every operation is already done when it is returned.
+ * Artifact Registry API v1 ({@code artifactregistry.googleapis.com}): Docker-format standard repositories and their
+ * images, which {@link DockerRegistryRoute} takes pushes of. Every operation is already done when it is returned.
  *
- * <p>Invariant: a repository starts without an IAM policy, and none outlives it. Every repository mutation runs
- * under this object's monitor. A policy write checks the repository under IAM's lock for that policy, which create
- * and delete also take, after the monitor; nothing takes the monitor under a policy lock.
+ * <p>Invariant: a repository starts without an IAM policy and without images, and none outlives it. Every
+ * repository mutation and every push of a manifest runs under this object's monitor. A policy write checks the
+ * repository under IAM's lock for that policy, which create and delete also take, after the monitor; nothing takes
+ * the monitor under a policy lock. A push takes and releases the {@link DockerRegistry}'s lock before the monitor.
  */
 @ApplicationScoped
 public class ArtifactRegistryService {
 
     private static final Logger LOG = Logger.getLogger(ArtifactRegistryService.class);
+    private static final ObjectMapper MAPPER = CoreJackson.jsonMapper();
+    private static final String DOCKER_IMAGES = "/dockerImages/";
 
     /** The characters are gcloud's rule. The limit of 63 is AIP-122's: Artifact Registry documents none. */
     private static final Pattern REPOSITORY_ID = Pattern.compile("[a-z]([a-z0-9-]{0,61}[a-z0-9])?");
@@ -76,6 +94,8 @@ public class ArtifactRegistryService {
     private static final int MAX_PAGE_SIZE = 1000;
 
     private final StorageBackend<String, String> repositories;
+    private final StorageBackend<String, String> dockerImages;
+    private final DockerRegistry registry;
     private final LongRunningOperationsService operations;
     private final IamService iamService;
     private final LocationCatalog locations;
@@ -83,18 +103,22 @@ public class ArtifactRegistryService {
     private final EmulatorConfig config;
 
     @Inject
-    public ArtifactRegistryService(StorageFactory storageFactory, LongRunningOperationsService operations,
-                                   IamService iamService, LocationCatalog locations,
-                                   ServiceRegistry serviceRegistry, EmulatorConfig config) {
+    public ArtifactRegistryService(StorageFactory storageFactory, DockerRegistry registry,
+                                   LongRunningOperationsService operations, IamService iamService,
+                                   LocationCatalog locations, ServiceRegistry serviceRegistry, EmulatorConfig config) {
         this(storageFactory.createGlobal("artifactregistry", "artifactregistry-repositories.json",
                         new TypeReference<Map<String, String>>() {}),
-                operations, iamService, locations, serviceRegistry, config);
+                storageFactory.createGlobal("artifactregistry", "artifactregistry-docker-images.json",
+                        new TypeReference<Map<String, String>>() {}),
+                registry, operations, iamService, locations, serviceRegistry, config);
     }
 
-    ArtifactRegistryService(StorageBackend<String, String> repositories, LongRunningOperationsService operations,
-                            IamService iamService, LocationCatalog locations,
-                            ServiceRegistry serviceRegistry, EmulatorConfig config) {
+    ArtifactRegistryService(StorageBackend<String, String> repositories, StorageBackend<String, String> dockerImages,
+                            DockerRegistry registry, LongRunningOperationsService operations, IamService iamService,
+                            LocationCatalog locations, ServiceRegistry serviceRegistry, EmulatorConfig config) {
         this.repositories = repositories;
+        this.dockerImages = dockerImages;
+        this.registry = registry;
         this.operations = operations;
         this.iamService = iamService;
         this.locations = locations;
@@ -130,6 +154,8 @@ public class ArtifactRegistryService {
         }
         // One may be left from a version that accepted policies for repositories it did not know.
         iamService.deletePolicy(name);
+        // Some may be left by a push during a state reset, or by a crash between the writes of the two stores.
+        deleteDockerImages(name);
         Repository saved = save(repository, name, now());
         // The live API leaves the times and the registry URI out of the operation's response.
         return done(name, "create", saved.toBuilder().clearCreateTime().clearUpdateTime().build());
@@ -142,8 +168,7 @@ public class ArtifactRegistryService {
     public ListRepositoriesResponse listRepositories(String project, String location, int pageSize, String pageToken,
                                                      String filter, String orderBy) {
         locations.requireLocation(location, LocationCatalog.Kind.REGION, LocationCatalog.Kind.KMS_MULTI_REGION);
-        require(orderBy == null || orderBy.isBlank() || orderBy.strip().equals("name"),
-                "Invalid order_by, only name is supported: " + orderBy);
+        requireNameOrder(orderBy);
         String prefix = "projects/" + project + "/locations/" + location + "/repositories/";
         Predicate<String> matches = nameFilter(filter);
         List<Repository> all = repositories.scan(key -> key.startsWith(prefix) && matches.test(key)).stream()
@@ -151,8 +176,7 @@ public class ArtifactRegistryService {
                 .map(ArtifactRegistryService::withRegistryUri)
                 .sorted(Comparator.comparing(Repository::getName))
                 .toList();
-        PageToken.Page<Repository> page = PageToken.paginate(all,
-                pageSize <= 0 ? MAX_PAGE_SIZE : Math.min(pageSize, MAX_PAGE_SIZE), pageToken);
+        PageToken.Page<Repository> page = PageToken.paginate(all, pageSize(pageSize), pageToken);
         ListRepositoriesResponse.Builder response =
                 ListRepositoriesResponse.newBuilder().addAllRepositories(page.items());
         if (page.nextPageToken() != null) {
@@ -181,8 +205,176 @@ public class ArtifactRegistryService {
 
     public synchronized Operation deleteRepository(String name) {
         requireRepository(name);
-        iamService.deleteResourceAndPolicy(name, () -> repositories.delete(name));
+        // The repository first, and on disk: after a crash, records without it are harmless, and images without a
+        // record are not listed and lose their immutable tags.
+        iamService.deleteResourceAndPolicy(name, () -> repositories.deleteDurably(name));
+        deleteDockerImages(name);
         return done(name, "delete", Empty.getDefaultInstance());
+    }
+
+    // ── Docker images ─────────────────────────────────────────────────────────
+
+    public DockerImage getDockerImage(String repository, String image) {
+        requireRepository(repository);
+        return dockerImages.get(repository + DOCKER_IMAGES + escape(image))
+                .map(ArtifactRegistryService::parseDockerImage)
+                .orElseThrow(() -> GcpException.notFound("Requested entity was not found."));
+    }
+
+    public ListDockerImagesResponse listDockerImages(String repository, int pageSize, String pageToken,
+                                                     String orderBy) {
+        requireRepository(repository);
+        requireNameOrder(orderBy);
+        PageToken.Page<DockerImage> page = PageToken.paginate(
+                dockerImages(repository + DOCKER_IMAGES), pageSize(pageSize), pageToken);
+        ListDockerImagesResponse.Builder response =
+                ListDockerImagesResponse.newBuilder().addAllDockerImages(page.items());
+        if (page.nextPageToken() != null) {
+            response.setNextPageToken(page.nextPageToken());
+        }
+        return response.build();
+    }
+
+    /** Refuses Docker requests when no registry serves them. */
+    void requireRegistry() {
+        if (!config.services().artifactregistry().enabled()) {
+            throw GcpException.unavailable("Service artifactregistry is not enabled.");
+        }
+        if (config.services().artifactregistry().mock()) {
+            throw GcpException.unavailable(
+                    "No registry serves Docker images while floci-gcp.services.artifactregistry.mock is true");
+        }
+    }
+
+    /**
+     * The name the registry container keeps an image under. It holds the creation time of the repository, so that
+     * the images of a deleted one do not come back with a new one of its name.
+     */
+    String storedImageName(DockerImagePath image) {
+        Repository repository = repositories.get(image.repository()).map(ArtifactRegistryService::parse)
+                .orElseThrow(() -> GcpException.notFound("Repository \""
+                        + GcpResourceNames.lastSegment(image.repository()) + "\" not found"));
+        Timestamp created = repository.getCreateTime();
+        return GcpResourceNames.parseLocation(image.repository()) + "/" + image.project().replace(':', '/') + "/"
+                + GcpResourceNames.lastSegment(image.repository()) + "/"
+                + created.getSeconds() + "-" + created.getNanos() + "/" + image.image();
+    }
+
+    /** Stores a pushed manifest in the registry and records the image, and returns the registry's answer. */
+    HttpResponse<String> pushManifest(DockerImagePath image, String reference, String mediaType, byte[] manifest) {
+        require(mediaType != null, "A manifest needs a Content-Type");
+        // Before the monitor, since the first start can take a while.
+        String registryUrl = registry.ensureReady();
+        synchronized (this) {
+            String storedName = storedImageName(image);
+            String digest = sha256(manifest);
+            String tag = reference.contains(":") ? null : reference;
+            if (tag != null && requireRepository(image.repository()).getDockerConfig().getImmutableTags()) {
+                // The registry knows, while a crash can leave the records without its last push.
+                Optional<String> current = registry.manifestDigest(registryUrl, storedName, tag);
+                require(current.isEmpty() || current.get().equals(digest),
+                        "cannot update tag " + tag + ". The repository has enabled tag immutability");
+            }
+            HttpResponse<String> answer =
+                    registry.putManifest(registryUrl, storedName, reference, mediaType, manifest);
+            if (answer.statusCode() == 201) {
+                recordPush(image, digest, tag, mediaType, manifest);
+            }
+            return answer;
+        }
+    }
+
+    /** Records a pushed image and moves its tag in one change, so that a list always finds the tag on one image. */
+    private void recordPush(DockerImagePath image, String digest, String tag, String mediaType, byte[] manifest) {
+        String prefix = image.repository() + DOCKER_IMAGES + escape(image.image()) + "@";
+        String name = prefix + digest;
+        DockerImage.Builder pushed = dockerImages.get(name).map(ArtifactRegistryService::parseDockerImage)
+                .orElseGet(() -> describe(image, name, mediaType, MAPPER.readTree(manifest))).toBuilder();
+        Map<String, String> changed = new HashMap<>();
+        if (tag != null && !pushed.getTagsList().contains(tag)) {
+            pushed.addTags(tag);
+            dockerImages(prefix).stream().filter(other -> other.getTagsList().contains(tag))
+                    .forEach(other -> changed.put(other.getName(), updated(withoutTag(other, tag))));
+        }
+        changed.put(name, updated(pushed));
+        dockerImages.putAllAtomically(changed);
+        // The registry has it on disk already.
+        dockerImages.checkpoint();
+        LOG.infof("push %s", name);
+    }
+
+    private static DockerImage describe(DockerImagePath image, String name, String mediaType, JsonNode manifest) {
+        long size = manifest.path("config").path("size").asLong(0);
+        for (JsonNode layer : manifest.path("layers")) {
+            size += layer.path("size").asLong(0);
+        }
+        DockerImage.Builder described = DockerImage.newBuilder()
+                .setName(name)
+                .setUri(image.name() + name.substring(name.lastIndexOf('@')))
+                .setImageSizeBytes(size)
+                .setUploadTime(now())
+                .setMediaType(mediaType)
+                .setArtifactType(JsonNodes.text(manifest.path("artifactType"), ""));
+        for (JsonNode child : manifest.path("manifests")) {
+            JsonNode platform = child.path("platform");
+            ImageManifest.Builder imageManifest = ImageManifest.newBuilder()
+                    .setDigest(JsonNodes.text(child.path("digest"), ""))
+                    .setMediaType(JsonNodes.text(child.path("mediaType"), ""))
+                    .setArchitecture(JsonNodes.text(platform.path("architecture"), ""))
+                    .setOs(JsonNodes.text(platform.path("os"), ""))
+                    .setOsVersion(JsonNodes.text(platform.path("os.version"), ""))
+                    .setVariant(JsonNodes.text(platform.path("variant"), ""));
+            for (JsonNode feature : platform.path("os.features")) {
+                imageManifest.addOsFeatures(JsonNodes.text(feature, ""));
+            }
+            described.addImageManifests(imageManifest);
+        }
+        return described.build();
+    }
+
+    private static DockerImage.Builder withoutTag(DockerImage image, String tag) {
+        return image.toBuilder().clearTags()
+                .addAllTags(image.getTagsList().stream().filter(other -> !other.equals(tag)).toList());
+    }
+
+    /** Only the records: the registry cannot delete a repository, and storedImageName hides what it keeps. */
+    private void deleteDockerImages(String repository) {
+        Set<String> names = dockerImages.keys().stream()
+                .filter(key -> key.startsWith(repository + DOCKER_IMAGES)).collect(Collectors.toSet());
+        if (!names.isEmpty()) {
+            dockerImages.deleteAllAtomically(names);
+            // Before a new repository of the name is on disk, which would take them for its own after a crash.
+            dockerImages.checkpoint();
+        }
+    }
+
+    private static String updated(DockerImage.Builder image) {
+        return ProtoJson.print(image.setUpdateTime(now()));
+    }
+
+    /** The images whose names start with the prefix, by name. */
+    private List<DockerImage> dockerImages(String prefix) {
+        return dockerImages.scan(key -> key.startsWith(prefix)).stream()
+                .map(ArtifactRegistryService::parseDockerImage)
+                .sorted(Comparator.comparing(DockerImage::getName))
+                .toList();
+    }
+
+    private static DockerImage parseDockerImage(String json) {
+        return ProtoJson.merge(json, DockerImage.newBuilder()).build();
+    }
+
+    /** The image is one segment of a resource name, so its own slashes are escaped, as in a package name. */
+    private static String escape(String image) {
+        return image.replace("/", "%2F");
+    }
+
+    private static String sha256(byte[] content) {
+        try {
+            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ── IAM policies ──────────────────────────────────────────────────────────
@@ -260,6 +452,15 @@ public class ArtifactRegistryService {
         repository.getCleanupPoliciesMap().keySet().forEach(id ->
                 require(id.length() <= MAX_CLEANUP_POLICY_ID_LENGTH,
                         "Cleanup policy IDs must be under 128 characters: " + id));
+    }
+
+    private static void requireNameOrder(String orderBy) {
+        require(orderBy == null || orderBy.isBlank() || orderBy.strip().equals("name"),
+                "Invalid order_by, only name is supported: " + orderBy);
+    }
+
+    private static int pageSize(int requested) {
+        return requested <= 0 ? MAX_PAGE_SIZE : Math.min(requested, MAX_PAGE_SIZE);
     }
 
     private static void requireFixed(boolean unchanged, String field) {

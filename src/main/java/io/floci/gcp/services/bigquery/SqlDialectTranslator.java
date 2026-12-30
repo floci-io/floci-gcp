@@ -307,9 +307,14 @@ final class SqlDialectTranslator {
     private Map<String, List<Boolean>> numericFunctionParameters = Map.of();
 
     private List<Token> tokens;
-    /** The {@code UNNEST} token of an unaliased MERGE source, rendered with {@link #mergeUnnestName} as its name. */
+    /**
+     * The {@code UNNEST} token of a MERGE source rendered as a table named {@link #mergeUnnestName}: an unaliased one,
+     * or an aliased one whose elements are STRUCTs.
+     */
     private Token mergeUnnestSource;
     private String mergeUnnestName;
+    /** The column holding a MERGE UNNEST source's whole element: its alias, unless a field has that name. */
+    private String mergeUnnestElement;
     /** The alias of an aliased MERGE {@code UNNEST} source, which subqueries can still reference. */
     private String mergeUnnestAlias;
     /** A table's lower-cased column names, or null when they are unknown. */
@@ -3621,6 +3626,46 @@ final class SqlDialectTranslator {
         }
     }
 
+    /**
+     * Points each standalone reference to a MERGE UNNEST alias at the whole-element column, where a field of the
+     * same name took the alias's column name. A qualified name, an output name after AS, a name in an INSERT column
+     * list and the column a SET assigns name target columns, fields or outputs, so they are left as written.
+     */
+    private void renameMergeElementReferences(int from, String alias) {
+        for (int k = from; k < tokens.size(); k++) {
+            Token token = tokens.get(k);
+            if (!isName(token) || !token.identifierText().equalsIgnoreCase(alias) || isPrecededByDot(k)) {
+                continue;
+            }
+            int next = nextSignificant(k + 1, tokens.size());
+            int previous = previousSignificant(k - 1);
+            int open = enclosingParenthesis(k);
+            boolean qualifier = next >= 0 && tokens.get(next).isPunct(".");
+            boolean insertColumn = open >= 0 && previousSignificant(open - 1) >= 0
+                    && tokens.get(previousSignificant(open - 1)).isKeyword("INSERT");
+            boolean outputName = previous >= 0 && tokens.get(previous).isKeyword("AS");
+            // A comma separates SET assignments only outside parentheses and brackets: IF(a, u = x, b) compares.
+            boolean assigned = next >= 0 && tokens.get(next).isPunct("=") && previous >= 0
+                    && (tokens.get(previous).isKeyword("SET") || tokens.get(previous).isPunct(",")
+                    && parenthesisDepth(k) == 0 && !insideBrackets(k));
+            if (!qualifier && !outputName && !insertColumn && !assigned) {
+                tokens.set(k, new Token(Kind.IDENT, mergeUnnestElement, null));
+            }
+        }
+    }
+
+    private boolean insideBrackets(int index) {
+        int depth = 0;
+        for (int k = index - 1; k >= 0; k--) {
+            if (tokens.get(k).isPunct("]")) {
+                depth++;
+            } else if (tokens.get(k).isPunct("[") && depth-- == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Index after {@code WHEN NOT MATCHED [BY TARGET]}, or -1 for any other WHEN clause. */
     private int notMatchedByTargetBody(int when) {
         int not = nextSignificant(when + 1, tokens.size());
@@ -3666,9 +3711,23 @@ final class SqlDialectTranslator {
             after = nextSignificant(matchingParen(unnestOpen) + 1, tokens.size());
             if (after >= 0 && (tokens.get(after).isKeyword("AS") || tokens.get(after).kind == Kind.QIDENT
                     || (tokens.get(after).kind == Kind.IDENT && !tokens.get(after).isKeyword("ON")))) {
-                // An aliased UNNEST renders as one STRUCT column, which the qualified names cannot reach.
                 int alias = tokens.get(after).isKeyword("AS") ? nextSignificant(after + 1, tokens.size()) : after;
                 mergeUnnestAlias = alias >= 0 ? tokens.get(alias).identifierText() : null;
+                if (mergeUnnestAlias != null && isExplicitStructArray(unnestOpen, matchingParen(unnestOpen))) {
+                    // An UNNEST of STRUCTs renders as a table named by its alias, with a column per field and the
+                    // alias's own column for the whole element, so u.id, a bare field and u all resolve.
+                    mergeUnnestSource = tokens.get(source);
+                    mergeUnnestName = mergeUnnestAlias;
+                    Map<String, List<Token>> fields = unnestStructElementFields(source);
+                    mergeUnnestElement = mergeUnnestAlias;
+                    if (fields != null && fields.containsKey(mergeUnnestAlias.toLowerCase(Locale.ROOT))) {
+                        // u.u reads the field, and u alone still reads the whole element.
+                        mergeUnnestElement = "_floci_merge_element";
+                        renameMergeElementReferences(alias + 1, mergeUnnestAlias);
+                    }
+                    return mergeUnnestAlias;
+                }
+                // Any other aliased UNNEST renders as one column, which the qualified names cannot reach.
                 return null;
             }
             // Without an alias it renders as an unnamed subquery, so it gets a name to qualify with.
@@ -19200,6 +19259,26 @@ final class SqlDialectTranslator {
         }
         if (leftJoin) {
             out.append("LATERAL ");
+        }
+        if (tokens.get(i) == mergeUnnestSource) {
+            String table = DuckTypes.quoteIdentifier(mergeUnnestName);
+            String value = DuckTypes.quoteIdentifier("_value");
+            int after = nextSignificant(nameIndex + 1, end);
+            UnnestOffset offset = after >= 0 && tokens.get(after).isKeyword("WITH") ? unnestOffset(after, end) : null;
+            out.append("(SELECT UNNEST([").append(value).append("], max_depth := 2), ").append(value).append(" AS ")
+                    .append(DuckTypes.quoteIdentifier(mergeUnnestElement));
+            if (offset == null) {
+                out.append(" FROM UNNEST(").append(array).append(") AS ")
+                        .append(DuckTypes.quoteIdentifier("_floci_value")).append('(').append(value).append(")) AS ")
+                        .append(table);
+                return nameIndex + 1;
+            }
+            out.append(", ").append(DuckTypes.quoteIdentifier("_ordinality")).append(" - 1 AS ")
+                    .append(DuckTypes.quoteIdentifier(offset.name())).append(" FROM UNNEST(").append(array)
+                    .append(") WITH ORDINALITY AS ").append(DuckTypes.quoteIdentifier("_floci_offset")).append('(')
+                    .append(value).append(", ").append(DuckTypes.quoteIdentifier("_ordinality")).append(")) AS ")
+                    .append(table);
+            return offset.nextToken();
         }
         if (tokens.get(nameIndex).kind == Kind.IDENT || tokens.get(nameIndex).kind == Kind.QIDENT) {
             String element = tokens.get(nameIndex).identifierText();

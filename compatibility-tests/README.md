@@ -31,6 +31,7 @@ just test-all-iac
 |---|---|---|---|
 | [`sdk-test-java`](sdk-test-java/) | Java 21 | JUnit 5 | `just test-java` |
 | [`sdk-test-ruby`](sdk-test-ruby/) | Ruby 3.4 | Minitest | `just test-ruby` |
+| [`sdk-test-php`](sdk-test-php/) | PHP 8.4+ | PHPUnit | `just test-php` |
 | [`sdk-test-python`](sdk-test-python/) | Python 3 | pytest | `just test-python` |
 | [`sdk-test-node`](sdk-test-node/) | Node.js / TypeScript | vitest | `just test-node` |
 | [`sdk-test-go`](sdk-test-go/) | Go | go test | `just test-go` |
@@ -59,10 +60,18 @@ Exact test counts change frequently. The checked-in suites currently cover:
 |---|---|
 | Java | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Monitoring, Firestore, Datastore, IAM and IAM Credentials, STS, Managed Kafka, GKE, Cloud SQL, Cloud Run, Cloud Functions, Cloud Tasks, Cloud Scheduler, Eventarc, Service Usage, Firebase Auth, BigQuery, Cloud Bigtable, and TLS |
 | Ruby | GCS byte transfers, object inventory and pagination with locked official Google clients |
+| PHP | Pub/Sub, Secret Manager, Logging, KMS, Cloud Tasks, Cloud Scheduler, and Monitoring over gRPC and REST, GCS including `gs://` paths, Firestore, Datastore, BigQuery, Bigtable, Cloud Run, Cloud Functions, Cloud SQL, GKE, Eventarc, Managed Kafka, Compute Engine, Artifact Registry, Cloud FTP, Service Usage, IAM Credentials, Cloud Billing, and Billing Budgets |
 | Python | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, Managed Kafka, and Cloud Bigtable |
 | Node.js | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Go | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Rust | GCS media upload and download through the official Rust client |
+
+The PHP clients use gRPC when the `grpc` extension is installed and REST with JSON when it is
+not, so the PHP suite runs its tests over both where the client and floci-gcp offer both. Firestore
+and Datastore run over gRPC only: floci-gcp serves no REST for Firestore, and for Datastore only
+HTTP/protobuf. The Cloud client libraries for PHP have none for Cloud DNS, Firebase Auth, Service
+Networking, STS, and IAM service accounts, and the one for Resource Manager uses v3, while
+floci-gcp serves v1.
 
 GKE uses the HttpJson transport (the Cloud SDK defaults to gRPC, which the REST-only
 emulator does not serve for GKE) and reaches the service via host-based routing
@@ -84,6 +93,7 @@ Each IaC suite runs: `init`, `validate`, `plan`, `apply`, BATS spot-checks, then
 - **floci-gcp running** on `http://localhost:4588` (or set `FLOCI_GCP_ENDPOINT`)
 - **Java 21+** and **Maven**: for `sdk-test-java`
 - **Ruby 3.4** and **Bundler**: for `sdk-test-ruby`; `just setup-ruby` installs the locked gems and `just test-ruby` writes JUnit reports to `sdk-test-ruby/results`
+- **PHP 8.4+** with the `bcmath` and `grpc` extensions, and **Composer**: for `sdk-test-php`
 - **Python 3.9+**: for `sdk-test-python`
 - **Node.js 18+**: for `sdk-test-node`
 - **Go 1.21+**: for `sdk-test-go`

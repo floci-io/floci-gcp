@@ -275,6 +275,7 @@ Each subdirectory is a self-contained suite with its own `Dockerfile`:
 - `sdk-test-node`: GCP SDK for Node.js
 - `sdk-test-python`: GCP SDK for Python
 - `sdk-test-ruby`: locked Ruby 3.4.5 Google SDK clients with Minitest and JUnit output
+- `sdk-test-php`: locked GCP SDK for PHP, over gRPC and REST
 - `sdk-test-go`: GCP SDK for Go
 - `sdk-test-rust`: official Rust client
 - `sdk-test-gcloud`: gcloud CLI (bats-based)

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         recordTestRunHistory="false"
+         failOnRisky="true"
+         failOnWarning="true"
+         testdox="true">
+    <testsuites>
+        <testsuite name="sdk-test-php">
+            <directory>tests</directory>
+        </testsuite>
+    </testsuites>
+    <php>
+        <!-- Defaults: a variable that is already set wins. Without them, the clients would call Google Cloud. -->
+        <env name="FLOCI_GCP_ENDPOINT" value="http://localhost:4588"/>
+        <env name="FLOCI_GCP_PROJECT" value="test-project"/>
+        <env name="GKE_EMULATOR_ENDPOINT" value="http://container.localhost:4588"/>
+        <env name="PUBSUB_EMULATOR_HOST" value="localhost:4588"/>
+        <env name="FIRESTORE_EMULATOR_HOST" value="localhost:4588"/>
+        <env name="DATASTORE_EMULATOR_HOST" value="localhost:4588"/>
+    </php>
+</phpunit>

@@ -626,6 +626,7 @@ The [`compatibility-tests`](./compatibility-tests/) directory validates floci-gc
 | `sdk-test-node` | Node.js | `@google-cloud/*` |
 | `sdk-test-python` | Python | `google-cloud-*` |
 | `sdk-test-go` | Go | `cloud.google.com/go/*` |
+| `sdk-test-php` | PHP | `google/cloud-*` |
 | `sdk-test-gcloud` | gcloud CLI | `gcloud` (bats) |
 | `compat-terraform` | Terraform | Google provider |
 | `compat-opentofu` | OpenTofu | Google provider |

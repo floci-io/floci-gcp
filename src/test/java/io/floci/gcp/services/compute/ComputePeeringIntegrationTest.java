@@ -260,6 +260,11 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         given().get(root + "/global/routes/hides").then().statusCode(404);
     }
 
+    /**
+     * Recorded from Compute Engine on 2026-12-29: the peer's route conflicts whether or not the two networks exchange
+     * custom routes, and a tagged route or one to the internet gateway conflicts too. The VPC peering page ties the
+     * conflict to importing the route and says tagged routes cannot be imported, which is not what the API does.
+     */
     @Test
     void aSubnetCannotTakeInAStaticRouteOfAPeer() throws Exception {
         String root = networks();

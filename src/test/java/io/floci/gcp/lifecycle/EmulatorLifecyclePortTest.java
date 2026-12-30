@@ -1,6 +1,5 @@
 package io.floci.gcp.lifecycle;
 
-import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitializationHook;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
@@ -179,25 +178,5 @@ class EmulatorLifecyclePortTest {
     @Test
     void withoutTlsStartupNeverWaitsOnTheProxy() {
         assertTrue(lifecycleWith(false, 4588).awaitPublicPortIfProxied());
-    }
-
-    @Test
-    void shutdownPreparesEveryTeardownBeforeDrainingIt() {
-        StorageFactory storage = mock(StorageFactory.class);
-        ContainerTeardown teardown = mock(ContainerTeardown.class);
-        @SuppressWarnings("unchecked")
-        Instance<ContainerTeardown> teardowns = mock(Instance.class);
-        when(teardowns.iterator()).thenAnswer(inv -> List.of(teardown).iterator());
-        EmulatorLifecycle lifecycle =
-                new EmulatorLifecycle(storage, null, null, null, null, null, teardowns, null, null);
-
-        lifecycle.onStop(null);
-
-        InOrder order = inOrder(storage, teardown);
-        order.verify(storage).flushAll();
-        order.verify(teardown).beginShutdown();
-        order.verify(teardown).beginTeardown();
-        order.verify(teardown).stopManagedContainers();
-        order.verify(storage).shutdownAll();
     }
 }

@@ -1,6 +1,5 @@
 package io.floci.gcp.lifecycle;
 
-import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitializationHook;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
@@ -62,21 +61,18 @@ public class EmulatorInfoController {
     private final EmulatorConfig config;
     private final StorageFactory storageFactory;
     private final Instance<Resettable> resettables;
-    private final Instance<ContainerTeardown> containerTeardowns;
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
                                   InitLifecycleState initLifecycleState,
                                   EmulatorConfig config,
                                   StorageFactory storageFactory,
-                                  Instance<Resettable> resettables,
-                                  Instance<ContainerTeardown> containerTeardowns) {
+                                  Instance<Resettable> resettables) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
         this.config = config;
         this.storageFactory = storageFactory;
         this.resettables = resettables;
-        this.containerTeardowns = containerTeardowns;
     }
 
     @GET
@@ -245,25 +241,6 @@ public class EmulatorInfoController {
     }
 
     private void performReset() {
-        // Container teardowns run before any state is wiped: a container left running against
-        // wiped state could never be found and stopped again. The beginTeardown hook runs first,
-        // as on shutdown; beginShutdown does not, because this is a reset, not a shutdown.
-        for (ContainerTeardown teardown : containerTeardowns) {
-            try {
-                teardown.beginTeardown();
-            } catch (Exception e) {
-                LOG.warnv("Container teardown beginTeardown failed for {0}: {1}",
-                        teardown.getClass().getSimpleName(), e.getMessage());
-            }
-        }
-        for (ContainerTeardown teardown : containerTeardowns) {
-            try {
-                teardown.stopManagedContainers();
-            } catch (Exception e) {
-                LOG.warnv("Container teardown failed for {0}: {1}",
-                        teardown.getClass().getSimpleName(), e.getMessage());
-            }
-        }
         for (Resettable r : resettables) {
             r.clear();
         }

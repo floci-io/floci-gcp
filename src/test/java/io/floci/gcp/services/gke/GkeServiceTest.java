@@ -12,7 +12,6 @@ import io.floci.gcp.services.gke.operations.StoredOperation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -31,12 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -417,173 +412,6 @@ class GkeServiceTest {
     }
 
     @Test
-    void aClusterSettlingToRunningReconcilesTheAgentsOfEveryPool() throws Exception {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-        when(clusterManager.isReady(any())).thenReturn(true);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setCaCertificate("Y2EtZGF0YQ==");
-            return null;
-        }).when(clusterManager).finalizeCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "with-agents"));
-        service.pollReadiness();
-
-        assertEquals("RUNNING", service.getCluster(PROJECT, LOCATION, "with-agents").getStatus());
-        ArgumentCaptor<StoredNodePool> pool = ArgumentCaptor.forClass(StoredNodePool.class);
-        verify(clusterManager).reconcilePoolAgents(any(), pool.capture());
-        assertEquals("default-pool", pool.getValue().getName());
-    }
-
-    @Test
-    void aReadinessPassOnADeletedClusterStartsNoAgents() throws Exception {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-        when(clusterManager.isReady(any())).thenReturn(true);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setCaCertificate("Y2EtZGF0YQ==");
-            return null;
-        }).when(clusterManager).finalizeCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "deleted-before-ready"));
-        service.deleteCluster(PROJECT, LOCATION, "deleted-before-ready");
-        service.pollReadiness();
-
-        verify(clusterManager, never()).reconcilePoolAgents(any(), any());
-    }
-
-    @Test
-    void createNodePoolOnARunningClusterStartsItsAgents() {
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "running-cluster"));
-        when(gkeConfig.mock()).thenReturn(false);
-
-        service.createNodePool(PROJECT, LOCATION, "running-cluster", Map.of(
-                "name", "extra-pool", "initialNodeCount", 2));
-
-        ArgumentCaptor<StoredNodePool> pool = ArgumentCaptor.forClass(StoredNodePool.class);
-        verify(clusterManager).reconcilePoolAgents(any(), pool.capture());
-        assertEquals("extra-pool", pool.getValue().getName());
-        assertEquals(2, pool.getValue().getInitialNodeCount());
-    }
-
-    @Test
-    void createNodePoolOnAProvisioningClusterLeavesTheAgentsToTheReadinessPoller() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "still-coming-up"));
-        service.createNodePool(PROJECT, LOCATION, "still-coming-up", Map.of("name", "early-pool"));
-
-        verify(clusterManager, never()).reconcilePoolAgents(any(), any());
-    }
-
-    @Test
-    void setNodePoolSizeOnARunningClusterReconcilesThePool() {
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "resize-me"));
-        when(gkeConfig.mock()).thenReturn(false);
-
-        service.setNodePoolSize(PROJECT, LOCATION, "resize-me", "default-pool",
-                Map.of("nodeCount", 5));
-
-        ArgumentCaptor<StoredNodePool> pool = ArgumentCaptor.forClass(StoredNodePool.class);
-        verify(clusterManager).reconcilePoolAgents(any(), pool.capture());
-        assertEquals(5, pool.getValue().getInitialNodeCount());
-    }
-
-    @Test
-    void deleteNodePoolRemovesItsAgentContainers() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "pool-delete"));
-        service.deleteNodePool(PROJECT, LOCATION, "pool-delete", "default-pool");
-
-        verify(clusterManager).removePoolAgents(any(), eq("default-pool"));
-    }
-
-    @Test
-    void deleteClusterStopsTheServerAndThePoolAgentsTogether() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "fleet-delete"));
-        service.deleteCluster(PROJECT, LOCATION, "fleet-delete");
-
-        verify(clusterManager).stopCluster(any(), eq(List.of("default-pool")));
-    }
-
-    @Test
-    void shutdownStopsTheServerAndThePoolAgentsTogether() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "fleet-shutdown"));
-        service.shutdown();
-
-        verify(clusterManager).stopCluster(any(), eq(List.of("default-pool")));
-    }
-
-    @Test
-    void theShutdownTeardownStopsTheFleetTooAndToleratesARerun() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "fleet-teardown"));
-        service.stopManagedContainers();
-        service.stopManagedContainers();
-
-        verify(clusterManager, times(2)).stopCluster(any(), eq(List.of("default-pool")));
-    }
-
-    @Test
-    void initReconcilesThePoolsOfClustersThatAreAlreadyRunning() {
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "restarted"));
-        when(gkeConfig.mock()).thenReturn(false);
-
-        service.init();
-
-        ArgumentCaptor<StoredNodePool> pool = ArgumentCaptor.forClass(StoredNodePool.class);
-        verify(clusterManager).reconcilePoolAgents(any(), pool.capture());
-        assertEquals("default-pool", pool.getValue().getName());
-    }
-
-    @Test
-    void thePreDestroyFallbackSkipsAFleetTheShutdownTeardownAlreadyDrained() {
-        when(gkeConfig.mock()).thenReturn(false);
-        doAnswer(inv -> {
-            inv.<StoredCluster>getArgument(0).setEndpoint("10.0.0.2");
-            return null;
-        }).when(clusterManager).startCluster(any());
-
-        service.createCluster(PROJECT, LOCATION, Map.of("name", "drained"));
-        service.beginShutdown();
-        service.shutdown();
-
-        verify(clusterManager, never()).stopCluster(any(), any());
-    }
-
-    @Test
     void getNodePoolThrowsWhenMissing() {
         service.createCluster(PROJECT, LOCATION, Map.of("name", "no-such-pool"));
         assertThrows(GcpException.class,
@@ -653,7 +481,7 @@ class GkeServiceTest {
     @Test
     void extraConfigRoundTripsUnknownClusterFieldsFromCreation() {
         // ip_allocation_policy / private_cluster_config / workload_identity_config style blocks:
-        // the emulator doesn't act on them, but must echo them back unchanged.
+        // they must come back unchanged, whether or not the emulator acts on them.
         service.createCluster(PROJECT, LOCATION, Map.of(
                 "name", "full-config",
                 "ipAllocationPolicy", Map.of("useIpAliases", true, "clusterSecondaryRangeName", "pods"),

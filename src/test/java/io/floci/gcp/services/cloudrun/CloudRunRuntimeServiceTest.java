@@ -627,10 +627,7 @@ class CloudRunRuntimeServiceTest {
         starter.start();
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
-        Thread teardown = new Thread(() -> {
-            runtimeService.beginShutdown();
-            runtimeService.stopManagedContainers();
-        });
+        Thread teardown = new Thread(runtimeService::stopManagedContainers);
         teardown.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (teardown.isAlive() && teardown.getState() != Thread.State.TIMED_WAITING
@@ -669,7 +666,6 @@ class CloudRunRuntimeServiceTest {
         starter.start();
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
-        runtimeService.beginShutdown();
         runtimeService.stopManagedContainers();
         verify(lifecycleManager, never()).forceRemove(any(), any());
         release.countDown();
@@ -681,7 +677,6 @@ class CloudRunRuntimeServiceTest {
     @Test
     void noServiceContainerStartsOnceTeardownBegan() {
         when(config.storage().mode()).thenReturn("memory");
-        runtimeService.beginShutdown();
         runtimeService.stopManagedContainers();
 
         GcpException e = assertThrows(GcpException.class,
@@ -689,22 +684,6 @@ class CloudRunRuntimeServiceTest {
 
         assertTrue(e.getMessage().contains("shutting down"), e.getMessage());
         verify(lifecycleManager, never()).createAndStart(any());
-    }
-
-    /** A reset runs the teardown hook too, but a later start still creates its container. */
-    @Test
-    void aStateResetRemovesTheContainersButLeavesLaterStartsWorking() {
-        when(config.storage().mode()).thenReturn("memory");
-        when(config.services().cloudrun().execution().startupTimeout()).thenReturn(Duration.ofMillis(1));
-        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
-                "reset-container", Map.of(8080, new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 1))));
-        runtimeService.stopManagedContainers();
-
-        GcpException e = assertThrows(GcpException.class,
-                () -> runtimeService.start("p1", "us-central1", service(), revision()));
-
-        assertFalse(e.getMessage().contains("shutting down"), e.getMessage());
-        verify(lifecycleManager).createAndStart(any());
     }
 
     private static Service service() {

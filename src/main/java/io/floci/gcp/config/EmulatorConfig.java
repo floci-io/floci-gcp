@@ -183,7 +183,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         interface MetadataServerConfig {
             /**
              * Serves the GCE metadata server under /computeMetadata/v1 on the main port, and points instance
-             * containers at it with GCE_METADATA_HOST. Env: FLOCI_GCP_SERVICES_COMPUTE_METADATA_SERVER_ENABLED
+             * containers at it with GCE_METADATA_HOST. Also serves the pods of GKE clusters with a workload
+             * identity pool. Env: FLOCI_GCP_SERVICES_COMPUTE_METADATA_SERVER_ENABLED
              */
             @WithDefault("true")
             boolean enabled();

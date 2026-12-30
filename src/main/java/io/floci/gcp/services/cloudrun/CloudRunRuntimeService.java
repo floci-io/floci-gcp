@@ -80,7 +80,6 @@ public class CloudRunRuntimeService implements ContainerTeardown {
     private static final int DOCKER_CALLS_PER_START = 4;
     /** Set when teardown begins with {@code memory} storage; no service container starts after it. */
     private volatile boolean closed;
-    private volatile boolean shutdown;
     /** Held shared while a start creates its container and records it; teardown takes it exclusively. */
     private final ReadWriteLock startLock = new ReentrantReadWriteLock();
 
@@ -207,13 +206,6 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         stopInstances(serviceInstancesExcept(serviceName, keepRevisionName));
     }
 
-    /** A state reset removes the containers but leaves later starts working, so {@code closed} is
-     * set only once this has marked a real shutdown. */
-    @Override
-    public void beginShutdown() {
-        shutdown = true;
-    }
-
     /**
      * Removes the service revision containers this process started when the runtime records do not outlive it
      * ({@code memory} storage): no later process could re-adopt them through {@link #getReady}. With persistent
@@ -227,9 +219,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         if (config.services().cloudrun().mock() || !"memory".equals(config.storage().mode())) {
             return;
         }
-        if (shutdown) {
-            closed = true;
-        }
+        closed = true;
         boolean quiet = false;
         try {
             quiet = startLock.writeLock().tryLock(

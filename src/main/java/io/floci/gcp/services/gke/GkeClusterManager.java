@@ -5,13 +5,15 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
-import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
-import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.RetryingTarCopier;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -19,10 +21,12 @@ import io.floci.gcp.core.common.docker.ContainerSpec;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
 import io.floci.gcp.core.common.docker.PortAllocator;
 import io.floci.gcp.services.gke.model.StoredCluster;
-import io.floci.gcp.services.gke.model.StoredNodePool;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,17 +41,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.CRC32;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Manages the Docker lifecycle of {@code rancher/k3s} containers for real-mode GKE clusters:
- * one server container per cluster, plus one agent container per node of every node pool,
- * joined to the server with its node token. Mirrors the sibling AWS emulator's EKS cluster
- * manager: it talks to the Docker daemon via the docker-java API (no {@code k3d}/{@code docker}
- * CLI in the image) and spawns k3s as sibling containers. Not used when
- * {@code floci-gcp.services.gke.mock=true}.
+ * Manages the Docker lifecycle of {@code rancher/k3s} containers for real-mode GKE clusters.
+ * Mirrors the sibling AWS emulator's EKS cluster manager: it talks to the Docker daemon via
+ * the docker-java API (no {@code k3d}/{@code docker} CLI in the image) and spawns k3s as a
+ * sibling container. Not used when {@code floci-gcp.services.gke.mock=true}.
  */
 @ApplicationScoped
 public class GkeClusterManager {
@@ -67,23 +69,6 @@ public class GkeClusterManager {
     private static final String WEBHOOK_CONFIG_FILE = "gke-token-webhook.yaml";
     private static final String WEBHOOK_CONFIG_PATH = WEBHOOK_CONFIG_DIR + "/" + WEBHOOK_CONFIG_FILE;
 
-    /** Where the k3s server publishes the node token agents join with. */
-    private static final String K3S_NODE_TOKEN_PATH = "/var/lib/rancher/k3s/server/node-token";
-    /** The Docker-host name containers reach a published host port through when they share no network. */
-    private static final String DOCKER_HOST_FROM_CONTAINERS = "host.docker.internal";
-    private static final String DEFAULT_BRIDGE_NETWORK = "bridge";
-    /** Kubernetes node names and the names Docker's embedded DNS resolves are DNS labels: 63 characters at most. */
-    private static final int DNS_LABEL_MAX_LENGTH = 63;
-    /**
-     * k3s registers every node's join password as a kube-system secret of this name suffix. A
-     * recreated agent under the same node name generates a fresh password, so the server must
-     * forget the old secret or it rejects the agent as a duplicate node.
-     */
-    private static final String NODE_PASSWORD_SECRET_SUFFIX = ".node-password.k3s";
-    /** Labels tying an agent container to its node pool and index within it. */
-    static final String NODE_POOL_LABEL = FlociLabels.key("node-pool");
-    static final String NODE_INDEX_LABEL = FlociLabels.key("node-index");
-
     /** The k3s data dir, the mount point of the cluster's named volume. */
     static final String K3S_DATA_DIR = "/var/lib/rancher/k3s";
     /** k3s applies every manifest under its data dir's {@code server/manifests} at startup. */
@@ -94,6 +79,26 @@ public class GkeClusterManager {
             "backendconfigs.cloud.google.com",
             "frontendconfigs.networking.gke.io",
             "serviceattachments.networking.gke.io");
+
+    static final String METADATA_DNS_MANIFEST = "server/manifests/floci-gke-metadata-dns.yaml";
+    static final String METADATA_DNS_RESOURCE = "gke/gke-metadata-dns.yaml";
+    /**
+     * Sends the pods' requests for the metadata address to floci-gcp ({@code $1}:{@code $2}), as GKE redirects them
+     * to its own metadata server on every node. A host name resolves from the container's hosts file, where Docker
+     * writes {@code host.docker.internal}. Pods on the host network do not pass PREROUTING, so they are not
+     * redirected, as on GKE.
+     */
+    static final String METADATA_REDIRECT_SCRIPT = """
+            target=$1
+            case "$target" in
+              *[!0-9.]*) target=$(awk -v name="$1" '$2 == name && $1 ~ /^[0-9.]+$/ {print $1; exit}' /etc/hosts) ;;
+            esac
+            [ -n "$target" ] || { echo "no IPv4 address for $1" >&2; exit 1; }
+            rule="PREROUTING -d 169.254.169.254/32 -p tcp --dport 80 -j DNAT --to-destination $target:$2"
+            iptables -t nat -C $rule 2>/dev/null || iptables -t nat -A $rule
+            """;
+    private static final Pattern CONNTRACK_SOURCE = Pattern.compile("^tcp\\s.*?\\bsrc=(\\S+)", Pattern.MULTILINE);
+    private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -124,7 +129,8 @@ public class GkeClusterManager {
      */
     public void startCluster(StoredCluster cluster) {
         String image = config.services().gke().defaultImage();
-        String containerName = serverContainerName(cluster);
+        String containerName = ContainerStorageHelper.dockerName(config,
+                "gke-" + cluster.getProject() + "-" + cluster.getName());
 
         LOG.infov("Starting k3s container for GKE cluster {0} using image {1}",
                 cluster.getName(), image);
@@ -173,10 +179,6 @@ public class GkeClusterManager {
 
         List<String> serverArgs = new ArrayList<>(List.of(
                 "server", "--disable=traefik", "--tls-san=localhost"));
-        // Agents join the server either by its container name (shared Docker network) or through
-        // the Docker host's published port, so the serving cert must cover both addresses.
-        serverArgs.add("--tls-san=" + containerName);
-        serverArgs.add("--tls-san=" + DOCKER_HOST_FROM_CONTAINERS);
 
         // Wire a token-authentication webhook so the bearer token from gke-gcloud-auth-plugin
         // (i.e. `gcloud container clusters get-credentials` + kubectl) is validated by floci-gcp
@@ -193,8 +195,11 @@ public class GkeClusterManager {
                 .withDockerNetwork(config.services().gke().dockerNetwork())
                 .withPrivileged(true)
                 .withLogRotation();
-        if (webhookLocalFile != null) {
+        boolean servesMetadata = servesMetadata(cluster);
+        if (webhookLocalFile != null || servesMetadata) {
             specBuilder.withHostDockerInternalOnLinux();
+        }
+        if (webhookLocalFile != null) {
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-config-file=" + WEBHOOK_CONFIG_PATH);
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-version=v1");
             serverArgs.add("--kube-apiserver-arg=authentication-token-webhook-cache-ttl=30s");
@@ -208,6 +213,10 @@ public class GkeClusterManager {
             copyWebhookIntoContainer(containerId, webhookLocalFile, cluster.getName());
         }
         copyGkeCrdsIntoContainer(containerId);
+        if (servesMetadata) {
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, K3S_DATA_DIR,
+                    METADATA_DNS_MANIFEST, bundledManifest(METADATA_DNS_RESOURCE), 0644);
+        }
         ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
 
         cluster.setEndpoint(resolvePublicEndpoint(
@@ -320,24 +329,128 @@ public class GkeClusterManager {
             LOG.warnv("Could not extract kubeconfig for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
         }
+        if (servesMetadata(cluster)) {
+            redirectMetadataRequests(cluster);
+        }
     }
 
     /**
-     * Stops and removes the k3s container, its data volume and the given node pools' agent
-     * containers. {@code poolNames} is the cluster's pools, so a cluster delete or shutdown
-     * takes the whole fleet with it; the {@code keep-running-on-shutdown} flag leaves the
-     * agents running with the server.
+     * Whether the cluster's pods get a metadata server, which GKE runs in clusters with a workload identity pool.
+     * It is the same server as the one of the Compute instances, and off when that one is.
      */
-    public void stopCluster(StoredCluster cluster, List<String> poolNames) {
+    private boolean servesMetadata(StoredCluster cluster) {
+        return cluster.workloadPool() != null && config.services().compute().enabled()
+                && config.services().compute().metadataServer().enabled();
+    }
+
+    private void redirectMetadataRequests(StoredCluster cluster) {
+        try {
+            runInNode(cluster, List.of("sh", "-c", METADATA_REDIRECT_SCRIPT, "redirect-metadata",
+                    dockerHostResolver.resolve(), String.valueOf(config.port())));
+        } catch (RuntimeException e) {
+            LOG.warnv("The metadata server is not reachable from the pods of cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+        }
+    }
+
+    /**
+     * The pod at the other end of a connection that floci-gcp ({@code serverAddress}) accepted from the cluster's
+     * node, or empty when the connection comes from elsewhere or from a pod on the host network. The node
+     * masquerades its pods, so all of them arrive with its address; its connection tracking table still has the
+     * address of the pod that opened each connection.
+     *
+     * @throws GcpException INTERNAL when the pod cannot be read, for example because the control plane is down or
+     *     the pod's address is not in its status yet
+     */
+    Optional<GkePod> podBehind(StoredCluster cluster, String nodeAddress, int nodePort,
+                               String serverAddress, int serverPort) {
+        List<String> nodeAddresses = nodeAddresses(cluster);
+        if (!nodeAddresses.contains(nodeAddress)) {
+            return Optional.empty();
+        }
+        Matcher source = CONNTRACK_SOURCE.matcher(runInNode(cluster, List.of("conntrack", "-L", "-p", "tcp",
+                "--reply-src", serverAddress, "--reply-port-src", String.valueOf(serverPort),
+                "--reply-dst", nodeAddress, "--reply-port-dst", String.valueOf(nodePort))));
+        if (!source.find() || nodeAddresses.contains(source.group(1))) {
+            return Optional.empty();
+        }
+        JsonNode pod = podAt(cluster, source.group(1));
+        return Optional.of(new GkePod(JsonNodes.text(pod.path("spec").path("nodeName")),
+                JsonNodes.text(pod.path("metadata").path("namespace")),
+                JsonNodes.text(pod.path("spec").path("serviceAccountName"))));
+    }
+
+    /**
+     * The pod's Kubernetes service account as it is now.
+     *
+     * @throws GcpException INTERNAL when it cannot be read
+     */
+    GkeServiceAccount serviceAccountOf(StoredCluster cluster, GkePod pod) {
+        JsonNode account = kubectlJson(cluster, "get", "serviceaccount", pod.serviceAccount(),
+                "--namespace", pod.namespace()).path("metadata");
+        Map<String, String> annotations = new LinkedHashMap<>();
+        account.path("annotations").properties()
+                .forEach(entry -> annotations.put(entry.getKey(), JsonNodes.text(entry.getValue())));
+        return new GkeServiceAccount(JsonNodes.text(account.path("uid")), annotations);
+    }
+
+    /** A finished pod keeps its address in its status after another pod got it, so only live pods count. */
+    private JsonNode podAt(StoredCluster cluster, String address) {
+        JsonNode pods = kubectlJson(cluster, "get", "pods", "--all-namespaces", "--field-selector",
+                "status.podIP=" + address + ",status.phase!=Succeeded,status.phase!=Failed").path("items");
+        if (pods.size() != 1) {
+            throw GcpException.internal("Found " + pods.size() + " running pods with the address " + address
+                    + " in cluster " + cluster.getName());
+        }
+        return pods.get(0);
+    }
+
+    private List<String> nodeAddresses(StoredCluster cluster) {
+        if (cluster.getContainerId() == null) {
+            return List.of();
+        }
+        try {
+            return lifecycleManager.getDockerClient().inspectContainerCmd(cluster.getContainerId()).exec()
+                    .getNetworkSettings().getNetworks().values().stream()
+                    .map(ContainerNetwork::getIpAddress)
+                    .filter(address -> address != null && !address.isBlank())
+                    .toList();
+        } catch (NotFoundException e) {
+            LOG.debugv("The k3s container of cluster {0} is gone", cluster.getName());
+            return List.of();
+        }
+    }
+
+    private JsonNode kubectlJson(StoredCluster cluster, String... args) {
+        List<String> command = new ArrayList<>(List.of("kubectl"));
+        command.addAll(List.of(args));
+        command.addAll(List.of("--output", "json"));
+        try {
+            return JSON.readTree(runInNode(cluster, command));
+        } catch (JacksonException e) {
+            throw GcpException.internal("Unreadable kubectl output in cluster " + cluster.getName() + ": "
+                    + e.getMessage());
+        }
+    }
+
+    private String runInNode(StoredCluster cluster, List<String> command) {
+        ContainerLifecycleManager.ExecResult result =
+                lifecycleManager.exec(cluster.getContainerId(), List.of(), command);
+        if (result.exitCode() != 0) {
+            throw GcpException.internal(command.getFirst() + " failed in cluster " + cluster.getName() + ": "
+                    + result.stderr().trim());
+        }
+        return result.stdout();
+    }
+
+    /** Stops and removes the k3s container and its data volume. */
+    public void stopCluster(StoredCluster cluster) {
         if (cluster.getContainerId() == null) {
             return;
         }
         if (config.services().gke().keepRunningOnShutdown()) {
-            LOG.infov("Leaving k3s containers for cluster {0} running", cluster.getName());
+            LOG.infov("Leaving k3s container for cluster {0} running", cluster.getName());
             return;
-        }
-        for (String poolName : poolNames) {
-            removePoolAgents(cluster, poolName);
         }
         lifecycleManager.stopAndRemove(cluster.getContainerId(), null);
         lifecycleManager.removeVolume(volumeName(cluster));
@@ -345,247 +458,6 @@ public class GkeClusterManager {
             portAllocator.release(cluster.getHostPort());
         }
         LOG.infov("Stopped k3s container for cluster {0}", cluster.getName());
-    }
-
-    /**
-     * Brings the pool's agent containers in line with its node count: starts the missing ones,
-     * removes the ones past the count, and replaces any that are no longer running. Requires the
-     * server to be up (the node token must be readable); an unreadable token leaves the pool as
-     * it is, for the next reconcile to retry.
-     */
-    public void reconcilePoolAgents(StoredCluster cluster, StoredNodePool pool) {
-        String token = readNodeToken(cluster);
-        if (token == null) {
-            LOG.warnv("Not reconciling the agent containers of node pool {0} on cluster {1}: "
-                    + "the server's node token is not readable yet", pool.getName(), cluster.getName());
-            return;
-        }
-        Map<Integer, Container> running = new LinkedHashMap<>();
-        List<Container> dead = new ArrayList<>();
-        for (Container agent : listPoolAgents(cluster, pool.getName())) {
-            OptionalInt index = agentIndex(agent);
-            if (index.isEmpty()) {
-                continue;
-            }
-            if ("running".equals(agent.getState())) {
-                running.put(index.getAsInt(), agent);
-            } else {
-                dead.add(agent);
-            }
-        }
-        for (Container agent : dead) {
-            LOG.infov("Removing stopped k3s agent container {0} of node pool {1} on cluster {2}",
-                    agent.getId(), pool.getName(), cluster.getName());
-            lifecycleManager.stopAndRemove(agent.getId(), null);
-        }
-        int desired = pool.getInitialNodeCount();
-        for (int index = 0; index < desired; index++) {
-            if (!running.containsKey(index)) {
-                startAgent(cluster, pool, index, token);
-            }
-        }
-        for (Map.Entry<Integer, Container> agent : running.entrySet()) {
-            if (agent.getKey() >= desired) {
-                LOG.infov("Removing k3s agent container {0} beyond the node count of node pool {1} "
-                        + "on cluster {2}", agent.getKey(), pool.getName(), cluster.getName());
-                lifecycleManager.stopAndRemove(agent.getValue().getId(), null);
-            }
-        }
-    }
-
-    /**
-     * Stops and removes every agent container of the pool, whatever its index, and drops the
-     * nodes' password secrets so the server's datastore keeps no identity of a deleted pool.
-     */
-    public void removePoolAgents(StoredCluster cluster, String poolName) {
-        for (Container agent : listPoolAgents(cluster, poolName)) {
-            lifecycleManager.stopAndRemove(agent.getId(), null);
-            agentIndex(agent).ifPresent(index ->
-                    forgetNodePassword(cluster, nodeName(cluster, poolName, index)));
-        }
-    }
-
-    /** The k3s node token agents join with, read from the running server container. */
-    String readNodeToken(StoredCluster cluster) {
-        if (cluster.getContainerId() == null) {
-            return null;
-        }
-        try {
-            String token = execInContainer(cluster.getContainerId(),
-                    new String[]{"cat", K3S_NODE_TOKEN_PATH});
-            return token == null || token.isBlank() ? null : token.trim();
-        } catch (Exception e) {
-            LOG.warnv("Could not read the node token of cluster {0}: {1}", cluster.getName(), e.getMessage());
-            return null;
-        }
-    }
-
-    private void startAgent(StoredCluster cluster, StoredNodePool pool, int index, String token) {
-        String image = config.services().gke().defaultImage();
-        String containerName = agentContainerName(cluster, pool.getName(), index);
-        LOG.infov("Starting k3s agent container {0} for node pool {1} on cluster {2}",
-                containerName, pool.getName(), cluster.getName());
-        lifecycleManager.removeIfExists(containerName);
-        forgetNodePassword(cluster, nodeName(cluster, pool.getName(), index));
-        ContainerSpec spec = containerBuilder.newContainer(image)
-                .withName(containerName)
-                .withCmd(agentCmd(cluster, pool, index, agentServerUrl(cluster), token))
-                .withLabels(agentLabels(cluster, pool.getName(), index))
-                .withDockerNetwork(config.services().gke().dockerNetwork())
-                .withHostDockerInternalOnLinux()
-                .withPrivileged(true)
-                .withLogRotation()
-                .build();
-        try {
-            lifecycleManager.createAndStart(spec);
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not start k3s agent {0} for node pool {1} on cluster {2}: {3}",
-                    containerName, pool.getName(), cluster.getName(), e.getMessage());
-        }
-    }
-
-    /**
-     * The Kubernetes node name of a pool's agent, which is also its password secret's. Kubernetes
-     * takes DNS labels only, so a name past 63 characters is cut and ends in a hash of the full
-     * name, which keeps the nodes of long-named pools distinct.
-     */
-    static String nodeName(StoredCluster cluster, String poolName, int index) {
-        String full = "gke-" + cluster.getName() + "-" + poolName + "-" + index;
-        if (full.length() <= DNS_LABEL_MAX_LENGTH) {
-            return full;
-        }
-        CRC32 crc = new CRC32();
-        crc.update(full.getBytes(StandardCharsets.UTF_8));
-        String hash = String.format("%08x", crc.getValue());
-        return full.substring(0, DNS_LABEL_MAX_LENGTH - hash.length() - 1) + "-" + hash;
-    }
-
-    /**
-     * Deletes the node's password secret on the server, so an agent starting under the node
-     * name registers cleanly instead of being rejected as a duplicate node. Best-effort: a
-     * failure logs and the join retries on the next reconcile.
-     */
-    private void forgetNodePassword(StoredCluster cluster, String nodeName) {
-        if (cluster.getContainerId() == null) {
-            return;
-        }
-        try {
-            execInContainer(cluster.getContainerId(), new String[]{
-                    "kubectl", "-n", "kube-system",
-                    "delete", "secret", nodeName + NODE_PASSWORD_SECRET_SUFFIX, "--ignore-not-found"});
-        } catch (Exception e) {
-            LOG.warnv("Could not drop the node password of node {0} on cluster {1}: {2}",
-                    nodeName, cluster.getName(), e.getMessage());
-        }
-    }
-
-    /**
-     * The URL agents join the server at: its container name when they share a user-defined
-     * Docker network, else the Docker host's published API-server port. The default bridge
-     * network carries no embedded DNS, so container names do not resolve there and agents
-     * join through the host; a server name past the DNS label limit does not resolve on a
-     * shared network either, so those clusters join through the host too.
-     */
-    String agentServerUrl(StoredCluster cluster) {
-        Optional<String> network = containerBuilder.effectiveNetwork(config.services().gke().dockerNetwork());
-        String containerName = serverContainerName(cluster);
-        if (network.filter(n -> !DEFAULT_BRIDGE_NETWORK.equals(n)).isPresent()
-                && containerName.length() <= DNS_LABEL_MAX_LENGTH) {
-            return "https://" + containerName + ":" + K3S_API_SERVER_PORT;
-        }
-        return "https://" + DOCKER_HOST_FROM_CONTAINERS + ":" + cluster.getHostPort();
-    }
-
-    String serverContainerName(StoredCluster cluster) {
-        return ContainerStorageHelper.dockerName(config,
-                "gke-" + cluster.getProject() + "-" + cluster.getName());
-    }
-
-    String agentContainerName(StoredCluster cluster, String poolName, int index) {
-        return ContainerStorageHelper.dockerName(config, "gke-" + cluster.getProject() + "-"
-                + cluster.getName() + "-" + poolName + "-agent-" + index);
-    }
-
-    static List<String> agentCmd(StoredCluster cluster, StoredNodePool pool, int index,
-                                 String serverUrl, String token) {
-        List<String> cmd = new ArrayList<>(List.of(
-                "agent",
-                "--server", serverUrl,
-                "--token", token,
-                "--node-name", nodeName(cluster, pool.getName(), index)));
-        addNodeConfigFlags(cmd, pool.getConfig());
-        return cmd;
-    }
-
-    /**
-     * Maps the pool's {@code nodeConfig.labels} and {@code nodeConfig.taints} onto k3s's
-     * {@code --node-label} and {@code --node-taint} agent flags, so GKE node labels and taints
-     * reach the Kubernetes nodes. A taint with an unmapped effect is skipped rather than guessed.
-     */
-    static void addNodeConfigFlags(List<String> cmd, Map<String, Object> nodeConfig) {
-        if (nodeConfig == null) {
-            return;
-        }
-        Object labels = nodeConfig.get("labels");
-        if (labels instanceof Map<?, ?> labelMap) {
-            labelMap.forEach((key, value) -> cmd.add("--node-label=" + key + "=" + value));
-        }
-        Object taints = nodeConfig.get("taints");
-        if (taints instanceof List<?> taintList) {
-            for (Object taint : taintList) {
-                if (taint instanceof Map<?, ?> taintMap) {
-                    Object key = taintMap.get("key");
-                    Object value = taintMap.get("value");
-                    String effect = taintEffect(taintMap.get("effect"));
-                    if (key != null && value != null && effect != null) {
-                        cmd.add("--node-taint=" + key + "=" + value + ":" + effect);
-                    }
-                }
-            }
-        }
-    }
-
-    /** The Kubernetes taint effect spelling of a GKE {@code NodeTaint.effect}, or null. */
-    static String taintEffect(Object gkeEffect) {
-        if (!(gkeEffect instanceof String effect)) {
-            return null;
-        }
-        return switch (effect) {
-            case "NO_SCHEDULE" -> "NoSchedule";
-            case "PREFER_NO_SCHEDULE" -> "PreferNoSchedule";
-            case "NO_EXECUTE" -> "NoExecute";
-            default -> null;
-        };
-    }
-
-    static Map<String, String> agentLabels(StoredCluster cluster, String poolName, int index) {
-        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
-                "gke", cluster.getName(), cluster.getProject(), cluster.getLocation()));
-        labels.put(NODE_POOL_LABEL, poolName);
-        labels.put(NODE_INDEX_LABEL, String.valueOf(index));
-        return labels;
-    }
-
-    private List<Container> listPoolAgents(StoredCluster cluster, String poolName) {
-        Map<String, String> filter = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
-        filter.putAll(ContainerStorageHelper.resourceIdentityLabels(
-                "gke", cluster.getName(), cluster.getProject(), cluster.getLocation()));
-        filter.put(NODE_POOL_LABEL, poolName);
-        return lifecycleManager.listContainersByLabels(
-                "list the k3s agents of node pool " + poolName + " on cluster " + cluster.getName(), filter);
-    }
-
-    private static OptionalInt agentIndex(Container agent) {
-        Map<String, String> labels = agent.getLabels();
-        String index = labels == null ? null : labels.get(NODE_INDEX_LABEL);
-        if (index == null) {
-            return OptionalInt.empty();
-        }
-        try {
-            return OptionalInt.of(Integer.parseInt(index));
-        } catch (NumberFormatException e) {
-            return OptionalInt.empty();
-        }
     }
 
     /**
@@ -645,7 +517,7 @@ public class GkeClusterManager {
      * temp file and returns its path, or {@code null} if it could not be written (the caller then
      * skips the webhook so cluster creation still succeeds).
      */
-    private String writeWebhookKubeconfig(String clusterName) {
+    String writeWebhookKubeconfig(String clusterName) {
         try {
             Path dir = Files.createTempDirectory("floci-gke-webhook-");
             Path file = dir.resolve(WEBHOOK_CONFIG_FILE);
@@ -680,13 +552,17 @@ public class GkeClusterManager {
     }
 
     static byte[] gkeCrdsManifest() {
-        try (InputStream in = GkeClusterManager.class.getClassLoader().getResourceAsStream(GKE_CRDS_RESOURCE)) {
+        return bundledManifest(GKE_CRDS_RESOURCE);
+    }
+
+    static byte[] bundledManifest(String resource) {
+        try (InputStream in = GkeClusterManager.class.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException("Missing bundled resource " + GKE_CRDS_RESOURCE);
+                throw new IllegalStateException("Missing bundled resource " + resource);
             }
             return in.readAllBytes();
         } catch (IOException e) {
-            throw new UncheckedIOException("Cannot read " + GKE_CRDS_RESOURCE, e);
+            throw new UncheckedIOException("Cannot read " + resource, e);
         }
     }
 

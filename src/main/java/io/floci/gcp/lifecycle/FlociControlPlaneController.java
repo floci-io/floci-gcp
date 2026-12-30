@@ -1,6 +1,5 @@
 package io.floci.gcp.lifecycle;
 
-import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -25,8 +24,7 @@ public class FlociControlPlaneController extends EmulatorInfoController {
                                        InitLifecycleState initLifecycleState,
                                        EmulatorConfig config,
                                        StorageFactory storageFactory,
-                                       Instance<Resettable> resettables,
-                                       Instance<ContainerTeardown> containerTeardowns) {
-        super(serviceRegistry, initLifecycleState, config, storageFactory, resettables, containerTeardowns);
+                                       Instance<Resettable> resettables) {
+        super(serviceRegistry, initLifecycleState, config, storageFactory, resettables);
     }
 }

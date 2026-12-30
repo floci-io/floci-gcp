@@ -96,7 +96,6 @@ public class CloudRunInstancesService implements ContainerTeardown {
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentHashMap<String, InstanceSlot> slots = new ConcurrentHashMap<>();
     private final ExecutorService workExecutor = Executors.newVirtualThreadPerTaskExecutor();
-    private volatile boolean shutdown;
 
     @Inject
     public CloudRunInstancesService(StorageFactory storageFactory,
@@ -131,13 +130,6 @@ public class CloudRunInstancesService implements ContainerTeardown {
         this.locations = locations;
     }
 
-    /** The queues are the process's own threads: a state reset removes the containers but leaves
-     * them serving later instances, so they stop only once this has marked a real shutdown. */
-    @Override
-    public void beginShutdown() {
-        shutdown = true;
-    }
-
     /**
      * Stops the per-instance work queues, then removes every instance container and writes its GCS
      * volumes back. Runs in the shutdown phase before the final storage flush, and again from
@@ -145,15 +137,13 @@ public class CloudRunInstancesService implements ContainerTeardown {
      */
     @Override
     public void stopManagedContainers() {
-        if (shutdown) {
-            workExecutor.shutdownNow();
-            try {
-                if (!workExecutor.awaitTermination(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
-                    LOG.warnf("Cloud Run instance work did not stop within %s", SHUTDOWN_WAIT);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        workExecutor.shutdownNow();
+        try {
+            if (!workExecutor.awaitTermination(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                LOG.warnf("Cloud Run instance work did not stop within %s", SHUTDOWN_WAIT);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         if (!mock && runtime != null) {
             runtime.stopAll();
@@ -162,7 +152,6 @@ public class CloudRunInstancesService implements ContainerTeardown {
 
     @PreDestroy
     void shutdown() {
-        beginShutdown();
         stopManagedContainers();
     }
 

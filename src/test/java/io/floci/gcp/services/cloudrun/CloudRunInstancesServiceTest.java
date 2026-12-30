@@ -232,18 +232,6 @@ class CloudRunInstancesServiceTest {
         verify(mockRuntime, never()).stopAll();
     }
 
-    /** A reset runs the teardown hook too, but the work queues keep serving later instances. */
-    @Test
-    void aStateResetLeavesInstanceWorkRunning() throws Exception {
-        when(runtime.start(anyString(), anyString(), any(Instance.class), anyString())).thenReturn(started());
-        CloudRunInstancesService service = dockerService();
-        service.stopManagedContainers();
-
-        Instance running = awaitComplete(service.createInstance("p1", "us-central1", "inst", BODY, false));
-
-        assertEquals("busybox@sha256:abc", running.getContainerStatuses(0).getImageDigest());
-    }
-
     @Test
     void labelPatchWhileStartingLeavesTheStartOwningTheTerminalCondition() throws Exception {
         CountDownLatch startEntered = new CountDownLatch(1);

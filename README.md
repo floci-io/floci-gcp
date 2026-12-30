@@ -240,7 +240,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | **IAM Service Account Credentials** | REST JSON | `generateAccessToken` (`iamcredentials.googleapis.com` v1) for service-account impersonation with scopes and lifetime, where tokens are opaque emulator stubs; RSA-signed `generateIdToken`, `signBlob` and `signJwt` |
 | **Security Token Service (STS)** | REST JSON | OAuth 2.0 token exchange at `/v1/token`, including downscoped tokens with GCS Credential Access Boundaries |
 | **Managed Kafka** | REST JSON | Clusters, topics, consumer groups, schema registries; Redpanda-backed or mock mode |
-| **GKE (Kubernetes Engine)** | REST JSON | Clusters, node pools, and operations (`container.googleapis.com` v1); real multi-node k3s clusters via Docker (`rancher/k3s`): one server container per cluster plus one agent container per node of every node pool, so node counts, node labels and taints are real and schedulable. Mock mode also available. `remove_default_node_pool` + standalone `google_container_node_pool` (Terraform/OpenTofu) works end to end. Reached by SDKs/gcloud/Terraform through host-based routing (`container.*`) or the `/container/v1` path prefix |
+| **GKE (Kubernetes Engine)** | REST JSON | Clusters, node pools, and operations (`container.googleapis.com` v1); real k3s clusters via Docker (`rancher/k3s`) or mock mode. `remove_default_node_pool` + standalone `google_container_node_pool` (Terraform/OpenTofu) works end to end. Reached by SDKs/gcloud/Terraform through host-based routing (`container.*`) or the `/container/v1` path prefix |
 | **[Cloud Run](docs/services/cloud-run.md)** | REST JSON | Services and revisions, Jobs with executions and tasks, Worker Pools with revisions, Instances with `:start`/`:stop`; IAM policies, long-running operations; Docker-backed invocation, job runs, worker replicas and instances on by default (set `FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true` for control plane only) |
 | **Eventarc** | REST JSON | Trigger CRUD (`eventarc.googleapis.com` v1); delivers CloudEvents from Pub/Sub publishes and GCS object events to Cloud Run and HTTP endpoint destinations |
 | **[Cloud FTP](docs/services/cloud-ftp.md)** | REST JSON | SFTP servers and users (`ftp.googleapis.com` v1): masked updates, `:start`/`:stop`, long-running operations; backs Terraform `google_storage_ftp_server` and `google_storage_ftp_user`; control plane only, no SFTP endpoint |
@@ -271,7 +271,7 @@ floci-gcp uses real Docker containers when in-process emulation would reduce fid
 | Managed Kafka | `redpandadata/redpanda:v26.3.1`, `apache/kafka:4.3.1` (Connect) | Kafka-compatible broker via Redpanda; a Kafka Connect worker per Connect cluster | `FLOCI_GCP_SERVICES_KAFKA_MOCK` |
 | Cloud SQL for PostgreSQL and MySQL | `postgres:15.18-alpine` (15-18), `mysql:8.0.46` / `mysql:8.4.11` | PostgreSQL or MySQL engine, JDBC-compatible access | `FLOCI_GCP_SERVICES_CLOUDSQL_MOCK` |
 | Cloud Run | User-specified container image | Service and instance request serving, job tasks run to completion, worker pool replicas | `FLOCI_GCP_SERVICES_CLOUDRUN_MOCK` |
-| GKE (Kubernetes Engine) | `rancher/k3s:v1.37.2-k3s1` | Real multi-node k3s Kubernetes clusters reachable via kubectl | `FLOCI_GCP_SERVICES_GKE_MOCK` |
+| GKE (Kubernetes Engine) | `rancher/k3s:v1.37.2-k3s1` | Real k3s Kubernetes clusters reachable via kubectl | `FLOCI_GCP_SERVICES_GKE_MOCK` |
 | BigQuery | `floci/floci-duck:1.2.0` | GoogleSQL queries executed on a DuckDB engine | `FLOCI_GCP_SERVICES_BIGQUERY_MOCK` |
 | Artifact Registry | `registry:2` | `docker push` and `docker pull` of Docker images | `FLOCI_GCP_SERVICES_ARTIFACTREGISTRY_MOCK` |
 
@@ -543,7 +543,7 @@ gcloud secrets versions access latest --secret=my-secret
 
 Use `GenericContainer` to start an isolated floci-gcp instance directly from your tests. This avoids shared state, manual daemon setup, and port conflicts.
 
-The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), `POST /_floci/state/reset` (wipe all emulator state and stop the containers the emulator started, between tests without a restart), and `GET /_floci/ca.pem` (the TLS trust anchor). `GET /health` keeps working. The older `/_floci-gcp/*` paths are deprecated: they still answer, log a deprecation warning naming the `/_floci` replacement, and will be removed in a future release. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
+The emulator also ships helper endpoints for test harnesses under `/_floci`, the prefix every Floci emulator shares: `GET /_floci/health` (readiness), `GET /_floci/info` (build and service info), `POST /_floci/state/reset` (wipe all emulator state between tests without a restart), and `GET /_floci/ca.pem` (the TLS trust anchor). `GET /health` keeps working. The older `/_floci-gcp/*` paths are deprecated: they still answer, log a deprecation warning naming the `/_floci` replacement, and will be removed in a future release. See [Control Plane Endpoints](https://floci.io/floci-gcp/configuration/control-plane/).
 
 <details>
 <summary><strong>Java</strong></summary>

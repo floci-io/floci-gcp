@@ -121,7 +121,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 case "signJwt" -> "SignJwt";
                 default -> throw unsupported("REST method " + method);
             };
-            return new IamOperation(operation, serviceAccountName(path.get("serviceAccount")));
+            return credentialOperation(operation, path.get("serviceAccount"));
         }
         if ("getIamPolicy".equals(method)) {
             return restOperation("post", Map.of("rest", path.get("rest") + ":getIamPolicy"), body);
@@ -517,6 +517,11 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                     new IamOperation("GetWorkloadIdentityPoolProviderOperation", provider);
             default -> throw unsupported("REST method " + method);
         };
+    }
+
+    /** The IAM Credentials operation {@code name} on the service account with this email or unique ID. */
+    public IamOperation credentialOperation(String name, String serviceAccount) {
+        return new IamOperation(name, serviceAccountName(serviceAccount));
     }
 
     private String projectId(String value) {

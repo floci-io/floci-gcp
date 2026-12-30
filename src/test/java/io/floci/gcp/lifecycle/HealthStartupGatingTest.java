@@ -229,9 +229,9 @@ class HealthStartupGatingTest {
     private static void assertHealthAcrossAllAliases(ServiceRegistry services, InitLifecycleState state,
                                                      int expectedHttpStatus, String expectedBodyStatus) {
         HealthController rootHealth = new HealthController(services, state);
-        EmulatorInfoController legacyControlPlane = new EmulatorInfoController(services, state, null, null, null, null);
+        EmulatorInfoController legacyControlPlane = new EmulatorInfoController(services, state, null, null, null);
         FlociControlPlaneController canonicalControlPlane =
-                new FlociControlPlaneController(services, state, null, null, null, null);
+                new FlociControlPlaneController(services, state, null, null, null);
 
         List<Response> responses = List.of(
                 rootHealth.health(),

@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.ServerSocket;
-import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,7 +81,7 @@ class GkeClusterManagerPortTest {
         StoredCluster cluster = runningCluster();
         when(config.services().gke().keepRunningOnShutdown()).thenReturn(false);
 
-        manager().stopCluster(cluster, List.of());
+        manager().stopCluster(cluster);
 
         verify(lifecycleManager).stopAndRemove("container-1", null);
         assertEquals(port, allocate());
@@ -93,7 +92,7 @@ class GkeClusterManagerPortTest {
         StoredCluster cluster = runningCluster();
         when(config.services().gke().keepRunningOnShutdown()).thenReturn(true);
 
-        manager().stopCluster(cluster, List.of());
+        manager().stopCluster(cluster);
 
         assertThrows(RuntimeException.class, this::allocate);
     }

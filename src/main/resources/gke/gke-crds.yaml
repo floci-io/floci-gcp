@@ -6,6 +6,7 @@
 # crd.NewCRDHandler(...).EnsureCRD(meta, true) for backendconfig.CRDMeta(), frontendconfig.CRDMeta()
 # and serviceattachment.CRDMeta() against a fake apiextensions clientset and writing out each CRD's
 # metadata.name and spec. Regenerate the same way rather than editing by hand.
+# Copyright 2018, 2019, 2020 The Kubernetes Authors.
 # ingress-gce is licensed under the Apache License 2.0:
 # https://github.com/kubernetes/ingress-gce/blob/c54c06e38302be1c6f313b8b30133a7b66d4be9c/LICENSE
 ---

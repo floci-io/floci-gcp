@@ -54,7 +54,7 @@ class BigQueryStorageWriteTest {
         });
         assertTrue(appendStarted.await(5, TimeUnit.SECONDS));
 
-        Thread shutdown = new Thread(write::stopManagedContainers);
+        Thread shutdown = new Thread(() -> shutdownTeardown(write));
         shutdown.start();
         shutdown.join(200);
         assertTrue(shutdown.isAlive(), "shutdown must wait for the append that is still writing");
@@ -67,7 +67,7 @@ class BigQueryStorageWriteTest {
         verify(service).stopAppends();
         assertThrows(RejectedExecutionException.class, () -> write.appendExecutor().execute(() -> { }));
         // The emulator lifecycle and bean destruction can both reach the teardown.
-        write.stopManagedContainers();
+        shutdownTeardown(write);
     }
 
     @Test
@@ -82,7 +82,7 @@ class BigQueryStorageWriteTest {
             return null;
         }).when(stoppingService).stopAppends();
 
-        write.stopManagedContainers();
+        shutdownTeardown(write);
 
         verify(stoppingService).stopAppends();
     }
@@ -100,7 +100,7 @@ class BigQueryStorageWriteTest {
             woken.countDown();
         }));
 
-        write.stopManagedContainers();
+        shutdownTeardown(write);
 
         assertEquals(0, woken.getCount(), "shutdown must wake a connection parked without a slot");
         assertTrue(stoppingWhenWoken.get(), "a parked connection is woken only once appends are stopped");
@@ -140,7 +140,7 @@ class BigQueryStorageWriteTest {
     @Test
     void rejectsAppendsOnceShutdownHasStarted() {
         BigQueryStorageWrite write = newWrite(service);
-        write.stopManagedContainers();
+        shutdownTeardown(write);
 
         BigQueryStorageWrite.AppendException rejected = assertThrows(BigQueryStorageWrite.AppendException.class,
                 () -> write.append(new BigQueryStorageWrite.Connection(), AppendRowsRequest.newBuilder().build()));
@@ -164,7 +164,7 @@ class BigQueryStorageWriteTest {
                 .build()).getName();
         clearInvocations(streamStore);
 
-        write.stopManagedContainers();
+        shutdownTeardown(write);
         write.finalizeWriteStream(streamName);
 
         ArgumentCaptor<StoredWriteStream> saved = ArgumentCaptor.forClass(StoredWriteStream.class);
@@ -179,7 +179,7 @@ class BigQueryStorageWriteTest {
         when(service.getDataset(any(), any())).thenReturn(new Dataset());
         BigQueryStorageWrite write = newWrite(service, streamStore);
 
-        write.stopManagedContainers();
+        shutdownTeardown(write);
 
         GcpException rejected = assertThrows(GcpException.class,
                 () -> write.createWriteStream(CreateWriteStreamRequest.newBuilder()
@@ -188,6 +188,23 @@ class BigQueryStorageWriteTest {
                         .build()));
         assertEquals(503, rejected.getHttpStatus());
         verifyNoInteractions(streamStore);
+    }
+
+    /** A reset runs the teardown hook too, but the workers keep serving the writes that follow it. */
+    @Test
+    void aStateResetLeavesTheAppendWorkersRunning() {
+        BigQueryStorageWrite write = newWrite(service);
+
+        write.stopManagedContainers();
+
+        assertFalse(write.stopping());
+        assertFalse(((ThreadPoolExecutor) write.appendExecutor()).isShutdown());
+    }
+
+    /** The shutdown path: the lifecycle marks the teardown a shutdown before it runs. */
+    private static void shutdownTeardown(BigQueryStorageWrite write) {
+        write.beginShutdown();
+        write.stopManagedContainers();
     }
 
     @SuppressWarnings("unchecked")

@@ -57,6 +57,24 @@ public class ContainerBuilder {
     }
 
     /**
+     * The Docker network a container of this emulator joins: the service's own override, else the
+     * emulator-wide one, else the network the emulator container itself runs on (so sidecars sit
+     * on it too). Empty when none is in effect, which leaves containers on Docker's default bridge.
+     */
+    public Optional<String> effectiveNetwork(Optional<String> serviceNetwork) {
+        return effectiveNetwork(config, currentContainerNetworkResolver, serviceNetwork);
+    }
+
+    static Optional<String> effectiveNetwork(EmulatorConfig config,
+                                             CurrentContainerNetworkResolver resolver,
+                                             Optional<String> serviceNetwork) {
+        return serviceNetwork
+                .or(() -> config.docker().network())
+                .filter(n -> !n.isBlank())
+                .or(() -> resolver != null ? resolver.resolveNetworkName() : Optional.empty());
+    }
+
+    /**
      * Resolves an image reference under the configured registry base
      * ({@code floci-gcp.docker.image-registry-base}), so every image floci-gcp launches can be
      * redirected to a mirror or private registry. Already-prefixed references pass through.
@@ -213,13 +231,8 @@ public class ContainerBuilder {
         }
 
         public Builder withDockerNetwork(Optional<String> serviceNetwork) {
-            Optional<String> configuredNetwork = serviceNetwork
-                    .or(() -> config.docker().network())
-                    .filter(n -> !n.isBlank())
-                    .or(() -> currentContainerNetworkResolver != null
-                            ? currentContainerNetworkResolver.resolveNetworkName()
-                            : Optional.empty());
-            configuredNetwork.ifPresent(n -> this.networkMode = n);
+            effectiveNetwork(config, currentContainerNetworkResolver, serviceNetwork)
+                    .ifPresent(n -> this.networkMode = n);
             return this;
         }
 

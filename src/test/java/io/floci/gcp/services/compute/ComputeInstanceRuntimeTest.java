@@ -252,12 +252,23 @@ class ComputeInstanceRuntimeTest {
     @Test
     void stepsSubmittedAfterTeardownAreSkippedAndTheirOperationFinishes() {
         when(lifecycleManager.listContainersByLabels(anyString(), any())).thenReturn(List.of());
+        runtime.beginShutdown();
         runtime.stopManagedContainers();
 
         runtime.submit("late", List.of(intent(Kind.LAUNCH)));
 
         verify(imageCache, never()).ensureImageExists(anyString());
         assertTrue(runtime.finished("late"));
+    }
+
+    /** A reset runs the teardown hook too, but the runtime keeps serving the instances created after it. */
+    @Test
+    void aStateResetStopsTheContainersButLeavesLaterStartsWorking() {
+        when(lifecycleManager.listContainersByLabels(anyString(), any())).thenReturn(List.of());
+
+        runtime.stopManagedContainers();
+
+        assertFalse(runtime.closed());
     }
 
     @Test
@@ -379,7 +390,10 @@ class ComputeInstanceRuntimeTest {
         concurrent.submit("op", List.of(intent(Kind.LAUNCH)));
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
-        Thread teardown = new Thread(concurrent::stopManagedContainers);
+        Thread teardown = new Thread(() -> {
+            concurrent.beginShutdown();
+            concurrent.stopManagedContainers();
+        });
         teardown.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!concurrent.closed() && System.nanoTime() < deadline) {
@@ -422,7 +436,10 @@ class ComputeInstanceRuntimeTest {
         concurrent.submit("op", List.of(intent(Kind.LAUNCH)));
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
-        Thread teardown = new Thread(concurrent::stopManagedContainers);
+        Thread teardown = new Thread(() -> {
+            concurrent.beginShutdown();
+            concurrent.stopManagedContainers();
+        });
         teardown.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!events.contains("listed") && teardown.getState() != Thread.State.TIMED_WAITING

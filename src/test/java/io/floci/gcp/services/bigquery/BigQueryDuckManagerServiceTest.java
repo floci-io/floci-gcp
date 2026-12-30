@@ -29,10 +29,30 @@ class BigQueryDuckManagerServiceTest {
 
         BigQueryDuckManager manager = new BigQueryDuckManager(builder, lifecycleManager, detector, config);
 
+        manager.beginShutdown();
         manager.stopManagedContainers();
 
         assertThrows(GcpException.class, manager::ensureReady);
         verifyNoInteractions(lifecycleManager);
+    }
+
+    /** A reset runs the teardown hook too, but the next query still reaches the engine. */
+    @Test
+    void aStateResetLeavesTheEngineReachable() {
+        EmulatorConfig.BigQueryDuckConfig duck = mock(EmulatorConfig.BigQueryDuckConfig.class);
+        when(duck.url()).thenReturn(Optional.of("http://localhost:1234/"));
+        EmulatorConfig.BigQueryServiceConfig bigquery = mock(EmulatorConfig.BigQueryServiceConfig.class);
+        when(bigquery.duck()).thenReturn(duck);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(services.bigquery()).thenReturn(bigquery);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.services()).thenReturn(services);
+        BigQueryDuckManager manager = new BigQueryDuckManager(mock(ContainerBuilder.class),
+                mock(ContainerLifecycleManager.class), mock(ContainerDetector.class), config);
+
+        manager.stopManagedContainers();
+
+        assertEquals("http://localhost:1234", manager.ensureReady());
     }
 
     @Test

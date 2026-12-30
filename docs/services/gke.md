@@ -2,7 +2,8 @@
 
 floci-gcp emulates the Google Kubernetes Engine control plane (`container.googleapis.com`,
 ClusterManager v1) over REST JSON. Cluster lifecycle is backed by real
-[k3s](https://k3s.io/) containers (`rancher/k3s`) started through the host Docker daemon,
+[k3s](https://k3s.io/) containers (`rancher/k3s`) started through the host Docker daemon:
+one server container per cluster plus one agent container per node of every node pool,
 or a lightweight mock mode.
 
 ## Configuration
@@ -115,6 +116,9 @@ gcloud container clusters get-credentials my-cluster --region=us-central1
 kubectl get nodes
 ```
 
+`kubectl get nodes` shows the k3s server plus one agent per node pool node (see
+[Node Pools](#node-pools)), all schedulable.
+
 `get-credentials` writes a kubeconfig that authenticates with the GCP access token produced by
 the `gke-gcloud-auth-plugin`. k3s forwards any bearer token it does not recognise to floci-gcp's
 token-authentication webhook. Because floci-gcp does not validate credentials, the webhook accepts any
@@ -157,11 +161,39 @@ and replaced with separately-managed pools — the standard
 `remove_default_node_pool = true` + standalone `google_container_node_pool` pattern used by
 Terraform, OpenTofu, and Pulumi all work end to end.
 
+In real (non-mock) mode every node pool runs its node count as real k3s **agent containers**
+joined to the cluster's k3s server, so `kubectl get nodes` shows the server plus one schedulable
+node per pool node, and scheduling constraints that need distinct nodes (a required
+`podAntiAffinity` on `kubernetes.io/hostname`, for example) behave as on real GKE:
+
+- A pool's `initialNodeCount` (default 3) is the number of agent containers;
+  `SetNodePoolSize` starts or removes agents to match the new count, and startup brings the
+  pools of clusters that persisted across a restart back to their count.
+- `nodeConfig.labels` map to k3s `--node-label` flags and `nodeConfig.taints` to
+  `--node-taint` flags, so node labels and taints reach the Kubernetes nodes. Node names are
+  `gke-<cluster>-<pool>-<index>`, cut to Kubernetes' 63-character DNS label limit with a hash
+  suffix when cluster and pool names together run past it.
+- Agents join the server with its node token, by the server container's name on a user-defined
+  Docker network or through the Docker host's published API-server port when no such network is
+  in effect (the default bridge network carries no embedded DNS, so container names do not
+  resolve there, and a server container name past the 63-character DNS label limit does not
+  resolve either); the server's serving certificate covers both addresses.
+- Deleting a pool removes its agents; deleting the cluster, stopping floci-gcp or resetting
+  its state removes the agents together with the server container, unless
+  `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true` leaves the whole fleet running.
+- An agent that fails to start is logged and skipped, not surfaced in the pool's status: the
+  pool reports `RUNNING` with fewer nodes. The next reconcile (a `SetNodePoolSize` call, or a
+  new pool on the same cluster) retries it.
+- Every k3s node holds a few dozen inotify instances, and the kernel's default
+  `fs.inotify.max_user_instances` (128) fits only the server plus one or two agents. Multi-node
+  clusters need the Docker host's limit raised, as with any Kubernetes-in-Docker setup
+  (`sudo sysctl -w fs.inotify.max_user_instances=1024` on the host or VM running the daemon).
+
 `config`, `autoscaling`, `management`, `upgradeSettings` and `placementPolicy` are stored
 verbatim from the create/update request and echoed back unchanged on every read — floci-gcp does
-not run real node VMs or enforce autoscaling/repair/upgrade behavior, so there is nothing to act
-on semantically. This keeps every field a real client sends round-tripping consistently for
-Terraform's plan/refresh diff, without hand-modeling the full `NodeConfig` proto surface.
+not enforce autoscaling/repair/upgrade behavior, so there is nothing to act on semantically.
+This keeps every field a real client sends round-tripping consistently for Terraform's
+plan/refresh diff, without hand-modeling the full `NodeConfig` proto surface.
 
 !!! warning "`node_count` drifts on every `terraform plan` unless you set `ignore_node_count_changes`"
     Real GKE's Terraform provider computes the live `node_count` value by querying **Compute
@@ -248,8 +280,8 @@ fingerprint/etag) rather than performing a real dual-certificate rotation window
 live client traffic to migrate off an old certificate in this emulator.
 `CompleteNodePoolUpgrade`/`RollbackNodePoolUpgrade` validate the node pool exists, then return
 `{}` and an Operation respectively; there is no real node-version upgrade in flight to complete or
-roll back, since node pools don't run real node VMs. `GetServerConfig` reports this emulator's
-single supported master/node version across all three release channels
+roll back, since every agent container runs the single supported version. `GetServerConfig` reports
+this emulator's single supported master/node version across all three release channels
 (`RAPID`/`REGULAR`/`STABLE`) — there is no real multi-version fleet behind it.
 
 ## Limitations
@@ -257,8 +289,9 @@ single supported master/node version across all three release channels
 - Operations resolve synchronously (no real long-running operation lifecycle, no `CancelOperation`).
 - Node IAM is not modeled.
 - Real Autopilot node management and Compute Engine-backed node scaling (`node_count` read-back —
-  see the warning above) are out of scope; floci-gcp does not run real node VMs, so Autopilot mode
-  and Fleet registration round-trip as config but are not semantically enforced.
+  see the warning above) are out of scope; node pools run k3s agent containers, not Compute
+  Engine VMs, so Autopilot mode and Fleet registration round-trip as config but are not
+  semantically enforced.
 - Cluster-level config blocks the emulator doesn't act on semantically (network policy
   enforcement, binary authorization, private cluster networking, etc.) are stored and echoed back
   verbatim rather than enforced — see the `config`/`autoscaling`/`management` note under Node

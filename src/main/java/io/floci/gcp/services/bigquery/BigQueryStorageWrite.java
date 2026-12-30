@@ -215,6 +215,7 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
             new ThreadPoolExecutor.AbortPolicy());
     private volatile boolean persistSuppressed;
     private volatile boolean stopping;
+    private volatile boolean shutdown;
 
     @Inject
     public BigQueryStorageWrite(BigQueryService service, GrpcServerManager grpcServerManager, EmulatorConfig config,
@@ -228,6 +229,13 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
                 new TypeReference<Map<String, StoredWriteStream>>() {});
     }
 
+    /** The workers are the process's own threads, not containers: a state reset leaves them
+     * running to serve later writes, so they stop only once this has marked a real shutdown. */
+    @Override
+    public void beginShutdown() {
+        shutdown = true;
+    }
+
     /**
      * Stops the append workers during the ShutdownEvent phase, before
      * {@code StorageFactory.shutdownAll} stops the flush schedulers and releases the data directory.
@@ -236,6 +244,9 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
      */
     @Override
     public void stopManagedContainers() {
+        if (!shutdown) {
+            return;
+        }
         stopAppendWorkers();
     }
 

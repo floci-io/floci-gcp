@@ -130,6 +130,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private final ExecutorService scriptExecutor;
     /** Set at teardown: a worker still running after it creates no container. */
     private volatile boolean closed;
+    private volatile boolean shutdown;
     /** Held shared while a step brings a container up; teardown takes it exclusively before listing containers. */
     private final ReadWriteLock startLock = new ReentrantReadWriteLock();
 
@@ -862,6 +863,13 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         Map<String, String> apply(String project, String zone, String name);
     }
 
+    /** A state reset stops the instance containers but leaves later starts working, so {@code closed}
+     * and the executor stop happen only once this has marked a real shutdown. */
+    @Override
+    public void beginShutdown() {
+        shutdown = true;
+    }
+
     /**
      * Stops this deployment's running instance containers on shutdown; they restart with the emulator. Steps are not
      * interrupted: Docker may still complete an interrupted create or start. Once {@code closed} is set no step brings
@@ -873,8 +881,10 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     @Override
     public void stopManagedContainers() {
         if (!enabled()) { return; }
-        closed = true;
-        executor.shutdown();
+        if (shutdown) {
+            closed = true;
+            executor.shutdown();
+        }
         boolean quiet = false;
         try {
             quiet = startLock.writeLock().tryLock(

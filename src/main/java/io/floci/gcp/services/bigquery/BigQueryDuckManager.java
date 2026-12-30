@@ -44,6 +44,7 @@ public class BigQueryDuckManager implements ContainerTeardown {
     private volatile String resolvedUrl;
     private volatile String containerId;
     private volatile boolean containerStopped;
+    private volatile boolean shutdown;
 
     @Inject
     public BigQueryDuckManager(ContainerBuilder containerBuilder,
@@ -174,8 +175,18 @@ public class BigQueryDuckManager implements ContainerTeardown {
     }
 
     @Override
+    public void beginShutdown() {
+        shutdown = true;
+    }
+
+    /** A state reset stops the engine container too, and the next query starts it again; only a
+     * shutdown marks it {@code containerStopped}, so no later call waits on an engine the process
+     * is leaving behind. */
+    @Override
     public synchronized void stopManagedContainers() {
-        containerStopped = true;
+        if (shutdown) {
+            containerStopped = true;
+        }
         if (containerId == null) {
             return;
         }
@@ -187,6 +198,7 @@ public class BigQueryDuckManager implements ContainerTeardown {
 
     @PreDestroy
     void shutdown() {
+        beginShutdown();
         stopManagedContainers();
     }
 }

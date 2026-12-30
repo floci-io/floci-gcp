@@ -214,7 +214,25 @@ public class EmulatorLifecycle {
             storageFactory.flushAll();
             // Centralized teardown for process-bound containers (Cloud Run instances, Cloud
             // Functions workers, in-flight build/job containers). Runs before shutdownAll() so any
-            // state written while stopping is captured by the final flush.
+            // state written while stopping is captured by the final flush. The begin* hooks run
+            // first, every teardown before any drains: a service whose background work could
+            // still start a container (the GKE readiness poller) stops it before the drain begins.
+            for (ContainerTeardown teardown : containerTeardowns) {
+                try {
+                    teardown.beginShutdown();
+                } catch (Exception e) {
+                    LOG.warnv("Container teardown beginShutdown failed for {0}: {1}",
+                            teardown.getClass().getSimpleName(), e.getMessage());
+                }
+            }
+            for (ContainerTeardown teardown : containerTeardowns) {
+                try {
+                    teardown.beginTeardown();
+                } catch (Exception e) {
+                    LOG.warnv("Container teardown beginTeardown failed for {0}: {1}",
+                            teardown.getClass().getSimpleName(), e.getMessage());
+                }
+            }
             for (ContainerTeardown teardown : containerTeardowns) {
                 try {
                     teardown.stopManagedContainers();

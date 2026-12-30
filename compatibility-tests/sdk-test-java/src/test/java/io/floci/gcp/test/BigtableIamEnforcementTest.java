@@ -47,6 +47,7 @@ class BigtableIamEnforcementTest {
     private final boolean enforce = Boolean.parseBoolean(System.getenv("FLOCI_GCP_IAM_TEST_ENFORCEMENT"));
     private String project;
     private String email;
+    private String token;
     private BigtableTableAdminClient setup;
     private BigtableTableAdminClient callerAdmin;
     private BigtableDataClient callerData;
@@ -62,7 +63,6 @@ class BigtableIamEnforcementTest {
                 .POST(HttpRequest.BodyPublishers.ofString(
                         "{\"scope\":[\"https://www.googleapis.com/auth/cloud-platform\"]}"))
                 .build();
-        String token;
         try (HttpClient http = HttpClient.newHttpClient()) {
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
@@ -149,6 +149,24 @@ class BigtableIamEnforcementTest {
         setup.setIamPolicy("viewed", Policy.newBuilder()
                 .addIdentity(Role.of("bigtable.reader"), Identity.serviceAccount(email)).build());
         assertThat(callerData.readRow(AuthorizedViewId.of("viewed", "other"), "r1")).isNull();
+    }
+
+    @Test
+    void domainScopedProjectsAreCheckedLikeOthers() throws IOException {
+        String domainProject = "example.com:" + TestFixtures.uniqueName("bt-iam-domain");
+        try (BigtableTableAdminClient domainSetup = TestFixtures.bigtableTableAdminClient(domainProject, INSTANCE, null);
+                BigtableDataClient domainCaller = TestFixtures.bigtableDataClient(domainProject, INSTANCE, token)) {
+            domainSetup.createTable(CreateTableRequest.of("readable").addFamily("cf"));
+            domainSetup.createAuthorizedView(CreateAuthorizedViewRequest.of("readable", "v")
+                    .setAuthorizedViewType(SubsetView.create().addRowPrefix("r")).setDeletionProtection(false));
+            domainSetup.setIamPolicy("readable", Policy.newBuilder()
+                    .addIdentity(Role.of("bigtable.reader"), Identity.serviceAccount(email)).build());
+
+            assertThat(domainCaller.readRow(TableId.of("readable"), "missing")).isNull();
+            assertThat(domainCaller.readRow(AuthorizedViewId.of("readable", "v"), "r1")).isNull();
+            expectDenied(() -> domainCaller.mutateRow(RowMutation.create(TableId.of("readable"), "r1")
+                    .setCell("cf", "q", "v")));
+        }
     }
 
     @Test

@@ -365,8 +365,9 @@ policy, which inherits its project's.
 `BigtableIamEnforceIntegrationTest` and `BigtableIamDisabledIntegrationTest` cover a table
 grant, a sibling table, a forbidden permission on the same table, a project condition, project
 inheritance and cross-project isolation, the two-permission writes, the policy methods and
-`testIamPermissions`, and the state after each denial. `BigtableIamEnforcementTest` uses the
-official Java admin and data clients in both modes. Temporarily removing every permission check
+`testIamPermissions`, the state after each denial, and a domain-scoped project such as
+`example.com:p`. `BigtableIamEnforcementTest` uses the official Java admin and data clients in
+both modes, also in a domain-scoped project. Temporarily removing every permission check
 made five of the six enforcing integration tests fail with successful requests; restoring them
 made the suite pass. Three more cases cover views: a view grant reaches that view's data and no
 table or sibling view, a table grant is inherited by its views, and the view policy methods.

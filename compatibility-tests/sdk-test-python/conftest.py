@@ -53,6 +53,11 @@ def kms_emulator_host():
     return os.environ.get("KMS_EMULATOR_HOST", "localhost:4588")
 
 
+@pytest.fixture(scope="session")
+def bigtable_emulator_host():
+    return os.environ.get("BIGTABLE_EMULATOR_HOST", "localhost:4588")
+
+
 @pytest.fixture
 def unique_name():
     return f"pytest-{uuid.uuid4().hex[:8]}"
@@ -139,3 +144,19 @@ def kms_client(kms_emulator_host):
         channel=grpc.insecure_channel(kms_emulator_host)
     )
     return kms.KeyManagementServiceClient(transport=transport)
+
+
+@pytest.fixture(scope="session")
+def bigtable_admin_client(bigtable_emulator_host, project_id):
+    from google.cloud import bigtable
+    os.environ["BIGTABLE_EMULATOR_HOST"] = bigtable_emulator_host
+    return bigtable.Client(project=project_id, admin=True)
+
+
+@pytest.fixture(scope="session")
+def bigtable_data_client(bigtable_emulator_host, project_id):
+    from google.cloud.bigtable.data import BigtableDataClient
+    os.environ["BIGTABLE_EMULATOR_HOST"] = bigtable_emulator_host
+    client = BigtableDataClient(project=project_id)
+    yield client
+    client.close()

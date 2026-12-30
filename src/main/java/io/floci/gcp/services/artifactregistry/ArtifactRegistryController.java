@@ -84,6 +84,26 @@ public class ArtifactRegistryController {
         return json(service.deleteRepository(name(project, location, repository)));
     }
 
+    @GET
+    @Path("/{repository}/dockerImages")
+    public Response listDockerImages(@PathParam("project") String project,
+                                     @PathParam("location") String location,
+                                     @PathParam("repository") String repository,
+                                     @QueryParam("pageSize") @DefaultValue("0") int pageSize,
+                                     @QueryParam("pageToken") String pageToken,
+                                     @QueryParam("orderBy") String orderBy) {
+        return json(service.listDockerImages(name(project, location, repository), pageSize, pageToken, orderBy));
+    }
+
+    @GET
+    @Path("/{repository}/dockerImages/{image: .+}")
+    public Response getDockerImage(@PathParam("project") String project,
+                                   @PathParam("location") String location,
+                                   @PathParam("repository") String repository,
+                                   @PathParam("image") String image) {
+        return json(service.getDockerImage(name(project, location, repository), image));
+    }
+
     // A GET here, unlike most Google APIs, whose getIamPolicy is a POST.
     @GET
     @Path("/{repository}:getIamPolicy")

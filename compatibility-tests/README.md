@@ -58,10 +58,10 @@ Exact test counts change frequently. The checked-in suites currently cover:
 
 | Suite | Coverage |
 |---|---|
-| Java | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Monitoring, Firestore, Datastore, IAM and IAM Credentials, STS, Managed Kafka, GKE, Cloud SQL, Cloud Run, Cloud Functions, Cloud Tasks, Cloud Scheduler, Eventarc, Service Usage, Firebase Auth, BigQuery, and TLS |
+| Java | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Monitoring, Firestore, Datastore, IAM and IAM Credentials, STS, Managed Kafka, GKE, Cloud SQL, Cloud Run, Cloud Functions, Cloud Tasks, Cloud Scheduler, Eventarc, Service Usage, Firebase Auth, BigQuery, Cloud Bigtable, and TLS |
 | Ruby | GCS byte transfers, object inventory and pagination with locked official Google clients |
 | PHP | Pub/Sub, Secret Manager, Logging, KMS, Cloud Tasks, Cloud Scheduler, and Monitoring over gRPC and REST, GCS including `gs://` paths, Firestore, Datastore, BigQuery, Bigtable, Cloud Run, Cloud Functions, Cloud SQL, GKE, Eventarc, Managed Kafka, Compute Engine, Artifact Registry, Cloud FTP, Service Usage, IAM Credentials, Cloud Billing, and Billing Budgets |
-| Python | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
+| Python | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, Managed Kafka, and Cloud Bigtable |
 | Node.js | GCS, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Go | GCS REST and gRPC, Pub/Sub, Secret Manager, Logging, KMS, Firestore, Datastore, IAM, and Managed Kafka |
 | Rust | GCS media upload and download through the official Rust client |
@@ -117,6 +117,7 @@ DATASTORE_EMULATOR_HOST=localhost:4588
 STORAGE_EMULATOR_HOST=http://localhost:4588
 STORAGE_EMULATOR_HOST_GRPC=localhost:4588
 SECRET_MANAGER_EMULATOR_HOST=localhost:4588
+BIGTABLE_EMULATOR_HOST=localhost:4588
 # Test-harness flag, not an emulator setting
 FLOCI_GCP_CLOUDRUN_EXECUTION_ENABLED=true
 ```
@@ -129,6 +130,7 @@ FLOCI_GCP_CLOUDRUN_EXECUTION_ENABLED=true
 | `STORAGE_EMULATOR_HOST` | Cloud Storage | `http://host:port` |
 | `STORAGE_EMULATOR_HOST_GRPC` | Cloud Storage gRPC v2 | `host:port` |
 | `SECRET_MANAGER_EMULATOR_HOST` | Secret Manager | `host:port` |
+| `BIGTABLE_EMULATOR_HOST` | Cloud Bigtable (Python suite; the Java suite connects through `FLOCI_GCP_ENDPOINT`) | `host:port` |
 | `FLOCI_GCP_CLOUDRUN_EXECUTION_ENABLED` | Cloud Run compatibility tests | `true` runs assertions against the Docker-backed runtime; this does not configure the emulator |
 
 IAM, Cloud Logging, Cloud KMS, and Managed Kafka have no standard GCP emulator env var. Tests connect via `FLOCI_GCP_ENDPOINT` directly. Cloud Logging and Cloud KMS may optionally be overridden with `LOGGING_EMULATOR_HOST` and `KMS_EMULATOR_HOST`, respectively.

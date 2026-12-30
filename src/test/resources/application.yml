@@ -94,6 +94,7 @@ floci-gcp:
       enabled: true
     artifactregistry:
       enabled: true
+      mock: true
     firebaseauth:
       enabled: true
   docker:

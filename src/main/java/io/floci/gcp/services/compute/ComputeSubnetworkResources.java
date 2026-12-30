@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.floci.gcp.services.compute.ComputeNetworkResources.cidr;
 import static io.floci.gcp.services.compute.ComputeNetworkResources.invalidValue;
@@ -31,7 +32,7 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
     private static final Set<String> LOG_METADATA = Set.of("EXCLUDE_ALL_METADATA", "INCLUDE_ALL_METADATA", "CUSTOM_METADATA");
     /** Fields Compute Engine can patch and the emulator cannot. */
     private static final Set<String> UNSUPPORTED_UPDATES = Set.of("purpose", "role", "stackType", "ipv6AccessType", "ipCollection",
-            "privateIpv6GoogleAccess", "allowSubnetCidrRoutesOverlap", "resolveSubnetMask");
+            "privateIpv6GoogleAccess", "resolveSubnetMask");
 
     @Override
     public boolean handles(String kind) { return kind.equals("subnetworks"); }
@@ -82,11 +83,11 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         for (Map.Entry<String, JsonNode> e : body.properties()) {
             String field = e.getKey();
             JsonNode value = e.getValue();
-            if (field.equals("fingerprint") || value.equals(r.path(field))
+            if (field.equals("fingerprint") || value.equals(r.path(field)) || field.equals("allowSubnetCidrRoutesOverlap") && value.isNull()
                     || !r.has(field) && (value.isNull() || value.isArray() && value.isEmpty())) { continue; }
             switch (field) {
                 case "logConfig", "enableFlowLogs" -> modified.add("logConfig");
-                case "secondaryIpRanges" -> modified.add(field);
+                case "secondaryIpRanges", "allowSubnetCidrRoutesOverlap" -> modified.add(field);
                 default -> {
                     if (UNSUPPORTED_UPDATES.contains(field)) { throw GcpException.unimplemented("Updating subnetwork " + field + " is not implemented"); }
                     fixed.add(field);
@@ -98,11 +99,13 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
         }
         if (modified.size() > 1) {
             throw GcpException.invalidArgument("Invalid value for field 'resource'. Only one field at a time can be modified in the request. "
-                    + "The modified fields were: [secondaryIpRanges, logConfig].");
+                    + "The modified fields were: "
+                    + Stream.of("secondaryIpRanges", "allowSubnetCidrRoutesOverlap", "logConfig").filter(modified::contains).toList() + ".");
         }
         ObjectNode before = r.deepCopy();
         if (modified.contains("logConfig")) { flowLogs(r, body); }
         if (modified.contains("secondaryIpRanges")) { patchSecondaryRanges(c, r, body); }
+        if (modified.contains("allowSubnetCidrRoutesOverlap")) { patchRoutesOverlap(c, r, body); }
         refreshFingerprint(r, before);
     }
 
@@ -226,6 +229,23 @@ public class ComputeSubnetworkResources implements ComputeResourceHandler {
             result.add(range);
         }
         if (result.isEmpty()) { r.remove("secondaryIpRanges"); }
+    }
+
+    /** Turning the switch off fails the operation while a static route of the network or of a peer lies in one of the ranges. */
+    private static void patchRoutesOverlap(ComputeService.Context c, ObjectNode r, ObjectNode body) {
+        boolean allowed = sharesRoutes(body);
+        if (!allowed) {
+            ObjectNode network = c.require(JsonNodes.text(r.path("network")));
+            List<String> ranges = new ArrayList<>(ranges(objectArray(r, "secondaryIpRanges")));
+            ranges.add(JsonNodes.text(r.path("ipCidrRange")));
+            for (String range : ranges) {
+                if (ComputeRouteResources.inside(c, r.path("network"), range).isPresent()
+                        || ComputeNetworkPeerings.peeringWithRouteInside(c, network, range).isPresent()) {
+                    throw new ComputeOperationFailure("INVALID_USAGE", "Subnetwork secondary ranges: " + range + " conflict with user created route.");
+                }
+            }
+        }
+        r.put("allowSubnetCidrRoutesOverlap", allowed);
     }
 
     private static List<String> ranges(List<ObjectNode> secondary) {

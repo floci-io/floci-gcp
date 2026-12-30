@@ -43,7 +43,7 @@ creates legacy networks.
 | Update | What it changes |
 |--------|-----------------|
 | `networks.patch` | `routingConfig`, `mtu` (1300 to 8896), `networkFirewallPolicyEnforcementOrder` |
-| `subnetworks.patch` | `logConfig` (or `enableFlowLogs`) or `secondaryIpRanges`, one per request, with the current `fingerprint` |
+| `subnetworks.patch` | `logConfig` (or `enableFlowLogs`), `secondaryIpRanges` or `allowSubnetCidrRoutesOverlap`, one per request, with the current `fingerprint` |
 | `subnetworks.expandIpCidrRange` | The primary range, to a larger one that contains it; up to `/16` for an automatic subnet |
 | `subnetworks.setPrivateIpGoogleAccess` | `privateIpGoogleAccess` |
 
@@ -86,7 +86,8 @@ An active peering adds a route for each subnet range of the peer. Subnets of the
 networks cannot overlap. A static route cannot go inside a peer's subnet, and a subnet
 cannot take in a peer's static route, whether or not the two exchange custom routes.
 Networks with such a conflict cannot connect either. `allowSubnetCidrRoutesOverlap` lifts
-the limits on static routes for that subnet.
+the limits on static routes for that subnet. It cannot be turned off again while a static
+route of the network or of an active peer is inside the subnet.
 
 Deleting a network removes its peerings too. Both networks must be in the same project,
 and `updateStrategy: CONSENSUS` returns 501. No traffic moves between the networks.

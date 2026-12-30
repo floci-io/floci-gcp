@@ -260,6 +260,11 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         given().get(root + "/global/routes/hides").then().statusCode(404);
     }
 
+    /**
+     * Recorded from Compute Engine on 2026-12-29: the peer's route conflicts whether or not the two networks exchange
+     * custom routes, and a tagged route or one to the internet gateway conflicts too. The VPC peering page ties the
+     * conflict to importing the route and says tagged routes cannot be imported, which is not what the API does.
+     */
     @Test
     void aSubnetCannotTakeInAStaticRouteOfAPeer() throws Exception {
         String root = networks();
@@ -268,8 +273,12 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         ok(root, routeIn(root, "b", "tagged", "10.78.1.0/24", "tags", List.of("t")));
         String own = root + "/regions/us-central1/subnetworks/a";
 
-        for (String range : List.of("10.77.0.0/16", "10.77.1.0/24", "10.78.0.0/16")) {
-            overlapsPeer(root, subnet(root, "a", "late", range), "insert", range);
+        for (boolean exchanged : List.of(false, true)) {
+            ok(root, update(root, "b", Map.of("name", "to-a", "exportCustomRoutes", exchanged)));
+            ok(root, update(root, "a", Map.of("name", "to-b", "importCustomRoutes", exchanged)));
+            for (String range : List.of("10.77.0.0/16", "10.77.1.0/24", "10.78.0.0/16")) {
+                overlapsPeer(root, subnet(root, "a", "late", range), "insert", range);
+            }
         }
         overlapsPeer(root, secondary(own, "10.77.0.0/16"), "compute.subnetworks.patch", "10.77.0.0/16");
         ok(root, routeIn(root, "b", "near", "10.10.1.0/24"));
@@ -302,6 +311,32 @@ class ComputePeeringIntegrationTest extends ComputeTestSupport {
         ok(root, remove(root, "b", "to-a"));
         ok(root, peer(root, "b", "to-a", "a"));
         ok(root, peer(root, "a", "to-b", "b"));
+    }
+
+    @Test
+    void aSubnetKeepsSharingItsRangeWhileItHoldsARouteOfAPeer() throws Exception {
+        String root = networks();
+        String open = root + "/regions/us-central1/subnetworks/open";
+        ok(root, subnet(root, "a", "open", "10.77.0.0/16"));
+        ok(root, peer(root, "a", "to-b", "b"));
+        ok(root, routeIn(root, "b", "inside", "10.77.1.0/24"));
+        ok(root, overlap(open, true));
+        ok(root, overlap(open, false));
+        ok(root, overlap(open, true));
+
+        ok(root, peer(root, "b", "to-a", "a"));
+        failsLater(root, overlap(open, false), "compute.subnetworks.patch", 400, "INVALID_USAGE",
+                "Subnetwork secondary ranges: 10.77.0.0/16 conflict with user created route.");
+        assertTrue(get(open).getBoolean("allowSubnetCidrRoutesOverlap"));
+        ok(root, given().delete(root + "/global/routes/inside"));
+        ok(root, routeIn(root, "b", "around", "10.76.0.0/14"));
+        ok(root, overlap(open, false));
+        assertFalse(get(open).getBoolean("allowSubnetCidrRoutesOverlap"));
+    }
+
+    private Response overlap(String subnet, boolean allowed) {
+        return given().contentType("application/json").body(Map.of("fingerprint", get(subnet).getString("fingerprint"),
+                "allowSubnetCidrRoutesOverlap", allowed)).patch(subnet);
     }
 
     @Test

@@ -143,6 +143,7 @@ Before changing resource lifecycles, parent deletion, concurrency, locking, or s
 | REST JSON | 27 services under `src/main/java/io/floci/gcp/services/`; of the gRPC services above, only Firestore and Cloud Bigtable have no JAX-RS controller | HTTP/1.1 or HTTP/2 | JAX-RS |
 | HTTP/protobuf | Datastore | HTTP/1.1 or HTTP/2 | JAX-RS, `application/x-protobuf` |
 | REST XML | GCS (object operations) | HTTP/1.1 or HTTP/2 | JAX-RS + `XmlBuilder` |
+| Docker Registry API | Artifact Registry (image push and pull) | HTTP/1.1 or HTTP/2 | Vert.x route (`DockerRegistryRoute`), streamed to a `registry:2` container |
 
 Sources of truth: classes extending `*Grpc.*ImplBase` or implementing `BindableService` for the gRPC row, `@Path`-annotated controllers for the HTTP rows. Update this table when you add or remove either.
 

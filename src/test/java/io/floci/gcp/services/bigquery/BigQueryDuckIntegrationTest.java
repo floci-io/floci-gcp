@@ -4381,6 +4381,67 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void aMergeFromAnAliasedUnnestOfStructsReadsItsFieldsLikeBigQuery() {
+        String table = "CREATE TEMP TABLE t (id INT64, v STRING); INSERT INTO t VALUES (1, 'a'); ";
+        String read = " SELECT STRING_AGG(FORMAT('%d%s', id, v) ORDER BY id) AS v FROM t";
+        String[][] rows = {
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'b' AS v), STRUCT(2, 'c')]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = u.v"
+                        + " WHEN NOT MATCHED THEN INSERT (id, v) VALUES (u.id, u.v);",
+                        "1b,2c"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS k, 'b' AS w), STRUCT(3, 'd')]) AS u ON t.id = k"
+                        + " WHEN MATCHED THEN UPDATE SET v = w WHEN NOT MATCHED THEN INSERT (id, v) VALUES (k, w);",
+                        "1b,3d"},
+                {"MERGE t USING UNNEST([STRUCT(2 AS id, 'c' AS v)]) AS u ON t.id = u.id"
+                        + " WHEN NOT MATCHED THEN INSERT (id, v) VALUES (id, v);", "1a,2c"},
+                {"MERGE t USING UNNEST([1, 3]) AS x ON t.id = x"
+                        + " WHEN MATCHED THEN UPDATE SET v = 'm' WHEN NOT MATCHED THEN INSERT (id, v) VALUES (x, 'n');",
+                        "1m,3n"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'b' AS v)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = TO_JSON_STRING(u);", "1{\"id\":1,\"v\":\"b\"}"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'b' AS v), STRUCT(2, 'c')]) AS u WITH OFFSET o ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = CONCAT(u.v, CAST(o AS STRING))"
+                        + " WHEN NOT MATCHED THEN INSERT (id, v) VALUES (u.id, CONCAT(u.v, CAST(o AS STRING)));",
+                        "1b0,2c1"},
+                // A field named like the alias: u.u is the field, u alone the whole element.
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = u.u;", "1z"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = TO_JSON_STRING(u);", "1{\"id\":1,\"u\":\"z\"}"},
+                // Output names after AS stay, and a comma inside a call or an array is not a SET.
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = TO_JSON_STRING(STRUCT(u.id AS u));", "1{\"u\":1}"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = (SELECT x.u FROM (SELECT 'q' AS u) x);", "1q"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v"
+                        + " = IF(TRUE, IF(u = STRUCT(1 AS id, 'z' AS u), 'y', 'n'), 'k');",
+                        "1y"},
+                {"MERGE t USING UNNEST([STRUCT(1 AS id, 'z' AS u)]) AS u ON t.id = u.id"
+                        + " WHEN MATCHED THEN UPDATE SET v = TO_JSON_STRING([FALSE, u = STRUCT(1 AS id, 'z' AS u)]);",
+                        "1[false,true]"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", table + row[0] + read, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+        // A target column named like the alias: SET u and INSERT (id, u) write the target's column.
+        query(Map.of("query", "CREATE TEMP TABLE c (id INT64, u STRING); INSERT INTO c VALUES (1, 'a');"
+                + " MERGE c USING UNNEST([STRUCT(1 AS id, 'z' AS u), STRUCT(2, 'y')]) AS u ON c.id = u.id"
+                + " WHEN MATCHED THEN UPDATE SET u = u.u WHEN NOT MATCHED THEN INSERT (id, u) VALUES (u.id, u.u);"
+                + " SELECT STRING_AGG(FORMAT('%d%s', id, u) ORDER BY id) AS v FROM c", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("1z,2y"));
+        query(Map.of("query", table + "MERGE t USING UNNEST([STRUCT(1 AS id)]) AS u ON t.id = u.id"
+                + " WHEN MATCHED THEN DELETE; SELECT COUNT(*) AS v FROM t",
+                "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("0"));
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

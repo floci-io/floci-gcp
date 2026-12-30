@@ -33,7 +33,7 @@ floci-gcp serves its emulated GCP APIs on a single port (`4588`) using real GCP 
 | [Service Networking](service-networking.md) | REST JSON | `/v1/services/{service}/connections` |
 | [Cloud DNS](cloud-dns.md) | REST JSON | `/dns/v1/projects/{project}/managedZones` |
 | [Cloud FTP](cloud-ftp.md) | REST JSON | `/{v1,v1alpha}/projects/{project}/locations/{location}/servers` |
-| [Artifact Registry](artifact-registry.md) | REST JSON | `/v1/projects/{project}/locations/{location}/repositories` |
+| [Artifact Registry](artifact-registry.md) | REST JSON, Docker Registry API | `/v1/projects/{project}/locations/{location}/repositories`, `/v2/{location}-docker.pkg.dev/{project}/{repository}/{image}` |
 | [Eventarc](eventarc.md) | REST JSON | `/v1/projects/{project}/locations/{location}/triggers` |
 | [Firebase Auth](firebase-auth.md) | REST JSON | `/identitytoolkit.googleapis.com/v1/accounts:*`, `/securetoken.googleapis.com/v1/token` |
 | [BigQuery](bigquery.md) | REST JSON | `/bigquery/v2/projects/{project}` |

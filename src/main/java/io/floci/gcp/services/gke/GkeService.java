@@ -80,9 +80,15 @@ public class GkeService implements ContainerTeardown, Resettable {
      * one, and the readiness poller's outcome) so a pass that read an older record never writes
      * over a deleted or recreated one. Never held across Docker calls. */
     private final Object lifecycleLock = new Object();
-    /** Keeps node reconciliation apart from the cluster delete, reset and shutdown that remove containers, so no
-     * agent starts for a cluster that is going away. One lock for all clusters. */
-    private final Object nodeLock = new Object();
+    /** One lock per cluster keeps its node reconciliation apart from the delete, reset and shutdown that remove its
+     * containers, so no agent starts for a cluster that is going away. Taken before {@link #lifecycleLock}. */
+    private final Map<String, Object> nodeLocks = new ConcurrentHashMap<>();
+    /** Apart from the poller: starting agents takes seconds, which would hold up the create operations. */
+    private final ScheduledExecutorService nodeReconciler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "gke-node-reconciler");
+        t.setDaemon(true);
+        return t;
+    });
     /** Create operations whose cluster has an unreadable {@code createTime}, already logged once. */
     private final Set<String> unreadableCreateTimes = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -152,8 +158,8 @@ public class GkeService implements ContainerTeardown, Resettable {
         refreshPersistedNodeVersionAggregates();
         if (!mock()) {
             poller.scheduleAtFixedRate(this::pollReadiness, 2, 3, TimeUnit.SECONDS);
-            // The first pass also starts the nodes of clusters persisted across a restart.
-            poller.scheduleWithFixedDelay(this::reconcileNodes, 2, 30, TimeUnit.SECONDS);
+            // The first pass also repairs the nodes of clusters whose containers kept running across a restart.
+            nodeReconciler.scheduleWithFixedDelay(this::reconcileNodes, 2, 30, TimeUnit.SECONDS);
         }
     }
 
@@ -245,6 +251,7 @@ public class GkeService implements ContainerTeardown, Resettable {
     public void stopManagedContainers() {
         // Not shutdownNow: an interrupted Docker call resets the client that the removal below needs.
         poller.shutdown();
+        nodeReconciler.shutdown();
         if (config.services().gke().keepRunningOnShutdown()) {
             LOG.info("Leaving the k3s containers of GKE clusters running");
             return;
@@ -262,8 +269,8 @@ public class GkeService implements ContainerTeardown, Resettable {
         if (mock()) {
             return;
         }
-        synchronized (nodeLock) {
-            for (StoredCluster cluster : clusterStore.scan(k -> true)) {
+        for (StoredCluster cluster : clusterStore.scan(k -> true)) {
+            synchronized (nodeLock(clusterKey(cluster.getProject(), cluster.getLocation(), cluster.getName()))) {
                 try {
                     clusterManager.stopCluster(cluster);
                 } catch (RuntimeException e) {
@@ -274,20 +281,29 @@ public class GkeService implements ContainerTeardown, Resettable {
         }
     }
 
+    private Object nodeLock(String clusterKey) {
+        return nodeLocks.computeIfAbsent(clusterKey, key -> new Object());
+    }
+
     @PreDestroy
     public void shutdown() {
         poller.shutdownNow();
+        nodeReconciler.shutdownNow();
     }
 
     /**
-     * Brings the k3s agents of every running cluster in line with its node pools. Runs on the poller thread, after
+     * Brings the k3s agents of every running cluster in line with its node pools. Runs on its own thread, after
      * each change and every 30 seconds, which replaces agents that stopped and retries failed starts and removals.
      */
     void reconcileNodes() {
         for (StoredCluster seen : clusterStore.scan(k -> true)) {
-            synchronized (nodeLock) {
+            if (nodeReconciler.isShutdown()) {
+                return;
+            }
+            String key = clusterKey(seen.getProject(), seen.getLocation(), seen.getName());
+            synchronized (nodeLock(key)) {
                 try {
-                    clusterStore.get(clusterKey(seen.getProject(), seen.getLocation(), seen.getName()))
+                    clusterStore.get(key)
                             .filter(cluster -> "RUNNING".equals(cluster.getStatus()))
                             .ifPresent(cluster -> clusterManager.reconcileAgents(cluster, listNodePools(
                                     cluster.getProject(), cluster.getLocation(), cluster.getName())));
@@ -300,8 +316,8 @@ public class GkeService implements ContainerTeardown, Resettable {
     }
 
     private void reconcileNodesSoon() {
-        if (!mock() && !poller.isShutdown()) {
-            poller.execute(this::reconcileNodes);
+        if (!mock() && !nodeReconciler.isShutdown()) {
+            nodeReconciler.execute(this::reconcileNodes);
         }
     }
 
@@ -434,7 +450,7 @@ public class GkeService implements ContainerTeardown, Resettable {
         String key = clusterKey(project, location, clusterId);
         StoredCluster cluster = clusterStore.get(key)
                 .orElseThrow(() -> GcpException.notFound("Not found: cluster " + clusterId));
-        synchronized (nodeLock) {
+        synchronized (nodeLock(key)) {
             if (!mock()) {
                 clusterManager.stopCluster(cluster);
             }

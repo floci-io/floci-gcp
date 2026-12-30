@@ -180,7 +180,9 @@ public class GkeClusterManager {
     }
 
     private void launchContainer(StoredCluster cluster, String image, String containerName, int hostPort) {
-        lifecycleManager.removeIfExists(containerName);
+        lifecycleManager.removeWithVolumes(containerName);
+        // Agents left by an earlier server of this name hold its token, and would never join this one.
+        listAgents(cluster).forEach(agent -> lifecycleManager.removeWithVolumes(agent.getId()));
 
         // A named Docker volume (not a host bind mount) for the k3s data dir: bind mounts to a
         // macOS host path make kine's unix socket chmod fail (EINVAL); named volumes live in the
@@ -430,19 +432,32 @@ public class GkeClusterManager {
     }
 
     private List<String> serverAddresses(StoredCluster cluster) {
+        return addresses(serverNetworks(cluster));
+    }
+
+    private static List<String> addresses(Map<String, ContainerNetwork> networks) {
+        return networks.values().stream()
+                .map(ContainerNetwork::getIpAddress)
+                .filter(address -> address != null && !address.isBlank())
+                .toList();
+    }
+
+    /** The networks of the server container, by name. Empty once it is gone. */
+    private Map<String, ContainerNetwork> serverNetworks(StoredCluster cluster) {
         if (cluster.getContainerId() == null) {
-            return List.of();
+            return Map.of();
         }
         try {
-            return lifecycleManager.getDockerClient().inspectContainerCmd(cluster.getContainerId()).exec()
-                    .getNetworkSettings().getNetworks().values().stream()
-                    .map(ContainerNetwork::getIpAddress)
-                    .filter(address -> address != null && !address.isBlank())
-                    .toList();
+            return networksOf(cluster.getContainerId());
         } catch (NotFoundException e) {
             LOG.debugv("The k3s container of cluster {0} is gone", cluster.getName());
-            return List.of();
+            return Map.of();
         }
+    }
+
+    private Map<String, ContainerNetwork> networksOf(String containerId) {
+        return lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec()
+                .getNetworkSettings().getNetworks();
     }
 
     private JsonNode kubectlJson(StoredCluster cluster, String... args) {
@@ -497,31 +512,38 @@ public class GkeClusterManager {
                 missing.put(nodeName(cluster, pool.getName(), index), pool);
             }
         }
-        Set<String> staleNodes = new LinkedHashSet<>();
+        List<Container> stale = new ArrayList<>();
         for (Container agent : listAgents(cluster)) {
-            String node = agent.getLabels().get(NODE_NAME_LABEL);
-            if (!"running".equals(agent.getState()) || missing.remove(node) == null) {
-                LOG.infov("Removing the {0} k3s agent of node {1} on cluster {2}",
-                        agent.getState(), node, cluster.getName());
-                lifecycleManager.removeWithVolumes(agent.getId());
-                staleNodes.add(node);
+            if (!"running".equals(agent.getState())
+                    || missing.remove(agent.getLabels().get(NODE_NAME_LABEL)) == null) {
+                stale.add(agent);
             }
         }
-        staleNodes.addAll(missing.keySet());
-        if (staleNodes.isEmpty()) {
+        if (stale.isEmpty() && missing.isEmpty()) {
             return;
         }
-        Optional<String> serverAddress = serverAddresses(cluster).stream().findFirst();
+        Map<String, ContainerNetwork> serverNetworks = serverNetworks(cluster);
+        Optional<String> serverAddress = addresses(serverNetworks).stream().findFirst();
         if (serverAddress.isEmpty()) {
             return;
         }
-        forgetNodes(cluster, staleNodes);
+        // The nodes go before the containers: a running agent does not register its node again, and when the
+        // deletion fails, the containers stay for the next pass to find.
+        Set<String> forgotten = new LinkedHashSet<>(missing.keySet());
+        stale.forEach(agent -> forgotten.add(agent.getLabels().get(NODE_NAME_LABEL)));
+        forgetNodes(cluster, forgotten);
+        for (Container agent : stale) {
+            LOG.infov("Removing the {0} k3s agent of node {1} on cluster {2}",
+                    agent.getState(), agent.getLabels().get(NODE_NAME_LABEL), cluster.getName());
+            lifecycleManager.removeWithVolumes(agent.getId());
+        }
         if (missing.isEmpty()) {
             return;
         }
         String token = runInNode(cluster, List.of("cat", K3S_NODE_TOKEN_PATH)).trim();
         String serverUrl = "https://" + serverAddress.get() + ":" + K3S_API_SERVER_PORT;
-        missing.forEach((node, pool) -> startAgent(cluster, node, agentCmd(pool, node, serverUrl, token)));
+        missing.forEach((node, pool) -> startAgent(
+                cluster, node, agentCmd(pool, node, serverUrl, token), serverNetworks.keySet()));
     }
 
     /**
@@ -538,8 +560,11 @@ public class GkeClusterManager {
         runInNode(cluster, command);
     }
 
-    /** A node that fails to start is logged and left to the next reconciliation. */
-    private void startAgent(StoredCluster cluster, String node, List<String> cmd) {
+    /**
+     * Starts an agent on the server's networks: Docker's default one, and the configured or detected one the server
+     * joined after it. A node that fails to start is logged and left to the next reconciliation.
+     */
+    private void startAgent(StoredCluster cluster, String node, List<String> cmd, Set<String> networks) {
         String containerName = serverContainerName(cluster) + "." + node;
         LOG.infov("Starting k3s agent container {0}", containerName);
         Map<String, String> labels = agentLabels(cluster);
@@ -551,7 +576,6 @@ public class GkeClusterManager {
                     .withName(containerName)
                     .withCmd(cmd)
                     .withLabels(labels)
-                    .withDockerNetwork(config.services().gke().dockerNetwork())
                     // The metadata redirect script resolves this name.
                     .withHostDockerInternalOnLinux()
                     .withPrivileged(true)
@@ -559,6 +583,12 @@ public class GkeClusterManager {
                     .build();
             containerId = lifecycleManager.create(spec);
             lifecycleManager.startCreated(containerId, spec);
+            Set<String> joined = networksOf(containerId).keySet();
+            for (String network : networks) {
+                if (!joined.contains(network)) {
+                    lifecycleManager.connectToNetwork(containerId, network);
+                }
+            }
         } catch (RuntimeException e) {
             LOG.warnv("Could not start k3s agent container {0}: {1}", containerName, e.getMessage());
             if (containerId != null) {

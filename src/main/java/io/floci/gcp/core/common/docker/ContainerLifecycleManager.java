@@ -144,23 +144,27 @@ public class ContainerLifecycleManager {
         LOG.infov("Started container {0}", containerId);
 
         if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
-            try {
-                dockerApi("connect container " + containerId + " to network " + spec.networkMode(), () -> {
-                    dockerClient().connectToNetworkCmd()
-                            .withContainerId(containerId)
-                            .withNetworkId(spec.networkMode())
-                            .exec();
-                    return null;
-                });
-                LOG.debugv("Connected container {0} to network {1}", containerId, spec.networkMode());
-            } catch (Exception e) {
-                LOG.warnv("Could not connect container {0} to network {1}: {2}",
-                        containerId, spec.networkMode(), e.getMessage());
-            }
+            connectToNetwork(containerId, spec.networkMode());
         }
 
         Map<Integer, EndpointInfo> endpoints = resolveEndpoints(containerId, spec);
         return new ContainerInfo(containerId, endpoints);
+    }
+
+    /** Attaches a container to one more network. A failure is logged, and the container keeps those it has. */
+    public void connectToNetwork(String containerId, String network) {
+        try {
+            dockerApi("connect container " + containerId + " to network " + network, () -> {
+                dockerClient().connectToNetworkCmd()
+                        .withContainerId(containerId)
+                        .withNetworkId(network)
+                        .exec();
+                return null;
+            });
+            LOG.debugv("Connected container {0} to network {1}", containerId, network);
+        } catch (Exception e) {
+            LOG.warnv("Could not connect container {0} to network {1}: {2}", containerId, network, e.getMessage());
+        }
     }
 
     public void stopAndRemove(String containerId, Closeable logStream) {

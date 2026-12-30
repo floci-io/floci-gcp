@@ -50,7 +50,7 @@ class GkeClusterManagerPortTest {
 
     @Test
     void failedStartReleasesTheHostPort() {
-        doThrow(new RuntimeException("docker unavailable")).when(lifecycleManager).removeIfExists(anyString());
+        doThrow(new RuntimeException("docker unavailable")).when(lifecycleManager).removeWithVolumes(anyString());
         StoredCluster cluster = cluster();
 
         assertThrows(RuntimeException.class, () -> manager().startCluster(cluster));

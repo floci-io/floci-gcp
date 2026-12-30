@@ -236,7 +236,8 @@ spreads pods across nodes as on GKE. The server is a node too, and runs pods.
   a regional cluster does not multiply it by zones, as GKE does. `SetNodePoolSize` adds or removes
   nodes.
 - Nodes are reconciled after every change and every 30 seconds, so one that fails to start or stops
-  is replaced. The pool reports `RUNNING` meanwhile.
+  is replaced. The cluster and pool report `RUNNING`, and their operations `DONE`, without waiting
+  for the nodes, which join some seconds later.
 - Nodes are named `gke-<cluster>-<pool>-<index>`, cut to 63 characters with a hash suffix. They have
   the [`cloud.google.com/gke-nodepool` label](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-pools#deploy)
   that workloads select a pool by, and the pool's `nodeConfig.labels` and `nodeConfig.taints`.

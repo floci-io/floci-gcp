@@ -33,10 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -105,6 +107,11 @@ class GkeServiceTest {
         service.clear();
 
         verify(clusterManager).stopCluster(any());
+
+        when(gkeConfig.keepRunningOnShutdown()).thenReturn(false);
+        service.stopManagedContainers();
+
+        verify(clusterManager, times(2)).stopCluster(any());
     }
 
     @Test
@@ -121,12 +128,15 @@ class GkeServiceTest {
     @Test
     void deletingAClusterWaitsForItsNodeReconciliationAndLaterPassesSkipIt() throws Exception {
         service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "other"));
         when(gkeConfig.mock()).thenReturn(false);
         CountDownLatch reconciling = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
         doAnswer(inv -> {
-            reconciling.countDown();
-            assertTrue(finish.await(10, TimeUnit.SECONDS));
+            if ("my-cluster".equals(inv.<StoredCluster>getArgument(0).getName())) {
+                reconciling.countDown();
+                assertTrue(finish.await(10, TimeUnit.SECONDS));
+            }
             return null;
         }).when(clusterManager).reconcileAgents(any(), any());
         Thread reconcile = new Thread(service::reconcileNodes);
@@ -139,13 +149,16 @@ class GkeServiceTest {
         }
 
         verify(clusterManager, never()).stopCluster(any());
+        // The lock is per cluster: another one is deleted while my-cluster reconciles.
+        service.deleteCluster(PROJECT, LOCATION, "other");
         finish.countDown();
         reconcile.join();
         delete.join();
 
-        verify(clusterManager).stopCluster(any());
+        verify(clusterManager, times(2)).stopCluster(any());
+        clearInvocations(clusterManager);
         service.reconcileNodes();
-        verify(clusterManager).reconcileAgents(any(), any());
+        verify(clusterManager, never()).reconcileAgents(any(), any());
     }
 
     @Test

@@ -16,6 +16,7 @@ import io.floci.gcp.services.gke.model.StoredNodePool;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
@@ -27,8 +28,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -38,14 +42,17 @@ import static org.mockito.Mockito.when;
 class GkeClusterManagerNodeTest {
 
     private ContainerLifecycleManager lifecycleManager;
+    private DockerClient docker;
     private ContainerBuilder.Builder builder;
     private InspectContainerResponse server;
+    private EmulatorConfig config;
+    private DockerHostResolver dockerHostResolver;
     private GkeClusterManager manager;
 
     @BeforeEach
     void setUp() {
         lifecycleManager = mock(ContainerLifecycleManager.class);
-        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         server = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         when(docker.inspectContainerCmd("server").exec()).thenReturn(server);
@@ -55,10 +62,11 @@ class GkeClusterManagerNodeTest {
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(any())).thenReturn(builder);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        dockerHostResolver = mock(DockerHostResolver.class);
         manager = new GkeClusterManager(containerBuilder, lifecycleManager, mock(ContainerDetector.class),
-                new PortAllocator(), mock(DockerHostResolver.class), config);
+                new PortAllocator(), dockerHostResolver, config);
     }
 
     @Test
@@ -80,13 +88,38 @@ class GkeClusterManagerNodeTest {
 
         manager.reconcileAgents(cluster(), List.of(pool("a", 2)));
 
-        verify(lifecycleManager).removeWithVolumes("stopped");
-        verify(lifecycleManager).removeWithVolumes("extra");
-        verify(lifecycleManager, never()).removeWithVolumes("keep");
-        verify(lifecycleManager).exec("server", List.of(), List.of("kubectl", "delete", "--ignore-not-found",
+        // The nodes are deleted first, so a failure leaves the containers for the next pass.
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).exec("server", List.of(), List.of("kubectl", "delete", "--ignore-not-found",
                 "--namespace", "kube-system", "node/gke-c1-a-1", "secret/gke-c1-a-1.node-password.k3s",
                 "node/gke-c1-gone-0", "secret/gke-c1-gone-0.node-password.k3s"));
+        order.verify(lifecycleManager).removeWithVolumes("stopped");
+        order.verify(lifecycleManager).removeWithVolumes("extra");
+        verify(lifecycleManager, never()).removeWithVolumes("keep");
         verify(lifecycleManager).startCreated(any(), any());
+    }
+
+    @Test
+    void agentsJoinTheServersNetworksAndRedirectMetadataRequests() {
+        when(server.getNetworkSettings().getNetworks()).thenReturn(Map.of(
+                "bridge", new ContainerNetwork().withIpv4Address("172.17.0.10"),
+                "floci_default", new ContainerNetwork().withIpv4Address("172.20.0.10")));
+        when(lifecycleManager.create(any())).thenReturn("agent");
+        InspectContainerResponse agent = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(agent.getNetworkSettings().getNetworks()).thenReturn(Map.of("bridge", new ContainerNetwork()));
+        when(docker.inspectContainerCmd("agent").exec()).thenReturn(agent);
+        when(config.services().compute().enabled()).thenReturn(true);
+        when(config.services().compute().metadataServer().enabled()).thenReturn(true);
+        when(dockerHostResolver.resolve()).thenReturn("host.docker.internal");
+        StoredCluster cluster = cluster();
+        cluster.setExtraConfig(Map.of("workloadIdentityConfig", Map.of("workloadPool", "p1.svc.id.goog")));
+
+        manager.reconcileAgents(cluster, List.of(pool("a", 1)));
+
+        verify(lifecycleManager).connectToNetwork("agent", "floci_default");
+        verify(lifecycleManager, never()).connectToNetwork("agent", "bridge");
+        verify(lifecycleManager).exec(eq("agent"), anyList(),
+                argThat(command -> command.contains("redirect-metadata")));
     }
 
     @Test
@@ -116,8 +149,9 @@ class GkeClusterManagerNodeTest {
 
         manager.stopCluster(cluster());
 
-        verify(lifecycleManager).removeWithVolumes("agent-1");
-        verify(lifecycleManager).removeWithVolumes("server");
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).removeWithVolumes("agent-1");
+        order.verify(lifecycleManager).removeWithVolumes("server");
     }
 
     @Test

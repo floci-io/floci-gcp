@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -121,8 +122,22 @@ class DockerRegistryTest {
         assertEquals(Optional.of("sha256:a"), registry.manifestDigest(url, "p1/app/web", "v1"));
         assertEquals(Optional.empty(), registry.manifestDigest(url, "p1/app/web", "new"));
         // Not knowing is not the same as a new tag.
-        assertEquals("UNAVAILABLE", assertThrows(GcpException.class,
-                () -> registry.manifestDigest(url, "p1/app/web", "broken")).getGcpStatus());
+        for (String unknown : List.of("broken", "undigested")) {
+            assertEquals("UNAVAILABLE", assertThrows(GcpException.class,
+                    () -> registry.manifestDigest(url, "p1/app/web", unknown)).getGcpStatus());
+        }
+    }
+
+    @Test
+    void aRegistryThatIsStoppingGetsNoMoreRequests() {
+        registry.ensureReady();
+        List<GcpException> refused = new ArrayList<>();
+        doAnswer(call -> refused.add(assertThrows(GcpException.class, registry::ensureReady)))
+                .when(docker).stopAndRemove("id", null);
+
+        registry.stopManagedContainers();
+
+        assertEquals("UNAVAILABLE", refused.getFirst().getGcpStatus());
     }
 
     @Test
@@ -295,8 +310,10 @@ class DockerRegistryTest {
                 exchange.getResponseBody().write(answer);
             } else if (exchange.getRequestMethod().equals("HEAD")) {
                 String tag = exchange.getRequestURI().getPath().replaceFirst(".*/", "");
-                exchange.getResponseHeaders().add("Docker-Content-Digest", "sha256:a");
-                exchange.sendResponseHeaders(tag.equals("v1") ? 200 : tag.equals("new") ? 404 : 500, -1);
+                if (!tag.equals("undigested")) {
+                    exchange.getResponseHeaders().add("Docker-Content-Digest", "sha256:a");
+                }
+                exchange.sendResponseHeaders(tag.equals("new") ? 404 : tag.equals("broken") ? 500 : 200, -1);
             } else {
                 pings.incrementAndGet();
                 exchange.sendResponseHeaders(missedAnswers.getAndDecrement() > 0 ? 503 : 200, -1);

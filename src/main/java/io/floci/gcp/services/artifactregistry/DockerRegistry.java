@@ -149,7 +149,9 @@ public class DockerRegistry implements ContainerTeardown {
                 .header("Accept", MANIFEST_TYPES)
                 .method("HEAD", HttpRequest.BodyPublishers.noBody()), HttpResponse.BodyHandlers.discarding());
         return switch (answer.statusCode()) {
-            case 200 -> answer.headers().firstValue("Docker-Content-Digest");
+            // Without a digest, the tag must not look like a new one.
+            case 200 -> Optional.of(answer.headers().firstValue("Docker-Content-Digest").orElseThrow(
+                    () -> GcpException.unavailable("The registry container named no digest for the tag " + tag)));
             case 404 -> Optional.empty();
             default -> throw GcpException.unavailable("The registry container answered " + answer.statusCode()
                     + " for the tag " + tag);
@@ -268,13 +270,13 @@ public class DockerRegistry implements ContainerTeardown {
     @Override
     public synchronized void stopManagedContainers() {
         stopped = true;
+        lastAnswer = null;
         if (containerId == null) {
             return;
         }
         lifecycleManager.stopAndRemove(containerId, null);
         containerId = null;
         url = null;
-        lastAnswer = null;
         if (ContainerStorageHelper.isNamedVolumeMode(config) && isMemoryMode()) {
             lifecycleManager.removeVolume(volumeName());
         }

@@ -195,6 +195,7 @@ class DockerRegistryRouteTest {
     void aLayerTheRegistryBreaksOffIsNotTakenForAWholeOne() {
         IOException broken = assertThrows(IOException.class, () -> send("GET", IMAGE + "blobs/sha256:broken", null));
         assertFalse(broken instanceof HttpTimeoutException, "the client was left waiting");
+        verify(registry).distrustLastAnswer();
     }
 
     @Test

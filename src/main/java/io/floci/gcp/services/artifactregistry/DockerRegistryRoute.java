@@ -194,10 +194,7 @@ public class DockerRegistryRoute {
                         .setPort(registryUrl.getPort())
                         .setURI("/v2/" + stored.name() + "/" + operation + query))
                 .onSuccess(upstream -> forward(ctx, image, operation, stored, upstream))
-                .onFailure(failure -> {
-                    registry.distrustLastAnswer();
-                    fail(ctx, failure);
-                });
+                .onFailure(failure -> fail(ctx, failure));
     }
 
     private void forward(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored,
@@ -243,8 +240,8 @@ public class DockerRegistryRoute {
     }
 
     /** Passes on the registry's answer, with the name the client used in place of the stored one. */
-    private static void answer(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored,
-                               HttpClientResponse upstream) {
+    private void answer(RoutingContext ctx, DockerImagePath image, String operation, StoredImage stored,
+                        HttpClientResponse upstream) {
         HttpServerResponse response = ctx.response().setStatusCode(upstream.statusCode());
         upstream.headers().forEach((name, value) -> {
             String header = name.toLowerCase(Locale.ROOT);
@@ -261,11 +258,14 @@ public class DockerRegistryRoute {
                             body.toString().replace('"' + stored.name() + '"', '"' + image.name() + '"')))
                     .onFailure(failure -> fail(ctx, failure));
         } else {
-            upstream.pipe().endOnFailure(false).to(response).onFailure(failure -> response.reset());
+            upstream.pipe().endOnFailure(false).to(response).onFailure(failure -> {
+                registry.distrustLastAnswer();
+                response.reset();
+            });
         }
     }
 
-    private static void fail(RoutingContext ctx, Throwable failure) {
+    private void fail(RoutingContext ctx, Throwable failure) {
         if (failure instanceof GcpException known) {
             String code = switch (known.getHttpStatus()) {
                 case 400 -> "MANIFEST_INVALID";
@@ -276,6 +276,7 @@ public class DockerRegistryRoute {
             error(ctx, known.getHttpStatus(), code, known.getMessage());
             return;
         }
+        registry.distrustLastAnswer();
         if (ctx.response().closed()) {
             LOG.debugf(failure, "Client left during %s %s", ctx.request().method(), ctx.request().path());
             return;

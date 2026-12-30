@@ -42,6 +42,9 @@ import java.util.Set;
  * incoming connection. gRPC keeps working on both: plaintext h2c opens with the
  * HTTP/2 preface and reaches the HTTP backend, while gRPC over TLS opens with a
  * ClientHello and reaches the HTTPS backend, where ALPN negotiates {@code h2}.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 public class TlsConfigSource implements ConfigSource {
 

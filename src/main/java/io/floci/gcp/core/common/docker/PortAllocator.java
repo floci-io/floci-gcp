@@ -17,6 +17,9 @@ import java.util.concurrent.ConcurrentSkipListSet;
  * Allocates host ports from a configured range for callers that must know the port before the container
  * starts (GKE's k3s API server). A binding that only needs some free port uses a dynamic port instead
  * ({@code ContainerBuilder.Builder#withDynamicPort}), which leaves the choice to the Docker daemon.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci-gcp/issues/1101">#1101</a>.
  */
 @ApplicationScoped
 public class PortAllocator {

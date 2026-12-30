@@ -15,6 +15,10 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.time.Duration;
 
+/**
+ * Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
+ */
 @ApplicationScoped
 public class DockerClientProducer implements DockerClients {
 

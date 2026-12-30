@@ -12271,7 +12271,19 @@ final class SqlDialectTranslator {
     private void typeIntegerLiterals() {
         Set<Token> analyzed = Collections.newSetFromMap(new IdentityHashMap<>());
         for (int i = 0; i < tokens.size(); i++) {
-            if (integerValue(tokens.get(i)) == null || analyzed.contains(tokens.get(i))) {
+            BigInteger value = integerValue(tokens.get(i));
+            if (value != null && value.bitLength() >= Long.SIZE
+                    && !tokens.get(i).text.toLowerCase(Locale.ROOT).startsWith("0x")) {
+                int sign = signedStart(i);
+                boolean negated = sign != i && tokens.get(sign).isPunct("-");
+                if (!negated || !value.equals(BigInteger.ONE.shiftLeft(Long.SIZE - 1))) {
+                    // A literal outside INT64 is refused as written; the lexer checks hexadecimal ones.
+                    throw invalidQuery("Invalid integer literal: " + (negated ? "-" : "") + tokens.get(i).text);
+                }
+                // -9223372036854775808 is a BIGINT wherever it stands, so negating it again overflows as in BigQuery.
+                typeAsBigint(i);
+            }
+            if (value == null || analyzed.contains(tokens.get(i))) {
                 continue;
             }
             int[] group = literalGroup(i);
@@ -12777,10 +12789,14 @@ final class SqlDialectTranslator {
                 || COMPARISON_OPERATORS.contains(token.text));
     }
 
-    /** Whether the token at {@code end} can close an operand, so that a sign after it is binary. */
+    /**
+     * Whether the token at {@code end} can close an operand, so that a sign after it is binary: a value, a name, a
+     * closing bracket, or a reserved word that is a value or closes one (NULL, TRUE, FALSE, END).
+     */
     private boolean endsOperand(int end) {
         Token token = tokens.get(end);
-        return token.kind == Kind.NUMBER || token.kind == Kind.STRING || token.kind == Kind.NAMED_PARAM
+        return token.isKeyword("NULL") || token.isKeyword("TRUE") || token.isKeyword("FALSE") || token.isKeyword("END")
+                || token.kind == Kind.NUMBER || token.kind == Kind.STRING || token.kind == Kind.NAMED_PARAM
                 || token.kind == Kind.POSITIONAL_PARAM || token.kind == Kind.QIDENT || token.isPunct(")")
                 || token.isPunct("]") || token.kind == Kind.IDENT && !NON_ALIAS_KEYWORDS.contains(token.upper());
     }

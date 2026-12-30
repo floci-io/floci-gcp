@@ -1405,6 +1405,8 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             "Column \"?(?<column>[^\"]+)\"? cannot occur in both EXCLUDE and REPLACE list");
     private static final Pattern EMPTY_STAR_PROJECTION = Pattern.compile(
             "SELECT list is empty after resolving \\* expressions");
+    /** DuckDB's negation of the smallest BIGINT, the only INT64 whose negation overflows. */
+    private static final Pattern NEGATION_OVERFLOW = Pattern.compile("Overflow in negation of numeric value");
     private static final Pattern UNKNOWN_NAME = Pattern.compile(
             "Binder Error: Referenced (?:column|table) \"(?<name>[^\"]+)\" (?:was )?not found");
 
@@ -1436,6 +1438,9 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         }
         if (EMPTY_STAR_PROJECTION.matcher(message).find()) {
             return "SELECT .* expands to zero columns after applying EXCEPT";
+        }
+        if (NEGATION_OVERFLOW.matcher(message).find()) {
+            return "int64 overflow: --9223372036854775808";
         }
         Matcher unknown = UNKNOWN_NAME.matcher(message);
         if (unknown.find() && !unknown.group("name").startsWith("_floci_")) {

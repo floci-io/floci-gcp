@@ -4442,6 +4442,38 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void negatingTheInt64MinimumOverflowsLikeBigQuery() {
+        for (String sql : new String[] {
+                "SELECT -(-9223372036854775808) AS v",
+                "SELECT -(-0x8000000000000000) AS v",
+                "SELECT -x AS v FROM (SELECT -9223372036854775808 AS x)"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("int64 overflow: --9223372036854775808"));
+        }
+        for (String sql : new String[] {"SELECT -9223372036854775808 AS v", "SELECT -0x8000000000000000 AS v",
+                "SELECT -(-9223372036854775807) AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("schema.fields[0].type", equalTo("INTEGER"));
+        }
+        // A literal outside INT64 is refused as written, also after NULL or END, where the minus subtracts.
+        String[][] invalid = {
+                {"SELECT NULL - 9223372036854775808 AS v", "9223372036854775808"},
+                {"SELECT CASE WHEN TRUE THEN 1 END - 9223372036854775808 AS v", "9223372036854775808"},
+                {"SELECT 1 - 9223372036854775808 AS v", "9223372036854775808"},
+                {"SELECT 99999999999999999999 AS v", "99999999999999999999"},
+                {"SELECT -9223372036854775809 AS v", "-9223372036854775809"},
+        };
+        for (String[] row : invalid) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(400)
+                    .body("error.message", equalTo("Invalid integer literal: " + row[1]));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

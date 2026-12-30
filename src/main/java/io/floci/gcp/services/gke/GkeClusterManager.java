@@ -79,6 +79,8 @@ public class GkeClusterManager {
     private static final String K3S_NODE_TOKEN_PATH = "/var/lib/rancher/k3s/server/node-token";
     /** The container label that holds the Kubernetes node name of an agent. */
     static final String NODE_NAME_LABEL = FlociLabels.key("node-name");
+    /** The container label that holds the flags an agent took from its node pool. */
+    static final String NODE_CONFIG_LABEL = FlociLabels.key("node-config");
     /** A Kubernetes node name is a DNS label. */
     private static final int NODE_NAME_MAX_LENGTH = 63;
 
@@ -421,6 +423,10 @@ public class GkeClusterManager {
 
     /** The container of the cluster's node, server or agent, that has the address. */
     private Optional<String> nodeAt(StoredCluster cluster, String address) {
+        if (cluster.getContainerId() == null) {
+            // A mock or failed cluster has no nodes, and may have no Docker to ask.
+            return Optional.empty();
+        }
         if (serverAddresses(cluster).contains(address)) {
             return Optional.of(cluster.getContainerId());
         }
@@ -433,6 +439,17 @@ public class GkeClusterManager {
 
     private List<String> serverAddresses(StoredCluster cluster) {
         return addresses(serverNetworks(cluster));
+    }
+
+    /**
+     * The address agents join the server at: on Docker's default network when it has one, which the server was on
+     * when k3s made its certificate.
+     */
+    private static Optional<String> joinAddress(Map<String, ContainerNetwork> networks) {
+        return Optional.ofNullable(networks.get("bridge"))
+                .map(ContainerNetwork::getIpAddress)
+                .filter(address -> !address.isBlank())
+                .or(() -> addresses(networks).stream().findFirst());
     }
 
     private static List<String> addresses(Map<String, ContainerNetwork> networks) {
@@ -502,8 +519,8 @@ public class GkeClusterManager {
 
     /**
      * Brings the cluster's agent containers in line with its node pools: one running agent per pool node. Agents
-     * that stopped, or that no pool asks for, are removed with their Kubernetes nodes, and the missing ones start.
-     * Nothing starts while the k3s server is not running.
+     * that stopped, that no pool asks for, or whose pool has other labels or taints now are removed with their
+     * Kubernetes nodes, and the missing ones start. Nothing starts while the k3s server is not running.
      */
     void reconcileAgents(StoredCluster cluster, List<StoredNodePool> pools) {
         Map<String, StoredNodePool> missing = new LinkedHashMap<>();
@@ -514,8 +531,12 @@ public class GkeClusterManager {
         }
         List<Container> stale = new ArrayList<>();
         for (Container agent : listAgents(cluster)) {
-            if (!"running".equals(agent.getState())
-                    || missing.remove(agent.getLabels().get(NODE_NAME_LABEL)) == null) {
+            String node = agent.getLabels().get(NODE_NAME_LABEL);
+            StoredNodePool pool = missing.get(node);
+            if ("running".equals(agent.getState()) && pool != null
+                    && nodeConfig(pool).equals(agent.getLabels().get(NODE_CONFIG_LABEL))) {
+                missing.remove(node);
+            } else {
                 stale.add(agent);
             }
         }
@@ -523,7 +544,7 @@ public class GkeClusterManager {
             return;
         }
         Map<String, ContainerNetwork> serverNetworks = serverNetworks(cluster);
-        Optional<String> serverAddress = addresses(serverNetworks).stream().findFirst();
+        Optional<String> serverAddress = joinAddress(serverNetworks);
         if (serverAddress.isEmpty()) {
             return;
         }
@@ -542,8 +563,10 @@ public class GkeClusterManager {
         }
         String token = runInNode(cluster, List.of("cat", K3S_NODE_TOKEN_PATH)).trim();
         String serverUrl = "https://" + serverAddress.get() + ":" + K3S_API_SERVER_PORT;
+        // ponytail: starts every missing agent before a waiting delete or shutdown gets the cluster's lock, about
+        // 0.3 s each. Check for one between starts if pools grow to dozens of nodes.
         missing.forEach((node, pool) -> startAgent(
-                cluster, node, agentCmd(pool, node, serverUrl, token), serverNetworks.keySet()));
+                cluster, node, pool, agentCmd(pool, node, serverUrl, token), serverNetworks.keySet()));
     }
 
     /**
@@ -564,11 +587,13 @@ public class GkeClusterManager {
      * Starts an agent on the server's networks: Docker's default one, and the configured or detected one the server
      * joined after it. A node that fails to start is logged and left to the next reconciliation.
      */
-    private void startAgent(StoredCluster cluster, String node, List<String> cmd, Set<String> networks) {
+    private void startAgent(StoredCluster cluster, String node, StoredNodePool pool, List<String> cmd,
+                            Set<String> networks) {
         String containerName = serverContainerName(cluster) + "." + node;
         LOG.infov("Starting k3s agent container {0}", containerName);
         Map<String, String> labels = agentLabels(cluster);
         labels.put(NODE_NAME_LABEL, node);
+        labels.put(NODE_CONFIG_LABEL, nodeConfig(pool));
         String containerId = null;
         try {
             lifecycleManager.removeWithVolumes(containerName);
@@ -603,12 +628,22 @@ public class GkeClusterManager {
 
     static List<String> agentCmd(StoredNodePool pool, String node, String serverUrl, String token) {
         List<String> cmd = new ArrayList<>(List.of(
-                "agent", "--server", serverUrl, "--token", token, "--node-name", node,
-                // The label GKE puts on every node, which workloads select a pool by.
-                "--node-label=cloud.google.com/gke-nodepool=" + pool.getName()));
+                "agent", "--server", serverUrl, "--token", token, "--node-name", node));
+        cmd.addAll(poolFlags(pool));
+        return cmd;
+    }
+
+    private static String nodeConfig(StoredNodePool pool) {
+        return String.join(" ", poolFlags(pool));
+    }
+
+    /** The k3s flags for the labels and taints of a pool's nodes. */
+    private static List<String> poolFlags(StoredNodePool pool) {
+        // The first is the label GKE puts on every node, which workloads select a pool by.
+        List<String> flags = new ArrayList<>(List.of("--node-label=cloud.google.com/gke-nodepool=" + pool.getName()));
         Map<String, Object> nodeConfig = pool.getConfig() == null ? Map.of() : pool.getConfig();
         if (nodeConfig.get("labels") instanceof Map<?, ?> labels) {
-            labels.forEach((key, value) -> cmd.add("--node-label=" + key + "=" + value));
+            labels.forEach((key, value) -> flags.add("--node-label=" + key + "=" + value));
         }
         if (nodeConfig.get("taints") instanceof List<?> taints) {
             for (Object entry : taints) {
@@ -616,13 +651,13 @@ public class GkeClusterManager {
                     String effect = taintEffect(taint.get("effect"));
                     if (effect != null) {
                         // An empty value is left out of the JSON.
-                        cmd.add("--node-taint=" + taint.get("key") + "="
+                        flags.add("--node-taint=" + taint.get("key") + "="
                                 + Objects.toString(taint.get("value"), "") + ":" + effect);
                     }
                 }
             }
         }
-        return cmd;
+        return flags;
     }
 
     /**

@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -99,6 +100,9 @@ class GkeServiceTest {
         service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
         when(gkeConfig.mock()).thenReturn(false);
         when(gkeConfig.keepRunningOnShutdown()).thenReturn(true);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(config.storage()).thenReturn(storage);
+        when(storage.mode()).thenReturn("memory");
 
         service.stopManagedContainers();
 
@@ -109,9 +113,63 @@ class GkeServiceTest {
         verify(clusterManager).stopCluster(any());
 
         when(gkeConfig.keepRunningOnShutdown()).thenReturn(false);
+        when(storage.mode()).thenReturn("persistent");
+        service.stopManagedContainers();
+
+        verify(clusterManager).stopCluster(any());
+
+        when(storage.mode()).thenReturn("memory");
         service.stopManagedContainers();
 
         verify(clusterManager, times(2)).stopCluster(any());
+    }
+
+    @Test
+    void aResetWaitsForTheNodeReconciliationOfTheCluster() throws Exception {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        when(gkeConfig.mock()).thenReturn(false);
+        CountDownLatch reconciling = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        doAnswer(inv -> {
+            reconciling.countDown();
+            assertTrue(finish.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(clusterManager).reconcileAgents(any(), any());
+        Thread reconcile = new Thread(service::reconcileNodes);
+        reconcile.start();
+        assertTrue(reconciling.await(10, TimeUnit.SECONDS));
+        Thread reset = new Thread(service::clear);
+        reset.start();
+        while (reset.isAlive() && reset.getState() != Thread.State.BLOCKED) {
+            Thread.onSpinWait();
+        }
+
+        verify(clusterManager, never()).stopCluster(any());
+        finish.countDown();
+        reconcile.join();
+        reset.join();
+
+        verify(clusterManager).stopCluster(any());
+    }
+
+    @Test
+    void onlyRunningClustersAreReconciled() {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+        clusterStore.get("projects/" + PROJECT + "/locations/" + LOCATION + "/clusters/my-cluster").orElseThrow()
+                .setStatus("PROVISIONING");
+
+        service.reconcileNodes();
+
+        verify(clusterManager, never()).reconcileAgents(any(), any());
+    }
+
+    @Test
+    void aResizeWithoutANodeCountIsAResizeToZero() {
+        service.createCluster(PROJECT, LOCATION, Map.of("name", "my-cluster"));
+
+        service.setNodePoolSize(PROJECT, LOCATION, "my-cluster", "default-pool", Map.of());
+
+        assertEquals(0, service.getNodePool(PROJECT, LOCATION, "my-cluster", "default-pool").getInitialNodeCount());
     }
 
     @Test

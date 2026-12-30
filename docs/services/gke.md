@@ -233,7 +233,7 @@ cluster's server, so a required `podAntiAffinity` on `kubernetes.io/hostname`, f
 spreads pods across nodes as on GKE. The server is a node too, and runs pods.
 
 - A pool's `initialNodeCount` (default 3) is its number of nodes, whatever the cluster's location:
-  a regional cluster does not multiply it by zones, as GKE does. `SetNodePoolSize` adds or removes
+  unlike GKE, a regional cluster does not multiply it by zones. `SetNodePoolSize` adds or removes
   nodes.
 - Nodes are reconciled after every change and every 30 seconds, so one that fails to start or stops
   is replaced. The cluster and pool report `RUNNING`, and their operations `DONE`, without waiting
@@ -241,8 +241,10 @@ spreads pods across nodes as on GKE. The server is a node too, and runs pods.
 - Nodes are named `gke-<cluster>-<pool>-<index>`, cut to 63 characters with a hash suffix. They have
   the [`cloud.google.com/gke-nodepool` label](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-pools#deploy)
   that workloads select a pool by, and the pool's `nodeConfig.labels` and `nodeConfig.taints`.
-- Deleting a pool or a cluster, or resetting floci-gcp's state, removes the containers. So does
-  stopping floci-gcp, unless `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true`.
+- Deleting a pool or a cluster, or resetting floci-gcp's state, removes the containers. Stopping
+  floci-gcp removes them with `memory` storage, unless
+  `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true`. With the other storage modes they keep
+  running, as the clusters are still there after a restart.
 - Each node is a privileged container that runs a kubelet, so size pools to the Docker host. If
   nodes fail with `too many open files`, raise the inotify limits
   [as kind documents](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files).

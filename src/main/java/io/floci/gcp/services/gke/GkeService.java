@@ -245,14 +245,15 @@ public class GkeService implements ContainerTeardown, Resettable {
         }
     }
 
-    /** Removes the containers of every cluster, unless they are to keep running. Runs during the shutdown event,
-     * before bean destruction takes away the executor that Docker calls run on. */
+    /** Removes the containers of every cluster when the records go with the process, unless they are to keep
+     * running. Runs during the shutdown event, before bean destruction takes away the executor of Docker calls. */
     @Override
     public void stopManagedContainers() {
         // Not shutdownNow: an interrupted Docker call resets the client that the removal below needs.
         poller.shutdown();
         nodeReconciler.shutdown();
-        if (config.services().gke().keepRunningOnShutdown()) {
+        // Clusters that outlive a restart keep their containers: nothing would start them again.
+        if (config.services().gke().keepRunningOnShutdown() || !"memory".equals(config.storage().mode())) {
             LOG.info("Leaving the k3s containers of GKE clusters running");
             return;
         }
@@ -857,7 +858,10 @@ public class GkeService implements ContainerTeardown, Resettable {
                                            String nodePoolId, Map<String, Object> body) {
         StoredNodePool pool = requireNodePool(project, location, clusterId, nodePoolId);
         Object nodeCount = body == null ? null : body.get("nodeCount");
-        if (nodeCount instanceof Number n) {
+        if (nodeCount == null) {
+            // Proto3 JSON leaves a zero out, so a resize to 0 arrives without a count.
+            pool.setInitialNodeCount(0);
+        } else if (nodeCount instanceof Number n) {
             pool.setInitialNodeCount(n.intValue());
         }
         pool.setEtag(newFingerprint());

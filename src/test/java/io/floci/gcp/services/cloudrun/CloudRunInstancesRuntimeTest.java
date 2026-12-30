@@ -1,7 +1,10 @@
 package io.floci.gcp.services.cloudrun;
 
+import com.google.cloud.run.v2.Container;
+import com.google.cloud.run.v2.Instance;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeInstance;
@@ -87,6 +90,24 @@ class CloudRunInstancesRuntimeTest {
         assertFalse(Files.exists(root));
         assertTrue(runtimeStore.get(INSTANCE).isEmpty());
         assertTrue(runtimeStore.get(REVISION).isPresent());
+    }
+
+    @Test
+    void aStartWhoseImageIsMissingRemovesItsVolumes() {
+        CloudRunRuntimeVolumeMount mount =
+                new CloudRunRuntimeVolumeMount("bucket", "", "inst-volume", null, null, "/data", true);
+        CloudRunRuntimeService runtimeService = mock(CloudRunRuntimeService.class);
+        when(runtimeService.prepareGcsVolumeMounts(eq(INSTANCE), any(), any())).thenReturn(List.of(mount));
+        when(runtimeService.buildWorkloadSpec(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(GcpException.notFound("Image 'missing' not found."));
+        CloudRunInstancesRuntime runtime = new CloudRunInstancesRuntime(runtimeService, lifecycleManager,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        Instance instance = Instance.newBuilder().setName(INSTANCE)
+                .addContainers(Container.newBuilder().setImage("missing")).build();
+
+        assertThrows(GcpException.class, () -> runtime.start("p1", "us-central1", instance, "http://inst"));
+
+        verify(runtimeService).releaseGcsVolumeMounts(List.of(mount));
     }
 
     @Test

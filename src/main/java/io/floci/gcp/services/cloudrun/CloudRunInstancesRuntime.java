@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -28,6 +29,8 @@ public class CloudRunInstancesRuntime {
 
     private static final Logger LOG = Logger.getLogger(CloudRunInstancesRuntime.class);
     private static final Pattern INSTANCE_KEY = Pattern.compile("projects/[^/]+/locations/[^/]+/instances/[^/]+");
+    private static final Pattern LOCAL_ARTIFACT_REGISTRY_IMAGE =
+            Pattern.compile("localhost:\\d+/([a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:.+)");
 
     private final CloudRunRuntimeService runtimeService;
     private final ContainerLifecycleManager lifecycleManager;
@@ -58,12 +61,12 @@ public class CloudRunInstancesRuntime {
         String name = instance.getName();
         List<CloudRunRuntimeVolumeMount> mounts =
                 runtimeService.prepareGcsVolumeMounts(name, instance.getVolumesList(), container);
-        ContainerSpec spec = runtimeService.buildWorkloadSpec(project, location, name, containerName(instance),
-                container, Map.of("PORT", Integer.toString(port)), port, mounts);
 
         String containerId = null;
         CloudRunRuntimeInstance starting = null;
         try {
+            ContainerSpec spec = runtimeService.buildWorkloadSpec(project, location, name, containerName(instance),
+                    container, Map.of("PORT", Integer.toString(port)), port, mounts);
             long importStart = System.nanoTime();
             ContainerLifecycleManager.ContainerInfo info = lifecycleManager.createAndStart(spec);
             Duration imageImport = Duration.ofNanos(System.nanoTime() - importStart);
@@ -174,6 +177,10 @@ public class CloudRunInstancesRuntime {
     }
 
     private String imageDigest(String image) {
+        Matcher local = LOCAL_ARTIFACT_REGISTRY_IMAGE.matcher(image);
+        if (local.matches()) {
+            return local.group(1);
+        }
         try {
             InspectImageResponse inspect = lifecycleManager.runDockerApi("inspect image " + image,
                     () -> lifecycleManager.getDockerClient().inspectImageCmd(image).exec());

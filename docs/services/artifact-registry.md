@@ -117,7 +117,8 @@ provider "google" {
 - Only repositories and Docker images are served: not packages, versions, tags, files, rules, attachments, or
   project settings, and not the gRPC API. For a Google client library, choose its REST transport.
 - Images cannot be deleted one by one, through Docker or the API.
-- Cloud Run and GKE do not pull from these repositories yet.
+- GKE and Compute Engine do not pull from these repositories. [Cloud Run](cloud-run.md#images-from-artifact-registry)
+  does.
 - A Docker image has no `buildTime`, and `imageSizeBytes` is the size of the config and the layers its manifest
   names. A repository has no `sizeBytes`.
 - The refusals of a push to a missing repository and of a changed immutable tag have the messages Artifact Registry

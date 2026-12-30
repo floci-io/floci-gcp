@@ -228,6 +228,44 @@ class CloudRunRuntimeServiceTest {
     }
 
     @Test
+    void aLocalArtifactRegistryImageIsNotLookedForInTheMirror() {
+        when(config.docker().imageRegistryBase()).thenReturn(Optional.of("mirror.example.com"));
+        CloudRunRuntimeService service = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder(),
+                lifecycleManager, config, null, image -> image.replace("us-docker.pkg.dev/p1/app/web:v1",
+                        "localhost:4588/us-docker.pkg.dev/p1/app/web@sha256:1"));
+
+        assertEquals("localhost:4588/us-docker.pkg.dev/p1/app/web@sha256:1",
+                imageOf(service, "us-docker.pkg.dev/p1/app/web:v1"));
+        assertEquals("mirror.example.com/busybox", imageOf(service, "busybox"));
+    }
+
+    private static String imageOf(CloudRunRuntimeService service, String image) {
+        return service.buildWorkloadSpec("p1", "us-central1", "resource", "container",
+                Container.newBuilder().setImage(image).build(), Map.of(), null, List.of()).image();
+    }
+
+    @Test
+    void aStartWhoseImageIsMissingRemovesItsVolumes() {
+        CloudRunRuntimeService service = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder(),
+                lifecycleManager, config, mock(GcsService.class), image -> {
+                    throw GcpException.notFound("Image '" + image + "' not found.");
+                });
+        Revision revision = revision().toBuilder()
+                .addVolumes(Volume.newBuilder().setName("site")
+                        .setGcs(GCSVolumeSource.newBuilder().setBucket("b").setReadOnly(true)))
+                .setContainers(0, Container.newBuilder().setImage("missing")
+                        .addVolumeMounts(VolumeMount.newBuilder().setName("site").setMountPath("/site")))
+                .build();
+
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.start("p1", "us-central1", service(), revision));
+
+        assertEquals("Image 'missing' not found.", missing.getMessage());
+        verify(lifecycleManager).ensureVolume(startsWith("floci-gcp-cloudrun-gcs-"));
+        verify(lifecycleManager).removeVolume(startsWith("floci-gcp-cloudrun-gcs-"));
+    }
+
+    @Test
     void buildSpecMountsReadOnlyGcsVolumeSnapshot() {
         CloudRunRuntimeService service = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder(),
                 lifecycleManager, config);

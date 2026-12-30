@@ -13,6 +13,7 @@ import io.floci.core.storage.StorageBackend;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.operations.LongRunningOperationsService;
+import io.floci.gcp.testing.Gate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -21,13 +22,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -379,37 +378,5 @@ class CloudFtpServiceTest {
 
     private interface Mutation {
         Operation apply(CloudFtpService service);
-    }
-
-    /** Holds the first task inside a storage write until the second is blocked on the service's monitor. */
-    private static final class Gate {
-        private final CountDownLatch entered = new CountDownLatch(1);
-        private final CountDownLatch release = new CountDownLatch(1);
-
-        void pass() {
-            entered.countDown();
-            try {
-                assertTrue(release.await(10, TimeUnit.SECONDS), "the gate was never released");
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
-            }
-        }
-
-        void runSecondWhileFirstIsInside(FutureTask<?> first, FutureTask<?> second) throws InterruptedException {
-            new Thread(first, "first").start();
-            assertTrue(entered.await(10, TimeUnit.SECONDS), "the first task never reached its write");
-            Thread waiting = new Thread(second, "second");
-            waiting.start();
-            try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (waiting.getState() != Thread.State.BLOCKED && !second.isDone() && System.nanoTime() < deadline) {
-                    Thread.onSpinWait();
-                }
-                assertFalse(second.isDone(), "the second task ran while the first held the lock");
-                assertEquals(Thread.State.BLOCKED, waiting.getState());
-            } finally {
-                release.countDown();
-            }
-        }
     }
 }

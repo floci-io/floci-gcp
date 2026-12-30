@@ -112,6 +112,14 @@ class LocationsRestIntegrationTest {
     }
 
     @Test
+    void artifactRegistryHostAddsMultiRegionsButNotGlobal() {
+        given().header("Host", "artifactregistry.googleapis.com")
+                .when().get("/v1/projects/loc-rest/locations/europe").then().statusCode(200);
+        given().header("Host", "artifactregistry.googleapis.com")
+                .when().get("/v1/projects/loc-rest/locations/global").then().statusCode(404);
+    }
+
+    @Test
     void functionsHostAddsFunctionsMetadata() {
         given().header("Host", "cloudfunctions.googleapis.com")
                 .when().get("/v2/projects/loc-rest/locations")

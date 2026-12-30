@@ -92,6 +92,8 @@ floci-gcp:
       enabled: true
     cloudftp:
       enabled: true
+    artifactregistry:
+      enabled: true
     firebaseauth:
       enabled: true
   docker:

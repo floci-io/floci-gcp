@@ -4,6 +4,7 @@ import com.google.cloud.tasks.v2.Queue;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.artifactregistry.ArtifactRegistryService;
 import io.floci.gcp.services.cloudftp.CloudFtpService;
 import io.floci.gcp.services.cloudfunctions.CloudFunctionsService;
 import io.floci.gcp.services.cloudrun.CloudRunInstancesService;
@@ -38,6 +39,7 @@ class LocationsStrictIntegrationTest {
     @Inject SchedulerService scheduler;
     @Inject EventarcService eventarc;
     @Inject CloudFtpService ftp;
+    @Inject ArtifactRegistryService artifacts;
     @Inject GkeService gke;
     @Inject CloudRunJobsService runJobs;
     @Inject CloudRunWorkerPoolsService runWorkerPools;
@@ -56,6 +58,7 @@ class LocationsStrictIntegrationTest {
             loc -> eventarc.createTrigger("loc-strict", loc, "t1", "{}", false),
             loc -> ftp.createServer("loc-strict", loc, "s1", "{\"accessType\":\"EXTERNAL\","
                     + "\"externalConfig\":{\"allowedCidrBlocks\":[\"10.0.0.0/8\"]}}"),
+            loc -> artifacts.createRepository("loc-strict", loc, "r1", "{\"format\":\"DOCKER\"}"),
             loc -> gke.createCluster("loc-strict", loc, Map.of("name", "c1")),
             loc -> runJobs.createJob("loc-strict", loc, "j1", "{}", false),
             loc -> runWorkerPools.createWorkerPool("loc-strict", loc, "wp1", "{}", false),
@@ -87,6 +90,17 @@ class LocationsStrictIntegrationTest {
                     .when().post("/v1/projects/loc-strict/locations/" + location + "/keyRings?keyRingId=ring")
                     .then().statusCode(200);
         }
+    }
+
+    @Test
+    void strictArtifactRegistryAcceptsMultiRegionsButNotGlobal() {
+        for (String location : new String[] {"us", "europe", "asia", "us-east1"}) {
+            given().when().get("/v1/projects/loc-strict/locations/" + location + "/repositories")
+                    .then().statusCode(200);
+        }
+        given().when().get("/v1/projects/loc-strict/locations/global/repositories")
+                .then().statusCode(400)
+                .body("error.message", equalTo("Invalid location: global"));
     }
 
     @Test

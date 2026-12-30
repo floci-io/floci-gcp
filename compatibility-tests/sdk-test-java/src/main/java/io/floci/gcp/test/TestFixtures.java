@@ -29,6 +29,8 @@ import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceSettings;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
+import com.google.devtools.artifactregistry.v1.ArtifactRegistryClient;
+import com.google.devtools.artifactregistry.v1.ArtifactRegistrySettings;
 import com.google.cloud.logging.v2.LoggingClient;
 import com.google.cloud.logging.v2.LoggingSettings;
 import com.google.cloud.kms.v1.KeyManagementServiceClient;
@@ -619,6 +621,13 @@ public final class TestFixtures {
                         .setCredentialsProvider(NoCredentialsProvider.create())
                         .build();
         return com.google.cloud.eventarc.v1.EventarcClient.create(settings);
+    }
+
+    public static ArtifactRegistryClient artifactRegistryClient() throws IOException {
+        return ArtifactRegistryClient.create(ArtifactRegistrySettings.newHttpJsonBuilder()
+                .setEndpoint(endpoint())
+                .setCredentialsProvider(NoCredentialsProvider.create())
+                .build());
     }
 
     public static CloudFtpClient cloudFtpClient() throws IOException {

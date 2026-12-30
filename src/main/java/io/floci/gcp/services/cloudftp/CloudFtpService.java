@@ -11,13 +11,10 @@ import com.google.cloud.ftp.v1.StorageDirectoryMapping;
 import com.google.cloud.ftp.v1.User;
 import com.google.cloud.ftp.v1.UserCredential;
 import com.google.longrunning.Operation;
-import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Empty;
-import com.google.protobuf.FieldMask;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
-import com.google.protobuf.util.FieldMaskUtil;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -26,6 +23,7 @@ import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.core.common.ProtoFieldMasks;
 import io.floci.gcp.core.common.ProtoJson;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
@@ -43,7 +41,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -159,7 +156,7 @@ public class CloudFtpService {
     public synchronized Operation updateServer(String name, String body, String updateMask) {
         Server existing = requireServer(name);
         Server.Builder server = existing.toBuilder();
-        applyUpdate(ProtoJson.merge(body, Server.newBuilder()).build(), updateMask, server);
+        ProtoFieldMasks.merge(ProtoJson.merge(body, Server.newBuilder()).build(), updateMask, server);
         require(server.getAccessType() == existing.getAccessType(), "server.access_type cannot be changed");
         validate(server.build());
         return saveServer(server, name, existing.getCreateTime(), existing.getState(), "update");
@@ -222,7 +219,7 @@ public class CloudFtpService {
     public synchronized Operation updateUser(String name, String body, String updateMask) {
         User existing = requireUser(name);
         User.Builder user = existing.toBuilder();
-        applyUpdate(ProtoJson.merge(body, User.newBuilder()).build(), updateMask, user);
+        ProtoFieldMasks.merge(ProtoJson.merge(body, User.newBuilder()).build(), updateMask, user);
         validate(user.build());
         return saveUser(user, name, existing.getCreateTime(), "update");
     }
@@ -300,28 +297,6 @@ public class CloudFtpService {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-
-    /**
-     * Overwrites the masked fields or, without a mask, every field the request sets. {@code *} is a full
-     * replacement (AIP-134): it also clears the fields the request leaves out.
-     */
-    private static void applyUpdate(Message requested, String updateMask, Message.Builder target) {
-        String paths = updateMask == null ? "" : updateMask.replace(" ", "");
-        FieldMask mask;
-        if (paths.isEmpty() || paths.equals("*")) {
-            Collection<FieldDescriptor> fields = paths.isEmpty()
-                    ? requested.getAllFields().keySet() : requested.getDescriptorForType().getFields();
-            mask = FieldMask.newBuilder().addAllPaths(fields.stream().map(FieldDescriptor::getName).toList()).build();
-        } else {
-            mask = FieldMaskUtil.fromJsonString(paths);
-            require(FieldMaskUtil.isValid(requested.getDescriptorForType(), mask),
-                    "Invalid update_mask: " + updateMask);
-        }
-        FieldMaskUtil.merge(mask, requested, target, new FieldMaskUtil.MergeOptions()
-                .setReplaceMessageFields(true)
-                .setReplaceRepeatedFields(true)
-                .setReplacePrimitiveFields(true));
-    }
 
     /**
      * Stores a server with its output-only fields set, whatever the request sent for them. The address, service

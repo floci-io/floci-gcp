@@ -187,6 +187,7 @@ gcloud services enable pubsub.googleapis.com secretmanager.googleapis.com --proj
 | Managed Kafka | `managedkafka.googleapis.com` |
 | Eventarc | `eventarc.googleapis.com` |
 | Cloud FTP | `ftp.googleapis.com` |
+| Artifact Registry | `artifactregistry.googleapis.com` |
 | Cloud SQL | `sqladmin.googleapis.com` |
 
 Never gated: Service Usage itself, Cloud Resource Manager, IAM Credentials, STS, the

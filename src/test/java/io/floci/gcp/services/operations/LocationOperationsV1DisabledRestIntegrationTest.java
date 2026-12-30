@@ -45,7 +45,8 @@ class LocationOperationsV1DisabledRestIntegrationTest {
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci-gcp.services.kafka.enabled", "false",
                     "floci-gcp.services.eventarc.enabled", "false",
-                    "floci-gcp.services.cloudftp.enabled", "false");
+                    "floci-gcp.services.cloudftp.enabled", "false",
+                    "floci-gcp.services.artifactregistry.enabled", "false");
         }
     }
 }

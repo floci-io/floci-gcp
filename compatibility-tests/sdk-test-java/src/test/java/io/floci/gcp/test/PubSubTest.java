@@ -76,6 +76,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -1908,6 +1909,54 @@ class PubSubTest {
             } catch (Exception ignored) {
                 // Only there when the create was not refused.
             }
+        }
+    }
+
+    @Test
+    @Order(46)
+    void openStreamEndsWhenItsSubscriptionIsDeleted() throws Exception {
+        assertThatStreamEndsAfter(subscriptionAdminClient::deleteSubscription, NotFoundException.class);
+    }
+
+    @Test
+    @Order(47)
+    void openStreamEndsWhenItsSubscriptionIsDetached() throws Exception {
+        assertThatStreamEndsAfter(subscription -> topicAdminClient.detachSubscription(
+                DetachSubscriptionRequest.newBuilder().setSubscription(subscription.toString()).build()),
+                FailedPreconditionException.class);
+    }
+
+    private static void assertThatStreamEndsAfter(Consumer<ProjectSubscriptionName> change,
+            Class<? extends Throwable> error) throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("end-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("end-sub"));
+        SubscriberStubSettings subscriberStubSettings = SubscriberStubSettings.newBuilder()
+                .setTransportChannelProvider(channelProvider)
+                .setCredentialsProvider(credentialsProvider)
+                .build();
+        try (GrpcSubscriberStub subscriberStub = GrpcSubscriberStub.create(subscriberStubSettings)) {
+            topicAdminClient.createTopic(topicName);
+            subscriptionAdminClient.createSubscription(subName, topicName, PushConfig.getDefaultInstance(), 60);
+            BidiStream<StreamingPullRequest, StreamingPullResponse> stream =
+                    subscriberStub.streamingPullCallable().call();
+            CompletableFuture<Void> open = new CompletableFuture<>();
+            CompletableFuture<Void> reading = CompletableFuture.runAsync(() -> {
+                for (StreamingPullResponse response : stream) {
+                    open.complete(null);
+                }
+            });
+            stream.send(StreamingPullRequest.newBuilder()
+                    .setSubscription(subName.toString())
+                    .setStreamAckDeadlineSeconds(60)
+                    .build());
+            publishOne(topicName, "first");
+            open.get(10, TimeUnit.SECONDS);
+
+            change.accept(subName);
+
+            assertThatThrownBy(() -> reading.get(60, TimeUnit.SECONDS)).hasCauseInstanceOf(error);
+        } finally {
+            deleteQuietly(subName, topicName);
         }
     }
 

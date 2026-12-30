@@ -55,29 +55,28 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
         // to the threads the handler moves work to. There the context lives as long as the call,
         // like a REST request's. Elsewhere it is bound to the thread and scoped to each callback.
         ManagedContext context = Arc.container().requestContext();
-        boolean callScoped = !context.isActive() && VertxContext.isOnDuplicatedContext();
-        if (callScoped) {
-            context.activate();
-        }
+        GrpcCallScope scope = !context.isActive() && VertxContext.isOnDuplicatedContext()
+                ? GrpcCallScope.begin(context) : null;
         ServerCall.Listener<ReqT> delegate;
         try {
             delegate = RequestScopes.callAs(initial, () -> next.startCall(gated, headers));
         } catch (RuntimeException e) {
-            if (callScoped) {
-                context.terminate();
+            if (scope != null) {
+                scope.end();
             }
             throw e;
         }
         return new SimpleForwardingServerCallListener<>(delegate) {
 
-            private String project = initial;
+            // Another thread can close the call and so run its last callback.
+            private volatile String project = initial;
 
             // The first message that names a project sets it for the rest of the call, so later
             // messages of a stream (upload chunks, appended rows) are not read again.
             private boolean named;
 
             private String unobserved = routed;
-            private boolean rejected;
+            private volatile boolean rejected;
 
             @Override
             public void onMessage(ReqT message) {
@@ -157,9 +156,11 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
             }
 
             private void scoped(Runnable callback) {
-                if (callScoped) {
-                    Arc.container().instance(RequestContext.class).get().setProjectId(project);
-                    callback.run();
+                if (scope != null) {
+                    scope.run(() -> {
+                        Arc.container().instance(RequestContext.class).get().setProjectId(project);
+                        callback.run();
+                    });
                 } else {
                     RequestScopes.runAs(project, callback);
                 }
@@ -182,8 +183,8 @@ public final class ProjectContextGrpcInterceptor implements ServerInterceptor {
             }
 
             private void end() {
-                if (callScoped && context.isActive()) {
-                    context.terminate();
+                if (scope != null) {
+                    scope.end();
                 }
             }
         };

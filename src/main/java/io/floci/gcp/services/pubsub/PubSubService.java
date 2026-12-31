@@ -462,21 +462,22 @@ public class PubSubService {
             }
             StoredSchemaSettings schemaSettings = schemaSettingsAfter(stored,
                     TopicSchemaSettings.fromProto(topicProto), updateMask.getPathsList());
+            StoredTopic updated = stored.copy();
             if (replacePolicy) {
-                stored.setMessageStoragePolicy(storagePolicy);
+                updated.setMessageStoragePolicy(storagePolicy);
             }
-            stored.setSchemaSettings(schemaSettings);
+            updated.setSchemaSettings(schemaSettings);
             for (String path : updateMask.getPathsList()) {
                 switch (path) {
-                    case "labels" -> stored.setLabels(topicProto.getLabelsMap().isEmpty() ? null
+                    case "labels" -> updated.setLabels(topicProto.getLabelsMap().isEmpty() ? null
                             : new java.util.HashMap<>(topicProto.getLabelsMap()));
-                    case "message_retention_duration" -> stored.setMessageRetentionDuration(
+                    case "message_retention_duration" -> updated.setMessageRetentionDuration(
                             topicProto.hasMessageRetentionDuration()
                                     ? Durations.toString(topicProto.getMessageRetentionDuration()) : null);
                 }
             }
-            topicStore.put(name, stored);
-            return stored;
+            topicStore.put(name, updated);
+            return updated;
         }
     }
 
@@ -505,18 +506,19 @@ public class PubSubService {
             if (replacePolicy) {
                 TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
             }
-            stored.setSchemaSettings(schemaSettingsAfter(stored, schemaSettings, protoMaskPaths));
+            StoredTopic updated = stored.copy();
+            updated.setSchemaSettings(schemaSettingsAfter(stored, schemaSettings, protoMaskPaths));
             if (masked(updateMaskPaths, "labels")) {
-                stored.setLabels(emptyToNull(labels));
+                updated.setLabels(emptyToNull(labels));
             }
             if (retentionMasked) {
-                stored.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
+                updated.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
             }
             if (replacePolicy) {
-                stored.setMessageStoragePolicy(messageStoragePolicy);
+                updated.setMessageStoragePolicy(messageStoragePolicy);
             }
-            topicStore.put(name, stored);
-            return stored;
+            topicStore.put(name, updated);
+            return updated;
         }
     }
 
@@ -1304,7 +1306,6 @@ public class PubSubService {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
             throw GcpException.notFound("Topic not found: " + topicName);
         }
-        // Read once, because an update can clear the settings of a live topic meanwhile.
         StoredSchemaSettings schemaSettings = topic.getSchemaSettings();
         List<PubsubMessage> checked = schemaSettings == null ? messages
                 : checkedAgainstSchema(schemaSettings, messages);

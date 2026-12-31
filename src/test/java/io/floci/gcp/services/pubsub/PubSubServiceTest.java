@@ -3226,6 +3226,34 @@ class PubSubServiceTest {
                         Map.of("team", "a"), null, null, List.of("labels"))));
     }
 
+    static Stream<Arguments> topicUpdatesThatClear() {
+        List<String> paths = List.of("labels", "message_retention_duration", "message_storage_policy");
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Topic.getDefaultInstance(), FieldMask.newBuilder().addAllPaths(paths).build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        null, null, null, paths)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("topicUpdatesThatClear")
+    void aTopicThatWasReadKeepsItsValuesWhenAnUpdateClearsThem(String name, Consumer<PubSubService> update) {
+        Map<String, Object> regions = Map.of("allowedPersistenceRegions", List.of("us-central1"));
+        service.createTopic(TOPIC, Map.of("env", "a"), "600s", regions);
+        StoredTopic read = service.getTopic(TOPIC);
+
+        update.accept(service);
+
+        assertEquals(Map.of("env", "a"), read.getLabels());
+        assertEquals("600s", read.getMessageRetentionDuration());
+        assertEquals(regions, read.getMessageStoragePolicy());
+        StoredTopic now = service.getTopic(TOPIC);
+        assertNull(now.getLabels());
+        assertNull(now.getMessageRetentionDuration());
+        assertNull(now.getMessageStoragePolicy());
+        assertEquals(read.getCreationId(), now.getCreationId());
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("topicUpdates")
     void topicDeleteWaitsForAnUpdateSoTheUpdateCannotStoreTheTopicAgain(String name, Consumer<PubSubService> update)

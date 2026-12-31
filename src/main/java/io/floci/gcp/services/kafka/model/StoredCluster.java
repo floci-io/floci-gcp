@@ -1,9 +1,11 @@
 package io.floci.gcp.services.kafka.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.Map;
 
 @RegisterForReflection
 public class StoredCluster {
@@ -49,6 +51,12 @@ public class StoredCluster {
 
     public long getMemoryBytes() { return memoryBytes; }
     public void setMemoryBytes(long memoryBytes) { this.memoryBytes = memoryBytes; }
+
+    /** The capacity as the API returns it; proto3 JSON writes int64 as a string. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public Map<String, String> getCapacityConfig() {
+        return Map.of("vcpuCount", Long.toString(vcpuCount), "memoryBytes", Long.toString(memoryBytes));
+    }
 
     public String getBootstrapAddress() { return bootstrapAddress; }
     public void setBootstrapAddress(String bootstrapAddress) { this.bootstrapAddress = bootstrapAddress; }

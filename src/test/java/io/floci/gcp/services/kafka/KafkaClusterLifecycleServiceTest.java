@@ -218,6 +218,17 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     @Test
+    void aStoredClusterKeepsItsCapacityWhenItIsReadBack() {
+        StoredCluster cluster = new StoredCluster(NAME);
+        cluster.setVcpuCount(6);
+
+        StoredCluster read = MAPPER.readValue(MAPPER.writeValueAsString(cluster), StoredCluster.class);
+
+        assertEquals(6, read.getVcpuCount());
+        assertEquals(Map.of("vcpuCount", "6", "memoryBytes", "3221225472"), read.getCapacityConfig());
+    }
+
+    @Test
     void capacityThatIsNotAPositiveIntegerIsInvalid() {
         KafkaService service = service(Duration.ofSeconds(5));
 

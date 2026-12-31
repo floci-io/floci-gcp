@@ -176,8 +176,8 @@ floci-gcp:
 
   dns:
     extra-suffixes:
-    # Public resolvers appended after floci-gcp's embedded DNS in every spawned container.
-    # Lets Cloud Run/GKE/sidecar containers resolve public hostnames even if the embedded
+    # Public resolvers appended after floci-gcp's embedded DNS in Cloud Run and Compute Engine
+    # containers. Lets them resolve public hostnames even if the embedded
     # forwarder cannot answer. Disable in offline/locked-down networks where these
     # resolvers are blocked.
     container-fallback-enabled: true              # FLOCI_GCP_DNS_CONTAINER_FALLBACK_ENABLED

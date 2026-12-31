@@ -398,6 +398,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         }
         builder.withDockerNetwork(Optional.empty())
                 .withHostDockerInternalOnLinux()
+                .withEmbeddedDns()
                 .withLogRotation()
                 .withLabels(workloadLabels(project, location, resourceName))
                 .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))

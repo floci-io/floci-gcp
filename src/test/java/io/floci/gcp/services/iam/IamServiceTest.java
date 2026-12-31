@@ -1159,6 +1159,34 @@ class IamServiceTest {
         }
     }
 
+    @Test
+    void workThatWaitsForThePolicyLocksRunsOnceTheOutermostOnesAreReleased() {
+        List<String> steps = new ArrayList<>();
+
+        service.withPolicyLock("projects/p1", () -> {
+            service.withPolicyLock("projects/p1/topics/t1", () -> {
+                service.afterPolicyLocks(() -> steps.add("waited"));
+                return steps.add("inner");
+            });
+            return steps.add("outer");
+        });
+        service.afterPolicyLocks(() -> steps.add("at once"));
+
+        assertEquals(List.of("inner", "outer", "waited", "at once"), steps);
+    }
+
+    @Test
+    void workThatWaitsForThePolicyLocksAlsoRunsWhenTheLockedActionFails() {
+        List<String> steps = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> service.withPolicyLock("projects/p1", () -> {
+            service.afterPolicyLocks(() -> steps.add("waited"));
+            throw new IllegalStateException("failed");
+        }));
+
+        assertEquals(List.of("waited"), steps);
+    }
+
     private static final class FailingOnceHybridStorage extends HybridStorage<String, StoredPolicy> {
         private final AtomicBoolean failNextCheckpoint = new AtomicBoolean();
 

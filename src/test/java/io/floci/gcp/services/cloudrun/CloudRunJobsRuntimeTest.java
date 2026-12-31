@@ -1,10 +1,13 @@
 package io.floci.gcp.services.cloudrun;
 
 import com.github.dockerjava.api.model.Container;
+import com.google.cloud.run.v2.Execution;
+import com.google.cloud.run.v2.TaskTemplate;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerStorageHelper;
 import io.floci.gcp.core.common.docker.ImageCacheService;
+import io.floci.gcp.services.cloudrun.CloudRunExecutionCoordinator.Events;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +23,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,6 +31,8 @@ class CloudRunJobsRuntimeTest {
 
     private static final String EXECUTION = "projects/p/locations/l/jobs/j/executions/j-abc";
 
+    private final CloudRunRuntimeService runtimeService = mock(CloudRunRuntimeService.class);
+    private final ImageCacheService imageCacheService = mock(ImageCacheService.class);
     private ContainerLifecycleManager lifecycleManager;
     private EmulatorConfig config;
     private CloudRunJobsRuntime runtime;
@@ -36,8 +42,22 @@ class CloudRunJobsRuntimeTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         namespace(null);
-        runtime = new CloudRunJobsRuntime(mock(CloudRunRuntimeService.class), lifecycleManager,
-                mock(ImageCacheService.class), config);
+        runtime = new CloudRunJobsRuntime(runtimeService, lifecycleManager, imageCacheService, config);
+    }
+
+    @Test
+    void anExecutionPullsALocalArtifactRegistryImageFromItsRegistry() {
+        Execution execution = Execution.newBuilder().setName(EXECUTION)
+                .setTemplate(TaskTemplate.newBuilder().addContainers(
+                        com.google.cloud.run.v2.Container.newBuilder().setImage("us-docker.pkg.dev/p/app/web:v1")))
+                .build();
+        when(runtimeService.pullAddress("us-docker.pkg.dev/p/app/web:v1")).thenReturn("localhost:4588/web@sha256:1");
+        Events events = mock(Events.class);
+
+        runtime.prepare(execution, events);
+
+        verify(events, timeout(5_000)).prepared();
+        verify(imageCacheService).ensureImageExists("localhost:4588/web@sha256:1");
     }
 
     @Test

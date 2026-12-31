@@ -399,7 +399,7 @@ class ArtifactRegistryServiceTest {
                         .build());
         ArtifactRegistryService service =
                 new ArtifactRegistryService(repositories, new InMemoryStorage<>(), mock(DockerRegistry.class),
-                        operations, iam, LocationCatalog.lenient(), null, null);
+                        null, operations, iam, LocationCatalog.lenient(), null, null);
         service.registerPolicyResolver();
         return service;
     }

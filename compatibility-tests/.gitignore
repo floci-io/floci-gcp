@@ -39,6 +39,9 @@ sdk-test-ruby/results/
 test-results/
 test-results.xml
 
+# PHP
+sdk-test-php/vendor/
+
 # Rust
 sdk-test-rust/target/
 

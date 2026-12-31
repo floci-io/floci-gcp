@@ -17,6 +17,7 @@ import com.google.protobuf.Message;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.Value;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -93,9 +94,14 @@ public class ArtifactRegistryService {
     private static final int MAX_CLEANUP_POLICY_ID_LENGTH = 127;
     private static final int MAX_PAGE_SIZE = 1000;
 
+    /** An image as a container names it, without a port, which no image of this service has. */
+    private static final Pattern IMAGE_REFERENCE =
+            Pattern.compile("(?<name>[^:@]+)(?::(?<tag>[\\w.-]+))?(?:@(?<digest>sha256:[0-9a-f]{64}))?");
+
     private final StorageBackend<String, String> repositories;
     private final StorageBackend<String, String> dockerImages;
     private final DockerRegistry registry;
+    private final CurrentContainerNetworkResolver ownContainer;
     private final LongRunningOperationsService operations;
     private final IamService iamService;
     private final LocationCatalog locations;
@@ -104,21 +110,24 @@ public class ArtifactRegistryService {
 
     @Inject
     public ArtifactRegistryService(StorageFactory storageFactory, DockerRegistry registry,
+                                   CurrentContainerNetworkResolver ownContainer,
                                    LongRunningOperationsService operations, IamService iamService,
                                    LocationCatalog locations, ServiceRegistry serviceRegistry, EmulatorConfig config) {
         this(storageFactory.createGlobal("artifactregistry", "artifactregistry-repositories.json",
                         new TypeReference<Map<String, String>>() {}),
                 storageFactory.createGlobal("artifactregistry", "artifactregistry-docker-images.json",
                         new TypeReference<Map<String, String>>() {}),
-                registry, operations, iamService, locations, serviceRegistry, config);
+                registry, ownContainer, operations, iamService, locations, serviceRegistry, config);
     }
 
     ArtifactRegistryService(StorageBackend<String, String> repositories, StorageBackend<String, String> dockerImages,
-                            DockerRegistry registry, LongRunningOperationsService operations, IamService iamService,
+                            DockerRegistry registry, CurrentContainerNetworkResolver ownContainer,
+                            LongRunningOperationsService operations, IamService iamService,
                             LocationCatalog locations, ServiceRegistry serviceRegistry, EmulatorConfig config) {
         this.repositories = repositories;
         this.dockerImages = dockerImages;
         this.registry = registry;
+        this.ownContainer = ownContainer;
         this.operations = operations;
         this.iamService = iamService;
         this.locations = locations;
@@ -244,6 +253,30 @@ public class ArtifactRegistryService {
             throw GcpException.unavailable(
                     "No registry serves Docker images while floci-gcp.services.artifactregistry.mock is true");
         }
+    }
+
+    /**
+     * An image of a repository here as the Docker daemon can pull it: through floci-gcp's own port, and by the digest
+     * that its tag names now, since the daemon keeps an image it has under a tag. Any other image comes back
+     * unchanged, also one whose repository does not exist here.
+     */
+    public String pullAddress(String image) {
+        if (!config.services().artifactregistry().enabled() || config.services().artifactregistry().mock()) {
+            return image;
+        }
+        Matcher parts = IMAGE_REFERENCE.matcher(image);
+        Optional<DockerImagePath> path =
+                parts.matches() ? DockerImagePath.parse(parts.group("name")) : Optional.empty();
+        if (path.isEmpty() || repositories.get(path.get().repository()).isEmpty()) {
+            return image;
+        }
+        String tag = parts.group("tag") == null ? "latest" : parts.group("tag");
+        String reference = parts.group("digest") == null ? tag : parts.group("digest");
+        String digest = registry.manifestDigest(registry.ensureReady(), storedImageName(path.get()), reference)
+                .orElseThrow(() -> GcpException.notFound("Image '" + image + "' not found."));
+        // The daemon reaches a floci-gcp in a container by the port that is published on the daemon's host.
+        int port = ownContainer.resolvePublishedPort(config.port()).orElse(config.port());
+        return "localhost:" + port + "/" + path.get().name() + "@" + digest;
     }
 
     /**

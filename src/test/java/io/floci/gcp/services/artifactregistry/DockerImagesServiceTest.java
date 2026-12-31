@@ -3,9 +3,11 @@ package io.floci.gcp.services.artifactregistry;
 import com.google.devtools.artifactregistry.v1.DockerImage;
 import com.google.devtools.artifactregistry.v1.ListDockerImagesResponse;
 import com.google.longrunning.Operation;
+import io.floci.core.docker.CurrentContainerNetworkResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
+import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.iam.IamServices;
@@ -23,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -35,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -48,12 +52,19 @@ class DockerImagesServiceTest {
     private static final String INDEX_TYPE = "application/vnd.oci.image.index.v1+json";
     private static final String IMMUTABLE = "{\"format\":\"DOCKER\",\"dockerConfig\":{\"immutableTags\":true}}";
 
+    private static final String DIGEST = "sha256:" + "a".repeat(64);
+
     private final DockerRegistry registry = mock(DockerRegistry.class);
+    private final CurrentContainerNetworkResolver ownContainer = mock(CurrentContainerNetworkResolver.class);
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private StorageBackend<String, String> images = new InMemoryStorage<>();
     private ArtifactRegistryService service;
 
     @BeforeEach
     void setUp() {
+        when(config.services().artifactregistry().enabled()).thenReturn(true);
+        when(config.port()).thenReturn(4588);
+        when(ownContainer.resolvePublishedPort(4588)).thenReturn(OptionalInt.empty());
         answer(201);
         service = service(new InMemoryStorage<>());
         create("{\"format\":\"DOCKER\"}");
@@ -305,6 +316,55 @@ class DockerImagesServiceTest {
 
     @ParameterizedTest
     @CsvSource({
+            "us-central1-docker.pkg.dev/p1/app/web:v1, v1",
+            "us-central1-docker.pkg.dev/p1/app/web, latest",
+            "us-central1-docker.pkg.dev/p1/app/web@DIGEST, DIGEST",
+            "us-central1-docker.pkg.dev/p1/app/web:v1@DIGEST, DIGEST"})
+    void anImageOfARepositoryHereIsPulledFromHereByItsDigest(String image, String reference) {
+        when(registry.manifestDigest(eq("http://registry"), eq(service.storedImageName(WEB)),
+                eq(reference.replace("DIGEST", DIGEST)))).thenReturn(Optional.of(DIGEST));
+
+        assertEquals("localhost:4588/us-central1-docker.pkg.dev/p1/app/web@" + DIGEST,
+                service.pullAddress(image.replace("DIGEST", DIGEST)));
+
+        when(ownContainer.resolvePublishedPort(4588)).thenReturn(OptionalInt.of(4600));
+        assertEquals("localhost:4600/us-central1-docker.pkg.dev/p1/app/web@" + DIGEST,
+                service.pullAddress(image.replace("DIGEST", DIGEST)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "busybox", "busybox:1.37", "gcr.io/p1/app/web:v1", "us-central1-docker.pkg.dev/p1/other/web:v1",
+            "us-central1-docker.pkg.dev/p2/app/web:v1", "us-docker.pkg.dev/p1/app/web:v1",
+            "us-central1-docker.pkg.dev/p1/app", "localhost:4588/us-central1-docker.pkg.dev/p1/app/web:v1", ""})
+    void anyOtherImageIsPulledAsItIsNamed(String image) {
+        assertEquals(image, service.pullAddress(image));
+        verify(registry, never()).ensureReady();
+    }
+
+    @Test
+    void withoutARegistryImagesArePulledAsTheyAreNamed() {
+        String image = "us-central1-docker.pkg.dev/p1/app/web:v1";
+        when(config.services().artifactregistry().mock()).thenReturn(true);
+        assertEquals(image, service.pullAddress(image));
+        when(config.services().artifactregistry().mock()).thenReturn(false);
+        when(config.services().artifactregistry().enabled()).thenReturn(false);
+        assertEquals(image, service.pullAddress(image));
+        verify(registry, never()).ensureReady();
+    }
+
+    @Test
+    void anImageThatWasNotPushedIsNotLookedForElsewhere() {
+        when(registry.manifestDigest(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+
+        GcpException missing = assertThrows(GcpException.class,
+                () -> service.pullAddress("us-central1-docker.pkg.dev/p1/app/web:v1"));
+        assertEquals("NOT_FOUND", missing.getGcpStatus());
+        assertEquals("Image 'us-central1-docker.pkg.dev/p1/app/web:v1' not found.", missing.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
             "us-central1-docker.pkg.dev/p1/app/web, projects/p1/locations/us-central1/repositories/app, web",
             "us-docker.pkg.dev/p1/gcr.io/team/web, projects/p1/locations/us/repositories/gcr.io, team/web",
             "us-docker.pkg.dev/example.com/p1/app/web, projects/example.com:p1/locations/us/repositories/app, web"})
@@ -336,8 +396,8 @@ class DockerImagesServiceTest {
     private ArtifactRegistryService service(StorageBackend<String, String> repositories) {
         LongRunningOperationsService operations = mock(LongRunningOperationsService.class);
         when(operations.done(anyString(), any(), any())).thenReturn(Operation.getDefaultInstance());
-        return new ArtifactRegistryService(repositories, images, registry, operations, IamServices.inMemory(),
-                LocationCatalog.lenient(), null, null);
+        return new ArtifactRegistryService(repositories, images, registry, ownContainer, operations,
+                IamServices.inMemory(), LocationCatalog.lenient(), null, config);
     }
 
     private void create(String repository) {

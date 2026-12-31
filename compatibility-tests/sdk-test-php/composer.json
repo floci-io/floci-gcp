@@ -1,0 +1,44 @@
+{
+    "name": "floci-io/floci-gcp-compatibility-tests-php",
+    "description": "Google Cloud client libraries for PHP against floci-gcp",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4.1",
+        "ext-bcmath": "*",
+        "ext-grpc": "*",
+        "google/cloud-artifact-registry": "^1.9",
+        "google/cloud-bigquery": "^1.40",
+        "google/cloud-bigtable": "^2.35",
+        "google/cloud-billing": "^2.4",
+        "google/cloud-billing-budgets": "^2.3",
+        "google/cloud-compute": "^2.20",
+        "google/cloud-container": "^2.13",
+        "google/cloud-datastore": "^2.4",
+        "google/cloud-eventarc": "^2.5",
+        "google/cloud-firestore": "^2.4",
+        "google/cloud-ftp": "^0.2.0",
+        "google/cloud-functions": "^2.3",
+        "google/cloud-iam-credentials": "^2.4",
+        "google/cloud-kms": "^2.15",
+        "google/cloud-logging": "^2.3",
+        "google/cloud-managedkafka": "^0.10.0",
+        "google/cloud-monitoring": "^2.4",
+        "google/cloud-pubsub": "^2.26",
+        "google/cloud-run": "^1.15",
+        "google/cloud-scheduler": "^2.4",
+        "google/cloud-secret-manager": "^2.8",
+        "google/cloud-service-usage": "^2.2",
+        "google/cloud-sql-admin": "^1.17",
+        "google/cloud-storage": "^2.8",
+        "google/cloud-tasks": "^2.4"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^13.5"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Floci\\Gcp\\Compat\\": "tests/"
+        }
+    }
+}

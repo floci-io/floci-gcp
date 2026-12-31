@@ -54,6 +54,16 @@ class BigtableRowSetTest {
         assertEquals(List.of("a", "b"), keys(BigtableRowSet.rows(index, PREFIX, intervals, false)));
     }
 
+    @Test
+    void intersectKeepsAPointKeyOnAnOpenOrClosedBoundary() {
+        Interval closed = new Interval(hex("b"), true, hex("d"), false);
+        Interval point = new Interval(hex("b"), true, hex("b"), true);
+        Interval end = new Interval(hex("d"), true, hex("d"), true);
+
+        assertEquals(List.of(point), BigtableRowSet.intersect(List.of(closed), List.of(point)));
+        assertEquals(List.of(), BigtableRowSet.intersect(List.of(closed), List.of(end)));
+    }
+
     private static ConcurrentSkipListMap<String, byte[]> index(String... keys) {
         ConcurrentSkipListMap<String, byte[]> index = new ConcurrentSkipListMap<>();
         for (String key : keys) {

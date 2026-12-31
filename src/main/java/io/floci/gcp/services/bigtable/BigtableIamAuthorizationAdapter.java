@@ -1,13 +1,18 @@
 package io.floci.gcp.services.bigtable;
 
 import com.google.bigtable.admin.v2.CheckConsistencyRequest;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
+import com.google.bigtable.admin.v2.DeleteAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
 import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
+import com.google.bigtable.admin.v2.GetAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
+import com.google.bigtable.admin.v2.ListAuthorizedViewsRequest;
 import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
+import com.google.bigtable.admin.v2.UpdateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
 import com.google.bigtable.v2.CheckAndMutateRowRequest;
 import com.google.bigtable.v2.MutateRowRequest;
@@ -33,13 +38,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * IAM for Cloud Bigtable tables, from https://docs.cloud.google.com/bigtable/docs/access-control: the permission
- * of each table admin and data RPC, and the table permissions of the predefined and basic roles. Policies can be
- * set on tables (through {@code BigtableTableAdmin}) and projects; instances are implicit, so they have none, and
- * a table inherits its project's bindings.
+ * IAM for Cloud Bigtable tables and authorized views, from https://docs.cloud.google.com/bigtable/docs/access-control:
+ * the permission of each table admin and data RPC, and the table and view permissions of the predefined and basic
+ * roles. Policies can be set on tables and authorized views (through {@code BigtableTableAdmin}) and projects;
+ * instances are implicit, so they have none. A view inherits its table's bindings, a table its project's; a data
+ * request through a view needs the view's {@code bigtable.authorizedViews.*} permission, not the table's.
  */
 @ApplicationScoped
 public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter {
@@ -47,30 +54,47 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
     static final String SERVICE = "bigtableadmin.googleapis.com";
     static final Set<String> NOT_GRANTABLE = Set.of("allUsers", "allAuthenticatedUsers");
 
-    private static final Pattern INSTANCE = Pattern.compile("projects/[^/:]+/instances/[^/:]+");
-    private static final Pattern TABLE = Pattern.compile("projects/[^/:]+/instances/[^/:]+/tables/[^/:]+");
+    // The project may be domain-scoped, such as example.com:p.
+    private static final Pattern INSTANCE = Pattern.compile("projects/[^/]+/instances/[^/:]+");
+    private static final Pattern TABLE = Pattern.compile("projects/[^/]+/instances/[^/:]+/tables/[^/:]+");
+    private static final Pattern VIEW = Pattern.compile(
+            "(projects/[^/]+/instances/[^/:]+/tables/[^/:]+)/authorizedViews/[^/:]+");
 
     private static final Set<String> VIEWER = Set.of(
+            "bigtable.authorizedViews.get", "bigtable.authorizedViews.getIamPolicy", "bigtable.authorizedViews.list",
             "bigtable.instances.get", "bigtable.instances.list",
             "bigtable.tables.checkConsistency", "bigtable.tables.generateConsistencyToken",
             "bigtable.tables.get", "bigtable.tables.getIamPolicy", "bigtable.tables.list");
     private static final Set<String> READER = Set.of(
+            "bigtable.authorizedViews.get", "bigtable.authorizedViews.list", "bigtable.authorizedViews.readRows",
+            "bigtable.authorizedViews.sampleRowKeys",
             "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
             "bigtable.tables.checkConsistency", "bigtable.tables.generateConsistencyToken",
             "bigtable.tables.get", "bigtable.tables.list", "bigtable.tables.readRows",
             "bigtable.tables.sampleRowKeys");
     private static final Set<String> USER = Set.of(
+            "bigtable.authorizedViews.get", "bigtable.authorizedViews.list", "bigtable.authorizedViews.mutateRows",
+            "bigtable.authorizedViews.readRows", "bigtable.authorizedViews.sampleRowKeys",
             "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
             "bigtable.tables.checkConsistency", "bigtable.tables.generateConsistencyToken",
             "bigtable.tables.get", "bigtable.tables.list", "bigtable.tables.mutateRows",
             "bigtable.tables.readRows", "bigtable.tables.sampleRowKeys");
     private static final Set<String> EDITOR = Set.of(
+            "bigtable.authorizedViews.create", "bigtable.authorizedViews.delete", "bigtable.authorizedViews.get",
+            "bigtable.authorizedViews.getIamPolicy", "bigtable.authorizedViews.list",
+            "bigtable.authorizedViews.mutateRows", "bigtable.authorizedViews.readRows",
+            "bigtable.authorizedViews.sampleRowKeys", "bigtable.authorizedViews.update",
             "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
             "bigtable.tables.checkConsistency", "bigtable.tables.create", "bigtable.tables.delete",
             "bigtable.tables.generateConsistencyToken", "bigtable.tables.get", "bigtable.tables.getIamPolicy",
             "bigtable.tables.list", "bigtable.tables.mutateRows", "bigtable.tables.readRows",
             "bigtable.tables.sampleRowKeys", "bigtable.tables.undelete", "bigtable.tables.update");
     private static final Set<String> ADMIN = Set.of(
+            "bigtable.authorizedViews.create", "bigtable.authorizedViews.delete", "bigtable.authorizedViews.get",
+            "bigtable.authorizedViews.getIamPolicy", "bigtable.authorizedViews.list",
+            "bigtable.authorizedViews.mutateRows", "bigtable.authorizedViews.readRows",
+            "bigtable.authorizedViews.sampleRowKeys", "bigtable.authorizedViews.setIamPolicy",
+            "bigtable.authorizedViews.update",
             "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
             "bigtable.tables.checkConsistency", "bigtable.tables.create", "bigtable.tables.delete",
             "bigtable.tables.generateConsistencyToken", "bigtable.tables.get", "bigtable.tables.getIamPolicy",
@@ -79,6 +103,8 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
             "bigtable.tables.update");
     /** roles/viewer also reads rows, unlike roles/bigtable.viewer. */
     private static final Set<String> BASIC_VIEWER = Set.of(
+            "bigtable.authorizedViews.get", "bigtable.authorizedViews.getIamPolicy", "bigtable.authorizedViews.list",
+            "bigtable.authorizedViews.readRows", "bigtable.authorizedViews.sampleRowKeys",
             "bigtable.instances.get", "bigtable.instances.list", "bigtable.instances.ping",
             "bigtable.tables.checkConsistency", "bigtable.tables.generateConsistencyToken",
             "bigtable.tables.get", "bigtable.tables.getIamPolicy", "bigtable.tables.list",
@@ -126,19 +152,25 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
             case GetIamPolicyRequest value -> value.getResource();
             case SetIamPolicyRequest value -> value.getResource();
             case TestIamPermissionsRequest value -> value.getResource();
+            case CreateAuthorizedViewRequest value -> value.getParent();
+            case ListAuthorizedViewsRequest value -> value.getParent();
+            case GetAuthorizedViewRequest value -> value.getName();
+            case UpdateAuthorizedViewRequest value -> value.getAuthorizedView().getName();
+            case DeleteAuthorizedViewRequest value -> value.getName();
             default -> switch (request) {
-                // Resolved as the data service does, so an evaluated caller gets the same errors as any other.
-                case MutateRowRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                // Resolved as the data service does, so an evaluated caller gets the same errors as any other;
+                // the authorized view, when set, is what is authorized.
+                case MutateRowRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), "");
-                case MutateRowsRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                case MutateRowsRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), "");
-                case ReadRowsRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                case ReadRowsRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), value.getMaterializedViewName());
-                case SampleRowKeysRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                case SampleRowKeysRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), value.getMaterializedViewName());
-                case CheckAndMutateRowRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                case CheckAndMutateRowRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), "");
-                case ReadModifyWriteRowRequest value -> BigtableDataService.dataTableName(value.getTableName(),
+                case ReadModifyWriteRowRequest value -> BigtableDataService.authorizedName(value.getTableName(),
                         value.getAuthorizedViewName(), "");
                 case PingAndWarmRequest value -> value.getName();
                 // The interceptor maps a request before it knows whether the caller is evaluated, so an RPC floci
@@ -154,7 +186,19 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
     public List<IamPermissionCheck> checks(IamOperation operation) {
         if (POLICY_METHODS.contains(operation.name())) {
             // A name the RPC rejects, or a backup or schema bundle, fails as the RPC would.
-            BigtableTableService.requirePolicyTable(operation.resource());
+            BigtableTableService.requirePolicyResource(operation.resource());
+        }
+        // A view admin request with a name the RPC rejects fails as the RPC would, for every caller.
+        switch (operation.name()) {
+            case "GetAuthorizedView", "UpdateAuthorizedView", "DeleteAuthorizedView" ->
+                    BigtableAuthorizedViewService.requireViewName(operation.resource());
+            case "CreateAuthorizedView", "ListAuthorizedViews" ->
+                    BigtableTableService.requireTableName(operation.resource());
+            default -> {
+            }
+        }
+        if (operation.resource() != null && VIEW.matcher(operation.resource()).matches()) {
+            return viewChecks(operation);
         }
         List<String> permissions = switch (operation.name()) {
             case "CreateTable" -> List.of("bigtable.tables.create");
@@ -174,6 +218,10 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
             case "CheckAndMutateRow", "ReadModifyWriteRow" ->
                     List.of("bigtable.tables.readRows", "bigtable.tables.mutateRows");
             case "PingAndWarm" -> List.of("bigtable.instances.ping");
+            // The audit-logging page lists all three; a view gives access to the table's rows.
+            case "CreateAuthorizedView" -> List.of("bigtable.authorizedViews.create", "bigtable.tables.readRows",
+                    "bigtable.tables.mutateRows");
+            case "ListAuthorizedViews" -> List.of("bigtable.authorizedViews.list");
             case "TestIamPermissions" -> List.of();
             default -> throw unsupported("operation " + operation.name());
         };
@@ -190,10 +238,18 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
 
     @Override
     public Optional<IamResource> resource(String name) {
-        if (name == null || !TABLE.matcher(name).matches()) {
+        if (name == null) {
             return Optional.empty();
         }
-        return Optional.of(IamResource.projectChild(SERVICE, "Table", name, name));
+        if (TABLE.matcher(name).matches()) {
+            return Optional.of(IamResource.projectChild(SERVICE, "Table", name, name));
+        }
+        Matcher view = VIEW.matcher(name);
+        if (view.matches()) {
+            return Optional.of(new IamResource(SERVICE, SERVICE + "/AuthorizedView", name, name,
+                    IamResource.projectName(name), false, List.of(view.group(1))));
+        }
+        return Optional.empty();
     }
 
     /** Bigtable has no {@code google.iam.v1.IAMPolicy} mixin; table policies go through BigtableTableAdmin. */
@@ -236,6 +292,27 @@ public class BigtableIamAuthorizationAdapter implements IamAuthorizationAdapter 
             throw unsupported("resource " + name);
         }
         return IamResource.projectChild(SERVICE, "Instance", name, IamResource.projectName(name));
+    }
+
+    /** Checks on an authorized view: its own admin RPCs and policies, and data requests through it. */
+    private List<IamPermissionCheck> viewChecks(IamOperation operation) {
+        String operationName = operation.name();
+        List<String> permissions = switch (operationName) {
+            case "GetAuthorizedView" -> List.of("bigtable.authorizedViews.get");
+            case "UpdateAuthorizedView" -> List.of("bigtable.authorizedViews.update");
+            case "DeleteAuthorizedView" -> List.of("bigtable.authorizedViews.delete");
+            case "GetIamPolicy" -> List.of("bigtable.authorizedViews.getIamPolicy");
+            case "SetIamPolicy" -> List.of("bigtable.authorizedViews.setIamPolicy");
+            case "MutateRow", "MutateRows" -> List.of("bigtable.authorizedViews.mutateRows");
+            case "ReadRows" -> List.of("bigtable.authorizedViews.readRows");
+            case "SampleRowKeys" -> List.of("bigtable.authorizedViews.sampleRowKeys");
+            case "CheckAndMutateRow", "ReadModifyWriteRow" ->
+                    List.of("bigtable.authorizedViews.readRows", "bigtable.authorizedViews.mutateRows");
+            case "TestIamPermissions" -> List.of();
+            default -> throw unsupported("operation " + operationName + " on an authorized view");
+        };
+        IamResource target = requireResource(operation.resource());
+        return permissions.stream().map(permission -> new IamPermissionCheck(permission, target)).toList();
     }
 
     /** The full name of the gRPC service whose request this is, as grpc-java names it in UNIMPLEMENTED errors. */

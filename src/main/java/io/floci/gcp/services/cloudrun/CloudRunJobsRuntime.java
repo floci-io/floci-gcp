@@ -76,7 +76,7 @@ public class CloudRunJobsRuntime implements CloudRunExecutionCoordinator.TaskRun
                 .start(() -> {
                     try {
                         for (Container container : execution.getTemplate().getContainersList()) {
-                            imageCacheService.ensureImageExists(container.getImage());
+                            imageCacheService.ensureImageExists(runtimeService.pullAddress(container.getImage()));
                         }
                         events.prepared();
                     } catch (RuntimeException e) {

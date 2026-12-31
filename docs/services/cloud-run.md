@@ -77,6 +77,24 @@ Deleting a service revision that is the service's `latestReadyRevision` or is na
 
 Service revision containers outlive the emulator process only when the runtime records do too. With persistent storage (`persistent`, `hybrid` or `wal`), a stopped emulator leaves them running and the next start serves requests from a container that is still up. With `memory` storage, floci-gcp removes the service containers it started when it stops. At startup it also removes service containers of this emulator (same `floci_emulator`, `floci_namespace` and `io.floci.owner` labels) that no runtime record references, which covers a process that did not stop cleanly.
 
+### Images from Artifact Registry
+
+An image that was [pushed to floci-gcp](artifact-registry.md#push-and-pull-images) is named as on Google Cloud, without the `localhost:4588/` that `docker push` needs:
+
+```bash
+docker push localhost:4588/us-central1-docker.pkg.dev/my-project/app/web:v1
+
+curl -X POST 'http://localhost:4588/v2/projects/my-project/locations/us-central1/services?serviceId=web' \
+  -H 'Content-Type: application/json' \
+  -d '{"template":{"containers":[{"image":"us-central1-docker.pkg.dev/my-project/app/web:v1"}]}}'
+```
+
+- This holds for services, jobs, worker pools and instances, when floci-gcp has the repository. Any other image is pulled by its name, as before.
+- The tag is looked up when a revision starts, so a new revision runs what was pushed last. As [on Google Cloud](https://docs.cloud.google.com/run/docs/deploying), a revision keeps its image when the tag is pushed again. To deploy the same tag again, update the service with `updateMask=template`.
+- Jobs look the tag up for every task attempt, where Google Cloud uses one image for the whole execution. Instances look it up on every start, and worker pools again after a restart of floci-gcp.
+- An image that is not in the repository fails the operation with `Image '...' not found.`
+- Docker pulls through floci-gcp's own port. When floci-gcp runs in a container, publish that port; it can be another one on the host.
+
 ### Security options
 
 Cloud Run lets a container create an unprivileged user namespace (`unshare(CLONE_NEWUSER)`), which rootless sandboxes such as bubblewrap rely on. Docker's default seccomp profile rejects that call with `EPERM`, so floci-gcp workload containers cannot do it by default. Set `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_SECURITY_OPTS` to pass Docker security options to every Cloud Run workload container (services, job tasks, worker pool replicas, and instances), and to no other container floci-gcp starts:
@@ -323,7 +341,7 @@ The instance state is reported by `terminalCondition`, whose `type` is always `R
 
 In mock mode (`FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true`) instances are metadata only: create and start complete immediately in the running phase with a URL, stop and start only flip the terminal condition, and `containerStatuses[].imageDigest` is empty.
 
-With execution enabled, an instance runs one Docker container. Create, start and container-changing updates return pending operations that complete once the container port accepts connections (bounded by `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_STARTUP_TIMEOUT`). Stop sends SIGTERM, waits up to `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`, then removes the container; start creates a new one; delete removes it. An update restarts the container only when `containers` or `volumes` change and the instance is running or starting; a stopped instance picks up the change on its next start. `containerStatuses[].imageDigest` is the first repository digest reported by Docker for the image. The Docker-mode constraints are the same as for Services: exactly one container, at most one port, an image, GCS volumes only (no `mountOptions`), no env `valueSource`, valid `resources.limits`, with the same error messages. GCS volumes are materialized and written back with the same code as Services, when the container is stopped or replaced.
+With execution enabled, an instance runs one Docker container. Create, start and container-changing updates return pending operations that complete once the container port accepts connections (bounded by `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_STARTUP_TIMEOUT`). Stop sends SIGTERM, waits up to `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`, then removes the container; start creates a new one; delete removes it. An update restarts the container only when `containers` or `volumes` change and the instance is running or starting; a stopped instance picks up the change on its next start. `containerStatuses[].imageDigest` is the first repository digest reported by Docker for the image, or the one that a local Artifact Registry repository has for it. The Docker-mode constraints are the same as for Services: exactly one container, at most one port, an image, GCS volumes only (no `mountOptions`), no env `valueSource`, valid `resources.limits`, with the same error messages. GCS volumes are materialized and written back with the same code as Services, when the container is stopped or replaced.
 
 The container receives only `PORT` from the emulator, in addition to the environment variables declared on the container.
 

@@ -1,18 +1,25 @@
 package io.floci.gcp.services.bigtable;
 
+import com.google.bigtable.admin.v2.AuthorizedView;
 import com.google.bigtable.admin.v2.BigtableTableAdminGrpc;
 import com.google.bigtable.admin.v2.CheckConsistencyRequest;
 import com.google.bigtable.admin.v2.CheckConsistencyResponse;
+import com.google.bigtable.admin.v2.CreateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.CreateTableRequest;
+import com.google.bigtable.admin.v2.DeleteAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.DeleteTableRequest;
 import com.google.bigtable.admin.v2.DropRowRangeRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenRequest;
 import com.google.bigtable.admin.v2.GenerateConsistencyTokenResponse;
+import com.google.bigtable.admin.v2.GetAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.GetTableRequest;
+import com.google.bigtable.admin.v2.ListAuthorizedViewsRequest;
+import com.google.bigtable.admin.v2.ListAuthorizedViewsResponse;
 import com.google.bigtable.admin.v2.ListTablesRequest;
 import com.google.bigtable.admin.v2.ListTablesResponse;
 import com.google.bigtable.admin.v2.ModifyColumnFamiliesRequest;
 import com.google.bigtable.admin.v2.Table;
+import com.google.bigtable.admin.v2.UpdateAuthorizedViewRequest;
 import com.google.bigtable.admin.v2.UpdateTableRequest;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.Policy;
@@ -31,9 +38,11 @@ import io.grpc.stub.StreamObserver;
 public class BigtableTableAdminController extends BigtableTableAdminGrpc.BigtableTableAdminImplBase {
 
     private final BigtableTableService tables;
+    private final BigtableAuthorizedViewService views;
 
-    BigtableTableAdminController(BigtableTableService tables) {
+    BigtableTableAdminController(BigtableTableService tables, BigtableAuthorizedViewService views) {
         this.tables = tables;
+        this.views = views;
     }
 
     @Override
@@ -73,6 +82,35 @@ public class BigtableTableAdminController extends BigtableTableAdminGrpc.Bigtabl
     public void dropRowRange(DropRowRangeRequest request, StreamObserver<Empty> responseObserver) {
         GcpGrpcController.respondBlocking(responseObserver, () -> {
             tables.dropRowRange(request);
+            return Empty.getDefaultInstance();
+        });
+    }
+
+    @Override
+    public void createAuthorizedView(CreateAuthorizedViewRequest request, StreamObserver<Operation> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> views.createAuthorizedView(request));
+    }
+
+    @Override
+    public void getAuthorizedView(GetAuthorizedViewRequest request, StreamObserver<AuthorizedView> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> views.getAuthorizedView(request));
+    }
+
+    @Override
+    public void listAuthorizedViews(ListAuthorizedViewsRequest request,
+            StreamObserver<ListAuthorizedViewsResponse> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> views.listAuthorizedViews(request));
+    }
+
+    @Override
+    public void updateAuthorizedView(UpdateAuthorizedViewRequest request, StreamObserver<Operation> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> views.updateAuthorizedView(request));
+    }
+
+    @Override
+    public void deleteAuthorizedView(DeleteAuthorizedViewRequest request, StreamObserver<Empty> responseObserver) {
+        GcpGrpcController.respondBlocking(responseObserver, () -> {
+            views.deleteAuthorizedView(request);
             return Empty.getDefaultInstance();
         });
     }

@@ -48,16 +48,18 @@ public class GcsXmlDownloadController {
     private final EmulatorConfig config;
     private final GcsXmlMultipartHandler multipart;
     private final GcsIamAuthorizationService iamAuthorizationService;
+    private final GcsSignedUrlBodyHash signedUrlBodyHash;
 
     @Inject
     public GcsXmlDownloadController(GcsService service, EmulatorConfig config,
             GcsXmlMultipartHandler multipart, GcsIamAuthorizationService iamAuthorizationService,
-            GcsXmlAuthorization xmlAuthorization) {
+            GcsXmlAuthorization xmlAuthorization, GcsSignedUrlBodyHash signedUrlBodyHash) {
         this.xmlAuthorization = xmlAuthorization;
         this.multipart = multipart;
         this.service = service;
         this.config = config;
         this.iamAuthorizationService = iamAuthorizationService;
+        this.signedUrlBodyHash = signedUrlBodyHash;
     }
 
     @POST
@@ -111,17 +113,23 @@ public class GcsXmlDownloadController {
             @Context HttpHeaders headers,
             byte[] body) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("PUT", bucket, objectPath, uriInfo, headers, body); }
-        GcsContentLengthRange.check(headers, body != null ? body.length : 0);
+        byte[] data = body != null ? body : new byte[0];
         String contentType = headers.getHeaderString(HttpHeaders.CONTENT_TYPE);
         String baseUrl = RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
         Function<GcsIamAuthorizationService.OverwriteAuthorization, Response> upload = overwriteAuthorization -> {
+            signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+            GcsContentLengthRange.check(headers, data.length);
             GcsObjectMeta meta = service.putObject(
-                    bucket, objectPath, contentType, body != null ? body : new byte[0],
+                    bucket, objectPath, contentType, data,
                     GcsCustomerEncryption.fromHeaders(headers), googMetaHeaders(headers), null,
                     preconditionsFromHeaders(headers), baseUrl, overwriteAuthorization::require);
             return GcsMediaResponses.uploadResponse(meta);
         };
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
+        // Live GCS compares the body hash before it reports a missing bucket.
+        if (service.findBucket(bucket).isEmpty()) {
+            signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+        }
         return xmlAuthorization.call(authorization, () -> iamAuthorizationService.authorizeObjectCreate(
                 authorization, bucket, objectPath, upload));
     }

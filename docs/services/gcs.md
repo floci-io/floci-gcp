@@ -313,7 +313,7 @@ URL signedUrl = storage.signUrl(
 Pre-signed URLs are generated using the `FLOCI_GCP_BASE_URL` as the base.
 
 By default floci-gcp checks only a signed URL's expiry, not its signature. In IAM `enforce`
-mode the request is evaluated as anonymous and needs an `allUsers` grant.
+mode the request is then evaluated as anonymous and needs an `allUsers` grant.
 
 An XML API `PUT` that carries `x-goog-content-length-range: MIN,MAX`, as a signed URL does
 to limit an upload, is refused with `400` `EntityTooLarge` or `EntityTooSmall` when its body
@@ -332,8 +332,9 @@ signed by a service account key (`GOOG4-RSA-SHA256`), and refuses them as Cloud 
 | Dated more than 15 minutes ahead | `403` `AccessDenied` |
 | Expired | `400` `ExpiredToken` |
 
-If the request also carries a Floci-issued credential, that credential is used and the signed URL
-is not checked.
+In IAM `enforce` mode a verified URL is evaluated as the service account that signed it. If the
+request also carries a Floci-issued credential, that credential is used and the signed URL is
+not checked.
 
 Documented deviations from real GCS:
 

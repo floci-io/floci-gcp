@@ -487,9 +487,9 @@ at build or test time.
 - Object-list conditions authorize the bucket-level `storage.objects.list`
   permission but do not filter returned objects.
 - GCS gRPC and ACL operations are not restricted by IAM allow policies. Signed-URL
-  identity is also outside the evaluator: because the emulator does not
-  cryptographically verify V4 signatures, signed URLs are treated as anonymous and
-  can access only resources granted to `allUsers` in enforce mode.
+  identity is evaluated only when the [signature is verified](gcs.md#signature-verification);
+  otherwise signed URLs are treated as anonymous and can access only resources
+  granted to `allUsers` in enforce mode.
 - Conditional GCS bindings require UBLA. A bucket update cannot disable, remove, or
   partially clear UBLA while conditional bindings remain configured. The full UBLA
   lifecycle is not implemented.

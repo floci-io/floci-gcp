@@ -38,6 +38,7 @@ class GcsSignedUrlVerificationIntegrationTest {
 
     @Inject IamService iamService;
     @Inject GcsService gcsService;
+    @Inject GcsMultipartService multipartService;
     @Inject CredentialTokenService tokenService;
 
     private String bucket;
@@ -413,6 +414,25 @@ class GcsSignedUrlVerificationIntegrationTest {
         send().get(sign(read("h.txt"))).then().statusCode(200).body(equalTo("hello"));
         send().header(header, helloHash).body("hello").put(sign(read("h.txt").withMethod("PUT")))
                 .then().statusCode(403).body(containsString("<CanonicalRequest>PUT\n"));
+    }
+
+    @Test
+    void bodyHashIsCheckedBeforeTheLengthRangeAndAfterTheMultipartUpload() throws Exception {
+        String header = "x-goog-content-sha256";
+        String wrongHash = "0".repeat(64);
+        String range = "x-goog-content-length-range";
+        send().header(header, wrongHash).header(range, "100,200").body("hello")
+                .put(sign(read("r.txt").withMethod("PUT").withHeaders(Map.of(header, wrongHash, range, "100,200"))))
+                .then().statusCode(403).body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        String uploadId = multipartService.initiate(bucket, "p.bin", "text/plain", Map.of()).id;
+        GcsV4TestSigner.Request part = read("p.bin").withMethod("PUT").withHeaders(Map.of(header, wrongHash));
+        send().header(header, wrongHash).body("hello")
+                .put(sign(part.withExtraQuery(Map.of("uploadId", "bogus", "partNumber", "1"))))
+                .then().statusCode(404).body(containsString("<Code>NoSuchUpload</Code>"));
+        send().header(header, wrongHash).body("hello")
+                .put(sign(part.withExtraQuery(Map.of("uploadId", uploadId, "partNumber", "1"))))
+                .then().statusCode(403).body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        assertTrue(multipartService.listParts(bucket, "p.bin", uploadId, 0).isEmpty());
     }
 
     @Test

@@ -33,9 +33,12 @@ public class GcsXmlMultipartHandler {
     private final GcsMultipartService service;
     private final GcsIamAuthorizationService authorizationService;
     private final EmulatorConfig config;
+    private final GcsSignedUrlBodyHash signedUrlBodyHash;
     @Inject
     public GcsXmlMultipartHandler(GcsMultipartService service,
-            GcsIamAuthorizationService authorizationService, EmulatorConfig config, GcsXmlAuthorization xmlAuthorization) {
+            GcsIamAuthorizationService authorizationService, EmulatorConfig config, GcsXmlAuthorization xmlAuthorization,
+            GcsSignedUrlBodyHash signedUrlBodyHash) {
+        this.signedUrlBodyHash = signedUrlBodyHash;
         this.xmlAuthorization = xmlAuthorization;
         this.service = service; this.authorizationService = authorizationService; this.config = config;
     }
@@ -72,7 +75,11 @@ public class GcsXmlMultipartHandler {
                     authorization, bucket, object, () -> {
                 rejectUnsupportedHeaders(headers);
                 int number = number(query.getFirst("partNumber"), 1, 10000);
-                GcsMultipartUpload.Part part = service.putPart(bucket, object, id, number, bytes == null ? new byte[0] : bytes, headers.getHeaderString("Content-MD5"));
+                // Live GCS reports an unknown upload before a wrong body hash.
+                service.get(bucket, object, id);
+                byte[] data = bytes == null ? new byte[0] : bytes;
+                signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+                GcsMultipartUpload.Part part = service.putPart(bucket, object, id, number, data, headers.getHeaderString("Content-MD5"));
                 return Response.ok().header("ETag", part.etag())
                         .header("x-goog-hash", "crc32c=" + GcsService.computeCrc32c(part.data())
                                 + ",md5=" + GcsService.computeMd5(part.data())).build();

@@ -68,8 +68,10 @@ stored bucket metadata. Pub/Sub resources, Cloud Run services, and Secret Manage
 secrets inherit their project policy. Project bindings do not authorize or restrict
 other services without a registered adapter.
 `testIamPermissions` evaluates each requested permission for the same caller and
-resource; missing resources keep the existing empty-result behavior. Disabled
-mode and bypass callers retain the existing permission echo.
+resource; missing resources keep the existing empty-result behavior, except for Pub/Sub
+resources, which are reported as `NOT_FOUND`. Disabled mode and bypass callers retain the
+existing permission echo. Pub/Sub refuses a permission that does not apply to the kind of
+resource in every mode.
 
 `buckets.restore` requires `storage.buckets.restore`, and `buckets.get` with `softDeleted=true`
 requires `storage.buckets.get`, on the owning project's policy: a soft-deleted bucket's own policy

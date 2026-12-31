@@ -943,6 +943,27 @@ class IamServiceTest {
     }
 
     @Test
+    void testPermissionsWithRegisteredPermissionsRefusesOthersAndReportsAMissingResource() {
+        service.registerPolicyResourceResolver("projects/*/widgets/*", resource -> {
+            if (resource.endsWith("/missing")) {
+                throw GcpException.notFound("Widget not found: " + resource);
+            }
+        });
+        service.registerTestablePermissions("projects/*/widgets/*", Set.of("a.widgets.get"));
+
+        assertEquals(List.of("a.widgets.get"),
+                service.testPermissions("projects/p1/widgets/w1", List.of("a.widgets.get")));
+        assertEquals("Permission a.widgets.list is not valid for this resource.", assertThrows(GcpException.class,
+                () -> service.testPermissions("projects/p1/widgets/w1", List.of("a.widgets.get", "a.widgets.list")))
+                .getMessage());
+        assertEquals("Widget not found: projects/p1/widgets/missing", assertThrows(GcpException.class,
+                () -> service.testPermissions("projects/p1/widgets/missing", List.of("a.widgets.list")))
+                .getMessage());
+        assertEquals(List.of("a.widgets.list"),
+                service.testPermissions("projects/p1/gadgets/g1", List.of("a.widgets.list")));
+    }
+
+    @Test
     void policiesSurviveServiceRestart() {
         InMemoryStorage<String, StoredPolicy> policyStore = new InMemoryStorage<>();
         IamService first = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), policyStore);

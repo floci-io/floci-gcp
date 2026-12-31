@@ -1209,7 +1209,7 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
-    void testIamPermissionsEchoesForExistingTopicAndFailsOpenEmptyForMissing() {
+    void testIamPermissionsEchoesForAnExistingTopicAndReportsAMissingOne() {
         String project = "pubsub-rest-iam-perm-it";
         String base = "/v1/projects/" + project;
 
@@ -1225,15 +1225,14 @@ class PubSubRestIntegrationTest {
                 .body("permissions[0]", equalTo("pubsub.topics.publish"))
                 .body("permissions[1]", equalTo("pubsub.topics.get"));
 
-        // Missing resource fails open: empty permission set, not NOT_FOUND.
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .body("{\"permissions\": [\"pubsub.topics.publish\"]}")
                 .when().post(base + "/topics/never-created:testIamPermissions")
                 .then()
-                .statusCode(200)
-                .body("permissions", empty());
+                .statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
     }
 
     @Test

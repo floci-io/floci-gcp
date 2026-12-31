@@ -715,7 +715,8 @@ Policy semantics:
 - Deleting a resource deletes its policy; recreating the same name starts empty.
 - `testIamPermissions` returns the caller's granted permissions in `enforce`
   mode. In `disabled` mode and for bypass callers, it echoes the requested
-  permissions. A missing resource returns an empty permission set.
+  permissions. A missing resource is `NOT_FOUND`. A permission that Pub/Sub does not take for that kind of resource,
+  such as `pubsub.topics.create` on a topic, is `INVALID_ARGUMENT`.
 - A schema name with a revision is no policy resource and fails with `INVALID_ARGUMENT`.
 
 Over gRPC these methods are served by the standalone `google.iam.v1.IAMPolicy`
@@ -787,4 +788,4 @@ Policy updated = topicAdminClient.setIamPolicy(SetIamPolicyRequest.newBuilder()
 
 - `GetIamPolicy`
 - `SetIamPolicy`
-- `TestIamPermissions` (filters granted permissions in `enforce` mode; empty set for missing resources)
+- `TestIamPermissions`

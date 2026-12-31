@@ -97,6 +97,7 @@ public class IamService {
     private final ProjectRegistry projects;
     private final CredentialTokenService tokens;
     private final Map<String, Consumer<String>> policyResolvers = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> testablePermissions = new ConcurrentHashMap<>();
 
     @Inject
     public IamService(ServiceRegistry serviceRegistry, EmulatorConfig config, StorageFactory storageFactory,
@@ -366,6 +367,14 @@ public class IamService {
         policyResolvers.put(pattern, requireExists);
     }
 
+    /**
+     * Names the permissions that testIamPermissions takes for resources of a pattern. It then refuses any other
+     * one, and reports a missing resource instead of returning an empty set.
+     */
+    public void registerTestablePermissions(String pattern, Set<String> permissions) {
+        testablePermissions.put(pattern, permissions);
+    }
+
     public StoredPolicy getPolicy(String resource) {
         resource = canonicalProjectName(resource);
         String key = policyKey(resource);
@@ -576,8 +585,12 @@ public class IamService {
         }
     }
 
-    /** Evaluates supported resources in enforce mode; missing resources always return an empty set. */
+    /**
+     * Evaluates supported resources in enforce mode. A missing resource returns an empty set, unless its testable
+     * permissions are registered.
+     */
     public List<String> testPermissions(String resource, List<String> permissions) {
+        Optional<Set<String>> testable = testablePermissionsOf(resource);
         try {
             if (resource.matches("projects/[^/:]+/serviceAccounts/[^/:]+")) {
                 String[] parts = resource.split("/", 4);
@@ -586,11 +599,12 @@ public class IamService {
             resource = canonicalProjectName(resource);
             requireResourceExists(resource);
         } catch (GcpException e) {
-            if (e.getHttpStatus() == 404) {
+            if (e.getHttpStatus() == 404 && testable.isEmpty()) {
                 return List.of();
             }
             throw e;
         }
+        testable.ifPresent(allowed -> TestablePermissions.require(allowed, permissions));
         return authorization == null ? permissions : authorization.get().testPermissions(resource, permissions);
     }
 
@@ -630,6 +644,13 @@ public class IamService {
         resources.add(wildcard + email);
         account.ifPresent(sa -> resources.add(wildcard + sa.getUniqueId()));
         return resources;
+    }
+
+    private Optional<Set<String>> testablePermissionsOf(String resource) {
+        return testablePermissions.entrySet().stream()
+                .filter(entry -> matchesPattern(entry.getKey(), resource))
+                .map(Map.Entry::getValue)
+                .findFirst();
     }
 
     private void requireResourceExists(String resource) {

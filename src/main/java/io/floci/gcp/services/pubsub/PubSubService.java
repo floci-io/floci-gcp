@@ -2145,7 +2145,12 @@ public class PubSubService {
         }
     }
 
+    // A stream takes the policy locks of its subscription. Log sinks and Cloud Storage publish under policy locks.
     void notifyListeners(String subName) {
+        iamService.afterPolicyLocks(() -> callListeners(subName));
+    }
+
+    private void callListeners(String subName) {
         CopyOnWriteArrayList<OpenStream> subscriptionListeners = listeners.get(subName);
         if (subscriptionListeners == null) {
             return;

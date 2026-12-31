@@ -449,7 +449,31 @@ public class IamService {
                 .sorted()
                 .map(index -> POLICY_LOCKS[index])
                 .toList();
-        return withPolicyLocks(locks, 0, action);
+        if (AFTER_POLICY_LOCKS.get() != null) {
+            return withPolicyLocks(locks, 0, action);
+        }
+        List<Runnable> waiting = new ArrayList<>();
+        AFTER_POLICY_LOCKS.set(waiting);
+        try {
+            return withPolicyLocks(locks, 0, action);
+        } finally {
+            AFTER_POLICY_LOCKS.remove();
+            waiting.forEach(Runnable::run);
+        }
+    }
+
+    /**
+     * Runs {@code action} now, or as soon as the calling thread has left its outermost {@link #withPolicyLocks}. For
+     * work that takes policy locks of its own: inside others it would break their canonical order, and two threads
+     * could block each other forever.
+     */
+    public void afterPolicyLocks(Runnable action) {
+        List<Runnable> waiting = AFTER_POLICY_LOCKS.get();
+        if (waiting == null) {
+            action.run();
+        } else {
+            waiting.add(action);
+        }
     }
 
     private static <T> T withPolicyLocks(List<Object> locks, int index, Supplier<T> action) {
@@ -678,6 +702,8 @@ public class IamService {
 
     private static final int POLICY_LOCK_COUNT = 64;
     private static final Object[] POLICY_LOCKS = createPolicyLocks();
+    // What the thread runs when it leaves its outermost withPolicyLocks, null outside of one.
+    private static final ThreadLocal<List<Runnable>> AFTER_POLICY_LOCKS = new ThreadLocal<>();
 
     private static Object[] createPolicyLocks() {
         Object[] locks = new Object[POLICY_LOCK_COUNT];

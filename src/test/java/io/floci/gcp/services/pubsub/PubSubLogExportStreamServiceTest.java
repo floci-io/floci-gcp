@@ -1,6 +1,8 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.logging.v2.LogSink;
+import com.google.protobuf.ByteString;
+import com.google.pubsub.v1.PubsubMessage;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -25,6 +28,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -92,6 +96,21 @@ class PubSubLogExportStreamServiceTest {
         export.get(5, TimeUnit.SECONDS);
         stream.get(5, TimeUnit.SECONDS);
         assertTrue(delivered.await(5, TimeUnit.SECONDS), "the stream was not told about the exported entry");
+    }
+
+    // Cloud Storage publishes its notifications under the policy locks of the bucket.
+    @Test
+    void aPublishUnderAnyPolicyLockWakesTheStreamsAfterIt() {
+        List<String> steps = new ArrayList<>();
+        service.registerMessageListener(SUBSCRIPTION, () -> steps.add("woken"));
+
+        iam.withPolicyLock("bucket", () -> {
+            service.publish(TOPIC, List.of(PubsubMessage.newBuilder()
+                    .setData(ByteString.copyFromUtf8("stored")).build()));
+            return steps.add("published");
+        });
+
+        assertEquals(List.of("published", "woken"), steps);
     }
 
     // A deadlock must fail the test and not keep the JVM alive.

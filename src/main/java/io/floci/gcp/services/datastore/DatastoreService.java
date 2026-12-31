@@ -244,10 +244,18 @@ public class DatastoreService {
                 projectId, query.getKindCount() > 0 ? query.getKind(0).getName() : "");
 
         String ns = partitionId != null ? partitionId.getNamespaceId() : "";
-        String kind = query.getKindCount() > 0 ? query.getKind(0).getName() : "";
-        String prefix = projectId + "/" + ns + "/" + kind + "/";
+        if (query.hasFilter()) {
+            validateFilter(projectId, ns, query.getFilter());
+        }
 
-        List<StoredEntity> candidates = entityStore.scan(k -> k.startsWith(prefix));
+        String kind = query.getKindCount() > 0 ? query.getKind(0).getName() : "";
+        String prefix = kind.isEmpty()
+                ? projectId + "/" + ns + "/"
+                : projectId + "/" + ns + "/" + kind + "/";
+
+        List<StoredEntity> candidates = entityStore.scan(k -> k.startsWith(prefix)).stream()
+                .filter(e -> ns.equals(e.getNamespaceId() != null ? e.getNamespaceId() : ""))
+                .toList();
 
         if (query.hasFilter()) {
             candidates = candidates.stream()
@@ -386,6 +394,50 @@ public class DatastoreService {
     }
 
     // ── Filter evaluation ──────────────────────────────────────────────────────
+
+    private static void validateFilter(String projectId, String queryNamespace, Filter filter) {
+        if (filter.hasPropertyFilter()) {
+            PropertyFilter pf = filter.getPropertyFilter();
+            if (pf.getOp() == PropertyFilter.Operator.HAS_ANCESTOR) {
+                validateAncestorKey(projectId, queryNamespace, pf.getValue());
+            }
+            return;
+        }
+        if (filter.hasCompositeFilter()) {
+            for (Filter child : filter.getCompositeFilter().getFiltersList()) {
+                validateFilter(projectId, queryNamespace, child);
+            }
+        }
+    }
+
+    private static void validateAncestorKey(String projectId, String queryNamespace, Value value) {
+        if (!value.hasKeyValue()) {
+            throw GcpException.invalidArgument("HAS_ANCESTOR requires a key value");
+        }
+        Key ancestor = value.getKeyValue();
+        if (ancestor.getPathCount() == 0) {
+            throw GcpException.invalidArgument("HAS_ANCESTOR key must have a non-empty path");
+        }
+        for (Key.PathElement element : ancestor.getPathList()) {
+            if (element.getKind().isEmpty()
+                    || element.getIdTypeCase() == Key.PathElement.IdTypeCase.IDTYPE_NOT_SET) {
+                throw GcpException.invalidArgument("HAS_ANCESTOR key path must be complete");
+            }
+        }
+        PartitionId ancestorPartition = ancestor.getPartitionId();
+        String ancestorProject = ancestorPartition.getProjectId();
+        if (!ancestorProject.isEmpty() && !ancestorProject.equals(projectId)) {
+            throw GcpException.invalidArgument(
+                    "HAS_ANCESTOR key project '" + ancestorProject
+                            + "' does not match query project '" + projectId + "'");
+        }
+        String ancestorNamespace = ancestorPartition.getNamespaceId();
+        if (!queryNamespace.equals(ancestorNamespace)) {
+            throw GcpException.invalidArgument(
+                    "HAS_ANCESTOR key namespace '" + ancestorNamespace
+                            + "' does not match query namespace '" + queryNamespace + "'");
+        }
+    }
 
     private boolean matchesFilter(StoredEntity entity, Filter filter) {
         if (filter.hasPropertyFilter()) {

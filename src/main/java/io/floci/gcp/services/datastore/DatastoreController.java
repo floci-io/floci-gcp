@@ -177,7 +177,7 @@ public class DatastoreController implements BindableService {
         try {
             Instant readTime = Instant.now();
             Query query = request.hasGqlQuery()
-                    ? GqlParser.toStructuredQuery(request.getGqlQuery())
+                    ? GqlParser.toStructuredQuery(request.getGqlQuery(), request.getPartitionId())
                     : request.getQuery();
             List<StoredEntity> results = service.runQuery(
                     request.getProjectId(), request.getPartitionId(), query);

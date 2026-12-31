@@ -419,8 +419,15 @@ public class DatastoreService {
             throw GcpException.invalidArgument("HAS_ANCESTOR key must have a non-empty path");
         }
         for (Key.PathElement element : ancestor.getPathList()) {
-            if (element.getKind().isEmpty()
-                    || element.getIdTypeCase() == Key.PathElement.IdTypeCase.IDTYPE_NOT_SET) {
+            if (element.getKind().isEmpty()) {
+                throw GcpException.invalidArgument("HAS_ANCESTOR key path must be complete");
+            }
+            boolean validIdentifier = switch (element.getIdTypeCase()) {
+                case NAME -> !element.getName().isEmpty();
+                case ID -> element.getId() > 0;
+                case IDTYPE_NOT_SET -> false;
+            };
+            if (!validIdentifier) {
                 throw GcpException.invalidArgument("HAS_ANCESTOR key path must be complete");
             }
         }

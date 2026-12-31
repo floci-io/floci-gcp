@@ -29,12 +29,8 @@ public final class GqlParser {
 
     private static final Pattern FROM_PATTERN =
             Pattern.compile("(?i)\\bFROM\\s+`?(\\w+)`?");
-    private static final Pattern LIMIT_PATTERN =
-            Pattern.compile("(?i)\\bLIMIT\\s+(\\d+)");
-    private static final Pattern OFFSET_PATTERN =
-            Pattern.compile("(?i)\\bOFFSET\\s+(\\d+)");
-    private static final Pattern WHERE_BLOCK =
-            Pattern.compile("(?i)\\bWHERE\\s+(.+?)(?:\\s+(?:ORDER\\s+BY|LIMIT|OFFSET)|$)");
+    private static final Pattern LEADING_INTEGER_PATTERN =
+            Pattern.compile("^\\s+(\\d+)\\b");
     private static final Pattern CONDITION_PATTERN = Pattern.compile(
             "(?i)^\\s*(`?\\w+`?)\\s*(\\bHAS\\s+ANCESTOR\\b|=|!=|<=|>=|<|>)\\s*"
                     + "(@\\w+|KEY\\s*\\(.*\\)|'(?:''|\\\\.|[^'\\\\])*'|\"(?:\"\"|\\\\.|[^\"\\\\])*\""
@@ -58,27 +54,35 @@ public final class GqlParser {
         String qs = gql.getQueryString();
         Query.Builder query = Query.newBuilder();
 
-        Matcher whereMatcher = WHERE_BLOCK.matcher(qs);
-        boolean hasWhere = whereMatcher.find();
-        String beforeWhere = hasWhere ? qs.substring(0, whereMatcher.start()) : qs;
+        int whereIdx = findTopLevelKeyword(qs, 0, "WHERE");
+        int orderByIdx = findTopLevelOrderBy(qs, 0);
+        int limitIdx = findTopLevelKeyword(qs, 0, "LIMIT");
+        int offsetIdx = findTopLevelKeyword(qs, 0, "OFFSET");
 
-        Matcher fromMatcher = FROM_PATTERN.matcher(beforeWhere);
+        int beforeClauseEnd = earliestPositive(qs.length(), whereIdx, orderByIdx, limitIdx, offsetIdx);
+        Matcher fromMatcher = FROM_PATTERN.matcher(qs.substring(0, beforeClauseEnd));
         if (fromMatcher.find()) {
             query.addKind(KindExpression.newBuilder().setName(fromMatcher.group(1)).build());
         }
 
-        Matcher limitMatcher = LIMIT_PATTERN.matcher(qs);
-        if (limitMatcher.find()) {
-            query.setLimit(Int32Value.of(Integer.parseInt(limitMatcher.group(1))));
+        if (limitIdx >= 0) {
+            Matcher limitMatcher = LEADING_INTEGER_PATTERN.matcher(qs.substring(limitIdx + "LIMIT".length()));
+            if (limitMatcher.find()) {
+                query.setLimit(Int32Value.of(Integer.parseInt(limitMatcher.group(1))));
+            }
         }
 
-        Matcher offsetMatcher = OFFSET_PATTERN.matcher(qs);
-        if (offsetMatcher.find()) {
-            query.setOffset(Integer.parseInt(offsetMatcher.group(1)));
+        if (offsetIdx >= 0) {
+            Matcher offsetMatcher = LEADING_INTEGER_PATTERN.matcher(qs.substring(offsetIdx + "OFFSET".length()));
+            if (offsetMatcher.find()) {
+                query.setOffset(Integer.parseInt(offsetMatcher.group(1)));
+            }
         }
 
-        if (hasWhere) {
-            String whereClause = whereMatcher.group(1).trim();
+        if (whereIdx >= 0) {
+            int whereBodyStart = whereIdx + "WHERE".length();
+            int whereEnd = earliestAfter(qs.length(), whereBodyStart, orderByIdx, limitIdx, offsetIdx);
+            String whereClause = qs.substring(whereBodyStart, whereEnd).trim();
             Filter filter = parseWhereClause(whereClause, gql.getNamedBindingsMap(),
                     gql.getPositionalBindingsList(), partitionId);
             if (filter != null) {
@@ -254,7 +258,11 @@ public final class GqlParser {
             String idToken = args.get(i + 1);
             Key.PathElement.Builder element = Key.PathElement.newBuilder().setKind(kind);
             if (isQuoted(idToken)) {
-                element.setName(unquoteString(idToken));
+                String name = unquoteString(idToken);
+                if (name.isEmpty()) {
+                    throw GcpException.invalidArgument("KEY literal name must not be empty");
+                }
+                element.setName(name);
             } else if (INTEGER_PATTERN.matcher(idToken).matches()) {
                 long id;
                 try {
@@ -287,6 +295,94 @@ public final class GqlParser {
             throw GcpException.invalidArgument("KEY literal kind must not be empty");
         }
         return kind;
+    }
+
+    private static int findTopLevelKeyword(String text, int fromIndex, String keyword) {
+        int depth = 0;
+        char quote = 0;
+        int len = text.length();
+        for (int i = fromIndex; i < len; i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < len) {
+                    i++;
+                } else if (c == quote) {
+                    if (i + 1 < len && text.charAt(i + 1) == quote) {
+                        i++;
+                    } else {
+                        quote = 0;
+                    }
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            } else if (depth == 0 && matchesWordAt(text, i, keyword)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findTopLevelOrderBy(String text, int fromIndex) {
+        int depth = 0;
+        char quote = 0;
+        int len = text.length();
+        for (int i = fromIndex; i < len; i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < len) {
+                    i++;
+                } else if (c == quote) {
+                    if (i + 1 < len && text.charAt(i + 1) == quote) {
+                        i++;
+                    } else {
+                        quote = 0;
+                    }
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            } else if (depth == 0 && matchesWordAt(text, i, "ORDER")) {
+                int j = i + "ORDER".length();
+                while (j < len && Character.isWhitespace(text.charAt(j))) {
+                    j++;
+                }
+                if (j > i + "ORDER".length() && matchesWordAt(text, j, "BY")) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static int earliestPositive(int defaultEnd, int... candidates) {
+        int result = defaultEnd;
+        for (int candidate : candidates) {
+            if (candidate >= 0 && candidate < result) {
+                result = candidate;
+            }
+        }
+        return result;
+    }
+
+    private static int earliestAfter(int defaultEnd, int afterIndex, int... candidates) {
+        int result = defaultEnd;
+        for (int candidate : candidates) {
+            if (candidate >= afterIndex && candidate < result) {
+                result = candidate;
+            }
+        }
+        return result;
     }
 
     private static List<String> splitTopLevelAnd(String clause) {

@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class DatastoreAncestorQueryServiceTest {
@@ -195,6 +196,104 @@ class DatastoreAncestorQueryServiceTest {
                 .setQueryString("SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY()")
                 .build()));
         assertEquals("INVALID_ARGUMENT", emptyKey.getGcpStatus());
+    }
+
+    @Test
+    void gqlKeyLiteralsContainingClauseWordsKeepFilterAndPaginationIntact() {
+        Key limitPost = key("", "Author", "LIMIT 5", "Post", "p1");
+        Key offsetParent = key("", "Author", "OFFSET 7");
+        Key offsetPost = key("", "Author", "OFFSET 7", "Post", "p2");
+        Key orderByPost = key("", "Author", "ORDER BY name", "Post", "p3");
+        Key linkKey = key("", "Link", "l1");
+        for (Key k : List.of(limitPost, offsetPost, orderByPost)) {
+            service.applyMutation(PROJECT, Mutation.newBuilder()
+                    .setUpsert(Entity.newBuilder().setKey(k)).build(), Instant.now());
+        }
+        service.applyMutation(PROJECT, Mutation.newBuilder()
+                .setUpsert(Entity.newBuilder()
+                        .setKey(linkKey)
+                        .putProperties("target", Value.newBuilder().setKeyValue(offsetParent).build()))
+                .build(), Instant.now());
+
+        Query limitAncestor = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, 'LIMIT 5')")
+                .build());
+        assertFalse(limitAncestor.hasLimit());
+        assertEquals(0, limitAncestor.getOffset());
+        assertEquals(Set.of(limitPost), run(limitAncestor));
+
+        Query offsetAncestor = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, 'OFFSET 7') LIMIT 1 OFFSET 0")
+                .build());
+        assertEquals(1, offsetAncestor.getLimit().getValue());
+        assertEquals(0, offsetAncestor.getOffset());
+        assertEquals(Set.of(offsetPost), run(offsetAncestor));
+
+        Query orderByAncestor = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, 'ORDER BY name')")
+                .build());
+        assertFalse(orderByAncestor.hasLimit());
+        assertEquals(Set.of(orderByPost), run(orderByAncestor));
+
+        Query equalityKey = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Link WHERE target = KEY(Author, 'OFFSET 7')")
+                .build(), PartitionId.newBuilder().setProjectId(PROJECT).build());
+        assertEquals(0, equalityKey.getOffset());
+        assertEquals(Set.of(linkKey), run(equalityKey));
+
+        Query equalityLimitKey = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Author WHERE __key__ = KEY(Author, 'LIMIT 5')")
+                .build());
+        assertFalse(equalityLimitKey.hasLimit());
+        assertEquals(PropertyFilter.Operator.EQUAL, equalityLimitKey.getFilter().getPropertyFilter().getOp());
+        assertEquals("LIMIT 5", equalityLimitKey.getFilter().getPropertyFilter().getValue()
+                .getKeyValue().getPath(0).getName());
+
+        Query equalityOrderByKey = GqlParser.toStructuredQuery(GqlQuery.newBuilder()
+                .setAllowLiterals(true)
+                .setQueryString("SELECT * FROM Author WHERE __key__ = KEY(Author, 'ORDER BY name')")
+                .build());
+        assertEquals("ORDER BY name", equalityOrderByKey.getFilter().getPropertyFilter().getValue()
+                .getKeyValue().getPath(0).getName());
+    }
+
+    @Test
+    void ancestorAndGqlKeyLiteralRejectEmptyNamesAndNonPositiveIds() {
+        Key emptyName = Key.newBuilder()
+                .setPartitionId(PartitionId.newBuilder().setProjectId(PROJECT))
+                .addPath(Key.PathElement.newBuilder().setKind("Author").setName(""))
+                .build();
+        Key zeroId = Key.newBuilder()
+                .setPartitionId(PartitionId.newBuilder().setProjectId(PROJECT))
+                .addPath(Key.PathElement.newBuilder().setKind("Author").setId(0))
+                .build();
+        Key negativeId = Key.newBuilder()
+                .setPartitionId(PartitionId.newBuilder().setProjectId(PROJECT))
+                .addPath(Key.PathElement.newBuilder().setKind("Author").setId(-3))
+                .build();
+
+        for (Key invalid : List.of(emptyName, zeroId, negativeId)) {
+            Query query = Query.newBuilder()
+                    .addKind(KindExpression.newBuilder().setName("Post"))
+                    .setFilter(hasAncestor(invalid))
+                    .build();
+            assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class, () -> run(query)).getGcpStatus());
+        }
+
+        for (String gql : List.of(
+                "SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, '')",
+                "SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, \"\")",
+                "SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, 0)",
+                "SELECT * FROM Post WHERE __key__ HAS ANCESTOR KEY(Author, -1)")) {
+            GcpException refused = assertThrows(GcpException.class, () -> GqlParser.toStructuredQuery(
+                    GqlQuery.newBuilder().setAllowLiterals(true).setQueryString(gql).build()));
+            assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
+        }
     }
 
     private Set<Key> run(Query query) {

@@ -165,6 +165,11 @@ Supported GQL syntax:
 
 ## Deviations from real Datastore
 
+- With persistence enabled, an entity with a parent key that was written by an
+  earlier version was stored without the parents. It still loads as a root entity,
+  so a lookup or `HAS_ANCESTOR` query with the full key does not find it. Writing it
+  again under the full key creates a new entry; the old root entry stays until it
+  is deleted.
 - With persistence enabled, a key property written by floci-gcp 0.11.0 or earlier
   was stored only as a flattened path, which cannot be rebuilt into a key. It reads
   back as `NULL` until the entity is written again, although equality filters still

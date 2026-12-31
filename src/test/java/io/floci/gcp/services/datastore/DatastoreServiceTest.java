@@ -571,6 +571,78 @@ class DatastoreServiceTest {
         assertEquals(1, result.get("n").getIntegerValue());
     }
 
+    @Test
+    void entitiesWithTheSameNameUnderDifferentParentsAreKeptApart() {
+        Key ofAlice = childKey("alice", "first");
+        Key ofBob = childKey("bob", "first");
+        upsertOwned(ofAlice, "alice");
+        upsertOwned(ofBob, "bob");
+
+        assertEquals("alice", ownerOf(ofAlice));
+        assertEquals("bob", ownerOf(ofBob));
+        assertTrue(service.lookupEntity(PROJECT, namedKey("Post", "first")).isEmpty());
+    }
+
+    @Test
+    void anEntityReadsBackWithTheParentsOfItsKey() {
+        Key key = childKey("alice", "first");
+        upsertOwned(key, "alice");
+
+        assertEquals(key, service.toProto(service.lookupEntity(PROJECT, key).orElseThrow()).getKey());
+        assertEquals(List.of(key), postKeys(Query.newBuilder()));
+    }
+
+    @Test
+    void anAncestorFilterReturnsOnlyTheDescendantsOfThatKey() {
+        Key ofAlice = childKey("alice", "first");
+        upsertOwned(ofAlice, "alice");
+        upsertOwned(childKey("bob", "second"), "bob");
+        upsertOwned(namedKey("Post", "third"), "nobody");
+
+        assertEquals(List.of(ofAlice), postKeys(Query.newBuilder().setFilter(Filter.newBuilder()
+                .setPropertyFilter(PropertyFilter.newBuilder()
+                        .setProperty(PropertyReference.newBuilder().setName("__key__"))
+                        .setOp(PropertyFilter.Operator.HAS_ANCESTOR)
+                        .setValue(Value.newBuilder().setKeyValue(namedKey("Author", "alice")))))));
+    }
+
+    @Test
+    void theParentsOfAKeySurviveJsonSerialization() throws Exception {
+        Key key = childKey("alice", "first").toBuilder()
+                .setPath(0, Key.PathElement.newBuilder().setKind("Author").setId(7))
+                .build();
+        upsertOwned(key, "alice");
+        ObjectMapper mapper = CoreJackson.jsonMapper();
+
+        StoredEntity restored = mapper.readValue(
+                mapper.writeValueAsString(service.lookupEntity(PROJECT, key).orElseThrow()), StoredEntity.class);
+
+        assertEquals(key, service.toProto(restored).getKey());
+    }
+
+    private Key childKey(String author, String post) {
+        return namedKey("Author", author).toBuilder()
+                .addPath(Key.PathElement.newBuilder().setKind("Post").setName(post))
+                .build();
+    }
+
+    private void upsertOwned(Key key, String owner) {
+        Entity entity = Entity.newBuilder().setKey(key)
+                .putProperties("owner", Value.newBuilder().setStringValue(owner).build()).build();
+        service.applyMutation(PROJECT, Mutation.newBuilder().setUpsert(entity).build(), Instant.now());
+    }
+
+    private String ownerOf(Key key) {
+        return service.toProto(service.lookupEntity(PROJECT, key).orElseThrow())
+                .getPropertiesOrThrow("owner").getStringValue();
+    }
+
+    private List<Key> postKeys(Query.Builder query) {
+        query.addKind(KindExpression.newBuilder().setName("Post"));
+        return service.runQuery(PROJECT, null, query.build()).stream()
+                .map(entity -> service.toProto(entity).getKey()).toList();
+    }
+
     private void upsertProperty(String kind, String name, String property, Value value) {
         Entity entity = Entity.newBuilder()
                 .setKey(namedKey(kind, name))

@@ -1993,6 +1993,23 @@ class PubSubRestIntegrationTest {
                 .when().patch(topic).then().statusCode(400)
                 .body("error.message", startsWith("The value for message retention duration is out of bounds."));
         given().when().get(topic).then().statusCode(200).body("$", not(hasKey("labels")));
+
+        String snapshot = base + "/snapshots/kept";
+        String expireTime = given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(snapshot).then().statusCode(200).extract().path("expireTime");
+        String later = "{\"snapshot\": {\"labels\": {\"team\": \"a\"}, \"expireTime\": \"2099-01-01T00:00:00Z\"}";
+        given().contentType("application/json").body(later + "}").when().patch(snapshot).then().statusCode(400)
+                .body("error.message", equalTo(required.formatted("Snapshot")));
+        given().contentType("application/json").body(later + ", \"updateMask\": \"labels,expireTime\"}")
+                .when().patch(snapshot).then().statusCode(400)
+                .body("error.message", equalTo(invalid.formatted("Snapshot")
+                        + "the 'expire_time' field in the Snapshot is not mutable."));
+        given().contentType("application/json")
+                .body("{\"snapshot\": {\"labels\": {}, \"expireTime\": \"soon\"}, \"updateMask\": \"labels\"}")
+                .when().patch(snapshot).then().statusCode(400);
+        given().when().get(snapshot).then().statusCode(200).body("$", not(hasKey("labels")))
+                .body("expireTime", equalTo(expireTime));
     }
 
     @Test

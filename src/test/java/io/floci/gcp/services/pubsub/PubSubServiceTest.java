@@ -174,7 +174,7 @@ class PubSubServiceTest {
         assertBadName(sub, () -> service.createSnapshot(snapshot, sub, badLabels));
         assertBadName(snapshot, () -> service.createSnapshot(snapshot, SUB, badLabels));
         assertBadName(snapshot, () -> service.getSnapshot(snapshot));
-        assertBadName(snapshot, () -> service.updateSnapshot(snapshot, badLabels, null, List.of()));
+        assertBadName(snapshot, () -> service.updateSnapshot(snapshot, badLabels, List.of()));
         assertBadName(snapshot, () -> service.deleteSnapshot(snapshot));
 
         assertEquals(1, service.listTopics("p1").size());
@@ -622,7 +622,7 @@ class PubSubServiceTest {
                 .putAllLabels(bad).setRetryPolicy(RetryPolicy.newBuilder()
                         .setMinimumBackoff(Durations.fromSeconds(700))).build(), noPaths));
         assertBadLabel(() -> service.createSnapshot(SNAP, SUB + "x", bad));
-        assertBadLabel(() -> service.updateSnapshot(SNAP + "x", bad, null, List.of()));
+        assertBadLabel(() -> service.updateSnapshot(SNAP + "x", bad, List.of()));
     }
 
     private static void assertBadLabel(Runnable request) {
@@ -636,6 +636,7 @@ class PubSubServiceTest {
     void updateWithoutAMaskIsRefusedAfterTheLookupAndChangesNothing() {
         service.createTopic(TOPIC, Map.of("env", "a"), null);
         service.createSubscription(SUB, TOPIC, 20);
+        service.createSnapshot(SNAPSHOT, SUB, Map.of("env", "a"));
         String none = "projects/p1/subscriptions/none";
 
         for (List<String> noPaths : Arrays.asList(null, List.<String>of())) {
@@ -644,6 +645,8 @@ class PubSubServiceTest {
             assertMaskRequired("Topic", () -> service.updateTopic(TOPIC, Map.of("env", "b"), "1s", null, noPaths));
             assertNotFound(() -> service.updateTopic(TOPIC + "x", null, null, null, noPaths));
         }
+        assertMaskRequired("Snapshot", () -> service.updateSnapshot(SNAPSHOT, Map.of("env", "b"), List.of()));
+        assertNotFound(() -> service.updateSnapshot(SNAPSHOT + "x", null, List.of()));
         FieldMask noPaths = FieldMask.getDefaultInstance();
         assertMaskRequired("Subscription", () -> service.updateSubscription(
                 Subscription.newBuilder().setName(SUB).setAckDeadlineSeconds(700).build(), noPaths));
@@ -655,6 +658,7 @@ class PubSubServiceTest {
         assertNull(service.getSubscription(SUB).getLabels());
         assertEquals(20, service.getSubscription(SUB).getAckDeadlineSeconds());
         assertEquals(Map.of("env", "a"), service.getTopic(TOPIC).getLabels());
+        assertEquals(Map.of("env", "a"), service.getSnapshot(SNAPSHOT).getLabels());
     }
 
     private void updateLabels(String subscription, List<String> maskPaths) {
@@ -3602,22 +3606,6 @@ class PubSubServiceTest {
     void deletingAMissingSnapshotIsNotFound() {
         assertEquals("NOT_FOUND",
                 assertThrows(GcpException.class, () -> service.deleteSnapshot(SNAPSHOT)).getGcpStatus());
-    }
-
-    @Test
-    void aSnapshotWithALaterExpiryKeepsItsMessagesUntilThen() {
-        service.createTopic(TOPIC);
-        service.createSubscription(SUB, TOPIC, 10);
-        publish("a");
-        service.createSnapshot(SNAPSHOT, SUB, null);
-        service.updateSnapshot(SNAPSHOT, null, "2026-01-20T00:00:00Z", List.of("expire_time"));
-        clock.advance(Duration.ofDays(8));
-
-        // A publish frees the messages of expired snapshots.
-        publish("b");
-        service.seek(SUB, SNAPSHOT, null);
-
-        assertEquals(List.of("a", "b"), dataOf(service.pull(SUB, 10)));
     }
 
     @Test

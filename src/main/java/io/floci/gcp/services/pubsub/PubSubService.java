@@ -2087,12 +2087,12 @@ public class PubSubService {
         volatile Instant due;
     }
 
-    // A snapshot's retained messages. Guarded by the topic's lock; the expiry follows UpdateSnapshot.
+    // A snapshot's retained messages. Guarded by the topic's lock.
     private static final class Backlog {
         final String topic;
         final String topicCreationId;
         final List<StoredMessage> messages;
-        volatile Instant expiry;
+        final Instant expiry;
 
         Backlog(StoredSnapshot snapshot, List<StoredMessage> messages, Instant expiry) {
             this.topic = snapshot.getTopic();
@@ -2273,23 +2273,18 @@ public class PubSubService {
     }
 
     public StoredSnapshot updateSnapshot(String snapshotName, Map<String, String> labels,
-            String expireTime, List<String> updateMaskPaths) {
+            List<String> protoMaskPaths) {
         LOG.infof("updateSnapshot name=%s", snapshotName);
         requireSnapshotName(snapshotName);
         ResourceLabels.requireValid(labels);
         synchronized (snapshotLock(snapshotName)) {
             StoredSnapshot updated = getSnapshot(snapshotName).copy();
-            for (String path : updateMaskPaths) {
-                switch (jsonMaskToProtoMask(path)) {
-                    case "labels" -> updated.setLabels(labels);
-                    case "expire_time" -> { if (expireTime != null) updated.setExpireTime(expireTime); }
-                }
+            UpdateMaskPaths.SNAPSHOT.requirePresent(protoMaskPaths);
+            UpdateMaskPaths.SNAPSHOT.requireMutable(protoMaskPaths);
+            if (protoMaskPaths.contains("labels")) {
+                updated.setLabels(labels);
             }
             snapshotStore.put(snapshotName, updated);
-            Backlog backlog = backlogs.get(snapshotName);
-            if (backlog != null) {
-                backlog.expiry = expiryOf(updated);
-            }
             return updated;
         }
     }
@@ -2578,7 +2573,7 @@ public class PubSubService {
                 .anyMatch(mask -> mask.equals(path) || mask.startsWith(path + "."));
     }
 
-    private static List<String> protoMaskPaths(List<String> updateMaskPaths) {
+    static List<String> protoMaskPaths(List<String> updateMaskPaths) {
         return updateMaskPaths == null ? List.of()
                 : updateMaskPaths.stream().map(PubSubService::jsonMaskToProtoMask).toList();
     }

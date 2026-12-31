@@ -3,6 +3,9 @@ package io.floci.gcp.services.resourcemanager;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -64,13 +67,13 @@ class ResourceManagerOrgPolicyRestIntegrationTest {
     }
 
     @Test
-    void getOfAConstraintWithoutAPolicyNamesOnlyTheConstraint() {
+    void getOfAConstraintWithoutAPolicyReturnsTheConstraintAndTheUnsetEtag() {
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"constraint\":\"" + SKIP_NETWORK + "\"}")
                 .when().post("/v1/projects/crm-orgpolicy-unset:getOrgPolicy")
                 .then().statusCode(200)
                 .body("constraint", equalTo(SKIP_NETWORK))
-                .body("etag", nullValue())
+                .body("etag", equalTo("BwVUSr8Q7Ng="))
                 .body("booleanPolicy", nullValue());
     }
 
@@ -143,6 +146,26 @@ class ResourceManagerOrgPolicyRestIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/json").body("{}")
                 .when().post("/v1/projects/crm-orgpolicy-invalid:clearOrgPolicy")
                 .then().statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
+    void aConstraintNameOutsideTheApiFormIsRefused() {
+        String base = "/v1/projects/crm-orgpolicy-names";
+        for (String constraint : List.of("compute.skipDefaultNetworkCreation", "constraints/x", "constraints/a.b.c",
+                "constraints/a_b.c", "constraints/a.b/c", "constraints/.b", "constraints/a.", "constraints/a.b ")) {
+            String named = "{\"constraint\":\"" + constraint + "\"}";
+            Map<String, String> bodies = Map.of("getOrgPolicy", named, "clearOrgPolicy", named, "setOrgPolicy",
+                    "{\"policy\":{\"constraint\":\"" + constraint + "\",\"booleanPolicy\":{\"enforced\":true}}}");
+            bodies.forEach((method, body) -> given().urlEncodingEnabled(false).contentType("application/json").body(body)
+                    .when().post(base + ":" + method)
+                    .then().statusCode(400)
+                    .body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message", equalTo(constraint + " constraint must be of the form: "
+                            + "constraints/[service].[constraint name], e.g. constraints/serviceuser.services"))
+                    .body("error.details[0].reason", equalTo("INVALID_CONSTRAINT_NAME"))
+                    .body("error.details[0].domain", equalTo("orgpolicy.googleapis.com")));
+        }
+        post("crm-orgpolicy-names", "getOrgPolicy", "{\"constraint\":\"constraints/custom.myRule\"}");
     }
 
     @Test

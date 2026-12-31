@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class StoredTopicTest {
 
@@ -33,9 +33,10 @@ class StoredTopicTest {
 
         assertEquals(original, mapper.<JsonNode>valueToTree(topic.copy()));
         // A new field has to be set above, or this test would not notice that a copy loses it.
+        JsonNode unset = mapper.valueToTree(new StoredTopic());
         Arrays.stream(StoredTopic.class.getDeclaredFields())
                 .filter(field -> !Modifier.isStatic(field.getModifiers()))
                 .map(Field::getName)
-                .forEach(field -> assertTrue(original.has(field), field));
+                .forEach(field -> assertNotEquals(unset.path(field), original.path(field), field));
     }
 }

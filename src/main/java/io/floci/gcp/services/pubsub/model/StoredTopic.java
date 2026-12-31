@@ -23,7 +23,10 @@ public class StoredTopic {
         this.name = name;
     }
 
-    /** Returns a copy for an update to change and store. A stored topic never changes, so reading it needs no lock. */
+    /**
+     * Returns a copy for an update to change and store. A stored topic never changes, so reading it needs no lock.
+     * The copy shares its maps and schema settings with this topic, so an update replaces them and never edits them.
+     */
     public StoredTopic copy() {
         StoredTopic copy = new StoredTopic(name);
         copy.creationId = creationId;

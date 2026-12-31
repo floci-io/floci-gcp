@@ -50,7 +50,17 @@ final class BigQueryTest extends CompatTestCase
         $this->assertSame([['name' => 'Ada', 'next' => 37]], iterator_to_array($results->rows(), false));
     }
 
-    /** From Cloud Storage: floci-gcp refuses a direct upload, which this client sends without an uploadType. */
+    /** The client sends a direct upload without an uploadType. */
+    public function testDataIsLoadedWithADirectUpload(): void
+    {
+        $this->people->runJob($this->people->load("Ada,36\nBob,17\n")->sourceFormat('CSV'));
+
+        $this->assertEqualsCanonicalizing(
+            [['name' => 'Ada', 'age' => 36], ['name' => 'Bob', 'age' => 17]],
+            iterator_to_array($this->people->rows(), false),
+        );
+    }
+
     public function testFileInCloudStorageIsLoaded(): void
     {
         $storage = new StorageClient([

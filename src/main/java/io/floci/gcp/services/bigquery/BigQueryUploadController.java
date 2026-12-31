@@ -126,8 +126,8 @@ public class BigQueryUploadController {
 
     private Response start(String projectId, String uploadType, String contentType, byte[] body, UriInfo uriInfo,
                            HttpHeaders headers) {
-        if ("multipart".equalsIgnoreCase(uploadType)) {
-            Multipart parts = Multipart.parse(contentType, body);
+        if ("multipart".equalsIgnoreCase(uploadType) || (uploadType == null && isMultipartRelated(contentType))) {
+            Multipart parts = Multipart.parse(contentType, body != null ? body : new byte[0]);
             return Response.ok(runJob(projectId, readJob(parts.metadata()), parts.media())).build();
         }
         if ("resumable".equalsIgnoreCase(uploadType)) {
@@ -140,6 +140,11 @@ public class BigQueryUploadController {
         }
         throw GcpException.invalidArgument("Unsupported uploadType " + uploadType
                 + "; use multipart or resumable").withReason("invalid");
+    }
+
+    /** Google's PHP client sends its multipart uploads without {@code uploadType}. */
+    private static boolean isMultipartRelated(String contentType) {
+        return contentType != null && "multipart/related".equalsIgnoreCase(contentType.split(";", 2)[0].trim());
     }
 
     private Response chunk(String uploadId, String contentRange, byte[] body) {

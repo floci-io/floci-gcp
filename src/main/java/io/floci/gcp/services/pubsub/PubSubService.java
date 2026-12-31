@@ -399,7 +399,7 @@ public class PubSubService {
         synchronized (topicLock(name)) {
             if (topicStore.get(name).isPresent()) {
                 LOG.warnf("createTopic failed: topic already exists name=%s", name);
-                throw GcpException.alreadyExists("Topic already exists: " + name);
+                throw PubSubResourceName.alreadyExists(name);
             }
             TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
             StoredTopic topic = new StoredTopic(name);
@@ -441,7 +441,7 @@ public class PubSubService {
         LOG.debugf("getTopic name=%s", name);
         requireTopicName(name);
         return topicStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Topic not found: " + name));
+                .orElseThrow(() -> PubSubResourceName.notFound(name));
     }
 
     public List<StoredTopic> listTopics(String project) {
@@ -540,7 +540,7 @@ public class PubSubService {
             synchronized (topicLock(name)) {
                 if (topicStore.get(name).isEmpty()) {
                     LOG.warnf("deleteTopic failed: topic not found name=%s", name);
-                    throw GcpException.notFound("Topic not found: " + name);
+                    throw PubSubResourceName.notFound(name);
                 }
                 iamService.deleteResourceAndPolicy(name, () -> topicStore.delete(name));
                 return null;
@@ -634,7 +634,7 @@ public class PubSubService {
         StoredTopic topic = topicStore.get(topicName).orElse(null);
         if (topic == null) {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
-            throw GcpException.notFound("Topic not found: " + topicName);
+            throw PubSubResourceName.notFound(topicName);
         }
         int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
         BigQueryConfig.State exportState = exportConfig == null ? null
@@ -671,7 +671,7 @@ public class PubSubService {
     private void requireNewSubscription(String name) {
         if (subStore.get(name).isPresent()) {
             LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
-            throw GcpException.alreadyExists("Subscription already exists: " + name);
+            throw PubSubResourceName.alreadyExists(name);
         }
     }
 
@@ -690,7 +690,7 @@ public class PubSubService {
         LOG.debugf("getSubscription name=%s", name);
         requireSubscriptionName(name);
         return subStore.get(name)
-                .orElseThrow(() -> GcpException.notFound("Subscription not found: " + name));
+                .orElseThrow(() -> PubSubResourceName.notFound(name));
     }
 
     /**
@@ -1261,7 +1261,7 @@ public class PubSubService {
         synchronized (subscriptionLock(name)) {
             if (subStore.get(name).isEmpty()) {
                 LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
-                throw GcpException.notFound("Subscription not found: " + name);
+                throw PubSubResourceName.notFound(name);
             }
             iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
             dropRuntimeState(name);
@@ -1275,7 +1275,7 @@ public class PubSubService {
         synchronized (subscriptionLock(name)) {
             StoredSubscription sub = attachedSubscription(name).copy();
             if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
-                throw GcpException.notFound("Topic not found: " + sub.getTopic());
+                throw PubSubResourceName.notFound(sub.getTopic());
             }
             sub.setDetached(true);
             subStore.put(name, sub);
@@ -1322,7 +1322,7 @@ public class PubSubService {
         StoredTopic topic = topicStore.get(topicName).orElse(null);
         if (topic == null) {
             LOG.warnf("publish failed: topic not found topic=%s", topicName);
-            throw GcpException.notFound("Topic not found: " + topicName);
+            throw PubSubResourceName.notFound(topicName);
         }
         StoredSchemaSettings schemaSettings = topic.getSchemaSettings();
         List<PubsubMessage> checked = schemaSettings == null ? messages
@@ -1587,7 +1587,7 @@ public class PubSubService {
         boolean topicExists = topicStore.get(policy.topic()).isPresent();
         policy.requireValid(topicExists);
         if (!topicExists) {
-            throw GcpException.notFound("Topic not found: " + policy.topic());
+            throw PubSubResourceName.notFound(policy.topic());
         }
     }
 
@@ -1649,7 +1649,7 @@ public class PubSubService {
         LOG.debugf("pull subscription=%s maxMessages=%d", subName, maxMessages);
         StoredSubscription sub = subStore.get(subName).orElseThrow(() -> {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
-            return GcpException.notFound("Subscription not found: " + subName);
+            return stream == null ? PubSubResourceName.notFound(subName) : deletedWhileStreaming(subName);
         });
         requireAttached(sub);
         int ackDeadlineSeconds = streamAckDeadlineSeconds > 0
@@ -1660,9 +1660,9 @@ public class PubSubService {
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.computeIfAbsent(subName, k -> new ConcurrentHashMap<>());
         if (stream != null) {
             // Only now, or the queue could be the one of a subscription that was created again since.
-            List<MessageListener> open = streamsOpenedOn(getSubscription(subName));
+            List<MessageListener> open = subStore.get(subName).map(this::streamsOpenedOn).orElse(List.of());
             if (!open.contains(stream)) {
-                throw GcpException.notFound("Subscription not found: " + subName);
+                throw deletedWhileStreaming(subName);
             }
             if (sub.isEnableMessageOrdering() && open.getFirst() != stream) {
                 return new PullResult(List.of(), true);
@@ -1742,6 +1742,11 @@ public class PubSubService {
                 .filter(open -> Objects.equals(open.subscriptionCreationId(), sub.getCreationId()))
                 .map(OpenStream::listener)
                 .toList();
+    }
+
+    // Only here Pub/Sub names the subscription in full.
+    private static GcpException deletedWhileStreaming(String subscriptionName) {
+        return GcpException.notFound("Resource not found (resource=" + subscriptionName + ").");
     }
 
     private Duration streamDeliveryWait(StreamHold hold) {
@@ -1859,17 +1864,16 @@ public class PubSubService {
         }
     }
 
-    // Ignores ack IDs like applyAcks. The returned follow-up wakes streams and publishes dead letters. Run it once
-    // no lock is held.
+    // Ignores ack IDs like applyAcks, also when the subscription was deleted meanwhile. The returned follow-up wakes
+    // streams and publishes dead letters. Run it once no lock is held.
     Runnable applyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
         LOG.debugf("modifyAckDeadline subscription=%s ackIds=%d deadline=%d",
                 subName, ackIds.size(), ackDeadlineSeconds);
-        StoredSubscription sub = getSubscription(subName);
         if (ackDeadlineSeconds > 0) {
             extendLeases(subName, ackIds, ackDeadlineSeconds);
             return NO_FOLLOW_UP;
         }
-        return nack(sub, ackIds);
+        return subStore.get(subName).map(sub -> nack(sub, ackIds)).orElse(NO_FOLLOW_UP);
     }
 
     private void extendLeases(String subName, List<String> ackIds, int ackDeadlineSeconds) {
@@ -2183,7 +2187,7 @@ public class PubSubService {
         }
         ResourceLabels.requireValid(labels);
         if (named && snapshotStore.get(snapshotName).isPresent()) {
-            throw GcpException.alreadyExists("Snapshot already exists: " + snapshotName);
+            throw PubSubResourceName.alreadyExists(snapshotName);
         }
         StoredSubscription sub = attachedSubscription(subscriptionName);
         if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
@@ -2193,7 +2197,7 @@ public class PubSubService {
         String name = named ? snapshotName : unusedSnapshotName(sub.getName());
         synchronized (snapshotLock(name)) {
             if (snapshotStore.get(name).isPresent()) {
-                throw GcpException.alreadyExists("Snapshot already exists: " + name);
+                throw PubSubResourceName.alreadyExists(name);
             }
             return storeSnapshot(name, sub, labels);
         }
@@ -2259,7 +2263,7 @@ public class PubSubService {
         LOG.debugf("getSnapshot name=%s", snapshotName);
         requireSnapshotName(snapshotName);
         return snapshotStore.get(snapshotName)
-                .orElseThrow(() -> GcpException.notFound("Snapshot not found: " + snapshotName));
+                .orElseThrow(() -> PubSubResourceName.notFound(snapshotName));
     }
 
     public List<StoredSnapshot> listSnapshots(String project) {
@@ -2295,7 +2299,7 @@ public class PubSubService {
         requireSnapshotName(snapshotName);
         synchronized (snapshotLock(snapshotName)) {
             if (snapshotStore.get(snapshotName).isEmpty()) {
-                throw GcpException.notFound("Snapshot not found: " + snapshotName);
+                throw PubSubResourceName.notFound(snapshotName);
             }
             iamService.deleteResourceAndPolicy(snapshotName, () -> snapshotStore.delete(snapshotName));
             backlogs.remove(snapshotName);
@@ -2315,7 +2319,7 @@ public class PubSubService {
                         + " same name, it is considered a distinct topic for these purposes.");
             }
             if (expiryOf(snapshot).isBefore(clock.instant())) {
-                throw GcpException.notFound("Snapshot not found: " + snapshotName + " has expired");
+                throw PubSubResourceName.notFound(snapshotName);
             }
             seekToSnapshot(sub, snapshotName);
             return;

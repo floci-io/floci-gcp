@@ -1478,7 +1478,7 @@ class PubSubServiceTest {
         service.createTopic("projects/p1/topics/topic1");
         service.createSubscription(subscription, "projects/p1/topics/topic1", 10);
         String noIds = "You have not specified an ack ID in the request.";
-        String notFound = "Subscription not found: " + missing;
+        String notFound = "Resource not found (resource=missing).";
         String malformed = "You have passed an invalid ack ID to the service (ack_id=x).";
 
         assertRefused("INVALID_ARGUMENT", noIds, () -> service.acknowledge(missing, List.of()));
@@ -1519,6 +1519,52 @@ class PubSubServiceTest {
 
         service.modifyAckDeadline(subscription, List.of(ackId), 0);
         assertEquals("msg", pullOne(subscription).getMessage().getData().toStringUtf8());
+    }
+
+    @Test
+    void missingOrTakenNameIsReportedByItsId() {
+        String topic = "projects/p1/topics/no-topic";
+        String subscription = "projects/p1/subscriptions/no-sub";
+        String snapshot = "projects/p1/snapshots/no-snap";
+        FieldMask labels = FieldMask.newBuilder().addPaths("labels").build();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+
+        assertNotFound("no-topic",
+                () -> service.getTopic(topic),
+                () -> service.deleteTopic(topic),
+                () -> service.updateTopic(topic, Topic.getDefaultInstance(), labels),
+                () -> service.publishRequest(topic, List.of(message("x", "key", "value"))),
+                () -> service.publish(topic, List.of(message("x", "key", "value"))),
+                () -> service.listTopicSubscriptions(topic),
+                () -> service.createSubscription(subscription, topic, 10));
+        assertNotFound("no-sub",
+                () -> service.getSubscription(subscription),
+                () -> service.deleteSubscription(subscription),
+                () -> service.updateSubscription(Subscription.newBuilder().setName(subscription).build(), labels),
+                () -> service.modifyPushConfig(subscription, PushConfig.getDefaultInstance()),
+                () -> service.detachSubscription(subscription),
+                () -> service.pull(subscription, 1),
+                () -> service.seek(subscription, null, Timestamp.getDefaultInstance()),
+                () -> service.seek(subscription, snapshot, null),
+                () -> service.createSnapshot(snapshot, subscription, null));
+        assertNotFound("no-snap",
+                () -> service.seek(SUB, snapshot, null),
+                () -> service.getSnapshot(snapshot),
+                () -> service.deleteSnapshot(snapshot));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=topic1).",
+                () -> service.createTopic(TOPIC));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=sub1).",
+                () -> service.createSubscription(SUB, topic, 10));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=snap).",
+                () -> service.createSnapshot(SNAPSHOT, subscription, null));
+    }
+
+    private static void assertNotFound(String id, Runnable... requests) {
+        for (Runnable request : requests) {
+            assertRefused("NOT_FOUND", "Resource not found (resource=" + id + ").", request);
+        }
     }
 
     private static void assertRefused(String status, String message, Runnable request) {
@@ -2961,7 +3007,7 @@ class PubSubServiceTest {
         assertEquals(ON_DELETED_TOPIC, snapshot.getMessage());
         assertTrue(service.listSnapshots("p1").isEmpty());
         assertEquals("NOT_FOUND", detach.getGcpStatus());
-        assertEquals("Topic not found: " + TOPIC, detach.getMessage());
+        assertEquals("Resource not found (resource=topic1).", detach.getMessage());
         assertFalse(service.getSubscription(SUB).isDetached());
     }
 
@@ -3544,8 +3590,7 @@ class PubSubServiceTest {
         service.createSubscription(SUB, TOPIC, 10);
         service.createSnapshot(SNAPSHOT, SUB, null);
         clock.advance(Duration.ofDays(7).plusSeconds(1));
-        assertEquals("NOT_FOUND",
-                assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null)).getGcpStatus());
+        assertRefused("NOT_FOUND", "Resource not found (resource=snap).", () -> service.seek(SUB, SNAPSHOT, null));
 
         service.createSnapshot("projects/p1/snapshots/gone", SUB, null);
         service.deleteSnapshot("projects/p1/snapshots/gone");
@@ -3997,7 +4042,7 @@ class PubSubServiceTest {
                 null, null, null, Map.of("table", "p1.d1.t1"), null, null, null, 0, false, true));
 
         assertEquals("NOT_FOUND", noTopic.getGcpStatus());
-        assertEquals("Topic not found: projects/p1/topics/gone", noTopic.getMessage());
+        assertEquals("Resource not found (resource=gone).", noTopic.getMessage());
         assertEquals("A subscription cannot have bigquery config set with exactly once delivery configured.",
                 exactlyOnce.getMessage());
         assertEquals(List.of(), writer.validated);

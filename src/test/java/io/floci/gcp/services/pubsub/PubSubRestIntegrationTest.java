@@ -631,7 +631,7 @@ class PubSubRestIntegrationTest {
                     "INVALID_ARGUMENT", "You have passed a subscription that does not belong to the given ack ID"
                             + " (resource=" + worker + ").");
             refusedAck(base + "/subscriptions/missing" + method, "{\"ackIds\": [\"x\"]}", 404, "NOT_FOUND",
-                    "Subscription not found: projects/pubsub-rest-ack-ids/subscriptions/missing");
+                    "Resource not found (resource=missing).");
         }
 
         given().urlEncodingEnabled(false).contentType("application/json").body("{\"ackIds\": \"" + own + "\"}")
@@ -2165,7 +2165,7 @@ class PubSubRestIntegrationTest {
                         + deadLetterPolicy(none, 5) + "}")
                 .when().put(refused).then().statusCode(404)
                 .body("error.status", equalTo("NOT_FOUND"))
-                .body("error.message", equalTo("Topic not found: " + none));
+                .body("error.message", equalTo("Resource not found (resource=none)."));
         given().when().get(refused).then().statusCode(404);
 
         // A null policy is none.
@@ -2199,7 +2199,7 @@ class PubSubRestIntegrationTest {
                 .body("{\"subscription\": {" + deadLetterPolicy(none, 5) + "}, \"updateMask\": \"deadLetterPolicy\"}")
                 .when().patch(plain).then().statusCode(404)
                 .body("error.status", equalTo("NOT_FOUND"))
-                .body("error.message", equalTo("Topic not found: " + none));
+                .body("error.message", equalTo("Resource not found (resource=none)."));
         given().contentType("application/json")
                 .body("{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}")
                 .when().patch(base + "/subscriptions/none").then().statusCode(404)
@@ -3524,7 +3524,7 @@ class PubSubRestIntegrationTest {
                 400, "The request contains an attribute key that is not valid (key=goog). Attribute keys must be"
                         + " non-empty and must not begin with 'goog' (case-insensitive).");
         publish(base + "/topics/missing", "{\"messages\": [{}]}", 404,
-                "Topic not found: projects/" + project + "/topics/missing");
+                "Resource not found (resource=missing).");
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"messages\": [{\"attributes\": {\"k\": null, \"googclient_traceparent\": \"t\"}}]}")

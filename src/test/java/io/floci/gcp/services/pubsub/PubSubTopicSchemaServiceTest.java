@@ -104,7 +104,7 @@ class PubSubTopicSchemaServiceTest {
         assertRefused("INVALID_ARGUMENT", both, () -> create(new Values("", "JSON", "", "")));
         assertRefused("INVALID_ARGUMENT", both, () -> create(new Values(SCHEMA, "", "", "")));
         assertRefused("INVALID_ARGUMENT", both, () -> create(new Values("", "", "", "")));
-        assertRefused("NOT_FOUND", "Topic not found: " + TOPIC, () -> service.getTopic(TOPIC));
+        assertRefused("NOT_FOUND", "Resource not found (resource=topic1).", () -> service.getTopic(TOPIC));
     }
 
     @Test
@@ -162,8 +162,9 @@ class PubSubTopicSchemaServiceTest {
     void createReportsATopicThatExistsBeforeItsSettings() {
         service.createTopic(TOPIC);
 
-        assertRefused("ALREADY_EXISTS", "Topic already exists: " + TOPIC, () -> create(new Values(SCHEMA, "", "", "")));
-        assertRefused("ALREADY_EXISTS", "Topic already exists: " + TOPIC, () -> create(json("bogus")));
+        String exists = "Resource already exists in the project (resource=topic1).";
+        assertRefused("ALREADY_EXISTS", exists, () -> create(new Values(SCHEMA, "", "", "")));
+        assertRefused("ALREADY_EXISTS", exists, () -> create(json("bogus")));
     }
 
     // ── Publish ────────────────────────────────────────────────────────────────

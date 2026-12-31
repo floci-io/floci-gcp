@@ -65,8 +65,22 @@ class PubSubStreamEndServiceTest {
 
         service.deleteSubscription(SUBSCRIPTION);
 
-        first.assertEnded(Status.Code.NOT_FOUND, "Subscription not found: " + SUBSCRIPTION);
-        second.assertEnded(Status.Code.NOT_FOUND, "Subscription not found: " + SUBSCRIPTION);
+        first.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
+        second.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 20})
+    void streamThatChangesADeadlineBeforeItHearsOfTheDeleteEndsAlike(int ackDeadlineSeconds) throws Exception {
+        Stream stream = open();
+        // Only the stored subscription, or the delete would end the stream first.
+        subscriptions.delete(SUBSCRIPTION);
+
+        stream.requests.onNext(StreamingPullRequest.newBuilder()
+                .addModifyDeadlineAckIds(AckId.create(SUBSCRIPTION))
+                .addModifyDeadlineSeconds(ackDeadlineSeconds).build());
+
+        stream.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
     }
 
     @Test
@@ -92,7 +106,7 @@ class PubSubStreamEndServiceTest {
         publish("new");
         old.requests.onNext(StreamingPullRequest.getDefaultInstance());
 
-        old.assertEnded(Status.Code.NOT_FOUND, "Subscription not found: " + SUBSCRIPTION);
+        old.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
         assertTrue(old.received.isEmpty());
         // On an ordered subscription the next stream is woken once the old one has left.
         assertEquals("new", current.first.get(5, TimeUnit.SECONDS));
@@ -148,7 +162,7 @@ class PubSubStreamEndServiceTest {
 
         Stream stream = open();
 
-        stream.assertEnded(Status.Code.NOT_FOUND, "Subscription not found: " + SUBSCRIPTION);
+        stream.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
     }
 
     @Test

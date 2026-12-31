@@ -31,6 +31,7 @@ import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
+import com.google.pubsub.v1.UpdateSnapshotRequest;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
@@ -2741,6 +2742,38 @@ class PubSubSubscriberControllerTest {
                 + " non-empty paths list.", updateOnce(change));
         assertEquals(10, served(ONCE_SUB).getAckDeadlineSeconds());
         assertEquals(0, served(ONCE_SUB).getLabelsCount());
+    }
+
+    @Test
+    void snapshotUpdateChangesOnlyTheLabelsOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        createOnce(Subscription.newBuilder());
+        String name = "projects/p1/snapshots/kept";
+        String expireTime = service.createSnapshot(name, ONCE_SUB, null).getExpireTime();
+        String invalid = "Invalid update_mask provided in the UpdateSnapshotRequest: ";
+
+        assertInvalidArgument("The update_mask in the UpdateSnapshotRequest must be set, and must contain a non-empty"
+                + " paths list.", updateSnapshot(name));
+        assertInvalidArgument(invalid + "the 'expire_time' field in the Snapshot is not mutable.",
+                updateSnapshot(name, "labels", "expire_time"));
+        assertInvalidArgument(invalid + "'expireTime' is not a known Snapshot field. Note that field paths must be of"
+                + " the form 'push_config' rather than 'pushConfig'.", updateSnapshot(name, "labels", "expireTime"));
+        // Pub/Sub accepts a path below the field and stores nothing for it.
+        assertNull(updateSnapshot(name, "expire_time.seconds").error.get());
+        assertNull(service.getSnapshot(name).getLabels());
+
+        assertNull(updateSnapshot(name, "labels").error.get());
+        assertEquals(Map.of("team", "a"), service.getSnapshot(name).getLabels());
+        assertEquals(expireTime, service.getSnapshot(name).getExpireTime());
+    }
+
+    private RecordingObserver<Snapshot> updateSnapshot(String name, String... paths) {
+        RecordingObserver<Snapshot> updated = new RecordingObserver<>();
+        controller.updateSnapshot(UpdateSnapshotRequest.newBuilder()
+                .setSnapshot(Snapshot.newBuilder().setName(name).putLabels("team", "a")
+                        .setExpireTime(Timestamp.newBuilder().setSeconds(4_000_000_000L)))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
     }
 
     @Test

@@ -541,6 +541,9 @@ when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when
 hour away. Seeking to an expired snapshot returns `NOT_FOUND`, and to a snapshot of another topic
 `FAILED_PRECONDITION`.
 
+`UpdateSnapshot` changes the labels. A mask that is empty, or that names an unknown field, `name`, `topic` or
+`expire_time`, is `INVALID_ARGUMENT`.
+
 `CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
 names it `{subscription ID}-{16 hex digits}`.
 

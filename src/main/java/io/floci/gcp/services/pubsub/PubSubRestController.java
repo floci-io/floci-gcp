@@ -49,7 +49,6 @@ import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.text.ParseException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -373,10 +372,13 @@ public class PubSubRestController {
         body = jsonNames(body, UpdateSnapshotRequest.getDescriptor());
         Map<String, Object> snapshotBody = updateResource(body, "snapshot");
         String expireTime = stringValue(snapshotBody, "expireTime");
+        if (expireTime != null) {
+            // It cannot change, but Pub/Sub still refuses a malformed one.
+            timestamp(expireTime, "expireTime");
+        }
         StoredSnapshot snapshot = service.updateSnapshot(snapshotName(project, snapshotId),
                 snapshotLabels(snapshotBody, "snapshot", Snapshot.getDescriptor()),
-                expireTime == null ? null : timestampInstant(expireTime, "expireTime"),
-                updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
+                PubSubService.protoMaskPaths(updateMaskPaths(updateMask(body, updateMask, protoUpdateMask))));
         return Response.ok(snapshotResponse(snapshot)).build();
     }
 
@@ -528,11 +530,6 @@ public class PubSubRestController {
         } catch (ParseException e) {
             throw GcpException.invalidArgument("Invalid " + field + ": " + value);
         }
-    }
-
-    private static String timestampInstant(String value, String field) {
-        Timestamp parsed = timestamp(value, field);
-        return Instant.ofEpochSecond(parsed.getSeconds(), parsed.getNanos()).toString();
     }
 
     // Pub/Sub leaves an empty list out of the answer.

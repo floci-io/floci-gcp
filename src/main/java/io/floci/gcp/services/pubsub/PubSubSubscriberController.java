@@ -483,11 +483,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             List<String> paths = request.hasUpdateMask() ? request.getUpdateMask().getPathsList() : List.of();
             Map<String, String> labels = snap.getLabelsMap().isEmpty() ? null
                     : new java.util.HashMap<>(snap.getLabelsMap());
-            String expireTime = snap.hasExpireTime()
-                    ? Instant.ofEpochSecond(snap.getExpireTime().getSeconds(),
-                            snap.getExpireTime().getNanos()).toString()
-                    : null;
-            StoredSnapshot stored = service.updateSnapshot(snap.getName(), labels, expireTime, paths);
+            StoredSnapshot stored = service.updateSnapshot(snap.getName(), labels, paths);
             responseObserver.onNext(buildSnapshot(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {

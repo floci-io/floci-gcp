@@ -128,15 +128,14 @@ class PubSubSnapshotLockServiceTest {
     }
 
     @Test
-    void aSnapshotThatWasReadKeepsItsExpiryWhenItChanges() {
-        String created = create().getExpireTime();
+    void aSnapshotThatWasReadKeepsItsLabelsWhenItChanges() {
+        create();
         StoredSnapshot read = service.getSnapshot(SNAPSHOT);
 
-        StoredSnapshot updated = service.updateSnapshot(SNAPSHOT, null, "2026-01-03T00:00:00Z", List.of("expire_time"));
+        updateLabels();
 
-        assertEquals(created, read.getExpireTime());
-        assertEquals("2026-01-03T00:00:00Z", updated.getExpireTime());
-        assertEquals("2026-01-03T00:00:00Z", service.getSnapshot(SNAPSHOT).getExpireTime());
+        assertNull(read.getLabels());
+        assertEquals(Map.of("env", "a"), service.getSnapshot(SNAPSHOT).getLabels());
     }
 
     private void publish(String data) {
@@ -154,7 +153,7 @@ class PubSubSnapshotLockServiceTest {
     }
 
     private void updateLabels() {
-        service.updateSnapshot(SNAPSHOT, Map.of("env", "a"), null, List.of("labels"));
+        service.updateSnapshot(SNAPSHOT, Map.of("env", "a"), List.of("labels"));
     }
 
     private Rival beforeTheNextPut(Runnable call) {

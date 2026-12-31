@@ -7,13 +7,15 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.List;
 import java.util.Map;
 
 final class GcsSignedUrl {
 
     private static final DateTimeFormatter V4_DATE_FORMATTER = DateTimeFormatter
-            .ofPattern("yyyyMMdd'T'HHmmss'Z'")
+            .ofPattern("uuuuMMdd'T'HHmmss'Z'")
+            .withResolverStyle(ResolverStyle.STRICT)
             .withZone(ZoneOffset.UTC);
     private static final long MAX_EXPIRES_SECONDS = 604_800;
     private GcsSignedUrl() {}

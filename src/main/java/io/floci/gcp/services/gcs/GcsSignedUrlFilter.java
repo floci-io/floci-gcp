@@ -55,12 +55,13 @@ public class GcsSignedUrlFilter implements ContainerRequestFilter {
                 GcsSignedUrlVerifier.SignedRequest.of(context.getMethod(), request), Instant.now());
         if (email.isPresent()) {
             signer.setPrincipal(IamPrincipal.serviceAccount(email.get()));
+            String hash = context.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER);
             // Live GCS checks an upload's permission before its body, so those routes compare the body themselves.
-            if (!HttpMethod.PUT.equals(context.getMethod())) {
+            if (!HttpMethod.PUT.equals(context.getMethod()) && GcsSignedUrlBodyHash.isGiven(hash)) {
                 // Not RequestBody.of, which takes a request without a Content-Type as empty.
                 byte[] body = context.getEntityStream().readAllBytes();
                 context.setEntityStream(new ByteArrayInputStream(body));
-                bodyHash.check(context.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), body);
+                bodyHash.check(hash, body);
             }
         }
     }

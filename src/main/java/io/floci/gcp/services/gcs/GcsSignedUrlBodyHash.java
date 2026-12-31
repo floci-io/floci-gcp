@@ -15,8 +15,12 @@ public class GcsSignedUrlBodyHash {
         this.signer = signer;
     }
 
+    static boolean isGiven(String hash) {
+        return hash != null && !hash.equals(GcsSignedUrlCanonicalRequest.UNSIGNED_PAYLOAD);
+    }
+
     void check(String hash, byte[] body) {
-        if (signer.principal() == null || hash == null || hash.equals(GcsSignedUrlCanonicalRequest.UNSIGNED_PAYLOAD)) {
+        if (signer.principal() == null || !isGiven(hash)) {
             return;
         }
         if (!hash.equals(GcsSignedUrlCanonicalRequest.sha256Hex(body))) {

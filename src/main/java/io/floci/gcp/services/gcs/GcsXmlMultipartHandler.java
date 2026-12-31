@@ -60,7 +60,7 @@ public class GcsXmlMultipartHandler {
                 rejectUnsupportedHeaders(headers);
                 Map<String, String> metadata = new LinkedHashMap<String,String>();
                 headers.getRequestHeaders().forEach((key, values) -> {
-                    if (key.toLowerCase(Locale.ROOT).startsWith("x-goog-meta-")) { metadata.put(key.substring(12), values.getFirst()); }
+                    if (key.toLowerCase(Locale.ROOT).startsWith("x-goog-meta-")) { metadata.put(key.substring(12), String.join(",", values)); }
                 });
                 GcsMultipartUpload upload = service.initiate(
                         bucket, object, headers.getHeaderString("Content-Type"), metadata);

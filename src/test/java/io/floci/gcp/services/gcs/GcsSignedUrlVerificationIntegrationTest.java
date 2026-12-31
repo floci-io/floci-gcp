@@ -243,6 +243,9 @@ class GcsSignedUrlVerificationIntegrationTest {
         send().get(url.replace("X-Goog-Date=", "X-Goog-Date=x")).then().statusCode(400)
                 .body(containsString("<Code>MalformedSecurityHeader</Code>"))
                 .body(containsString("<ParameterName>Date</ParameterName>"));
+        send().get(url.replace(today, "20260230")).then().statusCode(400)
+                .body(containsString("<Code>MalformedSecurityHeader</Code>"))
+                .body(containsString("Date not in valid ISO 8601 format."));
         send().header("x-goog-meta-a", "1").get(url.replace("X-Goog-SignedHeaders=host", "X-Goog-SignedHeaders=x-goog-meta-a"))
                 .then().statusCode(400)
                 .body(containsString("Host header not signed."))

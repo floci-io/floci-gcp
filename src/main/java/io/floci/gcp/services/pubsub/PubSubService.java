@@ -732,7 +732,7 @@ public class PubSubService {
             SubscriptionRetryPolicy.requireValid(subProto.getRetryPolicy());
         }
         synchronized (subscriptionLock(subProto.getName())) {
-            StoredSubscription stored = getSubscription(subProto.getName());
+            StoredSubscription stored = getSubscription(subProto.getName()).copy();
             UpdateMaskPaths.SUBSCRIPTION.requirePresent(updateMask.getPathsList());
             UpdateMaskPaths.SUBSCRIPTION.requireMutable(updateMask.getPathsList());
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
@@ -905,7 +905,7 @@ public class PubSubService {
         requireSubscriptionName(name);
         ResourceLabels.requireValid(labels);
         synchronized (subscriptionLock(name)) {
-            StoredSubscription stored = getSubscription(name);
+            StoredSubscription stored = getSubscription(name).copy();
             List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
             UpdateMaskPaths.SUBSCRIPTION.requirePresent(protoMaskPaths);
             UpdateMaskPaths.SUBSCRIPTION.requireMutable(protoMaskPaths);
@@ -1010,7 +1010,7 @@ public class PubSubService {
             Map<String, String> attributes) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         synchronized (subscriptionLock(subName)) {
-            StoredSubscription stored = getSubscription(subName);
+            StoredSubscription stored = getSubscription(subName).copy();
             requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
             if (hasBigQuery(stored)) {
                 requireNoPushWithBigQuery(pushEndpoint);
@@ -1263,7 +1263,7 @@ public class PubSubService {
         LOG.infof("detachSubscription name=%s", name);
         requireSubscriptionName(name);
         synchronized (subscriptionLock(name)) {
-            StoredSubscription sub = attachedSubscription(name);
+            StoredSubscription sub = attachedSubscription(name).copy();
             if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
                 throw GcpException.notFound("Topic not found: " + sub.getTopic());
             }

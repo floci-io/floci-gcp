@@ -45,6 +45,36 @@ public class StoredSubscription {
         this.ackDeadlineSeconds = ackDeadlineSeconds;
     }
 
+    /**
+     * Returns a copy for an update to change and store. A stored subscription never changes, so reading it needs no
+     * lock. The copy shares its maps with this subscription, so an update replaces them and never edits them.
+     */
+    public StoredSubscription copy() {
+        StoredSubscription copy = new StoredSubscription();
+        copy.name = name;
+        copy.creationId = creationId;
+        copy.topic = topic;
+        copy.topicCreationId = topicCreationId;
+        copy.ackDeadlineSeconds = ackDeadlineSeconds;
+        copy.labels = labels;
+        copy.filter = filter;
+        copy.pushEndpoint = pushEndpoint;
+        copy.pushOidcServiceAccountEmail = pushOidcServiceAccountEmail;
+        copy.pushOidcAudience = pushOidcAudience;
+        copy.pushEndpointVersion = pushEndpointVersion;
+        copy.retainAckedMessages = retainAckedMessages;
+        copy.messageRetentionDuration = messageRetentionDuration;
+        copy.bigQueryConfig = bigQueryConfig;
+        copy.expirationPolicy = expirationPolicy;
+        copy.retryPolicy = retryPolicy;
+        copy.deadLetterTopic = deadLetterTopic;
+        copy.maxDeliveryAttempts = maxDeliveryAttempts;
+        copy.enableMessageOrdering = enableMessageOrdering;
+        copy.enableExactlyOnceDelivery = enableExactlyOnceDelivery;
+        copy.detached = detached;
+        return copy;
+    }
+
     public String getCreationId() { return creationId; }
 
     public void setCreationId(String creationId) { this.creationId = creationId; }

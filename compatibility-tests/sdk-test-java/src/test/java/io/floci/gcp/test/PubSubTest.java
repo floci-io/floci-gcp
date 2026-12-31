@@ -668,6 +668,10 @@ class PubSubTest {
                             .addPermissions("pubsub.topics.publish")
                             .build());
             assertThat(perms.getPermissionsList()).containsExactly("pubsub.topics.publish");
+            assertThatThrownBy(() -> topicAdminClient.testIamPermissions(TestIamPermissionsRequest.newBuilder()
+                    .setResource(topicName.toString()).addPermissions("pubsub.subscriptions.consume").build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("Permission pubsub.subscriptions.consume is not valid for this resource.");
         } finally {
             try { subscriptionAdminClient.deleteSubscription(subName); } catch (Exception ignored) {}
             try { topicAdminClient.deleteTopic(topicName); } catch (Exception ignored) {}
@@ -682,12 +686,9 @@ class PubSubTest {
                 .setResource(missing.toString()).build()))
                 .isInstanceOf(NotFoundException.class);
 
-        TestIamPermissionsResponse perms = topicAdminClient.testIamPermissions(
-                TestIamPermissionsRequest.newBuilder()
-                        .setResource(missing.toString())
-                        .addPermissions("pubsub.topics.publish")
-                        .build());
-        assertThat(perms.getPermissionsList()).isEmpty();
+        assertThatThrownBy(() -> topicAdminClient.testIamPermissions(TestIamPermissionsRequest.newBuilder()
+                .setResource(missing.toString()).addPermissions("pubsub.topics.publish").build()))
+                .isInstanceOf(NotFoundException.class);
     }
 
     @Test

@@ -186,13 +186,11 @@ public class PubSubSchemaRestController {
 
     @POST
     @Path("/schemas/{schema}:testIamPermissions")
-    @SuppressWarnings("unchecked")
     public Response testSchemaIamPermissions(@PathParam("project") String project,
                                              @PathParam("schema") @Encoded String schema,
                                              Map<String, Object> body) {
-        List<String> requested = body != null ? (List<String>) body.get("permissions") : null;
         List<String> granted = iamService.testPermissions(name(project, schema),
-                requested != null ? requested : List.of());
+                JsonStringList.read(body == null ? null : body.get("permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
     }
 

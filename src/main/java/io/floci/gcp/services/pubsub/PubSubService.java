@@ -338,6 +338,7 @@ public class PubSubService {
         iamService.registerPolicyResourceResolver("projects/*/schemas/*", schemaService::requireForPolicy);
         // Matches the collection and a name with an empty id, which the pattern above does not.
         iamService.registerPolicyResourceResolver("projects/*/schemas", schemaService::requireForPolicy);
+        PubSubTestablePermissions.register(iamService);
     }
 
     // ── Names ──────────────────────────────────────────────────────────────────

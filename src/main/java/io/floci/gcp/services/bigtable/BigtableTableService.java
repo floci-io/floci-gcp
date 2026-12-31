@@ -40,6 +40,7 @@ import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.services.bigtable.model.StoredTable;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.TestablePermissions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -93,7 +94,6 @@ public class BigtableTableService {
     private static final Pattern FAMILY_ID = Pattern.compile("[-_.a-zA-Z0-9]+");
     private static final int MAX_FAMILY_ID_LENGTH = 64;
     private static final int MAX_GC_RULE_BYTES = 500;
-    private static final Pattern PERMISSION = Pattern.compile("[a-zA-Z0-9]+\\.[a-zA-Z0-9]+\\.[a-zA-Z0-9]+");
     /**
      * The permissions TestIamPermissions accepts on an authorized view. Bigtable rejects the other
      * {@code bigtable.authorizedViews.*} permissions there, {@code create} and {@code list}.
@@ -626,15 +626,8 @@ public class BigtableTableService {
      */
     public TestIamPermissionsResponse testIamPermissions(TestIamPermissionsRequest request) {
         String resource = requirePolicyResource(request.getResource());
-        Set<String> allowed = isViewResource(resource) ? VIEW_PERMISSIONS : TABLE_PERMISSIONS;
-        for (String permission : request.getPermissionsList()) {
-            if (!PERMISSION.matcher(permission).matches()) {
-                throw BigtableErrors.invalidArgument("The permission " + permission + " is invalid.");
-            }
-            if (!allowed.contains(permission)) {
-                throw BigtableErrors.invalidArgument("Permission " + permission + " is not valid for this resource.");
-            }
-        }
+        TestablePermissions.require(isViewResource(resource) ? VIEW_PERMISSIONS : TABLE_PERMISSIONS,
+                request.getPermissionsList());
         return TestIamPermissionsResponse.newBuilder().addAllPermissions(iamService.testPermissionsWithoutExistence(
                 resource, request.getPermissionsList())).build();
     }

@@ -124,11 +124,10 @@ class PubSubIamEnforcementTest {
         assertThat(callerRest.projects().topics().create(allowed, new Topic()).execute().getName())
                 .isEqualTo(allowed);
         assertThat(callerGrpc.getTopic(allowed).getName()).isEqualTo(allowed);
-        List<String> requested = List.of("pubsub.topics.get", "pubsub.topics.setIamPolicy",
-                "pubsub.topics.unimplemented");
+        List<String> requested = List.of("pubsub.topics.get", "pubsub.topics.setIamPolicy");
         assertThat(callerRest.projects().topics().testIamPermissions(allowed,
                 new TestIamPermissionsRequest().setPermissions(requested)).execute().getPermissions())
-                .containsExactlyElementsOf(enforce ? requested.subList(0, 2) : requested);
+                .containsExactlyElementsOf(requested);
         if (enforce) {
             assertThatThrownBy(() -> callerRest.projects().topics().create(excluded, new Topic()).execute())
                     .isInstanceOfSatisfying(GoogleJsonResponseException.class,

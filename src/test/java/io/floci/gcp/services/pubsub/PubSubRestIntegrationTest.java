@@ -617,6 +617,12 @@ class PubSubRestIntegrationTest {
                 refusedAck(base + "/subscriptions/missing" + method, body, 400, "INVALID_ARGUMENT",
                         "You have not specified an ack ID in the request.");
             }
+            for (String subscription : List.of("worker", "missing")) {
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": {}}", 400,
+                        "INVALID_ARGUMENT", "Invalid value (ack_ids), Starting an object on a scalar field");
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": [\"x\", 1]}", 400,
+                        "INVALID_ARGUMENT", "Invalid value at 'ack_ids[0]' (TYPE_STRING), 1");
+            }
             for (String ackIds : List.of("[\"x\"]", "\"x\"", "[\"" + own + "\", \"x\"]")) {
                 refusedAck(base + "/subscriptions/worker" + method, "{\"ackIds\": " + ackIds + "}", 400,
                         "INVALID_ARGUMENT", "You have passed an invalid ack ID to the service (ack_id=x).");
@@ -1209,7 +1215,7 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
-    void testIamPermissionsEchoesForExistingTopicAndFailsOpenEmptyForMissing() {
+    void testIamPermissionsEchoesForAnExistingTopicAndReportsAMissingOne() {
         String project = "pubsub-rest-iam-perm-it";
         String base = "/v1/projects/" + project;
 
@@ -1225,15 +1231,14 @@ class PubSubRestIntegrationTest {
                 .body("permissions[0]", equalTo("pubsub.topics.publish"))
                 .body("permissions[1]", equalTo("pubsub.topics.get"));
 
-        // Missing resource fails open: empty permission set, not NOT_FOUND.
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .body("{\"permissions\": [\"pubsub.topics.publish\"]}")
                 .when().post(base + "/topics/never-created:testIamPermissions")
                 .then()
-                .statusCode(200)
-                .body("permissions", empty());
+                .statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
     }
 
     @Test

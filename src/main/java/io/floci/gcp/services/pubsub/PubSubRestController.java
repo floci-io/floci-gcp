@@ -279,7 +279,8 @@ public class PubSubRestController {
                                 @PathParam("subscription") String subscriptionId,
                                 Map<String, Object> body) {
         body = jsonNames(body, AcknowledgeRequest.getDescriptor());
-        service.acknowledge(subscriptionName(project, subscriptionId), ackIds(body));
+        service.acknowledge(subscriptionName(project, subscriptionId),
+                JsonStringList.read(value(body, "ackIds"), "ack_ids"));
         return Response.ok(Map.of()).build();
     }
 
@@ -290,7 +291,8 @@ public class PubSubRestController {
                                       Map<String, Object> body) {
         body = jsonNames(body, ModifyAckDeadlineRequest.getDescriptor());
         service.modifyAckDeadline(subscriptionName(project, subscriptionId),
-                ackIds(body), int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
+                JsonStringList.read(value(body, "ackIds"), "ack_ids"),
+                int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
         return Response.ok(Map.of()).build();
     }
 
@@ -489,10 +491,9 @@ public class PubSubRestController {
         return Response.ok(iamService.setPolicy(resource, IamPolicyCodec.fromJsonMap(policyMap))).build();
     }
 
-    @SuppressWarnings("unchecked")
     private Response testIamPermissions(String resource, Map<String, Object> body) {
-        List<String> requested = body != null ? (List<String>) body.get("permissions") : List.of();
-        List<String> granted = iamService.testPermissions(resource, requested != null ? requested : List.of());
+        List<String> granted = iamService.testPermissions(resource,
+                JsonStringList.read(value(body, "permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
     }
 
@@ -800,22 +801,6 @@ public class PubSubRestController {
             }
         }
         return out;
-    }
-
-    private static List<String> stringList(Map<String, Object> body, String key) {
-        Object raw = value(body, key);
-        if (!(raw instanceof List<?> list)) {
-            return List.of();
-        }
-        return list.stream()
-                .filter(item -> item != null)
-                .map(Object::toString)
-                .toList();
-    }
-
-    // Pub/Sub reads one string as a list of one.
-    private static List<String> ackIds(Map<String, Object> body) {
-        return value(body, "ackIds") instanceof String ackId ? List.of(ackId) : stringList(body, "ackIds");
     }
 
     private static String messageRetention(Map<?, ?> body, String path) {

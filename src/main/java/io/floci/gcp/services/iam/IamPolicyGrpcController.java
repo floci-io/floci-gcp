@@ -20,7 +20,7 @@ import org.jboss.logging.Logger;
  * such service on the single emulator port.
  *
  * <p>The shared authorization interceptor protects supported resource kinds in enforce mode.
- * testIamPermissions delegates to the same evaluator and preserves the missing-resource empty result.
+ * testIamPermissions delegates to the same evaluator.
  */
 public class IamPolicyGrpcController extends IAMPolicyGrpc.IAMPolicyImplBase {
 

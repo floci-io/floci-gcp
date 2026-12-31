@@ -528,7 +528,7 @@ public class KafkaConnectService {
      * proto3 JSON uses for int64 (what the SDKs send); {@code 12.5}, a value outside the signed
      * 64-bit range and anything unparseable are 400s rather than a truncated value or a 500.
      */
-    private static long requirePositiveLong(Object value, String field) {
+    static long requirePositiveLong(Object value, String field) {
         java.math.BigDecimal number;
         try {
             if (value instanceof Number n) {

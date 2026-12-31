@@ -2835,6 +2835,20 @@ class PubSubRestIntegrationTest {
                 .body("retryPolicy.minimumBackoff", equalTo("20s"))
                 .body("retryPolicy.maximumBackoff", equalTo("30s"));
         given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"25s\","
+                        + " \"maximumBackoff\": \"100s\"}}, \"updateMask\": \"retryPolicy.maximumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "20s", "maximumBackoff", "100s")));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"maximumBackoff\": \"5s\"}},"
+                        + " \"updateMask\": \"retryPolicy.minimumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "10s", "maximumBackoff", "100s")));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"601s\"}},"
+                        + " \"updateMask\": \"retryPolicy.maximumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(400);
+        given().contentType("application/json")
                 .body("{\"subscription\": {\"retryPolicy\": {}}, \"updateMask\": \"retryPolicy\"}")
                 .when().patch(base + "/subscriptions/absent").then().statusCode(200)
                 .body("retryPolicy.minimumBackoff", equalTo("10s"))

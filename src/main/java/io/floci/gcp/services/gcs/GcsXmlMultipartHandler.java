@@ -41,7 +41,6 @@ public class GcsXmlMultipartHandler {
     }
     public static boolean matches(UriInfo uri) { return uri.getQueryParameters().containsKey("uploads") || uri.getQueryParameters().containsKey("uploadId"); }
     public Response handle(String method, String bucket, String object, UriInfo uri, HttpHeaders headers, byte[] bytes) {
-        GcsSignedUrl.checkNotExpired(uri);
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
         MultivaluedMap<String, String> query = uri.getQueryParameters();
         String id = query.getFirst("uploadId");

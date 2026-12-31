@@ -19,20 +19,28 @@ final class GcsSignedUrl {
     private GcsSignedUrl() {}
 
     static void checkNotExpired(UriInfo uriInfo) {
-        String signedDate = firstQueryParameter(uriInfo, "X-Goog-Date");
-        String signedTtl = firstQueryParameter(uriInfo, "X-Goog-Expires");
+        checkNotExpired(firstQueryParameter(uriInfo, "X-Goog-Date"),
+                firstQueryParameter(uriInfo, "X-Goog-Expires"), Instant.now());
+    }
+
+    static void checkNotExpired(String signedDate, String signedTtl, Instant now) {
         if (signedDate == null || signedTtl == null) {
             return;
         }
+        requireNotExpired(signedAt(signedDate), ttlSeconds(signedTtl), now);
+    }
 
-        Instant expiresAt;
-        long ttlSeconds;
+    static Instant signedAt(String signedDate) {
         try {
-            expiresAt = V4_DATE_FORMATTER.parse(signedDate, Instant::from);
+            return V4_DATE_FORMATTER.parse(signedDate, Instant::from);
         }
         catch (DateTimeParseException e) {
             throw malformedSecurityHeader("Date not in valid ISO 8601 format.", "Date");
         }
+    }
+
+    static long ttlSeconds(String signedTtl) {
+        long ttlSeconds;
         try {
             ttlSeconds = Long.parseLong(signedTtl);
         }
@@ -42,9 +50,11 @@ final class GcsSignedUrl {
         if (ttlSeconds < 1 || ttlSeconds > MAX_EXPIRES_SECONDS) {
             throw malformedSecurityHeader("Expires must be between 1 and 604800.", "Expires");
         }
+        return ttlSeconds;
+    }
 
-        expiresAt = expiresAt.plusSeconds(ttlSeconds);
-        if (Instant.now().isAfter(expiresAt)) {
+    static void requireNotExpired(Instant signedAt, long ttlSeconds, Instant now) {
+        if (now.isAfter(signedAt.plusSeconds(ttlSeconds))) {
             throw new GcsXmlException(GcsXmlErrorResponse.of(
                     Response.Status.BAD_REQUEST.getStatusCode(),
                     "ExpiredToken", "The provided token has expired."));

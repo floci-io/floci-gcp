@@ -429,6 +429,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("3600")
         long softDeleteSweepIntervalSeconds();
+
+        /**
+         * Verifies the signature of V4 signed URLs (GOOG4-RSA-SHA256) on the XML API against the keys
+         * floci holds for the signing service account. Off by default: only expiry is checked.
+         */
+        @WithDefault("false")
+        boolean verifySignedUrls();
     }
 
     interface PubSubServiceConfig {

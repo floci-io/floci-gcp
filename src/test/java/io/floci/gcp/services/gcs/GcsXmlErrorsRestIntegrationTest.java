@@ -6,6 +6,9 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -57,6 +60,19 @@ class GcsXmlErrorsRestIntegrationTest {
         xml(given().header("Range", "bytes=0-4,5-9").get("/" + bucket + "/object").then(), 400, "InvalidArgument");
         xml(given().get("/" + bucket + "?uploads&max-uploads=invalid").then(), 400, "InvalidArgument");
         xml(given().get("/" + bucket + "?uploads&encoding-type=foo").then(), 400, "InvalidArgument");
+    }
+
+    @Test
+    void signedUrlIsCheckedOnlyForExpiryByDefault() {
+        String object = "/" + bucket + "/object";
+        given().body("contents").put(object).then().statusCode(200);
+        String now = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC).format(Instant.now());
+        String wrongSignature = object + "?X-Goog-Signature=00&X-Goog-Expires=600";
+        String unexpired = wrongSignature + "&X-Goog-Date=" + now;
+        String expired = wrongSignature + "&X-Goog-Date=20260101T000000Z";
+
+        given().get(unexpired).then().statusCode(200);
+        xml(given().get(expired).then(), 400, "ExpiredToken");
     }
 
     @Test

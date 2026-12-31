@@ -200,6 +200,7 @@ floci-gcp:
       enabled: true
       mock: false
       default-image: "rancher/k3s:v1.37.2-k3s1"
+      node-agents: false
       api-server-base-port: 6550
       api-server-max-port: 6599
       keep-running-on-shutdown: false

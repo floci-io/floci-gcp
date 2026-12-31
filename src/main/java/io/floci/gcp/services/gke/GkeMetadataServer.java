@@ -237,7 +237,7 @@ public class GkeMetadataServer implements MetadataCallerResolver {
                     "principalSet:" + poolPath + "/*");
         }
 
-        /** The one k3s node stands for the first zone the cluster's nodes run in. */
+        /** Every k3s node reports the first zone the cluster's nodes run in. */
         private String zone() {
             if (locations.isZone(cluster.getLocation())) {
                 return cluster.getLocation();

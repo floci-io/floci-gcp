@@ -331,15 +331,16 @@ never fails because of Docker.
 
 **Restarts.** On shutdown, floci-gcp stops the running instance containers. On
 startup it starts the containers of `RUNNING` instances again, keeps those of
-`TERMINATED` instances, and removes those whose instance was deleted. It only
+`TERMINATED` instances, and removes those whose instance was deleted. A guest
+that shut itself down in the meantime becomes `TERMINATED`. It only
 touches containers that carry its own `io.floci.owner` label, so several
 emulators can share one Docker daemon.
 
 ### systemd guests
 
 floci-gcp turns the catalog's Docker image into one that boots like a Compute
-Engine image: it adds systemd, sshd, `sudo`, `curl` and `iproute2` with the
-image's package manager. That build happens on the first launch of each image,
+Engine image: it adds systemd, sshd, `sudo`, `curl`, `iproute2` and `nftables`
+with the image's package manager. That build happens on the first launch of each image,
 takes a few minutes and needs network access. Later launches take seconds. The
 images are named `floci-gcp-compute-guest:<image>-<hash>`; remove one with
 `docker image rm` to build it again with current packages.
@@ -352,19 +353,37 @@ In such a guest:
   boots it again, running its startup scripts. `halt` leaves it `RUNNING`.
 - [Serial port 1](#serial-port-output) carries systemd's console messages too.
 - The [metadata server](#metadata-server) answers on `169.254.169.254` and
-  `metadata.google.internal`.
+  `metadata.google.internal`. A NAT rule in the nftables table `ip floci` sends
+  those requests on, so port 80 stays free for your own servers. `nft flush
+  ruleset` removes it; `systemctl restart floci-metadata.service` brings it back.
 - The hostname is the instance name.
 
 The guest is not privileged. It gets a terminal, tmpfs on `/run` and `/run/lock`,
 `--security-opt writable-cgroups=true` so systemd can manage its own cgroups, and
-`NET_ADMIN` to take on the metadata server's address inside its own network.
-Without `SYS_ADMIN` it cannot mount filesystems, so units with `DynamicUser=yes`
+`NET_ADMIN` in its own network, for that rule and for firewall tools. floci-gcp
+tells instances apart by address, so root in a guest, which can change its own,
+can pose as another instance and read its metadata. Without `SYS_ADMIN` it cannot mount filesystems, so units with `DynamicUser=yes`
 fail, and there is no kernel of its own to load modules into or tune. Shutdown
 scripts do not run when the guest shuts itself down.
 
 This needs Docker 28 or newer and cgroup v2. Where that is missing, or the build
 fails, the instance runs the bare image with an idle process and serial port 1
-says why. Set `FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD=false` to always do that.
+says why. A failed build is not tried again until the emulator restarts. Debian
+11 is past its end of life, so its guest image takes packages from
+`archive.debian.org`.
+
+Running guests share the Docker host's inotify instances, of which Linux allows
+128 per user by default, and each guest takes up to 7. Past that limit units
+fail or `systemd` does not start, and serial port 1 shows `Too many open files`.
+Raise it on the Docker host, as
+[kind advises](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files)
+for the same reason: `sysctl fs.inotify.max_user_instances=512`.
+
+Set
+`FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD=false` to always run the bare image.
+
+An existing instance keeps the kind of container it was created with, across
+upgrades and changes of that setting. Delete and create it to change.
 
 ### Startup and shutdown scripts
 

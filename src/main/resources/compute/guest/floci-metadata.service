@@ -1,7 +1,11 @@
-# Forwards to floci-gcp from the instance's own address, which is how floci-gcp knows who is asking.
 [Unit]
-Description=Compute Engine metadata server proxy
+Description=Compute Engine metadata server address
 
 [Service]
+Type=oneshot
+RemainAfterExit=yes
 PassEnvironment=FLOCI_METADATA
-ExecStart=/usr/lib/systemd/systemd-socket-proxyd ${FLOCI_METADATA}
+ExecStart=/bin/sh /usr/local/sbin/floci-metadata.sh
+
+[Install]
+WantedBy=multi-user.target

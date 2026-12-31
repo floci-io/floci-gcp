@@ -445,6 +445,11 @@ public class ContainerLifecycleManager {
         return dockerClient();
     }
 
+    /** See {@link DockerClientProducer#streamingClient()}. */
+    public DockerClient getStreamingDockerClient() {
+        return dockerClients.streamingClient();
+    }
+
     public <T> T runDockerApi(String description, Callable<T> action) {
         return dockerApi(description, action);
     }

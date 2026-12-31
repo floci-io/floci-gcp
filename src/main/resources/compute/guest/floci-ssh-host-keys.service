@@ -1,5 +1,7 @@
 [Unit]
 Description=Generate missing SSH host keys
+# Rocky and CentOS generate them themselves, and the two would race
+ConditionPathExists=!/usr/libexec/openssh/sshd-keygen
 Before=ssh.service sshd.service
 
 [Service]

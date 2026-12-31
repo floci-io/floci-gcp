@@ -1,10 +1,12 @@
 package io.floci.gcp.services.compute;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -120,6 +122,7 @@ class ComputeInstanceRuntimeTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(lifecycleManager.getStreamingDockerClient()).thenReturn(docker);
         doAnswer(invocation -> invocation.<Callable<?>>getArgument(1).call())
                 .when(lifecycleManager).runDockerApi(anyString(), any());
         imageCache = mock(ImageCacheService.class);
@@ -586,21 +589,54 @@ class ComputeInstanceRuntimeTest {
 
         // A stop by the API ends the boot first, so its container stopping is not the guest's doing.
         runtime.consoleEnded(instance, "c-1", () -> false);
-        verify(scripts, never()).powerState(any());
+        verify(scripts, never()).powerState(any(), any());
 
         runtime.consoleEnded(instance, "c-1", () -> true);
         assertTrue(poweredOff.isEmpty(), "a container that stopped for no recorded reason is left as it is");
         verify(docker, never()).startContainerCmd("c-1");
 
-        when(scripts.powerState("c-1")).thenReturn("poweroff");
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("poweroff");
         runtime.consoleEnded(instance, "c-1", () -> true);
         assertEquals(List.of(instance), poweredOff);
         verify(docker, never()).startContainerCmd("c-1");
 
-        when(scripts.powerState("c-1")).thenReturn("reboot");
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("reboot");
         runtime.consoleEnded(instance, "c-1", () -> true);
         verify(docker).startContainerCmd("c-1");
-        verify(scripts).awaitBoot("c-1");
+        verify(scripts).awaitBoot(eq("vm"), eq("c-1"), any());
+    }
+
+    @Test
+    void theEndOfABootsConsoleIsWhatNoticesTheGuestStoppingItself() {
+        List<ComputeInstanceRuntime.InstanceRef> poweredOff = new ArrayList<>();
+        runtime.guestPoweroff(poweredOff::add);
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getStartedAt()).thenReturn(null);
+        when(docker.inspectContainerCmd("new-id").exec()).thenReturn(exited);
+        when(scripts.powerState(eq("new-id"), any())).thenReturn("poweroff");
+
+        runtime.submit("launch", List.of(intent(Kind.LAUNCH)));
+        ArgumentCaptor<ResultCallback.Adapter<Frame>> console = ArgumentCaptor.captor();
+        verify(docker.logContainerCmd("new-id").withStdOut(true).withStdErr(true).withFollowStream(true))
+                .exec(console.capture());
+        console.getValue().onComplete();
+
+        assertEquals(List.of(new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm")), poweredOff);
+    }
+
+    @Test
+    void aGuestThatPoweredOffWhileTheEmulatorWasDownStopsItsInstanceInsteadOfStartingIt() {
+        List<ComputeInstanceRuntime.InstanceRef> poweredOff = new ArrayList<>();
+        runtime.guestPoweroff(poweredOff::add);
+        List<Container> containers = List.of(container("c-1", "exited", identity("vm", "4588")));
+        when(lifecycleManager.listContainersByLabels(anyString(), any())).thenReturn(containers);
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("poweroff");
+
+        runtime.reconcile((project, zone, name) -> "RUNNING");
+
+        assertEquals(List.of(new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm")), poweredOff);
+        verify(docker, never()).startContainerCmd("c-1");
     }
 
     @Test

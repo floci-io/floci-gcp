@@ -5,5 +5,8 @@ FROM ${BASE}
 USER root
 COPY . /floci-guest
 RUN sh /floci-guest/install.sh && rm -rf /floci-guest
+# systemd's container interface (https://systemd.io/CONTAINER_INTERFACE/): without it, older releases take
+# themselves for a virtual machine
+ENV container=docker
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/sbin/init"]

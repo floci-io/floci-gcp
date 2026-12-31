@@ -7,6 +7,7 @@ import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.gcs.GcsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
@@ -550,11 +551,20 @@ public class ComputeGuestScripts {
         }
     }
 
-    /** Waits for the guest to finish booting; see {@link #AWAIT_BOOT}. */
-    void awaitBoot(String containerId) {
+    /** Waits for the guest to finish booting; see {@link #AWAIT_BOOT}. Says so when its systemd did not start. */
+    void awaitBoot(String instance, String containerId, ComputeSerialPort port) {
         try {
-            lifecycleManager.execStreaming(containerId, ROOT, List.of(), List.of("/bin/sh", "-c", AWAIT_BOOT),
+            // PID 1 named systemd without its socket: systemd gave up while starting, and froze.
+            ContainerExec.Result result = lifecycleManager.execStreaming(containerId, ROOT, List.of(),
+                    List.of("/bin/sh", "-c", AWAIT_BOOT
+                            + "[ \"$(cat /proc/1/comm)\" != systemd ] || [ -S /run/systemd/private ]\n"),
                     Duration.ofSeconds(30), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
+            if (result != null && !result.timedOut() && result.exitCode() == 1) {
+                String problem = "systemd did not start in this guest. If the console says \"Too many open files\","
+                        + " raise fs.inotify.max_user_instances on the Docker host.";
+                LOG.warnf("Compute instance %s: %s", instance, problem);
+                port.write(line(instance, "floci-gcp", problem));
+            }
         } catch (RuntimeException e) {
             LOG.debugv("Could not wait for container {0} to boot: {1}", containerId, e.getMessage());
         }
@@ -562,18 +572,40 @@ public class ComputeGuestScripts {
 
     /**
      * Why a stopped guest stopped, {@code reboot} or {@code poweroff} as it recorded in {@link #POWER_STATE}, or null
-     * when it did not stop on its own.
+     * when it did not stop on its own. A record older than {@code startedAt}, the container's last start in epoch
+     * seconds, is left from an earlier boot.
      */
-    String powerState(String containerId) {
-        try (InputStream archive = lifecycleManager.getDockerClient()
-                .copyArchiveFromContainerCmd(containerId, POWER_STATE).exec();
-                TarArchiveInputStream tar = new TarArchiveInputStream(archive)) {
-            return tar.getNextEntry() == null ? null : new String(tar.readAllBytes(), StandardCharsets.UTF_8).strip();
+    String powerState(String containerId, Integer startedAt) {
+        try {
+            return lifecycleManager.runDockerApi("read why container " + containerId + " stopped", () -> {
+                try (InputStream archive = lifecycleManager.getDockerClient()
+                        .copyArchiveFromContainerCmd(containerId, POWER_STATE).exec();
+                        TarArchiveInputStream tar = new TarArchiveInputStream(archive)) {
+                    TarArchiveEntry entry = tar.getNextEntry();
+                    if (entry == null
+                            || startedAt != null && entry.getLastModifiedTime().toInstant().getEpochSecond() < startedAt) {
+                        return null;
+                    }
+                    // The guest writes this file: read no more of it than the two words it can hold.
+                    return new String(tar.readNBytes(16), StandardCharsets.UTF_8).strip();
+                }
+            });
         } catch (NotFoundException e) {
             return null;
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             LOG.debugv("Could not read why container {0} stopped: {1}", containerId, e.getMessage());
             return null;
+        }
+    }
+
+    /** Points a running guest's metadata address at floci-gcp again, whose own address may have changed. */
+    void refreshMetadata(String containerId) {
+        try {
+            lifecycleManager.execStreaming(containerId, ROOT, List.of(), List.of("/bin/sh", "-c",
+                            "[ ! -d /run/systemd/system ] || systemctl try-restart floci-metadata.service"),
+                    Duration.ofSeconds(30), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not refresh the metadata address of container {0}: {1}", containerId, e.getMessage());
         }
     }
 

@@ -151,7 +151,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                                   ComputeGuestScripts scripts, DockerHostResolver dockerHost,
                                   ComputeGuestImages guestImages) {
         this(config, containerBuilder, lifecycleManager, imageCache, scripts, dockerHost, guestImages,
-                Executors.newFixedThreadPool(4, daemonThreads("compute-instance-runtime-")),
+                // Unbounded: a first image build takes minutes, and must not hold back other instances' operations.
+                // Steps of one instance still run one at a time, under its lock.
+                Executors.newCachedThreadPool(daemonThreads("compute-instance-runtime-")),
                 // Startup scripts may run for minutes; one instance's must not hold back another's.
                 Executors.newCachedThreadPool(daemonThreads("compute-startup-scripts-")));
     }
@@ -376,7 +378,6 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private String guestImage(String operationKey, Intent intent) {
         try {
             // A first build takes minutes, longer than an operation waits for its container.
-            // ponytail: a build holds one of the runtime's four threads; give builds their own if that stalls others
             return guestImages.imageFor(intent.image(), () -> operations.computeIfPresent(operationKey, (key, tracked) ->
                     new Tracked(tracked.phase(), tracked.deadline() + ComputeGuestImages.BUILD_TIMEOUT.toMillis())));
         } catch (RuntimeException e) {
@@ -405,13 +406,13 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         // Checked before every step: the instance may stop, reset or be deleted while this boot's scripts wait or run.
         BooleanSupplier current = currentBoot(key);
         String mark = bootMark(containerId);
-        followConsole(instance, containerId, current, startedAt(containerId));
+        followConsole(instance, containerId, current, startedAt(containerState(containerId)));
         reportPorts(intent, containerId, port);
         // Apart from the scripts, as the guest agent runs beside the script runner: a slow sshd install holds back neither.
         applyAccounts(intent, containerId);
         scriptExecutor.execute(() -> {
             Duration timeout = config.services().compute().startupScriptTimeout();
-            scripts.awaitBoot(containerId);
+            scripts.awaitBoot(intent.name(), containerId, port);
             String cloudInitStage = runCloudInit(intent, containerId, port, current, mark);
             scripts.run(ComputeGuestScripts.Phase.STARTUP, intent.name(), containerId, intent.metadata(), timeout, port,
                     current, mark);
@@ -440,13 +441,12 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     }
 
     /** When the container last started, in epoch seconds, or null when unknown. */
-    private Integer startedAt(String containerId) {
-        InspectContainerResponse.ContainerState state = containerState(containerId);
+    private static Integer startedAt(InspectContainerResponse.ContainerState state) {
         try {
             return state == null || state.getStartedAt() == null ? null
                     : (int) Instant.parse(state.getStartedAt()).getEpochSecond();
         } catch (DateTimeParseException e) {
-            LOG.debugv("Unreadable start time on container {0}: {1}", containerId, state.getStartedAt());
+            LOG.debugv("Unreadable start time of a container: {0}", state.getStartedAt());
             return null;
         }
     }
@@ -459,63 +459,37 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private void followConsole(InstanceRef instance, String containerId, BooleanSupplier current, Integer since) {
         String key = instanceKey(instance.project(), instance.zone(), instance.name());
         close(consoles.remove(key), instance.name());
-        ComputeGuestScripts.LineWriter out = ComputeGuestScripts.LineWriter.console(
-                serialPort(instance.project(), instance.zone(), instance.name()));
         Runnable ended = () -> {
-            out.close();
             try {
                 scriptExecutor.execute(() -> consoleEnded(instance, containerId, current));
             } catch (RejectedExecutionException e) {
                 LOG.debugv("Console of Compute instance {0} closed: the emulator is shutting down", instance.name());
             }
         };
-        try {
-            LogContainerCmd command = lifecycleManager.getDockerClient().logContainerCmd(containerId)
-                    .withStdOut(true)
-                    .withStdErr(true)
-                    .withFollowStream(true);
-            if (since != null) { command.withSince(since); }
-            // ponytail: holds one of the Docker client's 100 connections for each running instance
-            Closeable stream = command.exec(new ResultCallback.Adapter<Frame>() {
-                @Override
-                public void onNext(Frame frame) {
-                    for (byte b : frame.getPayload()) { out.write(b); }
-                }
-
-                @Override
-                public void onComplete() {
-                    super.onComplete();
-                    ended.run();
-                }
-
-                @Override
-                public void onError(Throwable error) {
-                    LOG.debugv("Console of Compute instance {0} broke off: {1}", instance.name(), error.getMessage());
-                    ended.run();
-                }
-            });
-            if (stream != null) { consoles.put(key, stream); }
-        } catch (RuntimeException e) {
-            LOG.debugv("Could not follow the console of container {0}: {1}", containerId, e.getMessage());
-        }
+        Closeable stream = followLogs(containerId, ComputeGuestScripts.LineWriter.console(
+                serialPort(instance.project(), instance.zone(), instance.name())), since, ended);
+        if (stream != null) { consoles.put(key, stream); }
     }
 
     /**
      * A console stream ended: the container stopped, unless Docker only dropped the stream. A stop, reset or delete
-     * ends the boot before it touches the container, so what is left here is the guest stopping itself.
+     * ends the boot before it touches the container, so what is left here is the guest stopping itself, or the
+     * container stopping on its own.
      */
     void consoleEnded(InstanceRef instance, String containerId, BooleanSupplier current) {
-        // Docker may still report the container running for a moment after its output ends.
-        if (!sleep(CONSOLE_SETTLE_MILLIS)) { return; }
+        InspectContainerResponse.ContainerState state = null;
+        // Docker may still report the container running for a moment after its output ends, or be restarting.
+        for (int attempt = 0; state == null && !closed && current.getAsBoolean() && attempt < 30; attempt++) {
+            if (!sleep(CONSOLE_SETTLE_MILLIS)) { return; }
+            state = containerState(containerId);
+        }
         synchronized (lock(containerName(instance.project(), instance.zone(), instance.name()))) {
-            if (closed || !current.getAsBoolean()) { return; }
-            InspectContainerResponse.ContainerState state = containerState(containerId);
-            if (state == null) { return; }
+            if (closed || state == null || !current.getAsBoolean()) { return; }
             if (Boolean.TRUE.equals(state.getRunning())) {
                 followConsole(instance, containerId, current, (int) Instant.now().getEpochSecond());
                 return;
             }
-            String power = scripts.powerState(containerId);
+            String power = scripts.powerState(containerId, startedAt(state));
             if ("reboot".equals(power)) {
                 LOG.infof("Compute instance %s/%s/%s rebooted from the guest",
                         instance.project(), instance.zone(), instance.name());
@@ -523,20 +497,28 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 startAndBoot(instance, containerId);
                 return;
             }
-            if (!"poweroff".equals(power)) { return; }
+            if (!"poweroff".equals(power)) {
+                LOG.warnf("The container of Compute instance %s/%s/%s stopped on its own, with exit code %s",
+                        instance.project(), instance.zone(), instance.name(), state.getExitCodeLong());
+                return;
+            }
         }
         // Outside the lock: stopping the instance submits a step that takes it.
-        powerOff(instance);
+        powerOff(instance, current);
     }
 
     /** A guest that powered itself off stops its instance, as on Compute Engine. */
-    private void powerOff(InstanceRef instance) {
+    private void powerOff(InstanceRef instance, BooleanSupplier current) {
         LOG.infof("Compute instance %s/%s/%s powered off from the guest",
                 instance.project(), instance.zone(), instance.name());
         try {
             // An instance still starting cannot be stopped yet, as when a startup script shuts down at once.
-            for (int attempt = 0; attempt < 60 && !closed; attempt++) {
+            for (int attempt = 0; attempt < 60 && !closed && current.getAsBoolean(); attempt++) {
                 if (guestPoweroff.test(instance) || !sleep(1000)) { return; }
+            }
+            if (!closed && current.getAsBoolean()) {
+                LOG.warnf("Compute instance %s/%s/%s powered off but is still not ready to be stopped",
+                        instance.project(), instance.zone(), instance.name());
             }
         } catch (RuntimeException e) {
             LOG.warnf("Could not stop Compute instance %s/%s/%s after it powered off: %s",
@@ -704,7 +686,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 AtomicReference<String> started = new AtomicReference<>();
                 if (!bringUp(() -> started.set(lifecycleManager.createAndStart(spec).containerId()))) { return; }
                 port.write(ComputeGuestScripts.line(instance, KONLET, "Started a container with ID: " + started.get()));
-                Closeable logs = followLogs(started.get(), port, instance, declaration.name(), null);
+                Closeable logs = followLogs(started.get(), workloadOutput(port, instance, declaration.name()), null,
+                        () -> {});
                 if (logs != null) {
                     workloadLogs.put(instanceKey(intent.project(), intent.zone(), intent.name()), logs);
                 }
@@ -765,32 +748,43 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         }
     }
 
+    private static ComputeGuestScripts.LineWriter workloadOutput(ComputeSerialPort port, String instance,
+                                                                String declaredName) {
+        return new ComputeGuestScripts.LineWriter(port, instance, declaredName == null ? WORKLOAD : declaredName, "");
+    }
+
     /**
-     * Copies a declared container's output to serial port 1, one line at a time, until the container goes away;
-     * from {@code since} (epoch seconds) when set, so output already copied before an emulator restart is not repeated.
+     * Copies a container's output to serial port 1, one line at a time, until the container stops, then runs
+     * {@code ended}; from {@code since} (epoch seconds) when set, so output already copied is not repeated.
      */
-    private Closeable followLogs(String containerId, ComputeSerialPort port, String instance, String declaredName,
-                                 Integer since) {
-        ComputeGuestScripts.LineWriter out = new ComputeGuestScripts.LineWriter(port, instance,
-                declaredName == null ? WORKLOAD : declaredName, "");
+    private Closeable followLogs(String containerId, ComputeGuestScripts.LineWriter out, Integer since,
+                                 Runnable ended) {
         try {
-            LogContainerCmd command = lifecycleManager.getDockerClient().logContainerCmd(containerId)
+            LogContainerCmd command = lifecycleManager.getStreamingDockerClient().logContainerCmd(containerId)
                     .withStdOut(true)
                     .withStdErr(true)
                     .withFollowStream(true);
             if (since != null) { command.withSince(since); }
             return command.exec(new ResultCallback.Adapter<Frame>() {
-                        @Override
-                        public void onNext(Frame frame) {
-                            for (byte b : frame.getPayload()) { out.write(b); }
-                        }
+                @Override
+                public void onNext(Frame frame) {
+                    for (byte b : frame.getPayload()) { out.write(b); }
+                }
 
-                        @Override
-                        public void onComplete() {
-                            out.close();
-                            super.onComplete();
-                        }
-                    });
+                @Override
+                public void onComplete() {
+                    out.close();
+                    super.onComplete();
+                    ended.run();
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    LOG.debugv("Output of container {0} broke off: {1}", containerId, error.getMessage());
+                    out.close();
+                    ended.run();
+                }
+            });
         } catch (RuntimeException e) {
             LOG.debugv("Could not follow the output of container {0}: {1}", containerId, e.getMessage());
             return null;
@@ -911,7 +905,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         if (guestImage == null) {
             builder.withEntrypoint(IDLE_ENTRYPOINT);
         } else {
-            // What systemd needs to run unprivileged, plus NET_ADMIN to take on the metadata server's address.
+            // What systemd needs to run unprivileged, plus NET_ADMIN for the metadata server's NAT rule and
+            // the guest's own firewall tools.
             builder.withTty(true)
                     .withHostName(intent.name())
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
@@ -1005,9 +1000,12 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 register(container.getId(), instance);
                 followConsole(instance, container.getId(), currentBoot(instanceKey(project, zone, name)),
                         (int) Instant.now().getEpochSecond());
-            } else if ("poweroff".equals(scripts.powerState(container.getId()))) {
+                scriptExecutor.execute(() -> scripts.refreshMetadata(container.getId()));
+            } else if ("poweroff".equals(scripts.powerState(container.getId(),
+                    startedAt(containerState(container.getId()))))) {
                 // The guest shut itself down while the emulator was not running.
-                scriptExecutor.execute(() -> powerOff(instance));
+                BooleanSupplier boot = currentBoot(instanceKey(project, zone, name));
+                scriptExecutor.execute(() -> powerOff(instance, boot));
             } else {
                 LOG.infof("Restarting container of running Compute instance %s/%s/%s", project, zone, name);
                 startAndBoot(instance, container.getId());
@@ -1032,8 +1030,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         } else if ("running".equals(container.getState())) {
             String key = instanceKey(project, zone, name);
             if (workloadLogs.containsKey(key)) { return; }
-            Closeable logs = followLogs(container.getId(), serialPort(project, zone, name), name,
-                    container.getLabels().get(DECLARED_NAME_LABEL), (int) (System.currentTimeMillis() / 1000));
+            Closeable logs = followLogs(container.getId(), workloadOutput(serialPort(project, zone, name), name,
+                    container.getLabels().get(DECLARED_NAME_LABEL)), (int) (System.currentTimeMillis() / 1000),
+                    () -> {});
             if (logs != null) { workloadLogs.put(key, logs); }
         }
     }

@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.Info;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
+import io.floci.gcp.core.common.docker.ContainerStorageHelper;
 import io.floci.gcp.core.common.docker.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -46,8 +47,8 @@ public class ComputeGuestImages {
     static final Duration BUILD_TIMEOUT = Duration.ofMinutes(15);
     /** The first release with {@code --security-opt writable-cgroups}, which lets systemd run unprivileged. */
     private static final int MINIMUM_DOCKER_MAJOR = 28;
-    private static final List<String> RECIPE = List.of("Dockerfile", "install.sh", "floci-metadata.socket",
-            "floci-metadata.service", "floci-reboot.service", "floci-poweroff.service", "floci-power.conf",
+    private static final List<String> RECIPE = List.of("Dockerfile", "install.sh", "floci-metadata.service",
+            "floci-metadata.sh", "floci-reboot.service", "floci-poweroff.service", "floci-power.conf",
             "floci-ssh-host-keys.service");
 
     private final EmulatorConfig config;
@@ -71,7 +72,8 @@ public class ComputeGuestImages {
 
     /**
      * The systemd image for {@code base}, building it first if needed, or null when systemd guests are switched off.
-     * {@code beforeBuild} runs before a build, which takes minutes. Throws {@link IllegalStateException} with the
+     * {@code beforeBuild} runs before building it or waiting for another caller's build, both of which take minutes.
+     * Throws {@link IllegalStateException} with the
      * reason when this Docker daemon cannot run systemd guests or the build fails.
      */
     public String imageFor(String base, Runnable beforeBuild) {
@@ -85,6 +87,10 @@ public class ComputeGuestImages {
         Map<String, byte[]> recipe = recipe();
         // Under the configured image registry base, as every image floci-gcp creates a container from is.
         String tag = resolve(tag(base, recipe));
+        if (exists(tag)) {
+            return tag;
+        }
+        beforeBuild.run();
         synchronized (locks.computeIfAbsent(tag, key -> new Object())) {
             if (exists(tag)) {
                 return tag;
@@ -93,7 +99,6 @@ public class ComputeGuestImages {
             if (earlier != null) {
                 throw new IllegalStateException(earlier);
             }
-            beforeBuild.run();
             try {
                 build(resolve(base), tag, recipe);
             } catch (RuntimeException e) {
@@ -147,11 +152,12 @@ public class ComputeGuestImages {
     private void build(String base, String tag, Map<String, byte[]> recipe) {
         imageCache.ensureImageExists(base);
         LOG.infof("Building Compute guest image %s from %s; this happens once and takes a few minutes", tag, base);
-        DockerClient docker = lifecycleManager.getDockerClient();
+        DockerClient docker = lifecycleManager.getStreamingDockerClient();
         // Not through runDockerApi: its timeout is for single API calls, not for a build.
         docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
                 .withTags(Set.of(tag))
                 .withBuildArg("BASE", base)
+                .withLabels(ContainerStorageHelper.defaultLabels(config))
                 .withForcerm(true)
                 .exec(new BuildImageResultCallback() {
                     @Override

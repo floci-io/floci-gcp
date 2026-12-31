@@ -1,20 +1,36 @@
 package io.floci.gcp.services.compute;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ImageCacheService;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -39,6 +55,44 @@ class ComputeGuestImagesTest {
         assertTrue(tag.startsWith("floci-gcp-compute-guest:quay.io-centos-centos-stream9-"), tag);
         assertTrue(dockerTag.matcher(longTag).matches(), longTag);
         assertNotEquals(tag, ComputeGuestImages.tag("debian:12", ComputeGuestImages.recipe()));
+    }
+
+    @Test
+    void everyCallerThatWaitsForABuildIsToldAndAFailedBuildIsNotRepeated() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().compute().systemd()).thenReturn(true);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class, RETURNS_DEEP_STUBS);
+        when(containerBuilder.newContainer(anyString()).build().image()).thenReturn("image");
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(docker.infoCmd().exec().getServerVersion()).thenReturn("29.0.0");
+        when(docker.infoCmd().exec().getCGroupVersion()).thenReturn("2");
+        when(docker.inspectImageCmd("image").exec()).thenThrow(new NotFoundException("no such image"));
+        CountDownLatch waiting = new CountDownLatch(2);
+        when(docker.buildImageCmd(any(InputStream.class))).thenAnswer(invocation -> {
+            // Ends only once both callers were told to wait.
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            throw new IllegalStateException("no network");
+        });
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(lifecycleManager.getStreamingDockerClient()).thenReturn(docker);
+        doAnswer(invocation -> invocation.<Callable<?>>getArgument(1).call())
+                .when(lifecycleManager).runDockerApi(anyString(), any());
+        ComputeGuestImages images = new ComputeGuestImages(config, containerBuilder, lifecycleManager,
+                mock(ImageCacheService.class));
+
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> first = callers.submit(() -> images.imageFor("debian:12", waiting::countDown));
+            Future<String> second = callers.submit(() -> images.imageFor("debian:12", waiting::countDown));
+            for (Future<String> caller : List.of(first, second)) {
+                ExecutionException failed = assertThrows(ExecutionException.class, () -> caller.get(10, TimeUnit.SECONDS));
+                assertTrue(failed.getCause().getMessage().endsWith("no network"), failed.getCause().getMessage());
+            }
+        } finally {
+            callers.shutdownNow();
+        }
+        verify(docker).buildImageCmd(any(InputStream.class));
     }
 
     @Test

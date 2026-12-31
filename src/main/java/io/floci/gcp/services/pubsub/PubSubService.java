@@ -92,7 +92,7 @@ public class PubSubService {
 
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
-    private static final int SUBSCRIPTION_LOCK_STRIPES = 256;
+    private static final int LOCK_STRIPES = 256;
 
     /** What Pub/Sub shows as the topic of a subscription or snapshot whose topic was deleted. */
     public static final String DELETED_TOPIC = "_deleted-topic_";
@@ -139,7 +139,12 @@ public class PubSubService {
     // until its queue and leases are set up or dropped. So a change never brings a deleted subscription back or pairs
     // exactly-once delivery with a push endpoint or a BigQuery config, and one of two creates of a name fails.
     // Only a delete locks something inside it, the IAM policy. It is never taken inside the topic or a lease lock.
-    private final Object[] subscriptionLocks = subscriptionLockStripes();
+    private final Object[] subscriptionLocks = lockStripes();
+    // Striped by snapshot name. Every write of a snapshot holds its lock from the check it rests on until its backlog is
+    // set up, changed or dropped. So an update never brings a deleted snapshot back, and one of two creates of a name
+    // fails. A create takes the topic lock inside it and a delete takes the lock of the IAM policy. It is never taken
+    // inside either.
+    private final Object[] snapshotLocks = lockStripes();
     // Where each BigQuery subscription stands, by name and incarnation, as of its last create or update.
     // Never read under another lock, and written under the subscription's own.
     private final ConcurrentHashMap<String, ExportState> exportStates = new ConcurrentHashMap<>();
@@ -2180,8 +2185,19 @@ public class PubSubService {
             throw GcpException.failedPrecondition("The operation could not be completed because the requested"
                     + " subscription is attached to a deleted topic.");
         }
+        String name = named ? snapshotName : unusedSnapshotName(sub.getName());
+        synchronized (snapshotLock(name)) {
+            if (snapshotStore.get(name).isPresent()) {
+                throw GcpException.alreadyExists("Snapshot already exists: " + name);
+            }
+            return storeSnapshot(name, sub, labels);
+        }
+    }
+
+    /** Stores a snapshot of what the subscription has not acknowledged. The caller holds the snapshot's lock. */
+    private StoredSnapshot storeSnapshot(String name, StoredSubscription sub, Map<String, String> labels) {
+        String subscriptionName = sub.getName();
         synchronized (topicLock(sub.getTopic())) {
-            String name = named ? snapshotName : unusedSnapshotName(sub.getName());
             List<StoredMessage> unacked = unackedMessages(subscriptionName);
             // A detach or delete changes the stored subscription before it drops the messages. If this still finds the
             // subscription attached, the copy has all of them.
@@ -2252,32 +2268,32 @@ public class PubSubService {
         LOG.infof("updateSnapshot name=%s", snapshotName);
         requireSnapshotName(snapshotName);
         ResourceLabels.requireValid(labels);
-        StoredSnapshot stored = getSnapshot(snapshotName);
-        for (String path : updateMaskPaths) {
-            switch (jsonMaskToProtoMask(path)) {
-                case "labels" -> stored.setLabels(labels);
-                case "expire_time" -> { if (expireTime != null) stored.setExpireTime(expireTime); }
+        synchronized (snapshotLock(snapshotName)) {
+            StoredSnapshot updated = getSnapshot(snapshotName).copy();
+            for (String path : updateMaskPaths) {
+                switch (jsonMaskToProtoMask(path)) {
+                    case "labels" -> updated.setLabels(labels);
+                    case "expire_time" -> { if (expireTime != null) updated.setExpireTime(expireTime); }
+                }
             }
+            snapshotStore.put(snapshotName, updated);
+            Backlog backlog = backlogs.get(snapshotName);
+            if (backlog != null) {
+                backlog.expiry = expiryOf(updated);
+            }
+            return updated;
         }
-        snapshotStore.put(snapshotName, stored);
-        Backlog backlog = backlogs.get(snapshotName);
-        if (backlog != null) {
-            backlog.expiry = expiryOf(stored);
-        }
-        return stored;
     }
 
     public void deleteSnapshot(String snapshotName) {
         LOG.infof("deleteSnapshot name=%s", snapshotName);
         requireSnapshotName(snapshotName);
-        snapshotStore.get(snapshotName)
-                .orElseThrow(() -> GcpException.notFound("Snapshot not found: " + snapshotName));
-        // Read before the metadata goes: a snapshot recreated under this name afterwards has a new backlog,
-        // which this delete must leave alone.
-        Backlog backlog = backlogs.get(snapshotName);
-        iamService.deleteResourceAndPolicy(snapshotName, () -> snapshotStore.delete(snapshotName));
-        if (backlog != null) {
-            backlogs.remove(snapshotName, backlog);
+        synchronized (snapshotLock(snapshotName)) {
+            if (snapshotStore.get(snapshotName).isEmpty()) {
+                throw GcpException.notFound("Snapshot not found: " + snapshotName);
+            }
+            iamService.deleteResourceAndPolicy(snapshotName, () -> snapshotStore.delete(snapshotName));
+            backlogs.remove(snapshotName);
         }
     }
 
@@ -2344,6 +2360,9 @@ public class PubSubService {
         ConcurrentLinkedDeque<QueuedMessage> queue = null;
         synchronized (topicLock(sub.getTopic())) {
             Backlog backlog = backlogs.get(snapshotName);
+            // A delete removes the snapshot before its backlog. If this still finds the snapshot, a missing backlog
+            // means an empty one, and not that the seek would drop every message.
+            getSnapshot(snapshotName);
             restored = (backlog == null ? List.<StoredMessage>of() : List.copyOf(backlog.messages)).stream()
                     .filter(message -> matchesFilter(sub, message.getAttributes() == null
                             ? Map.of() : message.getAttributes()))
@@ -2417,8 +2436,12 @@ public class PubSubService {
         return subscriptionLocks[Math.floorMod(subscriptionName.hashCode(), subscriptionLocks.length)];
     }
 
-    private static Object[] subscriptionLockStripes() {
-        Object[] stripes = new Object[SUBSCRIPTION_LOCK_STRIPES];
+    private Object snapshotLock(String snapshotName) {
+        return snapshotLocks[Math.floorMod(snapshotName.hashCode(), snapshotLocks.length)];
+    }
+
+    private static Object[] lockStripes() {
+        Object[] stripes = new Object[LOCK_STRIPES];
         Arrays.setAll(stripes, ignored -> new Object());
         return stripes;
     }

@@ -1,6 +1,8 @@
 package io.floci.gcp.services.kafka.model;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.annotation.JsonSerialize;
+import tools.jackson.databind.ser.std.ToStringSerializer;
 
 import java.time.Instant;
 import java.util.Map;
@@ -20,6 +22,8 @@ public class StoredConnectCluster {
     private Instant createTime;
     private Instant updateTime;
     private Map<String, String> labels;
+    // Both CapacityConfig fields are int64, encoded as decimal strings in ProtoJSON.
+    @JsonSerialize(contentUsing = ToStringSerializer.class)
     private Map<String, Object> capacityConfig;
     private Map<String, Object> gcpConfig;
     private ClusterState state;

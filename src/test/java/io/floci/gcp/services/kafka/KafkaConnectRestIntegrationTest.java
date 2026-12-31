@@ -69,7 +69,8 @@ class KafkaConnectRestIntegrationTest {
                 .body("response.name", equalTo(connectName))
                 .body("response.kafkaCluster", equalTo(kafka))
                 .body("response.state", equalTo("ACTIVE"))
-                .body("response.capacityConfig.vcpuCount", equalTo(12))
+                .body("response.capacityConfig.vcpuCount", equalTo("12"))
+                .body("response.capacityConfig.memoryBytes", equalTo("21474836480"))
                 .body("response.gcpConfig.accessConfig.networkConfigs[0].primarySubnet",
                         equalTo("projects/" + PROJECT + "/regions/us-central1/subnetworks/default"))
                 .body("response.labels.env", equalTo("dev"))
@@ -80,6 +81,8 @@ class KafkaConnectRestIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("name", equalTo(connectName))
+                .body("capacityConfig.vcpuCount", equalTo("12"))
+                .body("capacityConfig.memoryBytes", equalTo("21474836480"))
                 .body("state", equalTo("ACTIVE"));
 
         given()
@@ -88,6 +91,8 @@ class KafkaConnectRestIntegrationTest {
                 .statusCode(200)
                 .body("connectClusters", hasSize(1))
                 .body("connectClusters[0].name", equalTo(connectName))
+                .body("connectClusters[0].capacityConfig.vcpuCount", equalTo("12"))
+                .body("connectClusters[0].capacityConfig.memoryBytes", equalTo("21474836480"))
                 .body("$", not(hasKey("nextPageToken")));
 
         // the referenced Kafka cluster must exist in this project and location
@@ -126,7 +131,8 @@ class KafkaConnectRestIntegrationTest {
                 .statusCode(200)
                 .body("done", equalTo(true))
                 .body("response.labels.env", equalTo("prod"))
-                .body("response.capacityConfig.vcpuCount", equalTo(24));
+                .body("response.capacityConfig.vcpuCount", equalTo("24"))
+                .body("response.capacityConfig.memoryBytes", equalTo("42949672960"));
         given()
                 .contentType("application/json")
                 .queryParam("updateMask", "kafkaCluster")

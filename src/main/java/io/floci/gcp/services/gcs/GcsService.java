@@ -3309,7 +3309,11 @@ public class GcsService {
                     msg.setData(ByteString.copyFrom(payload));
                 }
 
-                pubSubService.publish(notif.getTopic(), List.of(msg.build()));
+                String topic = notif.getTopic();
+                if (topic.startsWith("//pubsub.googleapis.com/")) {
+                    topic = topic.substring("//pubsub.googleapis.com/".length());
+                }
+                pubSubService.publish(topic, List.of(msg.build()));
             } catch (Exception e) {
                 LOG.warnf("Failed to publish GCS notification event bucket=%s object=%s topic=%s: %s",
                         bucket, objectName, notif.getTopic(), e.getMessage());

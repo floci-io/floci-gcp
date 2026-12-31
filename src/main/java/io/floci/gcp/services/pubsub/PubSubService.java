@@ -133,7 +133,7 @@ public class PubSubService {
             new ConcurrentHashMap<>();
     // Publishing a message (backlog appends and queue adds), creating a snapshot and seeking to one all hold the
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
-    // It is taken before a subscription's lease lock, never inside it.
+    // It is taken before a subscription's lease lock and after the lock of an IAM policy, never the other way round.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
     // Striped by subscription name. Every write of a subscription holds its lock from the read or check it rests on
     // until its queue and leases are set up or dropped. So a change never brings a deleted subscription back or pairs
@@ -529,13 +529,17 @@ public class PubSubService {
     public void deleteTopic(String name) {
         LOG.infof("deleteTopic name=%s", name);
         requireTopicName(name);
-        synchronized (topicLock(name)) {
-            if (topicStore.get(name).isEmpty()) {
-                LOG.warnf("deleteTopic failed: topic not found name=%s", name);
-                throw GcpException.notFound("Topic not found: " + name);
+        // A log sink publishes under the policy lock, so that one has to come before the topic lock.
+        iamService.withPolicyLock(name, () -> {
+            synchronized (topicLock(name)) {
+                if (topicStore.get(name).isEmpty()) {
+                    LOG.warnf("deleteTopic failed: topic not found name=%s", name);
+                    throw GcpException.notFound("Topic not found: " + name);
+                }
+                iamService.deleteResourceAndPolicy(name, () -> topicStore.delete(name));
+                return null;
             }
-            iamService.deleteResourceAndPolicy(name, () -> topicStore.delete(name));
-        }
+        });
     }
 
     // ── Subscriptions ──────────────────────────────────────────────────────────

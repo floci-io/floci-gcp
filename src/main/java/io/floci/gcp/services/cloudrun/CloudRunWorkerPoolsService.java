@@ -26,6 +26,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.FieldMaskUtil;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -90,7 +91,7 @@ import java.util.stream.Collectors;
  * reconcile task per stored pool (Docker mode) or settles pools still marked reconciling (mock mode).
  */
 @ApplicationScoped
-public class CloudRunWorkerPoolsService {
+public class CloudRunWorkerPoolsService implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(CloudRunWorkerPoolsService.class);
     private static final String SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -154,8 +155,12 @@ public class CloudRunWorkerPoolsService {
         recoverAfterRestart();
     }
 
-    @PreDestroy
-    void shutdown() {
+    /**
+     * Stops the reconcile tasks, then removes every replica container. Runs in the shutdown phase, while
+     * Docker calls still work, and again from {@code @PreDestroy} as a no-op fallback.
+     */
+    @Override
+    public void stopManagedContainers() {
         operationTimeouts.shutdownNow();
         reconcileExecutor.shutdownNow();
         try {
@@ -166,6 +171,12 @@ public class CloudRunWorkerPoolsService {
             Thread.currentThread().interrupt();
             LOG.debugf("Interrupted while waiting for Cloud Run worker pool reconcile tasks to stop");
         }
+        workerRuntime.shutdown();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        stopManagedContainers();
     }
 
     /**

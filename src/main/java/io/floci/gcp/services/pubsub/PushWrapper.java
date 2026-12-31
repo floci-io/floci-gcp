@@ -61,39 +61,29 @@ final class PushWrapper {
     }
 
     private static Map<String, Object> pubsubWrapper(Object raw, String pushConfigPath) {
-        requireKnownNames(object(raw, pushConfigPath, PUBSUB_WRAPPER, "pubsub_wrapper", "PubsubWrapper"), Set.of(),
+        requireKnownNames(fields(raw, pushConfigPath, PUBSUB_WRAPPER, "pubsub_wrapper"), Set.of(),
                 pushConfigPath + ".pubsub_wrapper");
         return Map.of(PUBSUB_WRAPPER, Map.of());
     }
 
     private static boolean writeMetadata(Object raw, String pushConfigPath) {
         String path = pushConfigPath + ".no_wrapper";
-        Map<?, ?> fields = object(raw, pushConfigPath, NO_WRAPPER, "no_wrapper", "NoWrapper");
+        Map<?, ?> fields = fields(raw, pushConfigPath, NO_WRAPPER, "no_wrapper");
         requireKnownNames(fields, Set.of(WRITE_METADATA), path);
         Object value = fields.get(WRITE_METADATA);
         BigQueryExportConfig.requireBoolean(value, path, WRITE_METADATA, "write_metadata");
         return value != null && Boolean.parseBoolean(value.toString());
     }
 
-    private static Map<?, ?> object(Object raw, String pushConfigPath, String jsonName, String protoName,
-            String type) {
-        if (raw instanceof Map<?, ?> fields) {
-            return fields;
-        }
-        if (raw instanceof List<?>) {
-            throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + jsonName + "\" at '"
-                    + pushConfigPath + "': Proto field is not repeating, cannot start list.");
-        }
-        throw GcpException.invalidArgument("Invalid value at '" + pushConfigPath + "." + protoName
-                + "' (type.googleapis.com/google.pubsub.v1.PushConfig." + type + "), "
-                + (raw instanceof String ? "\"" + raw + "\"" : String.valueOf(raw)));
+    private static Map<?, ?> fields(Object raw, String pushConfigPath, String jsonName, String protoName) {
+        return RestMessage.fields(raw, jsonName, pushConfigPath,
+                PushConfig.getDescriptor().findFieldByName(protoName));
     }
 
     private static void requireKnownNames(Map<?, ?> fields, Set<String> known, String path) {
         for (Object name : fields.keySet()) {
             if (!known.contains(String.valueOf(name))) {
-                throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + name
-                        + "\" at '" + path + "': Cannot find field.");
+                throw RestMessage.unknownName(name, path);
             }
         }
     }

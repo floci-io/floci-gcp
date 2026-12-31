@@ -2887,6 +2887,14 @@ class PubSubRestIntegrationTest {
                 .body("error.status", equalTo("INVALID_ARGUMENT"))
                 .body("error.message", equalTo("Invalid JSON payload received. Unknown name \"bogus\""
                         + " at 'retry_policy': Cannot find field."));
+        // The JSON is read before anything is checked, the labels too.
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"labels\": {\"BAD\": \"x\"},"
+                        + " \"retryPolicy\": {\"minimum_backoff\": \"abc\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'retry_policy.minimum_backoff'"
+                        + " (type.googleapis.com/google.protobuf.Duration), Field 'minimum_backoff',"
+                        + " Illegal duration format; duration must end with 's'"));
         given().when().get(base + "/subscriptions/reader").then().statusCode(404);
 
         given().contentType("application/json")
@@ -2904,6 +2912,15 @@ class PubSubRestIntegrationTest {
                         + " \"updateMask\": \"retryPolicy\"}")
                 .when().patch(base + "/subscriptions/missing").then().statusCode(400)
                 .body("error.message", equalTo(outOfBounds));
+        // The policy is read even when the mask does not name it.
+        patchSubscription(base + "/subscriptions/reader",
+                "{\"labels\": {\"BAD\": \"x\"}, \"retryPolicy\": \"abc\"}", "labels",
+                400, "error.message", "Invalid value at 'subscription.retry_policy'"
+                        + " (type.googleapis.com/google.pubsub.v1.RetryPolicy), \"abc\"");
+        patchSubscription(base + "/subscriptions/reader", "{\"retryPolicy\": {\"maximumBackoff\": 5}}", "retryPolicy",
+                400, "error.message", "Invalid value at 'subscription.retry_policy.maximum_backoff'"
+                        + " (type.googleapis.com/google.protobuf.Duration), Field 'maximumBackoff',"
+                        + " Invalid data type for duration, value is 5");
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("retryPolicy.minimumBackoff", equalTo("5s"))
                 .body("retryPolicy.maximumBackoff", equalTo("5s"));

@@ -5,6 +5,7 @@ import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.FieldMaskUtil;
 import com.google.pubsub.v1.RetryPolicy;
+import com.google.pubsub.v1.Subscription;
 import io.floci.gcp.core.common.GcpException;
 
 import java.text.ParseException;
@@ -25,6 +26,7 @@ final class SubscriptionRetryPolicy {
 
     static final String MASK_PATH = "retry_policy";
 
+    private static final String JSON_NAME = "retryPolicy";
     private static final String MINIMUM_BACKOFF = "minimumBackoff";
     private static final String MAXIMUM_BACKOFF = "maximumBackoff";
     private static final Duration DEFAULT_MINIMUM_BACKOFF = Durations.fromSeconds(10);
@@ -102,7 +104,7 @@ final class SubscriptionRetryPolicy {
         return withDefaults(left);
     }
 
-    // A stored value can be text that is not a duration, which the merge leaves out.
+    // An earlier release could store text that is not a duration, which the merge leaves out.
     private static void keepUnnamed(String name, String protoName, List<String> paths, Map<String, Object> current,
             Map<String, Object> left) {
         boolean named = paths.stream().anyMatch(path -> path.equals(protoName) || path.startsWith(protoName + "."));
@@ -156,26 +158,56 @@ final class SubscriptionRetryPolicy {
                 ? policy.getMaximumBackoff() : DEFAULT_MINIMUM_BACKOFF;
     }
 
-    /** Returns the stored form of a REST retry policy, with the defaults for the fields it leaves unset. */
-    static Map<String, Object> toStored(Map<?, ?> policy) {
-        return withDefaults(sent(policy));
+    /** Checks a policy in the stored form, and adds the defaults for the fields it leaves unset. Null stays null. */
+    static Map<String, Object> toStored(Map<String, Object> sent) {
+        requireValid(sent);
+        return sent == null ? null : withDefaults(sent);
     }
 
-    /** Returns the fields that a REST retry policy sets, and refuses unknown names and values out of range. */
-    static Map<String, Object> sent(Map<?, ?> policy) {
-        Map<String, Object> sent = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : policy.entrySet()) {
-            String name = jsonName(String.valueOf(entry.getKey()));
-            if (!name.equals(MINIMUM_BACKOFF) && !name.equals(MAXIMUM_BACKOFF)) {
-                throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \""
-                        + entry.getKey() + "\" at 'retry_policy': Cannot find field.");
-            }
-            if (entry.getValue() != null) {
-                sent.put(name, entry.getValue());
+    static void requireValid(Map<String, Object> sent) {
+        if (sent != null) {
+            requireValid(parse(sent));
+        }
+    }
+
+    /**
+     * Reads the fields that the policy of a REST subscription sets, in the stored form, the way Pub/Sub's JSON front
+     * end does. Null means the body names no policy. A body with both spellings of a name gets the later value. The
+     * path is that of the subscription in the request: empty on create, {@code subscription} on update.
+     */
+    static Map<String, Object> fromRest(Map<?, ?> subscription, String subscriptionPath) {
+        if (subscription == null) {
+            return null;
+        }
+        Map<String, Object> sent = null;
+        for (Map.Entry<?, ?> entry : subscription.entrySet()) {
+            boolean named = JSON_NAME.equals(entry.getKey()) || MASK_PATH.equals(entry.getKey());
+            if (named && entry.getValue() != null) {
+                sent = sent == null ? new LinkedHashMap<>() : sent;
+                sent.putAll(policyFromRest(String.valueOf(entry.getKey()), entry.getValue(), subscriptionPath));
             }
         }
-        // A value that is not a duration is skipped here and stored as sent.
-        requireValid(parse(sent));
+        return sent;
+    }
+
+    private static Map<String, Object> policyFromRest(String name, Object raw, String subscriptionPath) {
+        String path = RestMessage.path(subscriptionPath, MASK_PATH);
+        Map<?, ?> policy = RestMessage.fields(raw, name, subscriptionPath,
+                Subscription.getDescriptor().findFieldByName(MASK_PATH));
+        Map<String, Object> sent = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : policy.entrySet()) {
+            String field = String.valueOf(entry.getKey());
+            String protoName = switch (field) {
+                case MINIMUM_BACKOFF, "minimum_backoff" -> "minimum_backoff";
+                case MAXIMUM_BACKOFF, "maximum_backoff" -> "maximum_backoff";
+                default -> throw RestMessage.unknownName(field, path);
+            };
+            RestMessage.requireNoList(entry.getValue(), field, path);
+            String backoff = RestDuration.read(entry.getValue(), path + "." + protoName, field);
+            if (backoff != null) {
+                sent.put(protoName.equals("minimum_backoff") ? MINIMUM_BACKOFF : MAXIMUM_BACKOFF, backoff);
+            }
+        }
         return sent;
     }
 
@@ -185,15 +217,6 @@ final class SubscriptionRetryPolicy {
                 ? sent.get(MINIMUM_BACKOFF) : Durations.toString(defaultMinimumBackoff(parse(sent))));
         stored.put(MAXIMUM_BACKOFF, sent.getOrDefault(MAXIMUM_BACKOFF, Durations.toString(DEFAULT_MAXIMUM_BACKOFF)));
         return stored;
-    }
-
-    // Pub/Sub REST takes the proto field names too and answers with the JSON names.
-    private static String jsonName(String key) {
-        return switch (key) {
-            case "minimum_backoff" -> MINIMUM_BACKOFF;
-            case "maximum_backoff" -> MAXIMUM_BACKOFF;
-            default -> key;
-        };
     }
 
     /**
@@ -238,7 +261,7 @@ final class SubscriptionRetryPolicy {
                 builder.setMaximumBackoff(duration);
             }
         } catch (ParseException ignored) {
-            // A value the REST surface stored but that is not a protobuf duration has no gRPC form.
+            // An earlier release stored a REST backoff as sent, so it can be text that is not a duration.
         }
     }
 }

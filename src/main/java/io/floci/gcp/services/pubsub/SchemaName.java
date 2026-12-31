@@ -75,7 +75,7 @@ record SchemaName(String given, String schema, String revision) {
         return schema + REVISION_MARK + revisionId;
     }
 
-    private static GcpException invalid(String name) {
+    static GcpException invalid(String name) {
         return GcpException.invalidArgument("Invalid resource name given (name=" + name + "). Refer to "
                 + "https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.");
     }

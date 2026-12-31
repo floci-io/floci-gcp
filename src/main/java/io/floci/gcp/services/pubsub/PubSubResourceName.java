@@ -4,12 +4,13 @@ import io.floci.gcp.core.common.GcpException;
 
 import java.util.regex.Pattern;
 
-/** The names that Pub/Sub accepts for topics, subscriptions and snapshots. */
+/** The names that Pub/Sub accepts for topics, subscriptions, snapshots and schemas. */
 enum PubSubResourceName {
 
     TOPIC("topics"),
     SUBSCRIPTION("subscriptions"),
-    SNAPSHOT("snapshots");
+    SNAPSHOT("snapshots"),
+    SCHEMA("schemas");
 
     private static final String ID = "(?!(?i:goog))[A-Za-z][A-Za-z0-9\\-_.~+%]{2,254}";
 

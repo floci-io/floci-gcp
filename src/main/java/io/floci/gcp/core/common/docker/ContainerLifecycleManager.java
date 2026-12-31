@@ -137,15 +137,16 @@ public class ContainerLifecycleManager {
     }
 
     public ContainerInfo startCreated(String containerId, ContainerSpec spec) {
+        // Before the start, so the entrypoint can already reach the network and its DNS server.
+        if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
+            connectToNetwork(containerId, spec.networkMode());
+        }
+
         dockerApi("start container " + containerId, () -> {
             dockerClient().startContainerCmd(containerId).exec();
             return null;
         });
         LOG.infov("Started container {0}", containerId);
-
-        if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
-            connectToNetwork(containerId, spec.networkMode());
-        }
 
         Map<Integer, EndpointInfo> endpoints = resolveEndpoints(containerId, spec);
         return new ContainerInfo(containerId, endpoints);

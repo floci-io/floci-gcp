@@ -70,7 +70,7 @@ floci-gcp's embedded DNS server runs inside the container and resolves GCS virtu
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_GCP_DNS_EXTRA_SUFFIXES` | _(none)_ | Comma-separated list of additional hostname suffixes to resolve to floci-gcp's container IP |
-| `FLOCI_GCP_DNS_CONTAINER_FALLBACK_ENABLED` | `true` | Append public resolvers after the embedded DNS in every spawned container so sidecars (Cloud Run, GKE, Kafka) can resolve public hostnames. Disable in offline or locked-down networks where these resolvers are blocked |
+| `FLOCI_GCP_DNS_CONTAINER_FALLBACK_ENABLED` | `true` | Append public resolvers after the embedded DNS in Cloud Run and Compute Engine containers so they can resolve public hostnames. Disable in offline or locked-down networks where these resolvers are blocked |
 | `FLOCI_GCP_DNS_CONTAINER_FALLBACK_SERVERS` | `8.8.8.8,8.8.4.4` | The fallback resolvers appended when container fallback is enabled |
 
 ---

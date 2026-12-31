@@ -1,8 +1,11 @@
 package io.floci.gcp.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.command.StartContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
@@ -12,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -22,7 +26,9 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -108,6 +114,27 @@ class ContainerLifecycleManagerPortBindingTest {
                 .get(ExposedPort.tcp(6443))[0];
         assertEquals("16443", binding.getHostPortSpec());
         assertNull(binding.getHostIp());
+    }
+
+    @Test
+    void aContainerWithPublishedPortsJoinsItsNetworkBeforeItStarts() {
+        ConnectToNetworkCmd connectCmd = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+        StartContainerCmd startCmd = mock(StartContainerCmd.class);
+        when(dockerClient.connectToNetworkCmd()).thenReturn(connectCmd);
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(startCmd);
+        when(dockerClient.inspectContainerCmd("container-id")).thenThrow(new NotFoundException("gone"));
+        ContainerSpec spec = new ContainerBuilder(config, null, null)
+                .newContainer("busybox:stable")
+                .withDynamicPort(9092)
+                .withNetworkMode("floci")
+                .build();
+
+        assertThrows(NotFoundException.class, () -> manager().startCreated("container-id", spec));
+
+        InOrder inOrder = inOrder(connectCmd, startCmd);
+        inOrder.verify(connectCmd).withNetworkId("floci");
+        inOrder.verify(connectCmd).exec();
+        inOrder.verify(startCmd).exec();
     }
 
     private ContainerLifecycleManager manager() {

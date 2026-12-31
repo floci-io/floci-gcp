@@ -4494,6 +4494,13 @@ class BigQueryDuckIntegrationTest {
                         + " SELECT r.s._field_3 AS v FROM r", "1"},
                 {"WITH q AS (" + q + ", 9 AS n), r AS (SELECT * REPLACE (n + 1 AS n) FROM q)"
                         + " SELECT r.s._field_3 AS v FROM r", "1"},
+                // A REPLACE that computes the column as a new STRUCT, as another column, or through q.*.
+                {"WITH q AS (" + q + "), r AS (SELECT * REPLACE (STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS s) FROM q)"
+                        + " SELECT r.s._field_3 AS v FROM r", "8"},
+                {"WITH q AS (" + q + ", STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS w),"
+                        + " r AS (SELECT * REPLACE (w AS s) FROM q) SELECT r.s._field_3 AS v FROM r", "8"},
+                {"WITH q AS (" + q + ") SELECT r.s._field_3 AS v FROM"
+                        + " (SELECT q.* REPLACE (STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS s) FROM q) r", "8"},
                 {"SELECT d.s._field_3 AS v FROM (SELECT item.* FROM"
                         + " UNNEST([STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)]) AS item) d", "1"},
                 // The nearest scope that binds s wins, with or without STRUCT columns of its own.

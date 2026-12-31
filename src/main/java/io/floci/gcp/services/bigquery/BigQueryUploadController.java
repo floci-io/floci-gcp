@@ -29,7 +29,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -128,7 +127,7 @@ public class BigQueryUploadController {
     private Response start(String projectId, String uploadType, String contentType, byte[] body, UriInfo uriInfo,
                            HttpHeaders headers) {
         if ("multipart".equalsIgnoreCase(uploadType) || (uploadType == null && isMultipartRelated(contentType))) {
-            Multipart parts = Multipart.parse(contentType, body);
+            Multipart parts = Multipart.parse(contentType, body != null ? body : new byte[0]);
             return Response.ok(runJob(projectId, readJob(parts.metadata()), parts.media())).build();
         }
         if ("resumable".equalsIgnoreCase(uploadType)) {
@@ -145,7 +144,7 @@ public class BigQueryUploadController {
 
     /** Google's PHP client sends its multipart uploads without {@code uploadType}. */
     private static boolean isMultipartRelated(String contentType) {
-        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("multipart/related");
+        return contentType != null && "multipart/related".equalsIgnoreCase(contentType.split(";", 2)[0].trim());
     }
 
     private Response chunk(String uploadId, String contentRange, byte[] body) {

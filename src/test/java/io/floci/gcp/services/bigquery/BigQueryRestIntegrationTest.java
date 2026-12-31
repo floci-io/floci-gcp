@@ -783,11 +783,23 @@ class BigQueryRestIntegrationTest {
                 .body("status.state", equalTo("DONE"))
                 .body("status.errorResult", nullValue())
                 .body("statistics.load.outputRows", equalTo("2"));
+    }
 
+    @Test
+    @Order(13)
+    void uploadWithoutUploadTypeStillRejectsBadRequests() {
         given().contentType("application/json").body(LOAD_JOB.formatted("no_upload_type"))
                 .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs")
                 .then().statusCode(400)
                 .body("error.message", containsString("Unsupported uploadType"));
+        given().header("Content-Type", "multipart/relatedness; boundary=b").body("--b--".getBytes())
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs")
+                .then().statusCode(400)
+                .body("error.message", containsString("Unsupported uploadType"));
+        given().header("Content-Type", "multipart/related; boundary=b")
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs")
+                .then().statusCode(400)
+                .body("error.message", containsString("needs the job resource and the data"));
     }
 
     @Test

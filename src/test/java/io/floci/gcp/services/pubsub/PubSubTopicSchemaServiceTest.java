@@ -312,6 +312,17 @@ class PubSubTopicSchemaServiceTest {
     // ── Update ─────────────────────────────────────────────────────────────────
 
     @Test
+    void aTopicThatWasReadKeepsItsSettingsWhenAnUpdateClearsThem() {
+        create(json(SCHEMA));
+        StoredTopic read = service.getTopic(TOPIC);
+
+        update(null, "schema_settings");
+
+        assertEquals(json(SCHEMA), service.shownSchemaSettings(read));
+        assertNull(shown());
+    }
+
+    @Test
     void updateOfTheWholeSettingsReplacesThem() {
         create(new Values(SCHEMA, "JSON", r1, r2));
 

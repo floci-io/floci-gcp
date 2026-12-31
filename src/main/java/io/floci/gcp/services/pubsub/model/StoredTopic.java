@@ -23,6 +23,17 @@ public class StoredTopic {
         this.name = name;
     }
 
+    /** Returns a copy for an update to change and store. A stored topic never changes, so reading it needs no lock. */
+    public StoredTopic copy() {
+        StoredTopic copy = new StoredTopic(name);
+        copy.creationId = creationId;
+        copy.labels = labels;
+        copy.messageRetentionDuration = messageRetentionDuration;
+        copy.messageStoragePolicy = messageStoragePolicy;
+        copy.schemaSettings = schemaSettings;
+        return copy;
+    }
+
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
 

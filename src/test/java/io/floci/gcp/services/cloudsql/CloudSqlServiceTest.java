@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudsql;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -264,6 +265,21 @@ class CloudSqlServiceTest {
         assertTrue(dataPlane.events.containsAll(List.of(
                 "stop:project-a/pg-main:false",
                 "stop:project-b/pg-main:false")));
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheInstances() {
+        RecordingDataPlane dataPlane = new RecordingDataPlane();
+        CloudSqlService dataPlaneService = new CloudSqlService(projectAwareStore(), projectAwareStore(),
+                projectAwareStore(), projectAwareStore(), CoreJackson.jsonMapper(), "http://localhost:4588",
+                dataPlane, true);
+        withProject("project-a");
+        dataPlaneService.createInstance("project-a", Map.of("name", "pg-main", "databaseVersion", "POSTGRES_18"));
+        dataPlane.events.clear();
+
+        assertInstanceOf(ContainerTeardown.class, dataPlaneService).stopManagedContainers();
+
+        assertEquals(List.of("stop:project-a/pg-main:false"), dataPlane.events);
     }
 
     @Test

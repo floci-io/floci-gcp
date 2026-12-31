@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
@@ -25,6 +26,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -326,6 +328,15 @@ class KafkaClusterLifecycleServiceTest {
         assertTrue(clusters.get("projects/p/locations/us-central1/clusters/c2").isEmpty());
         assertTrue(operations.unfinished().isEmpty());
         verify(redpanda, times(2)).removeBroker(any());
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheBrokers() {
+        KafkaService service = activeCluster();
+
+        assertInstanceOf(ContainerTeardown.class, service).stopManagedContainers();
+
+        verify(redpanda).stopContainer(any());
     }
 
     @Test

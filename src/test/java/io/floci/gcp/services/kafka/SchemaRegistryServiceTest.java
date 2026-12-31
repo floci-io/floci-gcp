@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
@@ -47,6 +49,16 @@ class SchemaRegistryServiceTest {
         store = new InMemoryStorage<>();
         service = new SchemaRegistryService(store, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 LocationCatalog.lenient(), plane);
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheRegistries() {
+        service.createRegistry(P, L, "reg_1");
+
+        assertInstanceOf(ContainerTeardown.class, service).stopManagedContainers();
+
+        assertEquals(1, plane.stopped.get());
+        assertEquals(0, plane.deleted.get());
     }
 
     @Test
@@ -235,6 +247,7 @@ class SchemaRegistryServiceTest {
 
     private static final class FakeDataPlane implements SchemaRegistryDataPlane {
         final AtomicInteger started = new AtomicInteger();
+        final AtomicInteger stopped = new AtomicInteger();
         final AtomicInteger deleted = new AtomicInteger();
         final AtomicInteger listCalls = new AtomicInteger();
         volatile boolean failStart;
@@ -261,6 +274,7 @@ class SchemaRegistryServiceTest {
 
         @Override
         public void stop(StoredSchemaRegistry registry) {
+            stopped.incrementAndGet();
         }
 
         @Override

@@ -1864,17 +1864,16 @@ public class PubSubService {
         }
     }
 
-    // Ignores ack IDs like applyAcks. The returned follow-up wakes streams and publishes dead letters. Run it once
-    // no lock is held.
+    // Ignores ack IDs like applyAcks, also when the subscription was deleted meanwhile. The returned follow-up wakes
+    // streams and publishes dead letters. Run it once no lock is held.
     Runnable applyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
         LOG.debugf("modifyAckDeadline subscription=%s ackIds=%d deadline=%d",
                 subName, ackIds.size(), ackDeadlineSeconds);
-        StoredSubscription sub = getSubscription(subName);
         if (ackDeadlineSeconds > 0) {
             extendLeases(subName, ackIds, ackDeadlineSeconds);
             return NO_FOLLOW_UP;
         }
-        return nack(sub, ackIds);
+        return subStore.get(subName).map(sub -> nack(sub, ackIds)).orElse(NO_FOLLOW_UP);
     }
 
     private void extendLeases(String subName, List<String> ackIds, int ackDeadlineSeconds) {

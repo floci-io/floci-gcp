@@ -1523,22 +1523,23 @@ class PubSubServiceTest {
 
     @Test
     void missingOrTakenNameIsReportedByItsId() {
-        String topic = "projects/p1/topics/missing";
-        String subscription = "projects/p1/subscriptions/missing";
-        String snapshot = "projects/p1/snapshots/missing";
+        String topic = "projects/p1/topics/no-topic";
+        String subscription = "projects/p1/subscriptions/no-sub";
+        String snapshot = "projects/p1/snapshots/no-snap";
         FieldMask labels = FieldMask.newBuilder().addPaths("labels").build();
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);
         service.createSnapshot(SNAPSHOT, SUB, null);
 
-        for (Runnable request : List.<Runnable>of(
+        assertNotFound("no-topic",
                 () -> service.getTopic(topic),
                 () -> service.deleteTopic(topic),
                 () -> service.updateTopic(topic, Topic.getDefaultInstance(), labels),
                 () -> service.publishRequest(topic, List.of(message("x", "key", "value"))),
                 () -> service.publish(topic, List.of(message("x", "key", "value"))),
                 () -> service.listTopicSubscriptions(topic),
-                () -> service.createSubscription(subscription, topic, 10),
+                () -> service.createSubscription(subscription, topic, 10));
+        assertNotFound("no-sub",
                 () -> service.getSubscription(subscription),
                 () -> service.deleteSubscription(subscription),
                 () -> service.updateSubscription(Subscription.newBuilder().setName(subscription).build(), labels),
@@ -1546,18 +1547,24 @@ class PubSubServiceTest {
                 () -> service.detachSubscription(subscription),
                 () -> service.pull(subscription, 1),
                 () -> service.seek(subscription, null, Timestamp.getDefaultInstance()),
+                () -> service.seek(subscription, snapshot, null),
+                () -> service.createSnapshot(snapshot, subscription, null));
+        assertNotFound("no-snap",
                 () -> service.seek(SUB, snapshot, null),
-                () -> service.createSnapshot(snapshot, subscription, null),
                 () -> service.getSnapshot(snapshot),
-                () -> service.deleteSnapshot(snapshot))) {
-            assertRefused("NOT_FOUND", "Resource not found (resource=missing).", request);
-        }
+                () -> service.deleteSnapshot(snapshot));
         assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=topic1).",
                 () -> service.createTopic(TOPIC));
         assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=sub1).",
                 () -> service.createSubscription(SUB, topic, 10));
         assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=snap).",
                 () -> service.createSnapshot(SNAPSHOT, subscription, null));
+    }
+
+    private static void assertNotFound(String id, Runnable... requests) {
+        for (Runnable request : requests) {
+            assertRefused("NOT_FOUND", "Resource not found (resource=" + id + ").", request);
+        }
     }
 
     private static void assertRefused(String status, String message, Runnable request) {

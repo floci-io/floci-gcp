@@ -69,6 +69,20 @@ class PubSubStreamEndServiceTest {
         second.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 20})
+    void streamThatChangesADeadlineBeforeItHearsOfTheDeleteEndsAlike(int ackDeadlineSeconds) throws Exception {
+        Stream stream = open();
+        // Only the stored subscription, or the delete would end the stream first.
+        subscriptions.delete(SUBSCRIPTION);
+
+        stream.requests.onNext(StreamingPullRequest.newBuilder()
+                .addModifyDeadlineAckIds(AckId.create(SUBSCRIPTION))
+                .addModifyDeadlineSeconds(ackDeadlineSeconds).build());
+
+        stream.assertEnded(Status.Code.NOT_FOUND, "Resource not found (resource=" + SUBSCRIPTION + ").");
+    }
+
     @Test
     void openStreamEndsWhenTheSubscriptionIsDetached() throws Exception {
         Stream stream = open();

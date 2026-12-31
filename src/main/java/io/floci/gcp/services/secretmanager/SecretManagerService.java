@@ -182,11 +182,15 @@ public class SecretManagerService {
                 .orElseThrow(() -> GcpException.notFound("Secret not found: " + name));
     }
 
+    /** The project's secrets, newest first. */
     public List<StoredSecret> listSecrets(String project) {
         LOG.debugf("listSecrets project=%s", project);
         String prefix = "projects/" + project + "/secrets/";
         return authorized("ListSecrets", "projects/" + project,
-                () -> secretStore.scan(k -> k.startsWith(prefix) && pendingDeletionStore.get(k).isEmpty()));
+                () -> secretStore.scan(k -> k.startsWith(prefix) && pendingDeletionStore.get(k).isEmpty()).stream()
+                        .sorted(Comparator.comparing(
+                                (StoredSecret secret) -> Instant.parse(secret.getCreateTime())).reversed())
+                        .toList());
     }
 
     /**
@@ -434,13 +438,16 @@ public class SecretManagerService {
         }
     }
 
+    /** The secret's versions, newest first. */
     public List<StoredSecretVersion> listSecretVersions(String secretName) {
         LOG.debugf("listSecretVersions secret=%s", secretName);
         synchronized (secretLock(secretName)) {
             return authorized("ListSecretVersions", secretName, () -> {
                 requireSecretExists(secretName);
                 String prefix = secretName + "/versions/";
-                return versionStore.scan(k -> k.startsWith(prefix));
+                return versionStore.scan(k -> k.startsWith(prefix)).stream()
+                        .sorted(Comparator.comparingInt(StoredSecretVersion::getVersionNumber).reversed())
+                        .toList();
             });
         }
     }

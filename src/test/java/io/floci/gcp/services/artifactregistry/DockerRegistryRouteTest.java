@@ -252,6 +252,34 @@ class DockerRegistryRouteTest {
                 }));
     }
 
+    @Test
+    void pushesWaitingForTheRegistryLeaveThreadsToPulls() throws Exception {
+        CountDownLatch waiting = new CountDownLatch(20);
+        CountDownLatch ready = new CountDownLatch(1);
+        when(service.pushManifest(any(), anyString(), any(), any())).thenAnswer(call -> {
+            waiting.countDown();
+            assertTrue(ready.await(30, TimeUnit.SECONDS));
+            throw GcpException.invalidArgument("released");
+        });
+        List<CompletableFuture<HttpResponse<String>>> pushes = new ArrayList<>();
+        try {
+            for (int i = 0; i < 20; i++) {
+                pushes.add(http.sendAsync(request("PUT", IMAGE + "manifests/v1", "{}", Duration.ofSeconds(30)),
+                        HttpResponse.BodyHandlers.ofString()));
+            }
+            // On the threads of the lookups all of them get in. On their own thread they queue, and this gives up.
+            waiting.await(2, TimeUnit.SECONDS);
+
+            assertEquals(200, http.send(request("GET", IMAGE + "tags/list", null, Duration.ofSeconds(5)),
+                    HttpResponse.BodyHandlers.ofString()).statusCode());
+        } finally {
+            ready.countDown();
+        }
+        for (CompletableFuture<HttpResponse<String>> push : pushes) {
+            assertEquals(400, push.get(30, TimeUnit.SECONDS).statusCode());
+        }
+    }
+
     /** Sends as many requests as Vert.x has workers, and holds each of them where it waits for the registry. */
     private void assertOtherApisAnswerWhileRequestsWait(String method, String path, String body, int status,
                                                         Handler<Runnable> holdAt) throws Exception {

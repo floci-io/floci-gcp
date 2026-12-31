@@ -20,6 +20,7 @@ import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -61,17 +62,19 @@ public class DockerRegistryRoute {
      */
     private static final int MAX_REGISTRY_CONNECTIONS = 1024;
     /**
-     * Threads for the lookups and manifest pushes, which wait while the container starts or does not answer. Any
-     * number of such requests leaves Quarkus's shared threads to the other APIs.
+     * Threads for the lookups, which wait while the container starts or does not answer. Any number of such requests
+     * leaves Quarkus's shared threads to the other APIs. The manifest pushes have a thread of their own: the service
+     * takes them one at a time, and those that wait would hold these.
      */
-    private static final int WORKER_THREADS = 20;
+    private static final int LOOKUP_THREADS = 20;
 
     private final ArtifactRegistryService service;
     private final DockerRegistry registry;
     private final CloudRunUrlService cloudRunUrls;
     private final ServiceRegistry serviceRegistry;
     private final ServiceUsageGate serviceUsageGate;
-    private final WorkerExecutor workers;
+    private final WorkerExecutor lookups;
+    private final WorkerExecutor manifestPushes;
     private final HttpClient client;
 
     @Inject
@@ -83,9 +86,18 @@ public class DockerRegistryRoute {
         this.cloudRunUrls = cloudRunUrls;
         this.serviceRegistry = serviceRegistry;
         this.serviceUsageGate = serviceUsageGate;
-        this.workers = vertx.createSharedWorkerExecutor("docker-registry", WORKER_THREADS);
+        this.lookups = vertx.createSharedWorkerExecutor("docker-registry", LOOKUP_THREADS);
+        this.manifestPushes = vertx.createSharedWorkerExecutor("docker-registry-push", 1);
         this.client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5_000),
                 new PoolOptions().setHttp1MaxSize(MAX_REGISTRY_CONNECTIONS));
+    }
+
+    /** Vert.x outlives a reload in dev mode, and would keep them. */
+    @PreDestroy
+    void close() {
+        lookups.close();
+        manifestPushes.close();
+        client.close();
     }
 
     void register(@Observes Router router) {
@@ -136,7 +148,7 @@ public class DockerRegistryRoute {
             return;
         }
         request.pause();
-        workers.executeBlocking(() -> {
+        lookups.executeBlocking(() -> {
             requireApiEnabled(image.get());
             String storedName = service.storedImageName(image.get());
             return new StoredImage(registry.ensureReady(), storedName);
@@ -171,7 +183,7 @@ public class DockerRegistryRoute {
                 error(ctx, 413, "MANIFEST_INVALID", "The manifest is larger than " + MAX_MANIFEST_BYTES + " bytes");
                 return;
             }
-            workers.executeBlocking(() -> {
+            manifestPushes.executeBlocking(() -> {
                 requireApiEnabled(image);
                 return service.pushManifest(image, reference, request.getHeader("Content-Type"), manifest.getBytes());
             }, false).onSuccess(answer -> answerPush(ctx, image, answer)).onFailure(failure -> fail(ctx, failure));

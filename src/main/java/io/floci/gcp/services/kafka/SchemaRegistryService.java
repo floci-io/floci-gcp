@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
@@ -43,7 +44,7 @@ import java.util.stream.StreamSupport;
  * and never restarts the deleted registry's container.
  */
 @ApplicationScoped
-public class SchemaRegistryService {
+public class SchemaRegistryService implements ContainerTeardown {
 
     /** Letters, digits and underscores, not starting with a digit, up to 63 characters (the proto). */
     private static final Pattern REGISTRY_ID = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,62}");
@@ -87,11 +88,20 @@ public class SchemaRegistryService {
         this.dataPlane = dataPlane;
     }
 
-    @PreDestroy
-    void shutdown() {
+    /**
+     * Runs in the shutdown phase, while Docker calls still work, and again from {@code @PreDestroy} as a
+     * no-op fallback.
+     */
+    @Override
+    public void stopManagedContainers() {
         for (StoredSchemaRegistry registry : registryStore.scan(k -> true)) {
             dataPlane.stop(registry);
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        stopManagedContainers();
     }
 
     // ── Registries ────────────────────────────────────────────────────────────

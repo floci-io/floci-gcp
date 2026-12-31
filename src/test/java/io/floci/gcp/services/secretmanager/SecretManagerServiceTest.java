@@ -426,6 +426,39 @@ class SecretManagerServiceTest {
     }
 
     @Test
+    void listSecretsReturnsTheNewestFirst() {
+        InMemoryStorage<String, StoredSecret> secrets = new InMemoryStorage<>();
+        SecretManagerService tested = new SecretManagerService(secrets, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), IamServices.inMemory());
+        // Instant.toString drops trailing zeros, so the order of the texts is not the order of the times.
+        Map<String, String> createTimes = Map.of(
+                "first", "2026-01-01T00:00:00Z",
+                "second", "2026-01-01T00:00:00.100Z",
+                "third", "2026-01-01T00:00:00.100200Z",
+                "fourth", "2026-01-01T00:00:01Z");
+        createTimes.forEach((id, createTime) -> {
+            String name = "projects/p1/secrets/" + id;
+            secrets.put(name, new StoredSecret(name, createTime, "automatic"));
+        });
+
+        assertEquals(List.of("projects/p1/secrets/fourth", "projects/p1/secrets/third",
+                        "projects/p1/secrets/second", "projects/p1/secrets/first"),
+                tested.listSecrets("p1").stream().map(StoredSecret::getName).toList());
+    }
+
+    @Test
+    void listSecretVersionsReturnsTheNewestFirst() {
+        service.createSecret("p1", "s1", "automatic");
+        for (byte i = 1; i <= 11; i++) {
+            service.addSecretVersion("projects/p1/secrets/s1", new byte[]{i}, null);
+        }
+
+        assertEquals(List.of(11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1),
+                service.listSecretVersions("projects/p1/secrets/s1").stream()
+                        .map(StoredSecretVersion::getVersionNumber).toList());
+    }
+
+    @Test
     void iamPolicyRoundTripsRejectsStaleEtagAndIsClearedOnDelete() {
         String resource = "projects/p1/secrets/iam-target";
         service.createSecret("p1", "iam-target", "automatic");

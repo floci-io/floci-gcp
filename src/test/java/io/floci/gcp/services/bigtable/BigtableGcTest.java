@@ -120,10 +120,7 @@ class BigtableGcTest {
 
     @Test
     void aggregateFamiliesFollowTheirRulesOnWritesAndSweeps() {
-        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding.newBuilder()
-                .setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
-        Type sum = Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
-                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
+        Type sum = int64Sum();
         tables.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("t1")
                 .setTable(Table.newBuilder().setGranularity(Table.TimestampGranularity.MILLIS)
                         .putColumnFamilies("sum", ColumnFamily.newBuilder().setValueType(sum)
@@ -147,6 +144,27 @@ class BigtableGcTest {
                 BigtableGc.rules(BigtableTableService.schemaOf(tables.requireTable(TABLE))), now + HOUR - 1000));
         assertEquals(2, sweeper.sweep(now + HOUR + 1000));
         assertEquals(List.of("r1"), readAll().stream().map(r -> r.getKey().toStringUtf8()).toList());
+    }
+
+    @Test
+    void eachAggregateWriteMakesASweptTableDueWhenItsCellCanExpire() {
+        tables.createTable(CreateTableRequest.newBuilder().setParent(INSTANCE).setTableId("t1")
+                .setTable(Table.newBuilder().setGranularity(Table.TimestampGranularity.MILLIS)
+                        .putColumnFamilies("aged", ColumnFamily.newBuilder().setValueType(int64Sum())
+                                .setGcRule(AGE_1H).build()))
+                .build());
+        String prefix = BigtableRowStore.prefix(tables.requireTable(TABLE));
+        Map<String, GcRule> rules = BigtableGc.rules(BigtableTableService.schemaOf(tables.requireTable(TABLE)));
+        long now = now();
+        assertEquals(0, sweeper.sweep(now));
+
+        mutate("r1", merge("aged", now - HOUR / 2, 1));
+        assertFalse(schedule.isDue(prefix, rules, now + HOUR / 2 - 1000));
+        assertEquals(1, sweeper.sweep(now + HOUR / 2 + 1000));
+
+        mutate("r2", add("aged", now, 2));
+        assertFalse(schedule.isDue(prefix, rules, now + HOUR - 1000));
+        assertEquals(1, sweeper.sweep(now + HOUR + 1000));
     }
 
     @Test
@@ -397,6 +415,13 @@ class BigtableGcTest {
 
     private static List<Long> timestamps(Row row, int family) {
         return row.getFamilies(family).getColumns(0).getCellsList().stream().map(Cell::getTimestampMicros).toList();
+    }
+
+    private static Type int64Sum() {
+        Type int64 = Type.newBuilder().setInt64Type(Type.Int64.newBuilder().setEncoding(Type.Int64.Encoding.newBuilder()
+                .setBigEndianBytes(Type.Int64.Encoding.BigEndianBytes.getDefaultInstance()))).build();
+        return Type.newBuilder().setAggregateType(Type.Aggregate.newBuilder().setInputType(int64)
+                .setSum(Type.Aggregate.Sum.getDefaultInstance())).build();
     }
 
     private static long now() {

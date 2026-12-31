@@ -507,6 +507,12 @@ setup() {
     assert_success
 }
 
+@test "Terraform: Pub/Sub schema IAM policy holds the viewer grant" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema:getIamPolicy")
+    [[ "$result" == *'roles/pubsub.viewer'* ]]
+    [[ "$result" == *'floci-compat-sa'* ]]
+}
+
 @test "Terraform: Pub/Sub topic keeps its schema settings" {
     run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/topics/floci-compat-schema-topic"
     assert_success

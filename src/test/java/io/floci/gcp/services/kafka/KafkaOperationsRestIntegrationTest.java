@@ -55,7 +55,7 @@ class KafkaOperationsRestIntegrationTest {
 
         String update = given()
                 .contentType("application/json")
-                .body("{\"capacityConfig\":{\"vcpuCount\":6}}")
+                .body("{\"capacityConfig\":{\"vcpuCount\":\"6\"}}")
                 .when().patch("/v1/" + cluster)
                 .then()
                 .statusCode(200)

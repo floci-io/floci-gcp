@@ -11,11 +11,11 @@ import java.util.Map;
  *
  * <p>{@code config}, {@code autoscaling}, {@code management}, {@code upgradeSettings} and
  * {@code placementPolicy} are stored verbatim from the create/update request body and echoed
- * back unchanged — floci-gcp does not run real node VMs or enforce autoscaling/repair/upgrade
- * behavior, so there is nothing to act on semantically. Storing them as-is (rather than
- * hand-modeling every {@code NodeConfig} sub-field) keeps every field a real client sends
- * round-tripping consistently, which is what Terraform's plan/refresh diff and gcloud/SDK reads
- * actually depend on.
+ * back unchanged: floci-gcp does not enforce autoscaling/repair/upgrade behavior, so there is
+ * nothing to act on semantically. Storing them as-is (rather than hand-modeling every
+ * {@code NodeConfig} sub-field) keeps every field a real client sends round-tripping
+ * consistently, which is what Terraform's plan/refresh diff and gcloud/SDK reads actually
+ * depend on.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)

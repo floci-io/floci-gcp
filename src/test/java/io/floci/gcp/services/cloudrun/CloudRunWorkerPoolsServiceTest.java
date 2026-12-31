@@ -267,6 +267,26 @@ class CloudRunWorkerPoolsServiceTest {
         assertEquals(pool.getLatestCreatedRevision(), pool.getLatestReadyRevision(), pool.toString());
     }
 
+    @Test
+    void teardownStopsReconcilingBeforeItRemovesTheReplicas() throws InterruptedException {
+        ApplyGates gates = new ApplyGates(1);
+        CloudRunWorkerPoolRuntime runtime = gates.runtime();
+        CloudRunWorkerPoolsService service = dockerService(operations(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), runtime);
+        AtomicReference<Boolean> reconciling = new AtomicReference<>();
+        doAnswer(invocation -> {
+            reconciling.set(service.getWorkerPool(POOL).getReconciling());
+            return null;
+        }).when(runtime).shutdown();
+        service.createWorkerPool("p", "l", "wp", POOL_BODY, false);
+        gates.awaitEntered(0);
+
+        service.stopManagedContainers();
+
+        verify(runtime).shutdown();
+        assertEquals(false, reconciling.get());
+    }
+
     private static void assertPoolGone(CloudRunWorkerPoolsService service, InMemoryStorage<String, String> pools,
                                        InMemoryStorage<String, String> revisions) {
         GcpException notFound = assertThrows(GcpException.class, () -> service.getWorkerPool(POOL));

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -49,7 +50,7 @@ import java.util.regex.Pattern;
  * and two mutations of one connector cannot lose each other's write.
  */
 @ApplicationScoped
-public class KafkaConnectService {
+public class KafkaConnectService implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(KafkaConnectService.class);
 
@@ -101,9 +102,13 @@ public class KafkaConnectService {
         this.dataPlaneEnabled = dataPlaneEnabled;
     }
 
-    /** Workers do not outlive the process; their state stays in the Kafka cluster's internal topics. */
-    @PreDestroy
-    void shutdown() {
+    /**
+     * Workers do not outlive the process; their state stays in the Kafka cluster's internal topics. Runs in
+     * the shutdown phase, while Docker calls still work, and again from {@code @PreDestroy} as a no-op
+     * fallback.
+     */
+    @Override
+    public void stopManagedContainers() {
         if (!dataPlaneEnabled) {
             return;
         }
@@ -112,6 +117,11 @@ public class KafkaConnectService {
                 dataPlane.stopWorker(cluster.getName(), null, false);
             }
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        stopManagedContainers();
     }
 
     // ── Connect clusters ──────────────────────────────────────────────────────
@@ -528,7 +538,7 @@ public class KafkaConnectService {
      * proto3 JSON uses for int64 (what the SDKs send); {@code 12.5}, a value outside the signed
      * 64-bit range and anything unparseable are 400s rather than a truncated value or a 500.
      */
-    private static long requirePositiveLong(Object value, String field) {
+    static long requirePositiveLong(Object value, String field) {
         java.math.BigDecimal number;
         try {
             if (value instanceof Number n) {

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -41,11 +42,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
-public class KafkaService {
+public class KafkaService implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(KafkaService.class);
+    private static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(5);
 
     private final StorageBackend<String, StoredCluster> clusterStore;
     private final StorageBackend<String, StoredTopic> topicStore;
@@ -64,6 +67,7 @@ public class KafkaService {
      * and every child write checks ACTIVE under the same lock, so teardown's purge is complete.
      */
     private final ConcurrentHashMap<String, Object> clusterLocks = new ConcurrentHashMap<>();
+    private volatile boolean containersStopped;
 
     @Inject
     public KafkaService(StorageFactory storageFactory,
@@ -124,16 +128,36 @@ public class KafkaService {
         }
     }
 
-    @PreDestroy
-    public void shutdown() {
+    /**
+     * Interrupts the background creates and deletes, then stops every broker. Runs in the shutdown phase,
+     * while Docker calls still work, and again from {@code @PreDestroy} as a no-op fallback.
+     */
+    @Override
+    public void stopManagedContainers() {
+        if (containersStopped) {
+            return;
+        }
         if (lifecycle instanceof ExecutorService executor) {
             executor.shutdownNow();
+            try {
+                if (!executor.awaitTermination(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                    LOG.warnf("Kafka cluster work did not stop within %s", SHUTDOWN_WAIT);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (!config.services().kafka().mock()) {
             for (StoredCluster cluster : clusterStore.scan(k -> true)) {
                 redpandaManager.stopContainer(cluster);
             }
         }
+        containersStopped = true;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        stopManagedContainers();
     }
 
     // ── Clusters ──────────────────────────────────────────────────────────────
@@ -638,10 +662,6 @@ public class KafkaService {
             abandon(cluster, operationName, KafkaOperations.INTERNAL, "Failed to start the Kafka broker: " + e.getMessage());
             return;
         }
-        if (!ready && Thread.currentThread().isInterrupted()) {
-            abandon(cluster, operationName, KafkaOperations.ABORTED, "The emulator stopped before the Kafka broker was ready");
-            return;
-        }
         if (!ready) {
             abandon(cluster, operationName, KafkaOperations.DEADLINE_EXCEEDED,
                     "The Kafka broker did not become ready within " + readinessTimeout.toSeconds() + "s");
@@ -659,13 +679,17 @@ public class KafkaService {
     /**
      * A cluster whose broker could not start is removed, as a failed create leaves nothing on GCP. If
      * Docker cannot remove the broker, the cluster becomes ACTIVE instead, as in restart recovery: it
-     * stays tracked, so shutdown stops its broker and a delete can retry the removal.
+     * stays tracked, so shutdown stops its broker and a delete can retry the removal. When shutdown
+     * interrupted the create, the cluster stays CREATING for restart recovery to remove.
      */
     private void abandon(StoredCluster cluster, String operationName, int code, String message) {
         String name = cluster.getName();
         try {
             redpandaManager.removeBroker(cluster);
         } catch (RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             LOG.warnf(e, "Kafka cluster %s is ACTIVE: its create failed and its broker could not be removed", name);
             synchronized (lock(name)) {
                 cluster.setState(ClusterState.ACTIVE);
@@ -682,7 +706,10 @@ public class KafkaService {
         }
     }
 
-    /** Stops the broker of a DELETING cluster, then removes the cluster and finishes its delete operation. */
+    /**
+     * Stops the broker of a DELETING cluster, then removes the cluster and finishes its delete operation.
+     * When shutdown interrupts it, the cluster stays DELETING for restart recovery to remove.
+     */
     void teardown(String name, String operationName) {
         StoredCluster cluster;
         synchronized (lock(name)) {
@@ -698,6 +725,9 @@ public class KafkaService {
             connectDataPlane.stopWorkersOn(cluster);
             redpandaManager.removeBroker(cluster);
         } catch (RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             LOG.warnf(e, "Kafka cluster %s could not be deleted", name);
             synchronized (lock(name)) {
                 cluster.setState(ClusterState.ACTIVE);
@@ -791,12 +821,15 @@ public class KafkaService {
         }
         Map<String, Object> capacity = (Map<String, Object>) body.get("capacityConfig");
         if (capacity != null) {
-            if (capacity.containsKey("vcpuCount")) {
-                cluster.setVcpuCount(((Number) capacity.get("vcpuCount")).longValue());
-            }
-            if (capacity.containsKey("memoryBytes")) {
-                cluster.setMemoryBytes(((Number) capacity.get("memoryBytes")).longValue());
-            }
+            // Both are read before either is set, so that a refused update leaves the stored cluster as it was.
+            long vcpuCount = capacity.containsKey("vcpuCount")
+                    ? KafkaConnectService.requirePositiveLong(capacity.get("vcpuCount"), "capacityConfig.vcpuCount")
+                    : cluster.getVcpuCount();
+            long memoryBytes = capacity.containsKey("memoryBytes")
+                    ? KafkaConnectService.requirePositiveLong(capacity.get("memoryBytes"), "capacityConfig.memoryBytes")
+                    : cluster.getMemoryBytes();
+            cluster.setVcpuCount(vcpuCount);
+            cluster.setMemoryBytes(memoryBytes);
         }
     }
 

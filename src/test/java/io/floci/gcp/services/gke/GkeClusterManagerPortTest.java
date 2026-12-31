@@ -50,7 +50,7 @@ class GkeClusterManagerPortTest {
 
     @Test
     void failedStartReleasesTheHostPort() {
-        doThrow(new RuntimeException("docker unavailable")).when(lifecycleManager).removeIfExists(anyString());
+        doThrow(new RuntimeException("docker unavailable")).when(lifecycleManager).removeWithVolumes(anyString());
         StoredCluster cluster = cluster();
 
         assertThrows(RuntimeException.class, () -> manager().startCluster(cluster));
@@ -69,7 +69,7 @@ class GkeClusterManagerPortTest {
         assertThrows(RuntimeException.class,
                 () -> manager(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS)).startCluster(cluster));
 
-        verify(lifecycleManager).stopAndRemove("container-1", null);
+        verify(lifecycleManager).removeWithVolumes("container-1");
         verify(lifecycleManager).removeVolume(cluster.getVolumeName());
         assertEquals(null, cluster.getContainerId());
         assertEquals(0, cluster.getHostPort());
@@ -79,22 +79,11 @@ class GkeClusterManagerPortTest {
     @Test
     void stopClusterReleasesTheHostPort() {
         StoredCluster cluster = runningCluster();
-        when(config.services().gke().keepRunningOnShutdown()).thenReturn(false);
 
         manager().stopCluster(cluster);
 
-        verify(lifecycleManager).stopAndRemove("container-1", null);
+        verify(lifecycleManager).removeWithVolumes("container-1");
         assertEquals(port, allocate());
-    }
-
-    @Test
-    void clusterLeftRunningKeepsTheHostPort() {
-        StoredCluster cluster = runningCluster();
-        when(config.services().gke().keepRunningOnShutdown()).thenReturn(true);
-
-        manager().stopCluster(cluster);
-
-        assertThrows(RuntimeException.class, this::allocate);
     }
 
     private StoredCluster runningCluster() {

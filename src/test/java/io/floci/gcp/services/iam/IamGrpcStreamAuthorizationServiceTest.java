@@ -132,7 +132,7 @@ class IamGrpcStreamAuthorizationServiceTest {
                 "members", List.of("serviceAccount:subscriber@example.test"))));
         policies.setPolicy(policyResource, grant);
 
-        PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(mock(PubSubService.class));
+        PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(mock(PubSubService.class), null);
         IamAuthorizationService authorization = mock(IamAuthorizationService.class);
         when(authorization.enabled()).thenReturn(true);
         when(authorization.applies(CREDENTIAL, adapter)).thenReturn(true);

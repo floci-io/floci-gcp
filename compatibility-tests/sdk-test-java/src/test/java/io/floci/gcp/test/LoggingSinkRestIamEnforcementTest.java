@@ -209,7 +209,7 @@ class LoggingSinkRestIamEnforcementTest {
                 assertThat(get(admin, organization, allowed).getDescription()).isNull();
                 assertThat(policies.getIamPolicy(GetIamPolicyRequest.newBuilder()
                         .setResource(parent).build())).isEqualTo(policyBeforeDenials);
-                if (organization || id.contains(":")) {
+                if (organization) {
                     assertThatThrownBy(() -> restricted.getIamPolicy(GetIamPolicyRequest
                             .newBuilder().setResource(parent).build())).isInstanceOf(StatusRuntimeException.class)
                             .satisfies(error -> assertThat(((StatusRuntimeException) error).getStatus().getCode())
@@ -218,7 +218,7 @@ class LoggingSinkRestIamEnforcementTest {
                 assertThatThrownBy(() -> restricted.setIamPolicy(policy(parent, email,
                         "roles/logging.admin", null))).isInstanceOf(StatusRuntimeException.class)
                         .satisfies(error -> assertThat(((StatusRuntimeException) error).getStatus().getCode())
-                                .isEqualTo(organization || id.contains(":") ? Status.Code.FAILED_PRECONDITION
+                                .isEqualTo(organization ? Status.Code.FAILED_PRECONDITION
                                         : Status.Code.PERMISSION_DENIED));
                 assertThat(policies.getIamPolicy(GetIamPolicyRequest.newBuilder()
                         .setResource(parent).build())).isEqualTo(policyBeforeDenials);

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
@@ -25,9 +26,11 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -203,6 +206,39 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     @Test
+    void capacityIsReadFromTheStringsProtobufJsonWritesForInt64() {
+        KafkaService service = service(Duration.ofSeconds(5));
+
+        service.createCluster(P, L, "c1",
+                Map.of("capacityConfig", Map.of("vcpuCount", "6", "memoryBytes", "6442450944")));
+
+        StoredCluster cluster = clusters.get(NAME).orElseThrow();
+        assertEquals(6, cluster.getVcpuCount());
+        assertEquals(6442450944L, cluster.getMemoryBytes());
+    }
+
+    @Test
+    void capacityThatIsNotAPositiveIntegerIsInvalid() {
+        KafkaService service = service(Duration.ofSeconds(5));
+
+        for (Object bad : List.of("three", "3.5", 0, true)) {
+            assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class, () -> service.createCluster(P, L, "c1",
+                    Map.of("capacityConfig", Map.of("vcpuCount", bad)))).getGcpStatus());
+        }
+        assertTrue(clusters.get(NAME).isEmpty());
+    }
+
+    @Test
+    void anUpdateRefusedForOneCapacityValueChangesNeither() {
+        KafkaService service = activeCluster();
+
+        assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class, () -> service.updateCluster(P, L, "c1",
+                Map.of("capacityConfig", Map.of("vcpuCount", "6", "memoryBytes", "lots")))).getGcpStatus());
+
+        assertEquals(3, service.getCluster(P, L, "c1").getVcpuCount());
+    }
+
+    @Test
     void updateIsMetadataOnlyAndFinishesAtOnce() {
         KafkaService service = activeCluster();
 
@@ -293,6 +329,39 @@ class KafkaClusterLifecycleServiceTest {
         assertTrue(clusters.get("projects/p/locations/us-central1/clusters/c2").isEmpty());
         assertTrue(operations.unfinished().isEmpty());
         verify(redpanda, times(2)).removeBroker(any());
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheBrokers() {
+        KafkaService service = activeCluster();
+
+        assertInstanceOf(ContainerTeardown.class, service).stopManagedContainers();
+        service.shutdown();
+
+        verify(redpanda).stopContainer(any());
+    }
+
+    @Test
+    void anInterruptedCreateOrDeleteIsLeftForTheNextStart() {
+        KafkaService service = activeCluster();
+        ObjectNode delete = service.deleteCluster(P, L, "c1");
+        ObjectNode create = service.createCluster(P, L, "c2", Map.of());
+        doThrow(new IllegalStateException("no such image")).when(redpanda).startContainer(any());
+        doAnswer(call -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        }).when(redpanda).removeBroker(any());
+
+        try {
+            runBackground();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertEquals(ClusterState.DELETING, service.getCluster(P, L, "c1").getState());
+        assertEquals(ClusterState.CREATING, service.getCluster(P, L, "c2").getState());
+        assertFalse(operation(delete).path("done").asBoolean());
+        assertFalse(operation(create).path("done").asBoolean());
     }
 
     @Test

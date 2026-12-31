@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudsql;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
@@ -28,7 +29,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @ApplicationScoped
-public class CloudSqlService {
+public class CloudSqlService implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(CloudSqlService.class);
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
@@ -45,6 +46,7 @@ public class CloudSqlService {
     private final CloudSqlDataPlane dataPlane;
     private final boolean dataPlaneEnabled;
     private final boolean strictLocations;
+    private volatile boolean containersStopped;
 
     @Inject
     public CloudSqlService(StorageFactory storageFactory,
@@ -154,9 +156,13 @@ public class CloudSqlService {
         }
     }
 
-    @PreDestroy
-    public void shutdown() {
-        if (!dataPlaneEnabled) {
+    /**
+     * Runs in the shutdown phase, while Docker calls still work, and again from {@code @PreDestroy} as a
+     * no-op fallback.
+     */
+    @Override
+    public void stopManagedContainers() {
+        if (!dataPlaneEnabled || containersStopped) {
             return;
         }
         for (Map<String, Object> instance : allInstances()) {
@@ -166,6 +172,12 @@ public class CloudSqlService {
                 dataPlane.stopInstance(project, name, instance, false);
             }
         }
+        containersStopped = true;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        stopManagedContainers();
     }
 
     public Map<String, Object> createInstance(String project, Map<String, Object> body) {

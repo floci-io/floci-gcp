@@ -8,6 +8,7 @@ import io.floci.gcp.core.common.ServiceUsageGate;
 import io.floci.gcp.services.cloudrun.CloudRunUrlService;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.VertxOptions;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
@@ -30,13 +31,16 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -226,6 +230,91 @@ class DockerRegistryRouteTest {
     }
 
     @Test
+    void requestsWaitingForTheRegistryLeaveWorkersToOtherApis() throws Exception {
+        String registryUrl = registry.ensureReady();
+        assertOtherApisAnswerWhileRequestsWait("GET", IMAGE + "tags/list", null, 200,
+                held -> when(registry.ensureReady()).thenAnswer(call -> {
+                    held.run();
+                    return registryUrl;
+                }));
+    }
+
+    @Test
+    void manifestsWaitingForTheRegistryLeaveWorkersToOtherApis() throws Exception {
+        HttpResponse<String> stored = mock();
+        when(stored.statusCode()).thenReturn(201);
+        when(stored.body()).thenReturn("");
+        when(stored.headers()).thenReturn(HttpHeaders.of(Map.of(), (k, v) -> true));
+        assertOtherApisAnswerWhileRequestsWait("PUT", IMAGE + "manifests/v1", "{}", 201,
+                held -> when(service.pushManifest(any(), anyString(), any(), any())).thenAnswer(call -> {
+                    held.run();
+                    return stored;
+                }));
+    }
+
+    @Test
+    void pushesWaitingForTheRegistryLeaveThreadsToPulls() throws Exception {
+        CountDownLatch waiting = new CountDownLatch(20);
+        CountDownLatch ready = new CountDownLatch(1);
+        when(service.pushManifest(any(), anyString(), any(), any())).thenAnswer(call -> {
+            waiting.countDown();
+            assertTrue(ready.await(30, TimeUnit.SECONDS));
+            throw GcpException.invalidArgument("released");
+        });
+        List<CompletableFuture<HttpResponse<String>>> pushes = new ArrayList<>();
+        try {
+            for (int i = 0; i < 20; i++) {
+                pushes.add(http.sendAsync(request("PUT", IMAGE + "manifests/v1", "{}", Duration.ofSeconds(30)),
+                        HttpResponse.BodyHandlers.ofString()));
+            }
+            // On the threads of the lookups all of them get in. On their own thread they queue, and this gives up.
+            waiting.await(2, TimeUnit.SECONDS);
+
+            assertEquals(200, http.send(request("GET", IMAGE + "tags/list", null, Duration.ofSeconds(5)),
+                    HttpResponse.BodyHandlers.ofString()).statusCode());
+        } finally {
+            ready.countDown();
+        }
+        for (CompletableFuture<HttpResponse<String>> push : pushes) {
+            assertEquals(400, push.get(30, TimeUnit.SECONDS).statusCode());
+        }
+    }
+
+    /** Sends as many requests as Vert.x has workers, and holds each of them where it waits for the registry. */
+    private void assertOtherApisAnswerWhileRequestsWait(String method, String path, String body, int status,
+                                                        Handler<Runnable> holdAt) throws Exception {
+        int workers = VertxOptions.DEFAULT_WORKER_POOL_SIZE;
+        CountDownLatch waiting = new CountDownLatch(workers);
+        CountDownLatch ready = new CountDownLatch(1);
+        holdAt.handle(() -> {
+            waiting.countDown();
+            try {
+                assertTrue(ready.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        List<CompletableFuture<HttpResponse<String>>> answers = new ArrayList<>();
+        try {
+            for (int i = 0; i < workers; i++) {
+                answers.add(http.sendAsync(request(method, path, body, Duration.ofSeconds(30)),
+                        HttpResponse.BodyHandlers.ofString()));
+            }
+            // On the shared workers all of them get in. On a smaller pool of their own some queue, and this gives up.
+            waiting.await(2, TimeUnit.SECONDS);
+
+            assertEquals("another API", assertDoesNotThrow(() -> vertx.executeBlocking(() -> "another API")
+                            .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS),
+                    "requests that wait for the registry hold every worker"));
+        } finally {
+            ready.countDown();
+        }
+        for (CompletableFuture<HttpResponse<String>> answer : answers) {
+            assertEquals(status, answer.get(30, TimeUnit.SECONDS).statusCode());
+        }
+    }
+
+    @Test
     void theTagListAndErrorsHoldTheClientsName() throws Exception {
         assertEquals("{\"name\":\"us-central1-docker.pkg.dev/p1/app/web\",\"tags\":[\"v1\"]}",
                 send("GET", IMAGE + "tags/list", null).body());
@@ -360,14 +449,18 @@ class DockerRegistryRouteTest {
     }
 
     private HttpResponse<String> send(String method, String path, String body) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri(path))
+        return http.send(request(method, path, body, Duration.ofSeconds(10)), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest request(String method, String path, String body, Duration timeout) {
+        return HttpRequest.newBuilder(uri(path))
                 .version(HttpClient.Version.HTTP_1_1)
-                .timeout(Duration.ofSeconds(10))
+                .timeout(timeout)
                 .header("Authorization", "Bearer token")
                 .header("Content-Type", "text/plain")
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
-                        : HttpRequest.BodyPublishers.ofString(body));
-        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+                        : HttpRequest.BodyPublishers.ofString(body))
+                .build();
     }
 
     private static void assertError(int status, String code, HttpResponse<String> answer) {

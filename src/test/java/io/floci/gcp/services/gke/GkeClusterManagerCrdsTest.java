@@ -132,7 +132,7 @@ class GkeClusterManagerCrdsTest {
 
         assertTrue(failure.getMessage().contains("daemon refused the archive"), failure.getMessage());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
-        verify(lifecycleManager).stopAndRemove("container-1", null);
+        verify(lifecycleManager).removeWithVolumes("container-1");
         assertNull(cluster.getContainerId());
         assertEquals(0, cluster.getHostPort());
     }

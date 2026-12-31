@@ -4,11 +4,13 @@ import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.CommitRequest;
 import com.google.datastore.v1.CommitResponse;
 import com.google.datastore.v1.Entity;
+import com.google.datastore.v1.Filter;
 import com.google.datastore.v1.GqlQuery;
 import com.google.datastore.v1.Key;
 import com.google.datastore.v1.KindExpression;
 import com.google.datastore.v1.Mutation;
 import com.google.datastore.v1.PartitionId;
+import com.google.datastore.v1.PropertyFilter;
 import com.google.datastore.v1.PropertyReference;
 import com.google.datastore.v1.Query;
 import com.google.datastore.v1.RunAggregationQueryRequest;
@@ -123,6 +125,39 @@ class DatastoreQueryIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/x-protobuf").body(request.toByteArray())
                 .when().post("/v1/projects/" + PROJECT + ":runAggregationQuery")
                 .then().statusCode(501);
+    }
+
+    @Test
+    void grpcHasAncestorFilterKeepsTheParentsOfTheKey() {
+        Key.PathElement alice = Key.PathElement.newBuilder().setKind("GrpcAuthor").setName("alice").build();
+        Key.PathElement bob = Key.PathElement.newBuilder().setKind("GrpcAuthor").setName("bob").build();
+        Key.PathElement first = Key.PathElement.newBuilder().setKind("GrpcPost").setName("first").build();
+        PartitionId partition = PartitionId.newBuilder().setProjectId(PROJECT).build();
+        Key ofAlice = Key.newBuilder().setPartitionId(partition).addPath(alice).addPath(first).build();
+        Key ofBob = Key.newBuilder().setPartitionId(partition).addPath(bob).addPath(first).build();
+        ClientCalls.blockingUnaryCall(channel, COMMIT, CallOptions.DEFAULT, CommitRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setMode(CommitRequest.Mode.NON_TRANSACTIONAL)
+                .addMutations(Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(ofAlice)))
+                .addMutations(Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(ofBob)))
+                .build());
+
+        RunQueryResponse response = ClientCalls.blockingUnaryCall(channel, RUN_QUERY, CallOptions.DEFAULT,
+                RunQueryRequest.newBuilder()
+                        .setProjectId(PROJECT)
+                        .setPartitionId(partition)
+                        .setQuery(Query.newBuilder()
+                                .addKind(KindExpression.newBuilder().setName("GrpcPost"))
+                                .setFilter(Filter.newBuilder().setPropertyFilter(PropertyFilter.newBuilder()
+                                        .setProperty(PropertyReference.newBuilder().setName("__key__"))
+                                        .setOp(PropertyFilter.Operator.HAS_ANCESTOR)
+                                        .setValue(Value.newBuilder().setKeyValue(Key.newBuilder()
+                                                .setPartitionId(partition).addPath(alice))))))
+                        .build());
+
+        assertEquals(1, response.getBatch().getEntityResultsCount());
+        assertEquals(ofAlice.getPathList(),
+                response.getBatch().getEntityResults(0).getEntity().getKey().getPathList());
     }
 
     private void seedPrices(String kind, long... prices) {

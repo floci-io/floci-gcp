@@ -3226,6 +3226,34 @@ class PubSubServiceTest {
                         Map.of("team", "a"), null, null, List.of("labels"))));
     }
 
+    static Stream<Arguments> topicUpdatesThatClear() {
+        List<String> paths = List.of("labels", "message_retention_duration", "message_storage_policy");
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Topic.getDefaultInstance(), FieldMask.newBuilder().addAllPaths(paths).build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        null, null, null, paths)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("topicUpdatesThatClear")
+    void aTopicThatWasReadKeepsItsValuesWhenAnUpdateClearsThem(String name, Consumer<PubSubService> update) {
+        Map<String, Object> regions = Map.of("allowedPersistenceRegions", List.of("us-central1"));
+        service.createTopic(TOPIC, Map.of("env", "a"), "600s", regions);
+        StoredTopic read = service.getTopic(TOPIC);
+
+        update.accept(service);
+
+        assertEquals(Map.of("env", "a"), read.getLabels());
+        assertEquals("600s", read.getMessageRetentionDuration());
+        assertEquals(regions, read.getMessageStoragePolicy());
+        StoredTopic now = service.getTopic(TOPIC);
+        assertNull(now.getLabels());
+        assertNull(now.getMessageRetentionDuration());
+        assertNull(now.getMessageStoragePolicy());
+        assertEquals(read.getCreationId(), now.getCreationId());
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("topicUpdates")
     void topicDeleteWaitsForAnUpdateSoTheUpdateCannotStoreTheTopicAgain(String name, Consumer<PubSubService> update)
@@ -4206,7 +4234,7 @@ class PubSubServiceTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("endsOfASubscription")
-    void aDeleteOrDetachThatRacesARecreateLeavesTheStateOfTheNewSubscription(
+    void aRecreateDuringADeleteOrDetachWaitsAndKeepsItsState(
             String name, Consumer<PubSubService> end) throws Exception {
         PausableSubscriptionStore store = new PausableSubscriptionStore();
         RecordingExportWriter writer = useExportWriter();
@@ -4218,20 +4246,28 @@ class PubSubServiceTest {
         createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
         store.armEndPause();
 
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             // The end has removed the subscription from the store and not its state yet.
             Future<?> endCall = executor.submit(() -> end.accept(service));
+            AtomicReference<Thread> recreating = new AtomicReference<>();
+            Future<?> recreate;
             try {
                 assertTrue(store.endEntered.await(5, TimeUnit.SECONDS), name + " never reached the store");
-                if (name.equals("detach")) {
-                    service.deleteSubscription(BQ_SUB);
-                }
                 writer.state = BigQueryConfig.State.PERMISSION_DENIED;
-                createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+                recreate = executor.submit(() -> {
+                    recreating.set(Thread.currentThread());
+                    if (name.equals("detach")) {
+                        service.deleteSubscription(BQ_SUB);
+                    }
+                    createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+                });
+                ThreadStates.awaitBlockedOrDone(recreating, recreate);
+                assertFalse(recreate.isDone());
             } finally {
                 store.endRelease.countDown();
             }
             endCall.get(5, TimeUnit.SECONDS);
+            recreate.get(5, TimeUnit.SECONDS);
         }
 
         assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(service.getSubscription(BQ_SUB)));

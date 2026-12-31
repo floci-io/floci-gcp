@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
 import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
@@ -42,6 +43,7 @@ public class PubSubSchemaService {
 
     private final StorageBackend<String, StoredSchema> store;
     private final Clock clock;
+    private final IamService iamService;
     private final Supplier<String> revisionIds;
     // Held for every read, change and write of a schema record, so two changes never start from the same record.
     // Nothing else is locked while it is held. A change writes a new record and leaves the stored one as it was,
@@ -54,19 +56,21 @@ public class PubSubSchemaService {
     public record Revision(String name, String type, String revisionId, String definition, String createTime) {}
 
     @Inject
-    public PubSubSchemaService(StorageFactory storageFactory) {
+    public PubSubSchemaService(StorageFactory storageFactory, IamService iamService) {
         this(storageFactory.createGlobal("pubsub-schemas", "pubsub-schemas.json",
-                new TypeReference<Map<String, StoredSchema>>() {}), Clock.systemUTC(),
+                new TypeReference<Map<String, StoredSchema>>() {}), Clock.systemUTC(), iamService,
                 PubSubSchemaService::randomRevisionId);
     }
 
-    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock) {
-        this(store, clock, PubSubSchemaService::randomRevisionId);
+    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, IamService iamService) {
+        this(store, clock, iamService, PubSubSchemaService::randomRevisionId);
     }
 
-    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, Supplier<String> revisionIds) {
+    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, IamService iamService,
+            Supplier<String> revisionIds) {
         this.store = store;
         this.clock = clock;
+        this.iamService = iamService;
         this.revisionIds = revisionIds;
     }
 
@@ -189,7 +193,15 @@ public class PubSubSchemaService {
             if (store.get(parsed.schema()).isEmpty()) {
                 throw notFound(name);
             }
-            store.delete(parsed.schema());
+            iamService.deleteResourceAndPolicy(parsed.schema(), () -> store.delete(parsed.schema()));
+        }
+    }
+
+    /** Refuses a name that is not one of a schema that exists. A name with a revision has no policy. */
+    public void requireForPolicy(String name) {
+        SchemaName parsed = SchemaName.parseWithoutRevision(name);
+        if (find(parsed.schema()).isEmpty()) {
+            throw notFound(name);
         }
     }
 

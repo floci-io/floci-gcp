@@ -1288,6 +1288,7 @@ public class GcsService {
 
     private static final String SOFT_DELETE_MARKER = "\0softDeleted\0";
     private static final long DEFAULT_SOFT_DELETE_RETENTION_SECONDS = 604_800L;
+    private static final long MIN_SOFT_DELETE_RETENTION_SECONDS = 259_200L;
     private static final long MAX_SOFT_DELETE_RETENTION_SECONDS = 7_776_000L;
 
     private void migrateLegacyObjectKeys() {
@@ -1495,7 +1496,7 @@ public class GcsService {
 
     /**
      * The stored form of a requested soft delete policy. A bucket created without one gets the
-     * seven-day default, {@code 0} disables soft delete, and other values must fall between 7 and
+     * seven-day default, {@code 0} disables soft delete, and other values must fall between 3 and
      * 90 days. {@code effectiveTime} is server-determined and moves forward when the retention
      * grows, per the storage/v1 Bucket resource.
      */
@@ -1512,7 +1513,7 @@ public class GcsService {
             }
         }
         if (retention != 0
-                && (retention < DEFAULT_SOFT_DELETE_RETENTION_SECONDS || retention > MAX_SOFT_DELETE_RETENTION_SECONDS)) {
+                && (retention < MIN_SOFT_DELETE_RETENTION_SECONDS || retention > MAX_SOFT_DELETE_RETENTION_SECONDS)) {
             throw invalidSoftDeleteRetention(duration);
         }
         Map<String, Object> policy = new LinkedHashMap<>();
@@ -1527,7 +1528,7 @@ public class GcsService {
 
     private static GcpException invalidSoftDeleteRetention(Object duration) {
         return GcpException.invalidArgument("Invalid softDeletePolicy.retentionDurationSeconds: " + duration
-                + ". It must be 0, which disables soft delete, or between 604800 (7 days) and 7776000 (90 days).")
+                + ". It must be 0, which disables soft delete, or between 259200 (3 days) and 7776000 (90 days).")
                 .withReason("invalid");
     }
 

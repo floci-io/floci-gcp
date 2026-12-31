@@ -208,10 +208,10 @@ public class SecretManagerIamAuthorizationAdapter implements IamAuthorizationAda
         if (name == null) {
             return Optional.empty();
         }
-        if (name.matches("projects/[^/:]+/secrets/[^/:]+")) {
+        if (name.matches("projects/[^/]+/secrets/[^/:]+")) {
             return Optional.of(IamResource.projectChild(SERVICE, "Secret", name, name));
         }
-        if (name.matches("projects/[^/:]+/secrets/[^/:]+/versions/[^/:]+")) {
+        if (name.matches("projects/[^/]+/secrets/[^/:]+/versions/[^/:]+")) {
             String secret = name.substring(0, name.indexOf("/versions/"));
             return Optional.of(IamResource.projectChild(SERVICE, "SecretVersion", name, secret));
         }

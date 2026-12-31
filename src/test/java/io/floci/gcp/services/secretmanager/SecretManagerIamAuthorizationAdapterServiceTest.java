@@ -112,4 +112,21 @@ class SecretManagerIamAuthorizationAdapterServiceTest {
         assertEquals(SECRET, resource.policyResource());
         assertEquals(PROJECT, resource.projectResource());
     }
+
+    @Test
+    void domainScopedProjectNamesKeepTheirProject() {
+        String project = "projects/example.com:p";
+        String secret = project + "/secrets/s";
+        String version = secret + "/versions/1";
+
+        IamResource create = adapter.checks(new IamOperation("CreateSecret", project)).getFirst().resource();
+        assertEquals(project, create.policyResource());
+        IamResource get = adapter.checks(new IamOperation("GetSecret", secret)).getFirst().resource();
+        assertEquals(secret, get.policyResource());
+        assertEquals(project, get.projectResource());
+        IamResource access = adapter.checks(new IamOperation("AccessSecretVersion", version)).getFirst().resource();
+        assertEquals(version, access.name());
+        assertEquals(secret, access.policyResource());
+        assertEquals(project, access.projectResource());
+    }
 }

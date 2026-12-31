@@ -1,6 +1,8 @@
 package io.floci.gcp.services.datastore.model;
 
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.List;
 import java.util.Map;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -17,6 +19,12 @@ public class StoredEntity {
     private String createTime;
     private String updateTime;
     private Map<String, StoredProperty> properties;
+    /** The path elements above this one, root first; null for a root key. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<Ancestor> ancestors;
+
+    @RegisterForReflection
+    public record Ancestor(String kind, String name, Long id) {}
 
     public StoredEntity() {}
 
@@ -53,4 +61,6 @@ public class StoredEntity {
     public void setUpdateTime(String updateTime) { this.updateTime = updateTime; }
     public Map<String, StoredProperty> getProperties() { return properties; }
     public void setProperties(Map<String, StoredProperty> properties) { this.properties = properties; }
+    public List<Ancestor> getAncestors() { return ancestors; }
+    public void setAncestors(List<Ancestor> ancestors) { this.ancestors = ancestors; }
 }

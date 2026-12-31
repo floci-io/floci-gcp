@@ -3554,6 +3554,28 @@ class PubSubServiceTest {
     }
 
     @Test
+    void deletingAMissingSnapshotIsNotFound() {
+        assertEquals("NOT_FOUND",
+                assertThrows(GcpException.class, () -> service.deleteSnapshot(SNAPSHOT)).getGcpStatus());
+    }
+
+    @Test
+    void aSnapshotWithALaterExpiryKeepsItsMessagesUntilThen() {
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        publish("a");
+        service.createSnapshot(SNAPSHOT, SUB, null);
+        service.updateSnapshot(SNAPSHOT, null, "2026-01-20T00:00:00Z", List.of("expire_time"));
+        clock.advance(Duration.ofDays(8));
+
+        // A publish frees the messages of expired snapshots.
+        publish("b");
+        service.seek(SUB, SNAPSHOT, null);
+
+        assertEquals(List.of("a", "b"), dataOf(service.pull(SUB, 10)));
+    }
+
+    @Test
     void snapshotExpiryFollowsTheOldestUnackedMessage() {
         service.createTopic(TOPIC);
         service.createSubscription(SUB, TOPIC, 10);

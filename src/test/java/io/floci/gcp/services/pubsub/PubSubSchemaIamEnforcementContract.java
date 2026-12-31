@@ -342,6 +342,46 @@ abstract class PubSubSchemaIamEnforcementContract {
     }
 
     @Test
+    void anEncodedRevisionMarkInAPathIsCheckedOnTheSchemaItNames() {
+        String plain = create("marked");
+        String encoded = create("marked%40a1b2c3d4");
+        grant(plain, "roles/pubsub.editor", null);
+
+        if (enforced()) {
+            restDenied(rest().get("/v1/" + encoded));
+            restDenied(rest().get("/v1/" + encoded + ":getIamPolicy"));
+            restDenied(rest().delete("/v1/" + encoded));
+            schemas.get(encoded);
+        }
+        schemas.delete(plain);
+        create("marked");
+        grant(encoded, "roles/pubsub.editor", null);
+        rest().get("/v1/" + encoded).then().statusCode(200).body("name", equalTo(encoded));
+        rest().delete("/v1/" + encoded).then().statusCode(200);
+        schemas.get(plain);
+        assertThrows(GcpException.class, () -> schemas.get(encoded));
+    }
+
+    @Test
+    void thePolicyMethodsRefuseTheSchemaCollectionAsAName() {
+        IAMPolicyGrpc.IAMPolicyBlockingStub iam = IAMPolicyGrpc.newBlockingStub(caller)
+                .withDeadlineAfter(5, TimeUnit.SECONDS);
+        for (String name : List.of(project + "/schemas", project + "/schemas/")) {
+            assertInvalidName(name, () -> iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(name).build()));
+            assertInvalidName(name, () -> iam.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource(name).build()));
+            assertInvalidName(name, () -> iam.testIamPermissions(TestIamPermissionsRequest.newBuilder()
+                    .setResource(name).addPermissions("pubsub.schemas.get").build()));
+        }
+    }
+
+    private static void assertInvalidName(String name, Runnable call) {
+        StatusRuntimeException refused = assertThrows(StatusRuntimeException.class, call::run);
+        assertEquals(Status.Code.INVALID_ARGUMENT, refused.getStatus().getCode(), refused.getMessage());
+        assertTrue(refused.getStatus().getDescription().startsWith("Invalid resource name given (name=" + name + ")"),
+                refused.getStatus().getDescription());
+    }
+
+    @Test
     void anEditorReadsThePolicyOfASchemaAndOnlyAnAdminWritesIt() {
         String schema = create("policy");
         IAMPolicyGrpc.IAMPolicyBlockingStub iam = IAMPolicyGrpc.newBlockingStub(caller)

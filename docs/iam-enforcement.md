@@ -34,6 +34,8 @@ REST and gRPC; see the [sink IAM inventory](services/logging.md#sink-management-
    `unsupported(...)`. Explicit permission-free methods may return an empty list.
    gRPC services override `grpcOperation(String, Message)` and read request fields
    through typed protobuf getters. The default rejects unmapped gRPC operations.
+   Name every path parameter that a REST controller takes with `@Encoded` in
+   `encodedPathParameters`, or the check runs on the decoded name and not on the resource used.
 4. Return every required `IamPermissionCheck`, including checks on other resources.
    Create/list operations usually check the parent; verify the exact upstream
    contract. Do not guess permissions from method names. Each check is conjunctive.
@@ -131,6 +133,8 @@ creates or deletes a table, and `SetIamPolicy` takes only the policy lock, under
 it checks that the table exists. A policy write therefore lands before a deletion,
 which removes it, or after it, where it finds no table. Bigtable authorizes in the
 shared interceptor, so a grant revoked while a request runs does not stop that request.
+The same holds for Pub/Sub. A `SetIamPolicy` that was allowed on a schema can therefore still write
+after that schema was deleted and created again under its name.
 
 ## Upstream evidence
 
@@ -262,6 +266,9 @@ for local condition semantics and unsupported targets.
 - IAM API `roles.get` for the five `roles/pubsub.*` roles in the adapter and for the basic roles. Both
   editor roles hold `pubsub.schemas.getIamPolicy` and no other Pub/Sub `getIamPolicy`. `roles/viewer`
   holds `pubsub.schemas.attach` and `pubsub.schemas.getIamPolicy`, `roles/pubsub.viewer` does not.
+- Live `ValidateMessage` with a schema of a project that the caller cannot see: the same `NOT_FOUND` as
+  `GetSchema` on that name. So Pub/Sub looks at the project of the named schema. The access control
+  reference documents `pubsub.schemas.validate` on the containing project only, and only that is checked here.
 - Live policy methods on a schema: the empty policy with etag `ACAB`, `NOT_FOUND` for a missing schema,
   and `INVALID_ARGUMENT` for a name with a revision, also for a caller that may not set policies.
 
@@ -273,7 +280,7 @@ request carries the schema id in the query.
 `PubSubIamAuthorizationAdapterServiceTest` inventories the handlers of both Pub/Sub REST controllers and
 the three gRPC controllers, and the permission and target of each schema method.
 `PubSubSchemaIamEnforceIntegrationTest` and `PubSubSchemaIamDisabledIntegrationTest` share one contract
-over REST and gRPC. With the schema controllers removed from the adapter, eight of its ten tests failed
+over REST and gRPC. With the schema controllers removed from the adapter, 11 of its 16 enforce tests failed
 with successful requests where denials were expected. `PubSubIamEnforcementTest` repeats the read,
 denial and `testIamPermissions` paths with the official Java REST and gRPC clients.
 

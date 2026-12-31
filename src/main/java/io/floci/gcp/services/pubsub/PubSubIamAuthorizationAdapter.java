@@ -142,6 +142,11 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
     }
 
     @Override
+    public Set<String> encodedPathParameters() {
+        return Set.of("schema");
+    }
+
+    @Override
     public IamOperation restOperation(String method, Map<String, String> path, JsonNode body) {
         String project = "projects/" + required(path.get("project"), "project");
         String topic = path.containsKey("topic") ? project + "/topics/" + path.get("topic") : project;
@@ -362,6 +367,10 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             return Optional.empty();
         }
         String[] parts = name.split("/", -1);
+        if (name.matches("projects/[^/]+/schemas/?")) {
+            // Pub/Sub refuses the collection and an empty ID as a schema name, whoever the caller is.
+            SchemaName.parseWithoutRevision(name);
+        }
         if (parts.length != 4 || !parts[0].equals("projects") || parts[1].isBlank()
                 || parts[3].isBlank()) {
             return Optional.empty();

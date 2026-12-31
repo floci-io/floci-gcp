@@ -14,7 +14,9 @@ import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.pubsub.model.StoredSubscription;
+import jakarta.ws.rs.Encoded;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,6 +33,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -189,6 +192,32 @@ class PubSubIamAuthorizationAdapterServiceTest {
         assertEquals(checks, adapter.checks(adapter.restOperation("commitSchema",
                 Map.of("project", "iam-inventory", "schema", "schema"), body)), schemaName);
         return checks;
+    }
+
+    @Test
+    void theAdapterGetsEveryPathParameterThatAControllerTakesAsSent() {
+        PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(mock(PubSubService.class), null);
+
+        Set<String> taken = adapter.restControllers().stream()
+                .flatMap(controller -> Arrays.stream(controller.getDeclaredMethods()))
+                .flatMap(method -> Arrays.stream(method.getParameters()))
+                .filter(parameter -> parameter.isAnnotationPresent(Encoded.class))
+                .map(parameter -> parameter.getAnnotation(PathParam.class).value())
+                .collect(Collectors.toSet());
+
+        assertEquals(taken, adapter.encodedPathParameters());
+    }
+
+    @Test
+    void theSchemaCollectionAndAnEmptyIdAreRefusedAsNames() {
+        PubSubIamAuthorizationAdapter adapter = new PubSubIamAuthorizationAdapter(mock(PubSubService.class), null);
+
+        for (String name : List.of(PROJECT + "/schemas", PROJECT + "/schemas/")) {
+            GcpException refused = assertThrows(GcpException.class, () -> adapter.resource(name), name);
+            assertEquals("INVALID_ARGUMENT", refused.getGcpStatus(), name);
+            assertTrue(refused.getMessage().startsWith("Invalid resource name given (name=" + name + ")"),
+                    refused.getMessage());
+        }
     }
 
     @Test

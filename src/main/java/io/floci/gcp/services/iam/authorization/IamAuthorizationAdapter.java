@@ -26,6 +26,14 @@ public interface IamAuthorizationAdapter {
 
     IamOperation restOperation(String method, Map<String, String> path, JsonNode body);
 
+    /**
+     * The path parameters that the REST controllers take as sent ({@code @Encoded}). {@link #restOperation} gets
+     * them without decoding too, so a request is checked on the resource it reaches.
+     */
+    default Set<String> encodedPathParameters() {
+        return Set.of();
+    }
+
     IamOperation grpcOperation(String method, JsonNode request);
 
     default IamOperation grpcOperation(String method, Message request) {

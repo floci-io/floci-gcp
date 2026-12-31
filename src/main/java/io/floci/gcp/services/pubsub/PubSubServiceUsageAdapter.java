@@ -8,17 +8,20 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /** Some REST methods act on a resource that their body names, which can be in another project than the path. */
 final class PubSubServiceUsageAdapter implements ServiceUsageAdapter {
+
+    private static final Set<String> CREATE_OR_UPDATE = Set.of("PUT", "PATCH");
 
     @Override
     public Optional<List<String>> restProjects(RestRequest request) {
         if (request.resourceClass() == PubSubSchemaRestController.class) {
             return schemaProjects(request);
         }
-        if (request.resourceClass() != PubSubRestController.class) {
+        if (request.resourceClass() != PubSubRestController.class || !readsNames(request)) {
             return Optional.empty();
         }
         if (request.pathParameter("topic") != null) {
@@ -37,6 +40,11 @@ final class PubSubServiceUsageAdapter implements ServiceUsageAdapter {
             return projects(request, Stream.of(body.path("subscription"), body.path("snapshot").path("topic")));
         }
         return Optional.empty();
+    }
+
+    // Create, update and seek. The others ignore these fields, and the body of a publish can be large.
+    private static boolean readsNames(RestRequest request) {
+        return CREATE_OR_UPDATE.contains(request.method()) || request.path().endsWith(":seek");
     }
 
     private static Optional<List<String>> schemaProjects(RestRequest request) {

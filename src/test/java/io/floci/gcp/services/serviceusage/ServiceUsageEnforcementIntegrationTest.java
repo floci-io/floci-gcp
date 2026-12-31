@@ -767,6 +767,30 @@ class ServiceUsageEnforcementIntegrationTest {
         }
     }
 
+    @Test
+    void pubSubMethodsThatReadNoNameFromTheBodyCheckOnlyTheProjectOfThePath() {
+        String enabled = "su-enforce-pubsub-ignored-on";
+        String disabled = "su-enforce-pubsub-ignored-off";
+        String topic = "/v1/projects/" + enabled + "/topics/events";
+        String subscription = "/v1/projects/" + enabled + "/subscriptions/events";
+        String snapshot = "/v1/projects/" + enabled + "/snapshots/events";
+        enable(enabled, "pubsub.googleapis.com");
+        enable(disabled, "pubsub.googleapis.com");
+        disable(disabled, "pubsub.googleapis.com");
+        putJson(topic, Map.of()).then().statusCode(200);
+        putJson(subscription, Map.of("topic", topic.substring(4))).then().statusCode(200);
+        putJson(snapshot, Map.of("subscription", subscription.substring(4))).then().statusCode(200);
+
+        postJson(topic + ":publish", Map.of("messages", List.of(Map.of("data", "eA==")),
+                "schemaSettings", Map.of("schema", "projects/" + disabled + "/schemas/numbers")))
+                .then().statusCode(200);
+        postJson(subscription + ":pull", Map.of("maxMessages", 1, "topic", "projects/" + disabled + "/topics/events"))
+                .then().statusCode(200);
+        postJson(snapshot + ":setIamPolicy", Map.of("policy", Map.of(),
+                "subscription", "projects/" + disabled + "/subscriptions/events"))
+                .then().statusCode(200);
+    }
+
     private static Response patchJson(String path, Map<String, Object> body) {
         return given().urlEncodingEnabled(false).contentType("application/json").body(body).when().patch(path);
     }

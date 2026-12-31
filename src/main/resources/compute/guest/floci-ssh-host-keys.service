@@ -1,0 +1,10 @@
+[Unit]
+Description=Generate missing SSH host keys
+Before=ssh.service sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=multi-user.target

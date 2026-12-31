@@ -1,0 +1,9 @@
+# The guest image a Compute instance boots: a distribution image plus systemd, sshd and floci-gcp's units.
+# floci-gcp builds it on first use, see ComputeGuestImages.
+ARG BASE
+FROM ${BASE}
+USER root
+COPY . /floci-guest
+RUN sh /floci-guest/install.sh && rm -rf /floci-guest
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/sbin/init"]

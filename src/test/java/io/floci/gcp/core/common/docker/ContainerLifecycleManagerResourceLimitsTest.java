@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.InfoCmd;
+import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import io.floci.core.docker.ContainerDetector;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -103,16 +105,18 @@ class ContainerLifecycleManagerResourceLimitsTest {
     }
 
     @Test
-    void restartPolicyTtyAndOpenStdinReachTheCreateCommand() {
+    void restartPolicyTtyStdinCapabilitiesAndHostNameReachTheCreateCommand() {
         CreateContainerCmd createCmd = stubCreateContainer();
 
         manager().create(new ContainerSpec("busybox:stable", null, List.of(), null, null, null, Map.of(), List.of(),
                 null, List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null, List.of(),
-                List.of(), null, List.of(), "on-failure", true, true));
+                List.of(), null, List.of(), "on-failure", true, true, List.of("NET_ADMIN"), "vm"));
 
         assertEquals("on-failure", capturedHostConfig(createCmd).getRestartPolicy().getName());
         verify(createCmd).withTty(true);
         verify(createCmd).withStdinOpen(true);
+        assertArrayEquals(new Capability[] {Capability.NET_ADMIN}, capturedHostConfig(createCmd).getCapAdd());
+        verify(createCmd).withHostName("vm");
     }
 
     @Test

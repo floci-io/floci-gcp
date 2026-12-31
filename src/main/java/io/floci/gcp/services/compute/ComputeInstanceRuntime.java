@@ -26,6 +26,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,10 +50,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
- * Runs Compute instances as Docker containers when {@code floci-gcp.services.compute.mock} is false.
+ * Runs Compute instances as Docker containers when {@code floci-gcp.services.compute.mock} is false. Where the Docker
+ * host allows it, a container boots systemd (see {@link ComputeGuestImages}) and behaves as a VM: its console is serial
+ * port 1, and powering off or rebooting from inside stops or restarts the instance. Otherwise it idles.
  *
  * <p>{@link ComputeService} records what each mutation needs as {@link Intent}s and hands them over after the
  * mutation is committed, so a request that fails validation never starts a container. The intents of one
@@ -71,6 +75,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     static final List<String> IDLE_ENTRYPOINT = List.of("/bin/sh", "-c",
             "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
     private static final int STOP_TIMEOUT_SECONDS = 10;
+    private static final long CONSOLE_SETTLE_MILLIS = 1000;
+    /** Where Compute Engine serves its metadata server. */
+    private static final String METADATA_ADDRESS = "169.254.169.254";
     /** The unit konlet's lines carry on the serial console, as the container startup agent's systemd unit. */
     static final String KONLET = "konlet-startup";
     /** Set to {@link #WORKLOAD} on the container a {@code gce-container-declaration} runs, beside the instance's own. */
@@ -111,6 +118,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private final ImageCacheService imageCache;
     private final ComputeGuestScripts scripts;
     private final DockerHostResolver dockerHost;
+    private final ComputeGuestImages guestImages;
     private final Map<String, Tracked> operations = new ConcurrentHashMap<>();
     private final Map<String, Object> instanceLocks = new ConcurrentHashMap<>();
     private final Map<String, ComputeSerialPort> serialPorts = new ConcurrentHashMap<>();
@@ -124,6 +132,10 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private final Map<String, Object> accountLocks = new ConcurrentHashMap<>();
     private volatile SshKeyLookup sshKeys = (project, zone, name) -> null;
     private volatile CloudInitLookup cloudInit = (project, zone, name) -> null;
+    private volatile MetadataLookup guestMetadata = (project, zone, name) -> Map.of();
+    private volatile Predicate<InstanceRef> guestPoweroff = instance -> true;
+    /** Log streams copying each running instance's console to serial port 1. */
+    private final Map<String, Closeable> consoles = new ConcurrentHashMap<>();
     /** Log streams copying each running declared container's output to serial port 1. */
     private final Map<String, Closeable> workloadLogs = new ConcurrentHashMap<>();
     private final ExecutorService executor;
@@ -136,8 +148,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     @Inject
     public ComputeInstanceRuntime(EmulatorConfig config, ContainerBuilder containerBuilder,
                                   ContainerLifecycleManager lifecycleManager, ImageCacheService imageCache,
-                                  ComputeGuestScripts scripts, DockerHostResolver dockerHost) {
-        this(config, containerBuilder, lifecycleManager, imageCache, scripts, dockerHost,
+                                  ComputeGuestScripts scripts, DockerHostResolver dockerHost,
+                                  ComputeGuestImages guestImages) {
+        this(config, containerBuilder, lifecycleManager, imageCache, scripts, dockerHost, guestImages,
                 Executors.newFixedThreadPool(4, daemonThreads("compute-instance-runtime-")),
                 // Startup scripts may run for minutes; one instance's must not hold back another's.
                 Executors.newCachedThreadPool(daemonThreads("compute-startup-scripts-")));
@@ -145,14 +158,15 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
 
     ComputeInstanceRuntime(EmulatorConfig config, ContainerBuilder containerBuilder,
                            ContainerLifecycleManager lifecycleManager, ImageCacheService imageCache,
-                           ComputeGuestScripts scripts, DockerHostResolver dockerHost, ExecutorService executor,
-                           ExecutorService scriptExecutor) {
+                           ComputeGuestScripts scripts, DockerHostResolver dockerHost, ComputeGuestImages guestImages,
+                           ExecutorService executor, ExecutorService scriptExecutor) {
         this.config = config;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.imageCache = imageCache;
         this.scripts = scripts;
         this.dockerHost = dockerHost;
+        this.guestImages = guestImages;
         this.executor = executor;
         this.scriptExecutor = scriptExecutor;
     }
@@ -302,6 +316,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     lifecycleManager.forceRemove(container.getId(), null);
                 });
                 removeWorkload(intent.project(), intent.zone(), intent.name());
+                close(consoles.remove(instanceKey(intent.project(), intent.zone(), intent.name())), intent.name());
                 boots.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
                 accountRequests.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
                 serialPorts.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
@@ -330,6 +345,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private String launch(String operationKey, Intent intent, String name) {
         try {
             imageCache.ensureImageExists(intent.image());
+            String guest = closed ? null : guestImage(operationKey, intent);
             if (closed) { return null; }
             if (expired(operationKey)) {
                 LOG.warnf("Compute instance %s/%s/%s: the image arrived after its operation finished; not creating a container",
@@ -345,13 +361,29 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             }
             AtomicReference<String> started = new AtomicReference<>();
             bringUp(() -> {
-                started.set(lifecycleManager.createAndStart(spec(intent, name)).containerId());
-                LOG.infof("Started Compute instance container=%s image=%s", name, intent.image());
+                started.set(lifecycleManager.createAndStart(spec(intent, name, guest)).containerId());
+                LOG.infof("Started Compute instance container=%s image=%s", name, guest == null ? intent.image() : guest);
             });
             return started.get();
         } catch (RuntimeException e) {
             LOG.warnf("Compute instance %s/%s/%s runs without a container: %s",
                     intent.project(), intent.zone(), intent.name(), e.getMessage());
+            return null;
+        }
+    }
+
+    /** The systemd image to boot for the intent's image, or null to run that image itself with an idle process. */
+    private String guestImage(String operationKey, Intent intent) {
+        try {
+            // A first build takes minutes, longer than an operation waits for its container.
+            // ponytail: a build holds one of the runtime's four threads; give builds their own if that stalls others
+            return guestImages.imageFor(intent.image(), () -> operations.computeIfPresent(operationKey, (key, tracked) ->
+                    new Tracked(tracked.phase(), tracked.deadline() + ComputeGuestImages.BUILD_TIMEOUT.toMillis())));
+        } catch (RuntimeException e) {
+            LOG.warnf("Compute instance %s/%s/%s runs without systemd: %s",
+                    intent.project(), intent.zone(), intent.name(), e.getMessage());
+            serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
+                    "floci-gcp", "Running without systemd: " + e.getMessage()));
             return null;
         }
     }
@@ -364,28 +396,192 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
      */
     private void boot(Intent intent, String containerId) {
         if (containerId == null) { return; }
+        InstanceRef instance = new InstanceRef(intent.project(), intent.zone(), intent.name());
         // Before the scripts are queued, so their first metadata read already finds the instance.
-        register(containerId, new InstanceRef(intent.project(), intent.zone(), intent.name()));
+        register(containerId, instance);
         String key = instanceKey(intent.project(), intent.zone(), intent.name());
-        long boot = boots.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
+        boots.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
         ComputeSerialPort port = serialPort(intent.project(), intent.zone(), intent.name());
         // Checked before every step: the instance may stop, reset or be deleted while this boot's scripts wait or run.
-        BooleanSupplier current = () -> {
-            AtomicLong latest = boots.get(key);
-            return latest != null && latest.get() == boot;
-        };
+        BooleanSupplier current = currentBoot(key);
         String mark = bootMark(containerId);
+        followConsole(instance, containerId, current, startedAt(containerId));
         reportPorts(intent, containerId, port);
         // Apart from the scripts, as the guest agent runs beside the script runner: a slow sshd install holds back neither.
         applyAccounts(intent, containerId);
         scriptExecutor.execute(() -> {
             Duration timeout = config.services().compute().startupScriptTimeout();
+            scripts.awaitBoot(containerId);
             String cloudInitStage = runCloudInit(intent, containerId, port, current, mark);
             scripts.run(ComputeGuestScripts.Phase.STARTUP, intent.name(), containerId, intent.metadata(), timeout, port,
                     current, mark);
             startWorkload(intent, containerId, port, current);
             scripts.cloudInitFinal(intent.name(), containerId, cloudInitStage, timeout, port, current, mark);
         });
+    }
+
+    /** Whether the instance is still in the boot it is in now. */
+    private BooleanSupplier currentBoot(String key) {
+        long boot = boots.computeIfAbsent(key, k -> new AtomicLong()).get();
+        return () -> {
+            AtomicLong latest = boots.get(key);
+            return latest != null && latest.get() == boot;
+        };
+    }
+
+    private InspectContainerResponse.ContainerState containerState(String containerId) {
+        try {
+            return lifecycleManager.runDockerApi("inspect Compute instance " + containerId,
+                    () -> lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec()).getState();
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not read the state of Compute instance container {0}: {1}", containerId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** When the container last started, in epoch seconds, or null when unknown. */
+    private Integer startedAt(String containerId) {
+        InspectContainerResponse.ContainerState state = containerState(containerId);
+        try {
+            return state == null || state.getStartedAt() == null ? null
+                    : (int) Instant.parse(state.getStartedAt()).getEpochSecond();
+        } catch (DateTimeParseException e) {
+            LOG.debugv("Unreadable start time on container {0}: {1}", containerId, state.getStartedAt());
+            return null;
+        }
+    }
+
+    /**
+     * Copies the container's console, systemd's boot messages in a guest that has it, to serial port 1 until the
+     * container stops, which is also how a guest that powers itself off or reboots is noticed. {@code since} (epoch
+     * seconds) skips the output of earlier boots.
+     */
+    private void followConsole(InstanceRef instance, String containerId, BooleanSupplier current, Integer since) {
+        String key = instanceKey(instance.project(), instance.zone(), instance.name());
+        close(consoles.remove(key), instance.name());
+        ComputeGuestScripts.LineWriter out = ComputeGuestScripts.LineWriter.console(
+                serialPort(instance.project(), instance.zone(), instance.name()));
+        Runnable ended = () -> {
+            out.close();
+            try {
+                scriptExecutor.execute(() -> consoleEnded(instance, containerId, current));
+            } catch (RejectedExecutionException e) {
+                LOG.debugv("Console of Compute instance {0} closed: the emulator is shutting down", instance.name());
+            }
+        };
+        try {
+            LogContainerCmd command = lifecycleManager.getDockerClient().logContainerCmd(containerId)
+                    .withStdOut(true)
+                    .withStdErr(true)
+                    .withFollowStream(true);
+            if (since != null) { command.withSince(since); }
+            // ponytail: holds one of the Docker client's 100 connections for each running instance
+            Closeable stream = command.exec(new ResultCallback.Adapter<Frame>() {
+                @Override
+                public void onNext(Frame frame) {
+                    for (byte b : frame.getPayload()) { out.write(b); }
+                }
+
+                @Override
+                public void onComplete() {
+                    super.onComplete();
+                    ended.run();
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    LOG.debugv("Console of Compute instance {0} broke off: {1}", instance.name(), error.getMessage());
+                    ended.run();
+                }
+            });
+            if (stream != null) { consoles.put(key, stream); }
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not follow the console of container {0}: {1}", containerId, e.getMessage());
+        }
+    }
+
+    /**
+     * A console stream ended: the container stopped, unless Docker only dropped the stream. A stop, reset or delete
+     * ends the boot before it touches the container, so what is left here is the guest stopping itself.
+     */
+    void consoleEnded(InstanceRef instance, String containerId, BooleanSupplier current) {
+        // Docker may still report the container running for a moment after its output ends.
+        if (!sleep(CONSOLE_SETTLE_MILLIS)) { return; }
+        synchronized (lock(containerName(instance.project(), instance.zone(), instance.name()))) {
+            if (closed || !current.getAsBoolean()) { return; }
+            InspectContainerResponse.ContainerState state = containerState(containerId);
+            if (state == null) { return; }
+            if (Boolean.TRUE.equals(state.getRunning())) {
+                followConsole(instance, containerId, current, (int) Instant.now().getEpochSecond());
+                return;
+            }
+            String power = scripts.powerState(containerId);
+            if ("reboot".equals(power)) {
+                LOG.infof("Compute instance %s/%s/%s rebooted from the guest",
+                        instance.project(), instance.zone(), instance.name());
+                removeWorkload(instance.project(), instance.zone(), instance.name());
+                startAndBoot(instance, containerId);
+                return;
+            }
+            if (!"poweroff".equals(power)) { return; }
+        }
+        // Outside the lock: stopping the instance submits a step that takes it.
+        powerOff(instance);
+    }
+
+    /** A guest that powered itself off stops its instance, as on Compute Engine. */
+    private void powerOff(InstanceRef instance) {
+        LOG.infof("Compute instance %s/%s/%s powered off from the guest",
+                instance.project(), instance.zone(), instance.name());
+        try {
+            // An instance still starting cannot be stopped yet, as when a startup script shuts down at once.
+            for (int attempt = 0; attempt < 60 && !closed; attempt++) {
+                if (guestPoweroff.test(instance) || !sleep(1000)) { return; }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Could not stop Compute instance %s/%s/%s after it powered off: %s",
+                    instance.project(), instance.zone(), instance.name(), e.getMessage());
+        }
+    }
+
+    private static boolean sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** Starts an instance's stopped container and boots it, with the instance's current metadata. */
+    private void startAndBoot(InstanceRef instance, String containerId) {
+        String name = instance.name();
+        try {
+            boolean started = bringUp(() -> lifecycleManager.runDockerApi("start Compute instance " + name, () -> {
+                try {
+                    lifecycleManager.getDockerClient().startContainerCmd(containerId).exec();
+                } catch (NotModifiedException alreadyRunning) {
+                    LOG.debugv("Compute instance container {0} was already running", name);
+                }
+                return null;
+            }));
+            if (started) {
+                boot(new Intent(Kind.START, instance.project(), instance.zone(), name, null, 0, 0,
+                        guestMetadata.apply(instance.project(), instance.zone(), name)), containerId);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Compute instance %s/%s/%s runs without a container: %s", instance.project(), instance.zone(),
+                    name, e.getMessage());
+        }
+    }
+
+    /**
+     * Supplies the way to stop an instance whose guest powered itself off; it answers false when the instance cannot
+     * be stopped yet and should be tried again.
+     */
+    public void guestPoweroff(Predicate<InstanceRef> callback) {
+        this.guestPoweroff = callback;
     }
 
     /**
@@ -603,16 +799,18 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
 
     /** Removes the instance's declared container, if it has one. */
     private void removeWorkload(String project, String zone, String instance) {
-        Closeable logs = workloadLogs.remove(instanceKey(project, zone, instance));
-        if (logs != null) {
-            try {
-                logs.close();
-            } catch (IOException | RuntimeException e) {
-                LOG.debugv("Could not close the output stream of Compute instance {0}: {1}", instance, e.getMessage());
-            }
-        }
+        close(workloadLogs.remove(instanceKey(project, zone, instance)), instance);
         ownedContainer(workloadName(project, zone, instance))
                 .ifPresent(container -> lifecycleManager.forceRemove(container.getId(), null));
+    }
+
+    private static void close(Closeable stream, String instance) {
+        if (stream == null) { return; }
+        try {
+            stream.close();
+        } catch (IOException | RuntimeException e) {
+            LOG.debugv("Could not close the output stream of Compute instance {0}: {1}", instance, e.getMessage());
+        }
     }
 
     /**
@@ -698,20 +896,37 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         }
     }
 
-    ContainerSpec spec(Intent intent, String name) {
+    /** The instance container: {@code guestImage} booting systemd, or else the catalog image idling. */
+    ContainerSpec spec(Intent intent, String name, String guestImage) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 SERVICE, intent.name(), intent.project(), intent.zone()));
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
-        ContainerBuilder.Builder builder = containerBuilder.newContainer(intent.image())
+        ContainerBuilder.Builder builder = containerBuilder
+                .newContainer(guestImage == null ? intent.image() : guestImage)
                 .withName(name)
-                .withEntrypoint(IDLE_ENTRYPOINT)
                 .withLabels(labels)
                 .withDockerNetwork(config.services().compute().dockerNetwork())
                 .withHostDockerInternalOnLinux()
                 .withLogRotation();
+        if (guestImage == null) {
+            builder.withEntrypoint(IDLE_ENTRYPOINT);
+        } else {
+            // What systemd needs to run unprivileged, plus NET_ADMIN to take on the metadata server's address.
+            builder.withTty(true)
+                    .withHostName(intent.name())
+                    .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
+                    .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run/lock"))
+                    .withSecurityOpts(List.of("writable-cgroups=true"))
+                    .withCapAdd("NET_ADMIN");
+        }
         if (config.services().compute().metadataServer().enabled()) {
             String host = dockerHost.resolve() + ":" + config.port();
             builder.withEnv("GCE_METADATA_HOST", host).withEnv("GCE_METADATA_IP", host);
+            if (guestImage != null) {
+                builder.withEnv("FLOCI_METADATA", host)
+                        .withExtraHost("metadata.google.internal", METADATA_ADDRESS)
+                        .withExtraHost("metadata", METADATA_ADDRESS);
+            }
         }
         if (config.services().compute().instanceResourceLimits()) {
             if (intent.cpus() > 0) { builder.withNanoCpus(intent.cpus() * 1_000_000_000L); }
@@ -751,6 +966,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
      * scripts, with the metadata {@code metadata} answers, since to the guest that start is a boot.
      */
     public void reconcile(StatusLookup status, MetadataLookup metadata) {
+        this.guestMetadata = metadata;
         if (!enabled() || !config.services().compute().reconcileContainersOnStartup()) { return; }
         executor.execute(() -> {
             for (Container container : ownedContainers()) {
@@ -763,15 +979,14 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     if (WORKLOAD.equals(labels.get(ROLE_LABEL))) {
                         reconcileWorkload(container, project, zone, name, status);
                     } else {
-                        reconcile(container, project, zone, name, status, metadata);
+                        reconcile(container, project, zone, name, status);
                     }
                 }
             }
         });
     }
 
-    private void reconcile(Container container, String project, String zone, String name, StatusLookup status,
-                           MetadataLookup metadata) {
+    private void reconcile(Container container, String project, String zone, String name, StatusLookup status) {
         String current;
         try {
             current = status.apply(project, zone, name);
@@ -784,27 +999,18 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         } else if (current.equals("TERMINATED") && "running".equals(container.getState())) {
             LOG.infof("Stopping container of stopped Compute instance %s/%s/%s", project, zone, name);
             stop(container.getId());
-        } else if (current.equals("RUNNING") && "running".equals(container.getState())) {
-            register(container.getId(), new InstanceRef(project, zone, name));
         } else if (current.equals("RUNNING")) {
-            LOG.infof("Restarting container of running Compute instance %s/%s/%s", project, zone, name);
-            try {
-                boolean started = bringUp(() -> lifecycleManager.runDockerApi("start Compute instance " + name, () -> {
-                    try {
-                        lifecycleManager.getDockerClient().startContainerCmd(container.getId()).exec();
-                    } catch (NotModifiedException alreadyRunning) {
-                        LOG.debugv("Compute instance container {0} was already running", name);
-                    }
-                    return null;
-                }));
-                if (started) {
-                    boot(new Intent(Kind.START, project, zone, name, null, 0, 0, metadata.apply(project, zone, name)),
-                            container.getId());
-                    register(container.getId(), new InstanceRef(project, zone, name));
-                }
-            } catch (RuntimeException e) {
-                LOG.warnf("Compute instance %s/%s/%s runs without a container: %s", project, zone, name,
-                        e.getMessage());
+            InstanceRef instance = new InstanceRef(project, zone, name);
+            if ("running".equals(container.getState())) {
+                register(container.getId(), instance);
+                followConsole(instance, container.getId(), currentBoot(instanceKey(project, zone, name)),
+                        (int) Instant.now().getEpochSecond());
+            } else if ("poweroff".equals(scripts.powerState(container.getId()))) {
+                // The guest shut itself down while the emulator was not running.
+                scriptExecutor.execute(() -> powerOff(instance));
+            } else {
+                LOG.infof("Restarting container of running Compute instance %s/%s/%s", project, zone, name);
+                startAndBoot(instance, container.getId());
             }
         }
     }

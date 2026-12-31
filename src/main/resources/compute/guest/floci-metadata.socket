@@ -1,0 +1,11 @@
+# Serves the metadata server on the address it has on Compute Engine.
+[Unit]
+Description=Compute Engine metadata server
+
+[Socket]
+ExecStartPre=/bin/sh -c 'ip addr replace 169.254.169.254/32 dev lo'
+ListenStream=169.254.169.254:80
+FreeBind=yes
+
+[Install]
+WantedBy=sockets.target

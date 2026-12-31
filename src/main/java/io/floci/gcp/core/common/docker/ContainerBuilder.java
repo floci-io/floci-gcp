@@ -119,6 +119,8 @@ public class ContainerBuilder {
         private String user;
         private final List<String> groupAdd = new ArrayList<>();
         private final List<String> securityOpts = new ArrayList<>();
+        private final List<String> capAdd = new ArrayList<>();
+        private String hostName;
         private final List<String> dnsServers = new ArrayList<>();
         private String restartPolicy;
         private boolean tty;
@@ -338,6 +340,18 @@ public class ContainerBuilder {
             return this;
         }
 
+        /** Adds Linux capabilities (Docker {@code --cap-add}), for example {@code "NET_ADMIN"}. */
+        public Builder withCapAdd(String capability) {
+            this.capAdd.add(capability);
+            return this;
+        }
+
+        /** Sets the container's host name (Docker {@code --hostname}). */
+        public Builder withHostName(String hostName) {
+            this.hostName = hostName;
+            return this;
+        }
+
         /**
          * Injects floci-gcp's embedded DNS server into the container so emulator hostnames
          * resolve to floci-gcp's Docker network IP. No-op when the embedded DNS server is
@@ -404,7 +418,9 @@ public class ContainerBuilder {
                     List.copyOf(securityOpts),
                     restartPolicy,
                     tty,
-                    stdinOpen
+                    stdinOpen,
+                    List.copyOf(capAdd),
+                    hostName
             );
         }
     }

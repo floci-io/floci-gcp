@@ -7,6 +7,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
+import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -115,6 +116,9 @@ public class ContainerLifecycleManager {
         }
         if (spec.workingDir() != null && !spec.workingDir().isBlank()) {
             createCmd.withWorkingDir(spec.workingDir());
+        }
+        if (spec.hostName() != null && !spec.hostName().isBlank()) {
+            createCmd.withHostName(spec.hostName());
         }
         if (spec.tty()) {
             createCmd.withTty(true);
@@ -489,6 +493,10 @@ public class ContainerLifecycleManager {
         }
         if (spec.securityOpts() != null && !spec.securityOpts().isEmpty()) {
             hostConfig.withSecurityOpts(spec.securityOpts());
+        }
+
+        if (spec.capAdd() != null && !spec.capAdd().isEmpty()) {
+            hostConfig.withCapAdd(spec.capAdd().stream().map(Capability::valueOf).toArray(Capability[]::new));
         }
         if (spec.hasMemoryLimit()) {
             // Docker defaults the swap limit to twice the memory limit; an equal value disables swap.

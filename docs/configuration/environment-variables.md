@@ -211,6 +211,7 @@ Some services (e.g. Managed Kafka) start real sidecar containers via the host Do
 | `FLOCI_GCP_SERVICES_GKE_ENDPOINT_MODE` | `host` | How the cluster endpoint is advertised to `kubectl`: `host` (a reachable `host:port`) or `network` (the container's network address, for emulator-in-Docker setups) |
 | `FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for GKE/k3s sidecars only |
 | `FLOCI_GCP_SERVICES_COMPUTE_MOCK` | `true` | When `false`, run each Compute Engine instance as a Docker container (see [Compute Engine](../services/compute.md#instance-containers)) |
+| `FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD` | `true` | Boot instance containers with systemd, which needs Docker 28+ and cgroup v2 (see [systemd guests](../services/compute.md#systemd-guests)) |
 | `FLOCI_GCP_SERVICES_COMPUTE_DEFAULT_IMAGE` | `debian:12` | Docker image for boot images the Compute image catalog does not map |
 | `FLOCI_GCP_SERVICES_COMPUTE_IMAGE_CATALOG_PATH` | _(none)_ | JSON file that replaces the bundled Compute image catalog |
 | `FLOCI_GCP_SERVICES_COMPUTE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for Compute instance containers only |

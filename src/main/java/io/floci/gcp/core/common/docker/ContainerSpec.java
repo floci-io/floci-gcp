@@ -68,7 +68,9 @@ public record ContainerSpec(
         List<String> securityOpts,
         String restartPolicy,
         boolean tty,
-        boolean stdinOpen
+        boolean stdinOpen,
+        List<String> capAdd,
+        String hostName
 ) {
     public ContainerSpec(String image) {
         this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null, List.of());
@@ -94,7 +96,7 @@ public record ContainerSpec(
                          List<Integer> loopbackPorts, Long nanoCpus, List<String> securityOpts) {
         this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, exposedPorts, networkMode, mounts, binds,
                 extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd,
-                loopbackPorts, nanoCpus, securityOpts, null, false, false);
+                loopbackPorts, nanoCpus, securityOpts, null, false, false, List.of(), null);
     }
 
     public boolean hasPortBindings() {

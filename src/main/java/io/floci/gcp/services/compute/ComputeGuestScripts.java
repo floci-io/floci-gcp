@@ -1,14 +1,18 @@
 package io.floci.gcp.services.compute;
 
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.RetryingTarCopier;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.gcs.GcsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +37,20 @@ import java.util.function.BooleanSupplier;
 public class ComputeGuestScripts {
     private static final Logger LOG = Logger.getLogger(ComputeGuestScripts.class);
     static final String DIRECTORY = "/var/lib/google";
+    /** Written by a guest's floci-reboot and floci-poweroff units: why it stopped. Removed at each boot. */
+    static final String POWER_STATE = DIRECTORY + "/floci-power";
+    /**
+     * Waits, at most 20 seconds, for a systemd guest to finish booting, as the guest environment's units start after
+     * multi-user.target. Does nothing in a guest that did not boot with systemd.
+     */
+    static final String AWAIT_BOOT = """
+            if [ -d /run/systemd/system ]; then
+              for i in $(seq 40); do
+                case "$(systemctl is-system-running 2>/dev/null)" in running|degraded|maintenance|stopping) break ;; esac
+                sleep 0.5
+              done
+            fi
+            """;
     static final String RUNNER = "google_metadata_script_runner";
     /** The unit the guest agent's account lines carry on the serial console. */
     static final String AGENT = "google_guest_agent";
@@ -315,9 +333,13 @@ public class ComputeGuestScripts {
                     printf '%s\\n' "$current" | grep -v '^$' > GOOGLE_USERS.new; mv GOOGLE_USERS.new GOOGLE_USERS
                     """.replace("GOOGLE_USERS", GOOGLE_USERS));
         }
-        sh.append("""
+        sh.append(AWAIT_BOOT).append("""
                 sshd="$(sshd_bin)"
-                if [ -n "$sshd" ]; then
+                if [ -n "$sshd" ] && [ -d /run/systemd/system ]; then
+                  # systemd owns sshd, which some distributions start on the first connection (ssh.socket)
+                  systemctl is-active --quiet ssh.socket || systemctl is-active --quiet ssh || systemctl is-active --quiet sshd \\
+                    || systemctl start ssh >/dev/null 2>&1 || systemctl start sshd || failed "Could not start sshd."
+                elif [ -n "$sshd" ]; then
                   running=
                   for comm in /proc/[0-9]*/comm; do [ "$(cat "$comm" 2>/dev/null)" = sshd ] && running=1 && break; done
                   if [ -z "$running" ]; then
@@ -528,6 +550,33 @@ public class ComputeGuestScripts {
         }
     }
 
+    /** Waits for the guest to finish booting; see {@link #AWAIT_BOOT}. */
+    void awaitBoot(String containerId) {
+        try {
+            lifecycleManager.execStreaming(containerId, ROOT, List.of(), List.of("/bin/sh", "-c", AWAIT_BOOT),
+                    Duration.ofSeconds(30), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not wait for container {0} to boot: {1}", containerId, e.getMessage());
+        }
+    }
+
+    /**
+     * Why a stopped guest stopped, {@code reboot} or {@code poweroff} as it recorded in {@link #POWER_STATE}, or null
+     * when it did not stop on its own.
+     */
+    String powerState(String containerId) {
+        try (InputStream archive = lifecycleManager.getDockerClient()
+                .copyArchiveFromContainerCmd(containerId, POWER_STATE).exec();
+                TarArchiveInputStream tar = new TarArchiveInputStream(archive)) {
+            return tar.getNextEntry() == null ? null : new String(tar.readAllBytes(), StandardCharsets.UTF_8).strip();
+        } catch (NotFoundException e) {
+            return null;
+        } catch (IOException | RuntimeException e) {
+            LOG.debugv("Could not read why container {0} stopped: {1}", containerId, e.getMessage());
+            return null;
+        }
+    }
+
     /** Time left before {@code deadline}, never negative; the whole {@code timeout} when there is no deadline. */
     private static Duration remaining(Instant deadline, Duration timeout) {
         if (deadline == null) { return timeout; }
@@ -584,6 +633,11 @@ public class ComputeGuestScripts {
             this(port, instance, RUNNER, label);
         }
 
+        /** Writes the lines as they are, for output that is the console itself. */
+        static LineWriter console(ComputeSerialPort port) {
+            return new LineWriter(port, null, null, "");
+        }
+
         LineWriter(ComputeSerialPort port, String instance, String unit, String label) {
             this.port = port;
             this.instance = instance;
@@ -632,7 +686,9 @@ public class ComputeGuestScripts {
 
         private void emit() {
             ByteArrayOutputStream lineBytes = new ByteArrayOutputStream();
-            lineBytes.writeBytes((prefix(instance, unit) + label).getBytes(StandardCharsets.UTF_8));
+            if (instance != null) {
+                lineBytes.writeBytes((prefix(instance, unit) + label).getBytes(StandardCharsets.UTF_8));
+            }
             lineBytes.writeBytes(pending.toByteArray());
             lineBytes.write('\n');
             port.write(lineBytes.toByteArray());

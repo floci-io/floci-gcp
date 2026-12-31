@@ -301,10 +301,11 @@ Run do. The API stays the same in both modes; only these behaviours change:
 Resource policy instance schedules do not start or stop containers; see
 [Resource policies](#resource-policies).
 
-The container runs the boot image's Docker image with an idle init process; the
-guest scripts below and anything you start with `docker exec -it <container> bash`
-run inside it, and the [metadata server](#metadata-server) is available to it, as
-is [SSH](#ssh-and-published-ports). The
+The container [boots systemd](#systemd-guests) as a VM does, or, where the Docker
+host cannot, runs the boot image's Docker image with an idle process. Either way
+the guest scripts below and anything you start with `docker exec -it <container> bash`
+run inside it, and the [metadata server](#metadata-server) and
+[SSH](#ssh-and-published-ports) are available. The
 container is named `floci-gcp-compute-<project>-<zone>-<instance>` and carries
 the [resource identity labels](../configuration/docker-compose.md#resource-identity-labels)
 with `io.floci.service=compute`. With `FLOCI_GCP_SERVICES_COMPUTE_INSTANCE_RESOURCE_LIMITS`
@@ -323,7 +324,8 @@ JSON file in the same format as `compute/image-catalog.json`:
 ```
 
 **Failures.** If Docker is unreachable, the pull fails, or the container is not
-up within `FLOCI_GCP_SERVICES_COMPUTE_LAUNCH_TIMEOUT` (5 minutes), the instance
+up within `FLOCI_GCP_SERVICES_COMPUTE_LAUNCH_TIMEOUT` (5 minutes, not counting the
+first build of a guest image), the instance
 still reaches `RUNNING`, without a container, and a warning is logged. The API
 never fails because of Docker.
 
@@ -332,6 +334,37 @@ startup it starts the containers of `RUNNING` instances again, keeps those of
 `TERMINATED` instances, and removes those whose instance was deleted. It only
 touches containers that carry its own `io.floci.owner` label, so several
 emulators can share one Docker daemon.
+
+### systemd guests
+
+floci-gcp turns the catalog's Docker image into one that boots like a Compute
+Engine image: it adds systemd, sshd, `sudo`, `curl` and `iproute2` with the
+image's package manager. That build happens on the first launch of each image,
+takes a few minutes and needs network access. Later launches take seconds. The
+images are named `floci-gcp-compute-guest:<image>-<hash>`; remove one with
+`docker image rm` to build it again with current packages.
+
+In such a guest:
+
+- `systemctl enable --now` works, and enabled services start again after
+  `instances.stop` and `instances.start`.
+- `shutdown -h now` or `poweroff` leaves the instance `TERMINATED`, and `reboot`
+  boots it again, running its startup scripts. `halt` leaves it `RUNNING`.
+- [Serial port 1](#serial-port-output) carries systemd's console messages too.
+- The [metadata server](#metadata-server) answers on `169.254.169.254` and
+  `metadata.google.internal`.
+- The hostname is the instance name.
+
+The guest is not privileged. It gets a terminal, tmpfs on `/run` and `/run/lock`,
+`--security-opt writable-cgroups=true` so systemd can manage its own cgroups, and
+`NET_ADMIN` to take on the metadata server's address inside its own network.
+Without `SYS_ADMIN` it cannot mount filesystems, so units with `DynamicUser=yes`
+fail, and there is no kernel of its own to load modules into or tune. Shutdown
+scripts do not run when the guest shuts itself down.
+
+This needs Docker 28 or newer and cgroup v2. Where that is missing, or the build
+fails, the instance runs the bare image with an idle process and serial port 1
+says why. Set `FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD=false` to always do that.
 
 ### Startup and shutdown scripts
 
@@ -383,7 +416,7 @@ go to serial port 1 under `cloud-init[1]`.
   (`network: {config: disabled}`, `preserve_hostname: true`). Container images
   ship no locales, so the `locale` module is off unless your cloud-config sets
   `locale`. Modules that need
-  systemd or a real kernel, such as `ntp` or `growpart`, may fail or do nothing.
+  a real kernel or systemd, such as `growpart` or `ntp`, may fail or do nothing.
 - Each part of cloud-init (the early stages, then the final stage) waits up to
   `FLOCI_GCP_SERVICES_COMPUTE_STARTUP_SCRIPT_TIMEOUT`, as the startup scripts do.
   Past it the boot moves on and says so on serial port 1; the final stage still
@@ -429,9 +462,10 @@ On every boot the instance applies `ssh-keys` as the Linux guest agent does:
   accounts are left alone.
 
 `setMetadata` and `setCommonInstanceMetadata` apply the keys again on running
-instances at once. If the image has no sshd, the first boot installs
-`openssh-server` with its package manager (`apt-get`, `apk`, `dnf`, `microdnf` or
-`yum`), which needs network access from the container; then sshd is started. The
+instances at once. [systemd guests](#systemd-guests) run sshd already. Elsewhere,
+if the image has none, the first boot installs `openssh-server` with its package
+manager (`apt-get`, `apk`, `dnf`, `microdnf` or `yum`), which needs network
+access from the container; then sshd is started. The
 agent's progress goes to serial port 1 as `google_guest_agent` lines. Connect with
 `ssh -p <host port> USERNAME@localhost`. OS Login, `gcloud compute ssh` key
 pushing through OS Login, and SSH host keys in guest attributes are not
@@ -510,8 +544,8 @@ runner's progress (and a [container VM](#container-vms)'s output), one line each
 1 MiB is kept, a negative `start` reads the last bytes, and bytes that are not
 valid UTF-8 come back as `\xNN`. Ports 2 to 4 are empty, and so is port 1 in mock
 mode. The output is kept in memory: it does not survive an emulator restart, and
-it is dropped when the instance is deleted. Kernel and boot messages are not
-emulated.
+it is dropped when the instance is deleted. A [systemd guest](#systemd-guests)
+also writes its console here. There are no kernel messages.
 
 ### Metadata server
 
@@ -555,8 +589,8 @@ code that skips signature verification accepts them. An instance created without
 Pods of GKE clusters with a workload identity pool are served too, see
 [Workload Identity Federation for GKE](gke.md#workload-identity-federation-for-gke).
 
-**Limitations.** In instance containers, `169.254.169.254` and `metadata.google.internal` are not
-routed; use `GCE_METADATA_HOST`. Identifying the caller by address needs the container's
+**Limitations.** Instance containers without systemd do not route `169.254.169.254` and
+`metadata.google.internal`; use `GCE_METADATA_HOST`. Identifying the caller by address needs the container's
 own IP to reach floci-gcp. That holds when floci-gcp runs in Docker on the same
 network, or directly on a Linux host. With floci-gcp on the host under Docker
 Desktop, requests arrive from a proxy address and get 404.

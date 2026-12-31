@@ -65,6 +65,20 @@ class ComputeContainerRuntimeIntegrationTest extends ComputeTestSupport {
                 List.of(22))), intents.getValue());
     }
 
+    @Test void aGuestPoweringItselfOffStopsItsInstance() throws Exception {
+        String root = network();
+        done(root, post(root + ZONE + "/instances", vm("vm", null)));
+        String project = root.substring(root.lastIndexOf('/') + 1);
+        ComputeInstanceRuntime.InstanceRef instance =
+                new ComputeInstanceRuntime.InstanceRef(project, "us-central1-a", "vm");
+
+        assertTrue(compute.guestPoweroff(instance));
+
+        Thread.sleep(50);
+        assertEquals("TERMINATED", given().get(root + ZONE + "/instances/vm").jsonPath().getString("status"));
+        assertTrue(compute.guestPoweroff(instance), "a stopped instance needs nothing more");
+    }
+
     @Test void lifecycleMethodsRecordTheirContainerSteps() throws Exception {
         String root = network();
         done(root, post(root + ZONE + "/instances", vm("vm", null)));

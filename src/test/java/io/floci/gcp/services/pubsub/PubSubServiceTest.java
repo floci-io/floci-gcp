@@ -3226,6 +3226,43 @@ class PubSubServiceTest {
                         Map.of("team", "a"), null, null, List.of("labels"))));
     }
 
+    static Stream<Arguments> changesOfASubscription() {
+        List<String> paths = List.of("ack_deadline_seconds", "labels", "push_config", "retain_acked_messages",
+                "message_retention_duration", "expiration_policy", "retry_policy", "dead_letter_policy");
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateSubscription(
+                        Subscription.newBuilder().setName(SUB).build(),
+                        FieldMask.newBuilder().addAllPaths(paths).build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateSubscription(
+                        SUB, 0, null, false, null, null, null, null, null, null, null, null, null, paths)),
+                Arguments.of("modifyPushConfig", (Consumer<PubSubService>) pubSub -> pubSub.modifyPushConfig(
+                        SUB, PushConfig.getDefaultInstance())),
+                Arguments.of("detach", (Consumer<PubSubService>) pubSub -> pubSub.detachSubscription(SUB)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("changesOfASubscription")
+    void aSubscriptionThatWasReadKeepsItsValuesWhenItChanges(String name, Consumer<PubSubService> change) {
+        service.shutdownExecutors();
+        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                iamService, clock, new RecordingRetryExecutor(), PUSH_TIMEOUT, credentials());
+        String deadLetterTopic = "projects/p1/topics/dead";
+        service.createTopic(TOPIC);
+        service.createTopic(deadLetterTopic);
+        service.createSubscription(SUB, TOPIC, 20, Map.of("env", "a"), true, "86400s", null,
+                "https://example.com/push", new PubSubService.PushOidcToken("push@p1.iam.gserviceaccount.com", "audience"),
+                null, null, Map.of("ttl", "172800s"), Map.of("minimumBackoff", "20s"),
+                deadLetterTopic, 6, false, false);
+        ObjectMapper mapper = CoreJackson.jsonMapper();
+        StoredSubscription read = service.getSubscription(SUB);
+        JsonNode before = mapper.valueToTree(read);
+
+        change.accept(service);
+
+        assertEquals(before, mapper.<JsonNode>valueToTree(read));
+        assertNotEquals(before, mapper.<JsonNode>valueToTree(service.getSubscription(SUB)));
+    }
+
     static Stream<Arguments> topicUpdatesThatClear() {
         List<String> paths = List.of("labels", "message_retention_duration", "message_storage_policy");
         return Stream.of(

@@ -3,6 +3,7 @@ package io.floci.gcp.services.compute;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -561,6 +563,7 @@ class ComputeInstanceRuntimeTest {
         verify(builder).withTty(true);
         verify(builder).withHostName("vm");
         verify(builder).withSecurityOpts(List.of("writable-cgroups=true"));
+        verify(builder).withCgroupnsMode("private");
         verify(builder).withCapAdd("NET_ADMIN");
         verify(builder).withExtraHost("metadata.google.internal", "169.254.169.254");
         verify(builder).withEnv("FLOCI_METADATA", "host.docker.internal:4588");
@@ -623,6 +626,24 @@ class ComputeInstanceRuntimeTest {
         console.getValue().onComplete();
 
         assertEquals(List.of(new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm")), poweredOff);
+    }
+
+    @Test
+    void aBrokenConsoleStreamIsFollowedAgainOnlyOnce() {
+        InspectContainerResponse running = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(running.getState().getRunning()).thenReturn(true);
+        when(running.getState().getStartedAt()).thenReturn(null);
+        when(docker.inspectContainerCmd("new-id").exec()).thenReturn(running);
+
+        runtime.submit("launch", List.of(intent(Kind.LAUNCH)));
+        LogContainerCmd logs = docker.logContainerCmd("new-id").withStdOut(true).withStdErr(true).withFollowStream(true);
+        ArgumentCaptor<ResultCallback.Adapter<Frame>> console = ArgumentCaptor.captor();
+        verify(logs).exec(console.capture());
+        // As docker-java reports a broken stream.
+        console.getValue().onError(new IOException("connection cut"));
+        console.getValue().onComplete();
+
+        verify(logs, times(2)).exec(any());
     }
 
     @Test

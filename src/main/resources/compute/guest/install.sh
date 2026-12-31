@@ -31,12 +31,14 @@ ln -sf /etc/machine-id /var/lib/dbus/machine-id
 rm -f /etc/ssh/ssh_host_*
 
 cd /floci-guest
-cp floci-metadata.service floci-reboot.service floci-poweroff.service floci-ssh-host-keys.service \
-    /etc/systemd/system/
+cp floci-metadata.service floci-ssh-host-keys.service /etc/systemd/system/
 cp floci-metadata.sh /usr/local/sbin/
 mkdir -p /etc/tmpfiles.d
 cp floci-power.conf /etc/tmpfiles.d/
-systemctl enable floci-metadata.service floci-reboot.service floci-poweroff.service floci-ssh-host-keys.service
+systemctl enable floci-metadata.service floci-ssh-host-keys.service
+# /lib/systemd is where systemd looks on every image: on merged-/usr ones it is /usr/lib/systemd
+mkdir -p /lib/systemd/system-shutdown
+install -m 755 floci-power.sh /lib/systemd/system-shutdown/floci-power
 
 # a tmpfs on /tmp needs CAP_SYS_ADMIN, which instances do not have
 systemctl mask tmp.mount

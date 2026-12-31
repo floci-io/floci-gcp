@@ -38,7 +38,7 @@ import java.util.function.BooleanSupplier;
 public class ComputeGuestScripts {
     private static final Logger LOG = Logger.getLogger(ComputeGuestScripts.class);
     static final String DIRECTORY = "/var/lib/google";
-    /** Written by a guest's floci-reboot and floci-poweroff units: why it stopped. Removed at each boot. */
+    /** Written by a guest's shutdown script: why it stopped. Removed at each boot. */
     static final String POWER_STATE = DIRECTORY + "/floci-power";
     /**
      * Waits, at most 20 seconds, for a systemd guest to finish booting, as the guest environment's units start after
@@ -595,17 +595,6 @@ public class ComputeGuestScripts {
         } catch (RuntimeException e) {
             LOG.debugv("Could not read why container {0} stopped: {1}", containerId, e.getMessage());
             return null;
-        }
-    }
-
-    /** Points a running guest's metadata address at floci-gcp again, whose own address may have changed. */
-    void refreshMetadata(String containerId) {
-        try {
-            lifecycleManager.execStreaming(containerId, ROOT, List.of(), List.of("/bin/sh", "-c",
-                            "[ ! -d /run/systemd/system ] || systemctl try-restart floci-metadata.service"),
-                    Duration.ofSeconds(30), OutputStream.nullOutputStream(), OutputStream.nullOutputStream());
-        } catch (RuntimeException e) {
-            LOG.debugv("Could not refresh the metadata address of container {0}: {1}", containerId, e.getMessage());
         }
     }
 

@@ -5,6 +5,8 @@ import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.BuildResponseItem;
 import com.github.dockerjava.api.model.Info;
+import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
@@ -12,7 +14,6 @@ import io.floci.gcp.core.common.docker.ContainerStorageHelper;
 import io.floci.gcp.core.common.docker.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
@@ -48,7 +49,7 @@ public class ComputeGuestImages {
     /** The first release with {@code --security-opt writable-cgroups}, which lets systemd run unprivileged. */
     private static final int MINIMUM_DOCKER_MAJOR = 28;
     private static final List<String> RECIPE = List.of("Dockerfile", "install.sh", "floci-metadata.service",
-            "floci-metadata.sh", "floci-reboot.service", "floci-poweroff.service", "floci-power.conf",
+            "floci-metadata.sh", "floci-power.sh", "floci-power.conf",
             "floci-ssh-host-keys.service");
 
     private final EmulatorConfig config;
@@ -157,7 +158,10 @@ public class ComputeGuestImages {
         docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
                 .withTags(Set.of(tag))
                 .withBuildArg("BASE", base)
-                .withLabels(ContainerStorageHelper.defaultLabels(config))
+                // Without the namespace label: containers inherit an image's labels, and every namespace shares it.
+                .withLabels(FlociLabels.defaultLabels(ContainerStorageHelper.CLOUD, null))
+                // So that removing the image fetches current packages.
+                .withNoCache(true)
                 .withForcerm(true)
                 .exec(new BuildImageResultCallback() {
                     @Override
@@ -204,13 +208,9 @@ public class ComputeGuestImages {
 
     private static byte[] tar(Map<String, byte[]> files) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(bytes)) {
             for (Map.Entry<String, byte[]> file : files.entrySet()) {
-                TarArchiveEntry entry = new TarArchiveEntry(file.getKey());
-                entry.setSize(file.getValue().length);
-                tar.putArchiveEntry(entry);
-                tar.write(file.getValue());
-                tar.closeArchiveEntry();
+                RetryingTarCopier.putEntry(tar, file.getKey(), file.getValue(), 0644);
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

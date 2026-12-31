@@ -45,6 +45,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -756,35 +757,48 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     /**
      * Copies a container's output to serial port 1, one line at a time, until the container stops, then runs
      * {@code ended}; from {@code since} (epoch seconds) when set, so output already copied is not repeated.
+     * Closing the result stops the copy without running {@code ended}.
      */
     private Closeable followLogs(String containerId, ComputeGuestScripts.LineWriter out, Integer since,
                                  Runnable ended) {
+        // docker-java reports a broken or closed stream to onError and then to onComplete.
+        AtomicBoolean over = new AtomicBoolean();
         try {
             LogContainerCmd command = lifecycleManager.getStreamingDockerClient().logContainerCmd(containerId)
                     .withStdOut(true)
                     .withStdErr(true)
                     .withFollowStream(true);
             if (since != null) { command.withSince(since); }
-            return command.exec(new ResultCallback.Adapter<Frame>() {
+            ResultCallback.Adapter<Frame> follower = new ResultCallback.Adapter<Frame>() {
                 @Override
                 public void onNext(Frame frame) {
+                    // A stream closed before it started cannot be stopped, only ignored.
+                    if (over.get()) { return; }
                     for (byte b : frame.getPayload()) { out.write(b); }
                 }
 
                 @Override
                 public void onComplete() {
-                    out.close();
                     super.onComplete();
-                    ended.run();
+                    finish();
                 }
 
                 @Override
                 public void onError(Throwable error) {
                     LOG.debugv("Output of container {0} broke off: {1}", containerId, error.getMessage());
-                    out.close();
-                    ended.run();
+                    finish();
                 }
-            });
+
+                private void finish() {
+                    out.close();
+                    if (!over.getAndSet(true)) { ended.run(); }
+                }
+            };
+            command.exec(follower);
+            return () -> {
+                over.set(true);
+                follower.close();
+            };
         } catch (RuntimeException e) {
             LOG.debugv("Could not follow the output of container {0}: {1}", containerId, e.getMessage());
             return null;
@@ -912,6 +926,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run/lock"))
                     .withSecurityOpts(List.of("writable-cgroups=true"))
+                    // With the host's namespace, which a daemon may default to, the guest could write its cgroups.
+                    .withCgroupnsMode("private")
                     .withCapAdd("NET_ADMIN");
         }
         if (config.services().compute().metadataServer().enabled()) {
@@ -1000,7 +1016,6 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 register(container.getId(), instance);
                 followConsole(instance, container.getId(), currentBoot(instanceKey(project, zone, name)),
                         (int) Instant.now().getEpochSecond());
-                scriptExecutor.execute(() -> scripts.refreshMetadata(container.getId()));
             } else if ("poweroff".equals(scripts.powerState(container.getId(),
                     startedAt(containerState(container.getId()))))) {
                 // The guest shut itself down while the emulator was not running.

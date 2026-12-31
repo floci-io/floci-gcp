@@ -350,7 +350,8 @@ In such a guest:
 - `systemctl enable --now` works, and enabled services start again after
   `instances.stop` and `instances.start`.
 - `shutdown -h now` or `poweroff` leaves the instance `TERMINATED`, and `reboot`
-  boots it again, running its startup scripts. `halt` leaves it `RUNNING`.
+  boots it again, running its startup scripts. `halt` leaves it `RUNNING`, and
+  `reboot -f` and `poweroff -f` are refused.
 - [Serial port 1](#serial-port-output) carries systemd's console messages too.
 - The [metadata server](#metadata-server) answers on `169.254.169.254` and
   `metadata.google.internal`. A NAT rule in the nftables table `ip floci` sends
@@ -457,9 +458,11 @@ when the instance has one of those tags), each on a host port Docker picks, up t
 2026-10-25T05:01:18.361Z vm floci-gcp[1]: Published ports: 22/tcp -> localhost:32770, 8080/tcp -> localhost:32771
 ```
 
-`docker port <container> 22` gives the same answer. Ports are chosen when the
-container is created (insert, or the first start after `setMachineType`); a
-firewall rule added later applies from then on. Source ranges, deny rules and
+`docker port <container> 22` gives the same answer. Which ports are published is
+decided when the container is created (insert, or the first start after
+`setMachineType`); a firewall rule added later applies from then on. Docker picks
+the host ports, and picks new ones each time the container starts, after a guest
+`reboot` too. Source ranges, deny rules and
 priorities are not enforced: a published port is reachable from the Docker host.
 `networkIP` and `natIP` keep their Compute Engine values.
 

@@ -438,9 +438,9 @@ not settle (the check order, the message of a schema mismatch, a push endpoint n
 
 ## Resource Names
 
-The ID of a topic, a subscription and a snapshot has 3 to 255 characters, starts with a letter and does not start with
-`goog` in any case. It contains only letters, digits and `-_.~+%`. Another name is `INVALID_ARGUMENT` in every method,
-also in a lookup, over gRPC and REST. The rules are those of
+The ID of a topic, a subscription, a snapshot and a schema has 3 to 255 characters, starts with a letter and does not
+start with `goog` in any case. It contains only letters, digits and `-_.~+%`. Another name is `INVALID_ARGUMENT` in
+every method, also in a lookup, over gRPC and REST. The rules are those of
 [Pub/Sub](https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names).
 
 A resource that an older release stored under another name stays usable. Once it is deleted, it cannot be created again

@@ -195,6 +195,24 @@ class PubSubSchemaTest {
     }
 
     @Test
+    void schemaIdThatPubSubDoesNotAllowIsRefused() {
+        SchemaName bad = SchemaName.of(PROJECT_ID, TestFixtures.uniqueName("Google-schema"));
+        try {
+            assertThatThrownBy(() -> schemas.createSchema(ProjectName.of(PROJECT_ID), avro(STATE).build(),
+                    bad.getSchema()))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+            assertThatThrownBy(() -> schemas.getSchema(bad))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+        } finally {
+            try {
+                schemas.deleteSchema(bad);
+            } catch (InvalidArgumentException expected) {
+                // Only there when the create was not refused.
+            }
+        }
+    }
+
+    @Test
     void schemaWrittenOverGrpcReadsBackOverRestAndTheOtherWay() throws IOException {
         Pubsub rest = new Pubsub.Builder(new NetHttpTransport(), GsonFactory.getDefaultInstance(), null)
                 .setRootUrl(TestFixtures.endpoint() + "/").setApplicationName("pubsub-schema-rest").build();

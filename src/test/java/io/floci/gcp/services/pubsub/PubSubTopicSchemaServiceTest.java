@@ -9,6 +9,7 @@ import com.google.pubsub.v1.SchemaSettings;
 import com.google.pubsub.v1.Topic;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.pubsub.TopicSchemaSettings.Values;
 import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
@@ -65,11 +66,12 @@ class PubSubTopicSchemaServiceTest {
     @BeforeEach
     void setUp() {
         MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        schemas = new PubSubSchemaService(new InMemoryStorage<>(), clock,
+        IamService iam = IamServices.inMemory();
+        schemas = new PubSubSchemaService(new InMemoryStorage<>(), clock, iam,
                 () -> String.format("%08x", made.incrementAndGet()));
         service = new PubSubService(topics, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                IamServices.inMemory(), clock, Executors.newScheduledThreadPool(1), null, null,
-                Duration.ZERO, BigQueryExportWriter.NONE, schemas);
+                iam, clock, Executors.newScheduledThreadPool(1), null, null, Duration.ZERO,
+                BigQueryExportWriter.NONE, schemas);
         r1 = schemas.create(PARENT, "states", AVRO, record(NAME, ABBR)).revisionId();
         r2 = schemas.commit(SCHEMA, SCHEMA, AVRO, record(NAME, ABBR, POPULATION)).revisionId();
     }

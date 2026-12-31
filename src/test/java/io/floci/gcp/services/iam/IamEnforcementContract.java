@@ -305,14 +305,14 @@ abstract class IamEnforcementContract {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unimplemented/resource", "schemas/deferred"})
+    @ValueSource(strings = {"unimplemented/resource"})
     void sharedIamMixinRejectsUnmappedResourceKindsLoudly(String suffix) {
         String unknown = project + "/" + suffix;
         if (enforced()) {
             StatusRuntimeException exception = assertThrows(StatusRuntimeException.class, () -> grpcRead(authenticated, unknown));
             assertEquals(Status.Code.FAILED_PRECONDITION, exception.getStatus().getCode());
             assertTrue(exception.getMessage().contains(unknown));
-        } else if (suffix.startsWith("unimplemented") || suffix.startsWith("schemas")) {
+        } else if (suffix.startsWith("unimplemented")) {
             grpcRead(authenticated, unknown);
         } else {
             // Existing resource resolvers reject absent topics and secrets in disabled mode.

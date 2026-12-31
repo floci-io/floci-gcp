@@ -21,7 +21,7 @@ GCP Pub/Sub SDK clients use this variable to route requests to floci-gcp instead
 ## IAM enforcement
 
 With `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`, Floci-issued
-service-account credentials are checked against topic, subscription, snapshot,
+service-account credentials are checked against topic, subscription, snapshot, schema,
 and inherited project policies. Anonymous and external credentials retain the
 emulator's setup bypass. The default `disabled` mode leaves operations permissive.
 
@@ -48,12 +48,21 @@ streams again before delivering newly available messages and closes a stream
 if its grant has been revoked. This stream-closing behavior is an emulator
 choice, not a verified behavior of Google Cloud Pub/Sub.
 
-Schema methods are not checked.
+Both transports check the schema methods. `CreateSchema` checks `pubsub.schemas.create`,
+`ListSchemas` checks `pubsub.schemas.list`, and `ValidateSchema` and `ValidateMessage` check
+`pubsub.schemas.validate`, each on the containing project. On the schema itself, `GetSchema`
+checks `pubsub.schemas.get`, `ListSchemaRevisions` checks `pubsub.schemas.listRevisions`,
+`CommitSchema` checks `pubsub.schemas.commit`, `RollbackSchema` checks `pubsub.schemas.rollback`,
+and `DeleteSchema` and `DeleteSchemaRevision` check `pubsub.schemas.delete`. A name with a
+revision is checked on its schema. When the body of `CommitSchema` names another schema than the
+request, that schema gets the revision, and the permission is checked on both. Creating or updating
+a topic with schema settings does not check `pubsub.schemas.attach`.
 
 Supported predefined roles are `roles/pubsub.admin`, `roles/pubsub.editor`,
 `roles/pubsub.viewer`, `roles/pubsub.publisher`, and `roles/pubsub.subscriber`.
 Admin grants the implemented Pub/Sub permissions. Editor excludes IAM policy
-read and write; viewer grants implemented metadata reads and lists; publisher
+read and write, except that it reads the policy of a schema; viewer grants implemented
+metadata reads and lists, and schema validation; publisher
 grants topic publish; subscriber grants subscription consume, topic attachment,
 and snapshot seek. Project basic roles contribute corresponding supported
 Pub/Sub permissions.
@@ -62,10 +71,11 @@ Version 3 policy conditions can use the shared restricted profile: `resource.nam
 `resource.type`, `resource.service`, and `request.time`, with supported string,
 logical, and time comparisons. Pub/Sub resource names are
 `projects/{project}/topics/{topic}`, `projects/{project}/subscriptions/{subscription}`,
-and `projects/{project}/snapshots/{snapshot}`. Types are
-`pubsub.googleapis.com/Topic`, `pubsub.googleapis.com/Subscription`, and
-`pubsub.googleapis.com/Snapshot`. A list call evaluates its project resource,
-so a condition limited to one child name does not grant listing.
+`projects/{project}/snapshots/{snapshot}`, and `projects/{project}/schemas/{schema}`. Types are
+`pubsub.googleapis.com/Topic`, `pubsub.googleapis.com/Subscription`,
+`pubsub.googleapis.com/Snapshot`, and `pubsub.googleapis.com/Schema`. A list call evaluates its
+project resource, so a condition limited to one child name does not grant listing. Schema
+creation and validation evaluate the project resource too.
 
 Permission names and multi-resource checks follow Google's
 [Pub/Sub access-control reference](https://cloud.google.com/pubsub/docs/access-control).
@@ -137,6 +147,9 @@ The schema methods are served too, see [Schemas](#schemas):
 - `DELETE /v1/projects/{project}/schemas/{schema}`
 - `POST /v1/projects/{project}/schemas:validate`
 - `POST /v1/projects/{project}/schemas:validateMessage`
+- `GET /v1/projects/{project}/schemas/{schema}:getIamPolicy`
+- `POST /v1/projects/{project}/schemas/{schema}:setIamPolicy`
+- `POST /v1/projects/{project}/schemas/{schema}:testIamPermissions`
 
 ## Quick Start
 
@@ -629,8 +642,7 @@ Not covered:
 - The delay of Pub/Sub. New schema settings and a deleted schema or revision apply to the next request.
   Pub/Sub can take more than a minute, and for a while shows either the name or the marker of a deleted
   schema or revision.
-- IAM. Schema methods are not checked in `enforce` mode, a topic may use any schema, and schemas have no
-  policy methods.
+- `pubsub.schemas.attach`. A topic may use any schema in `enforce` mode.
 
 ## Publish Request Checks
 
@@ -686,7 +698,7 @@ it either, but was seen to acknowledge the same message in the subscription of t
 
 ## IAM Policies
 
-IAM policies on topics, subscriptions, and snapshots are stored and returned.
+IAM policies on topics, subscriptions, snapshots, and schemas are stored and returned.
 In `enforce` mode, supported Pub/Sub methods evaluate them for Floci-issued
 service-account credentials, including supported version 3 conditions.
 
@@ -704,7 +716,7 @@ Policy semantics:
 - `testIamPermissions` returns the caller's granted permissions in `enforce`
   mode. In `disabled` mode and for bypass callers, it echoes the requested
   permissions. A missing resource returns an empty permission set.
-- Schema IAM paths are not served.
+- A schema name with a revision is no policy resource and fails with `INVALID_ARGUMENT`.
 
 Over gRPC these methods are served by the standalone `google.iam.v1.IAMPolicy`
 service (Pub/Sub declares IAM as a service-config mixin), which the Pub/Sub

@@ -24,7 +24,7 @@ which mode is active and the supported service list.
 | Cloud Run v2 services and revisions | REST JSON service and revision operations; service-policy methods also use the shared IAM gRPC API. See [Cloud Run IAM enforcement](cloud-run.md#iam-enforcement-for-services) |
 | GCS buckets | Supported REST bucket metadata, IAM-policy, retention-lock, storage-layout, and notification operations; bucket `testIamPermissions` filters its response |
 | GCS objects | Supported REST JSON and XML reads, writes, updates, deletes, listing, compose, copy, rewrite, move, restore, resumable uploads, and XML multipart uploads |
-| Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, and policy methods; `testIamPermissions` filters its response |
+| Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, schema, and policy methods; `testIamPermissions` filters its response |
 | Cloud Scheduler | REST JSON and gRPC job create/get/list/update/delete/pause/resume/run; project policy inheritance. See [Scheduler IAM enforcement](scheduler.md#iam-enforcement) |
 | Cloud Bigtable | gRPC table and authorized view admin and data operations, and table and authorized view policy methods on `BigtableTableAdmin`; table and project policy inheritance. See [Bigtable IAM enforcement](bigtable.md#iam-enforcement) |
 | Cloud Logging sinks | REST JSON and gRPC create/get/list/update/delete for project and organization sinks. Folder and billing-account parents fail closed for evaluated callers; sink IAM policy methods fail closed in enforce mode. See [Sink management IAM](logging.md#sink-management-iam) |
@@ -136,7 +136,7 @@ Uncatalogued roles grant no permissions and do not block known
 bindings, including when they apply to the caller. Missing resource/operation
 mappings on an enforcing adapter produce a named `FAILED_PRECONDITION`. The shared
 `google.iam.v1.IAMPolicy` gRPC mixin enforces project, service-account, Cloud Run
-service, Secret Manager secret, and Pub/Sub topic, subscription, and snapshot policy resources. It rejects resource kinds without
+service, Secret Manager secret, and Pub/Sub topic, subscription, snapshot, and schema policy resources. It rejects resource kinds without
 a registered mapping for recognized callers in enforce mode.
 Those policy APIs support anonymous setup calls. Unsupported CEL expressions produce
 `INVALID_ARGUMENT`; they are not silently treated as a policy denial.
@@ -364,7 +364,7 @@ checks. Defining a role does not implement an operation.
 #### Policy writes
 
 In enforce mode, `setIamPolicy` on a resource with an enforcing adapter (projects,
-Pub/Sub topics, subscriptions and snapshots, Secret Manager secrets, Cloud Run services,
+Pub/Sub topics, subscriptions, snapshots and schemas, Secret Manager secrets, Cloud Run services,
 and service accounts, over REST and the shared IAM gRPC API, and Bigtable tables and authorized views over
 `BigtableTableAdmin`) checks each role-member
 grant that is not already in the stored policy and rejects it with `400 INVALID_ARGUMENT`

@@ -263,7 +263,7 @@ public class PubSubService {
             BigQueryExportWriter bigQueryWriter) {
         this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
                 iamCredentialsService, streamDeliveryDelay, bigQueryWriter,
-                new PubSubSchemaService(new InMemoryStorage<>(), clock));
+                new PubSubSchemaService(new InMemoryStorage<>(), clock, iamService));
     }
 
     PubSubService(StorageBackend<String, StoredTopic> topicStore,
@@ -335,6 +335,9 @@ public class PubSubService {
         iamService.registerPolicyResourceResolver("projects/*/topics/*", this::getTopic);
         iamService.registerPolicyResourceResolver("projects/*/subscriptions/*", this::getSubscription);
         iamService.registerPolicyResourceResolver("projects/*/snapshots/*", this::getSnapshot);
+        iamService.registerPolicyResourceResolver("projects/*/schemas/*", schemaService::requireForPolicy);
+        // Matches the collection and a name with an empty id, which the pattern above does not.
+        iamService.registerPolicyResourceResolver("projects/*/schemas", schemaService::requireForPolicy);
     }
 
     // ── Names ──────────────────────────────────────────────────────────────────

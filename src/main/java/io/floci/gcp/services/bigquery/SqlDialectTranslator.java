@@ -10712,9 +10712,9 @@ final class SqlDialectTranslator {
             int start = k + 2;
             for (int j = k + 1; j < item.size(); j++) {
                 Token token = item.get(j);
-                if (token.isPunct("(")) {
+                if (token.isPunct("(") || token.isPunct("{")) {
                     depth++;
-                } else if (token.isPunct(")")) {
+                } else if (token.isPunct(")") || token.isPunct("}")) {
                     depth--;
                 }
                 if (depth == 0 || depth == 1 && token.isPunct(",")) {
@@ -10725,6 +10725,8 @@ final class SqlDialectTranslator {
                     break;
                 }
             }
+            // A star has one REPLACE list. Any REPLACE after it belongs to a query nested in that list.
+            return replaced;
         }
         return replaced;
     }
@@ -10735,9 +10737,9 @@ final class SqlDialectTranslator {
         int as = -1;
         for (int i = 0; i < replacement.size(); i++) {
             Token token = replacement.get(i);
-            if (token.isPunct("(")) {
+            if (token.isPunct("(") || token.isPunct("{")) {
                 depth++;
-            } else if (token.isPunct(")")) {
+            } else if (token.isPunct(")") || token.isPunct("}")) {
                 depth--;
             } else if (depth == 0 && token.isKeyword("AS")) {
                 as = i;

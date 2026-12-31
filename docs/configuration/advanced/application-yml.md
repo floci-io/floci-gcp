@@ -69,6 +69,7 @@ floci-gcp:
       enabled: true
       upload-session-idle-timeout-seconds: 604800   # real GCS resumable session window
       upload-session-sweep-interval-seconds: 3600   # 0 disables the sweeper
+      verify-signed-urls: false                     # check V4 signed URL signatures
     pubsub:
       enabled: true
       stream-delivery-delay: 10ms                   # StreamingPull gets a message this long after Publish

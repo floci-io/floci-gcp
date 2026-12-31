@@ -113,6 +113,7 @@ floci-gcp:
       upload-session-idle-timeout-seconds: 604800
       upload-session-sweep-interval-seconds: 3600
       soft-delete-sweep-interval-seconds: 3600
+      verify-signed-urls: false            # check V4 signed URL signatures on the XML API
     pubsub:
       enabled: true
       stream-delivery-delay: 10ms          # StreamingPull gets a message this long after Publish, 0 delivers it at once

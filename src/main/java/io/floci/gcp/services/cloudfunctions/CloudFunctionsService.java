@@ -59,7 +59,7 @@ public class CloudFunctionsService {
     private static final DateTimeFormatter SIGNED_URL_DATE = DateTimeFormatter
             .ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     private static final int SIGNED_URL_TTL_SECONDS = 1800;
-    // GCS only checks X-Goog-Date and X-Goog-Expires on signed URLs and never verifies the signature,
+    // By default GCS checks only X-Goog-Date and X-Goog-Expires on signed URLs, not the signature,
     // so a fixed placeholder is used. 512 hex chars matches the length of a real GOOG4-RSA-SHA256
     // signature (2048-bit RSA key, 256 bytes).
     private static final String PLACEHOLDER_SIGNATURE = "0".repeat(512);

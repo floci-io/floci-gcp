@@ -487,9 +487,9 @@ at build or test time.
 - Object-list conditions authorize the bucket-level `storage.objects.list`
   permission but do not filter returned objects.
 - GCS gRPC and ACL operations are not restricted by IAM allow policies. Signed-URL
-  identity is also outside the evaluator: because the emulator does not
-  cryptographically verify V4 signatures, signed URLs are treated as anonymous and
-  can access only resources granted to `allUsers` in enforce mode.
+  identity is evaluated only when the [signature is verified](gcs.md#signature-verification);
+  otherwise signed URLs are treated as anonymous and can access only resources
+  granted to `allUsers` in enforce mode.
 - Conditional GCS bindings require UBLA. A bucket update cannot disable, remove, or
   partially clear UBLA while conditional bindings remain configured. The full UBLA
   lifecycle is not implemented.
@@ -672,7 +672,7 @@ URL signedUrl = storage.signUrl(
 
 `SignBlob` (`{"bytesToSign": "<base64>"}`) returns `{"keyId", "signature"}`: an RSASSA-PKCS1-v1_5 SHA-256 signature made with the service account's Google-managed RSA-2048 key. Each account gets one such key the first time it signs, kept until the account is deleted, and the same key signs for the [IAM Credentials](iam-credentials.md) `signBlob`, `signJwt` and `generateIdToken` methods.
 
-The signing key is not returned by `ListServiceAccountKeys` (real IAM lists it as a `SYSTEM_MANAGED` key), so its public half cannot be read back and signatures cannot be verified against it locally. Nothing in floci-gcp verifies them: GCS checks a signed URL's expiry, not its signature.
+The signing key is not returned by `ListServiceAccountKeys` (real IAM lists it as a `SYSTEM_MANAGED` key), so its public half cannot be read back and signatures cannot be verified against it outside floci-gcp. GCS verifies signed URLs against it only when `FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS` is on; see [Signature verification](gcs.md#signature-verification).
 
 ## Supported Operations
 

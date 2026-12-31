@@ -96,6 +96,7 @@ Each service can be toggled independently. All are enabled by default.
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_IDLE_TIMEOUT_SECONDS` | `604800` | Idle time before an unfinished resumable or streaming upload session is dropped (defaults to the real GCS seven-day session window) |
 | `FLOCI_GCP_SERVICES_GCS_UPLOAD_SESSION_SWEEP_INTERVAL_SECONDS` | `3600` | How often abandoned upload sessions are swept; `0` disables the sweeper |
 | `FLOCI_GCP_SERVICES_GCS_SOFT_DELETE_SWEEP_INTERVAL_SECONDS` | `3600` | How often soft-deleted objects and buckets past their `hardDeleteTime` are deleted for good; `0` disables the sweeper |
+| `FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS` | `false` | Verify the signature of V4 signed URLs (`GOOG4-RSA-SHA256`) on the XML API against the signing service account's keys; when `false`, only expiry is checked |
 | `FLOCI_GCP_SERVICES_PUBSUB_ENABLED` | `true` | Pub/Sub |
 | `FLOCI_GCP_SERVICES_PUBSUB_STREAM_DELIVERY_DELAY` | `10ms` | How long after Publish a message stays out of StreamingPull. `0` delivers it at once |
 | `FLOCI_GCP_SERVICES_FIRESTORE_ENABLED` | `true` | Firestore |

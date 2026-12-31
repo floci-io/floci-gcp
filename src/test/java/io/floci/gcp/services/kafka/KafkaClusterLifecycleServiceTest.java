@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -335,8 +336,32 @@ class KafkaClusterLifecycleServiceTest {
         KafkaService service = activeCluster();
 
         assertInstanceOf(ContainerTeardown.class, service).stopManagedContainers();
+        service.shutdown();
 
         verify(redpanda).stopContainer(any());
+    }
+
+    @Test
+    void anInterruptedCreateOrDeleteIsLeftForTheNextStart() {
+        KafkaService service = activeCluster();
+        ObjectNode delete = service.deleteCluster(P, L, "c1");
+        ObjectNode create = service.createCluster(P, L, "c2", Map.of());
+        doThrow(new IllegalStateException("no such image")).when(redpanda).startContainer(any());
+        doAnswer(call -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        }).when(redpanda).removeBroker(any());
+
+        try {
+            runBackground();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertEquals(ClusterState.DELETING, service.getCluster(P, L, "c1").getState());
+        assertEquals(ClusterState.CREATING, service.getCluster(P, L, "c2").getState());
+        assertFalse(operation(delete).path("done").asBoolean());
+        assertFalse(operation(create).path("done").asBoolean());
     }
 
     @Test

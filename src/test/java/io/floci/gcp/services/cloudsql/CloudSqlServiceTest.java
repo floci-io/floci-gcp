@@ -278,6 +278,7 @@ class CloudSqlServiceTest {
         dataPlane.events.clear();
 
         assertInstanceOf(ContainerTeardown.class, dataPlaneService).stopManagedContainers();
+        dataPlaneService.shutdown();
 
         assertEquals(List.of("stop:project-a/pg-main:false"), dataPlane.events);
     }

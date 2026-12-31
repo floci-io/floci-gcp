@@ -160,6 +160,7 @@ Supported GQL syntax:
 - `SELECT * FROM Kind`
 - `WHERE prop = value` (and `!=`, `<`, `<=`, `>`, `>=`)
 - `WHERE cond1 AND cond2`
+- `ORDER BY prop` (and `ASC`, `DESC`, several properties separated by commas)
 - `LIMIT n` / `OFFSET n`
 - Named bindings (`@name`) and positional bindings (`@1`)
 
@@ -172,6 +173,9 @@ Supported GQL syntax:
   that key was not stored.
 - `RunAggregationQuery` does not reject duplicate aliases, zero aggregations, or
   more than five.
+- Entities are stored without the parents of their key, so a `HAS_ANCESTOR` filter
+  matches every entity of the kind.
+- Projections, `distinct_on` and cursors are ignored.
 - `Value.exclude_from_indexes` is stored and read back, but it does not change
   queries: a filter or sort on an excluded property still matches the entity,
   where real Datastore leaves it out of the result.

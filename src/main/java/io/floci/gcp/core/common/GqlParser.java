@@ -6,6 +6,7 @@ import com.google.datastore.v1.GqlQuery;
 import com.google.datastore.v1.GqlQueryParameter;
 import com.google.datastore.v1.KindExpression;
 import com.google.datastore.v1.PropertyFilter;
+import com.google.datastore.v1.PropertyOrder;
 import com.google.datastore.v1.PropertyReference;
 import com.google.datastore.v1.Query;
 import com.google.datastore.v1.Value;
@@ -31,6 +32,10 @@ public final class GqlParser {
             Pattern.compile("(?i)\\bOFFSET\\s+(\\d+)");
     private static final Pattern WHERE_BLOCK =
             Pattern.compile("(?i)\\bWHERE\\s+(.+?)(?:\\s+(?:ORDER\\s+BY|LIMIT|OFFSET)|$)");
+    private static final Pattern ORDER_BLOCK =
+            Pattern.compile("(?is)\\bORDER\\s+BY\\b(.*?)(?:\\b(?:LIMIT|OFFSET)\\b|$)");
+    private static final Pattern ORDER_PATTERN =
+            Pattern.compile("(?i)`?([\\w.]+)`?(?:\\s+(ASC|DESC))?");
     private static final Pattern CONDITION_PATTERN =
             Pattern.compile("(`?\\w+`?)\\s*(=|!=|<|<=|>|>=)\\s*(@\\w+|'[^']*'|\"[^\"]*\"|true|false|null|-?\\d+(?:\\.\\d+)?)");
 
@@ -55,6 +60,13 @@ public final class GqlParser {
             query.setOffset(Integer.parseInt(offsetMatcher.group(1)));
         }
 
+        Matcher orderMatcher = ORDER_BLOCK.matcher(qs);
+        if (orderMatcher.find()) {
+            for (String order : orderMatcher.group(1).split(",", -1)) {
+                query.addOrder(parseOrder(order.trim()));
+            }
+        }
+
         Matcher whereMatcher = WHERE_BLOCK.matcher(qs);
         if (whereMatcher.find()) {
             String whereClause = whereMatcher.group(1).trim();
@@ -66,6 +78,18 @@ public final class GqlParser {
         }
 
         return query.build();
+    }
+
+    private static PropertyOrder parseOrder(String order) {
+        Matcher m = ORDER_PATTERN.matcher(order);
+        if (!m.matches()) {
+            throw GcpException.invalidArgument("Invalid ORDER BY in GQL query: " + order);
+        }
+        return PropertyOrder.newBuilder()
+                .setProperty(PropertyReference.newBuilder().setName(m.group(1)))
+                .setDirection("DESC".equalsIgnoreCase(m.group(2))
+                        ? PropertyOrder.Direction.DESCENDING : PropertyOrder.Direction.ASCENDING)
+                .build();
     }
 
     private static Filter parseWhereClause(String clause,

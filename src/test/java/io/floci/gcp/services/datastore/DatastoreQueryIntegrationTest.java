@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -108,6 +109,33 @@ class DatastoreQueryIntegrationTest {
     }
 
     @Test
+    void aGqlQueryFiltersByRangeAndSortsOnBothTransports() throws Exception {
+        seedPrices("GqlOrder", 20, 10, 30, 40);
+        RunQueryRequest request = gqlRequest(
+                "SELECT * FROM GqlOrder WHERE price >= 20 ORDER BY `price` DESC, __key__ LIMIT 2");
+
+        assertEquals(List.of(40L, 30L), pricesOf(
+                ClientCalls.blockingUnaryCall(channel, RUN_QUERY, CallOptions.DEFAULT, request)));
+
+        byte[] body = given().urlEncodingEnabled(false).contentType("application/x-protobuf")
+                .body(request.toByteArray())
+                .when().post("/v1/projects/" + PROJECT + ":runQuery")
+                .then().statusCode(200)
+                .extract().asByteArray();
+        assertEquals(List.of(40L, 30L), pricesOf(RunQueryResponse.parseFrom(body)));
+    }
+
+    @Test
+    void aGqlQueryWithAnInvalidOrderIsRejected() {
+        for (String order : List.of("", "price SIDEWAYS", "price,")) {
+            StatusRuntimeException e = assertThrows(StatusRuntimeException.class,
+                    () -> ClientCalls.blockingUnaryCall(channel, RUN_QUERY, CallOptions.DEFAULT,
+                            gqlRequest("SELECT * FROM GqlOrder ORDER BY " + order)));
+            assertEquals(Status.Code.INVALID_ARGUMENT, e.getStatus().getCode());
+        }
+    }
+
+    @Test
     void aGqlAggregationQueryIsRejectedAsUnimplementedOnBothTransports() {
         RunAggregationQueryRequest request = RunAggregationQueryRequest.newBuilder()
                 .setProjectId(PROJECT)
@@ -123,6 +151,19 @@ class DatastoreQueryIntegrationTest {
         given().urlEncodingEnabled(false).contentType("application/x-protobuf").body(request.toByteArray())
                 .when().post("/v1/projects/" + PROJECT + ":runAggregationQuery")
                 .then().statusCode(501);
+    }
+
+    private static RunQueryRequest gqlRequest(String query) {
+        return RunQueryRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setGqlQuery(GqlQuery.newBuilder().setQueryString(query).setAllowLiterals(true))
+                .build();
+    }
+
+    private static List<Long> pricesOf(RunQueryResponse response) {
+        return response.getBatch().getEntityResultsList().stream()
+                .map(result -> result.getEntity().getPropertiesOrThrow("price").getIntegerValue())
+                .toList();
     }
 
     private void seedPrices(String kind, long... prices) {

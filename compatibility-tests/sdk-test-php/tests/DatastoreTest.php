@@ -9,6 +9,7 @@ use Google\Cloud\Datastore\DatastoreClient;
 use Google\Cloud\Datastore\Entity;
 use Google\Cloud\Datastore\EntityInterface;
 use Google\Cloud\Datastore\Key;
+use Google\Cloud\Datastore\Query\Query;
 
 /** Over gRPC only: the PHP client sends JSON over REST, and floci-gcp serves HTTP/protobuf. */
 final class DatastoreTest extends CompatTestCase
@@ -55,17 +56,14 @@ final class DatastoreTest extends CompatTestCase
         $this->assertNull($this->datastore->lookup($key));
     }
 
-    /** Only equality, in any order: floci-gcp ignores the filters < <= > >= and the order of a query. */
-    public function testQueryFiltersByEquality(): void
+    public function testQueryFiltersAndSorts(): void
     {
-        $this->insert(['a' => 3, 'b' => 1, 'c' => 3]);
+        $this->insert(['a' => 3, 'b' => 1, 'c' => 3, 'd' => 2]);
+        $query = fn () => $this->datastore->query()->kind($this->kind);
 
-        $query = $this->datastore->query()->kind($this->kind)->filter('priority', '=', 3);
-        $names = array_map(
-            fn (EntityInterface $entity) => $entity->key()?->pathEndIdentifier(),
-            iterator_to_array($this->datastore->runQuery($query), false),
-        );
-        $this->assertEqualsCanonicalizing(['a', 'c'], $names);
+        $this->assertEqualsCanonicalizing(['a', 'c'], $this->fetch($query()->filter('priority', '=', 3)));
+        $this->assertSame(['d', 'a'], $this->fetch($query()->filter('priority', '>', 1)->order('priority')->limit(2)));
+        $this->assertSame(['a', 'c', 'd', 'b'], $this->fetch($query()->order('priority', Query::ORDER_DESCENDING)));
     }
 
     public function testRolledBackTransactionWritesNothing(): void
@@ -90,6 +88,15 @@ final class DatastoreTest extends CompatTestCase
 
         $this->assertNotNull($keys[0]->pathEndIdentifier());
         $this->assertNotSame($keys[0]->pathEndIdentifier(), $keys[1]->pathEndIdentifier());
+    }
+
+    /** @return list<int|string|null> the names of the entities */
+    private function fetch(Query $query): array
+    {
+        return array_map(
+            fn (EntityInterface $entity) => $entity->key()?->pathEndIdentifier(),
+            iterator_to_array($this->datastore->runQuery($query), false),
+        );
     }
 
     private function lookup(Key $key): Entity

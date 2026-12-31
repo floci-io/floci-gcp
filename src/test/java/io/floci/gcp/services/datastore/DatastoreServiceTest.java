@@ -2,6 +2,7 @@ package io.floci.gcp.services.datastore;
 
 import com.google.datastore.v1.AggregationQuery;
 import com.google.datastore.v1.ArrayValue;
+import com.google.datastore.v1.CompositeFilter;
 import com.google.datastore.v1.Entity;
 import com.google.datastore.v1.Filter;
 import com.google.datastore.v1.Key;
@@ -9,13 +10,16 @@ import com.google.datastore.v1.KindExpression;
 import com.google.datastore.v1.Mutation;
 import com.google.datastore.v1.PartitionId;
 import com.google.datastore.v1.PropertyFilter;
+import com.google.datastore.v1.PropertyOrder;
 import com.google.datastore.v1.PropertyReference;
 import com.google.datastore.v1.Query;
 import com.google.datastore.v1.Value;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Int32Value;
 import com.google.protobuf.Int64Value;
 import com.google.protobuf.NullValue;
 import com.google.protobuf.Timestamp;
+import com.google.type.LatLng;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
@@ -26,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -435,6 +440,153 @@ class DatastoreServiceTest {
     }
 
     @Test
+    void valuesOfDifferentTypesFollowTheDocumentedTypeOrderInSortsAndRangeFilters() {
+        Map<String, Value> ascending = new LinkedHashMap<>();
+        ascending.put("null", Value.newBuilder().setNullValue(NullValue.NULL_VALUE).build());
+        ascending.put("int 2", integer(2));
+        ascending.put("5 microseconds", Value.newBuilder()
+                .setTimestampValue(Timestamp.newBuilder().setNanos(5_000)).build());
+        ascending.put("int 7", integer(7));
+        ascending.put("false", Value.newBuilder().setBooleanValue(false).build());
+        ascending.put("true", Value.newBuilder().setBooleanValue(true).build());
+        ascending.put("string a", string("a"));
+        ascending.put("blob b", Value.newBuilder().setBlobValue(ByteString.copyFromUtf8("b")).build());
+        ascending.put("string U+FF5E", string("\uff5e"));
+        ascending.put("string U+1F600", string("\ud83d\ude00"));
+        ascending.put("double -1.5", Value.newBuilder().setDoubleValue(-1.5).build());
+        ascending.put("double 3.2", Value.newBuilder().setDoubleValue(3.2).build());
+        ascending.put("NaN", Value.newBuilder().setDoubleValue(Double.NaN).build());
+        ascending.put("geo", Value.newBuilder().setGeoPointValue(LatLng.newBuilder().setLatitude(1)).build());
+        ascending.put("key", Value.newBuilder().setKeyValue(namedKey("Ref", "a")).build());
+        ascending.forEach((name, value) -> upsertProperty("Mixed", name, "v", value));
+        upsertProperty("Mixed", "missing", "other", integer(1));
+        upsertProperty("Mixed", "empty array", "v", arrayOf());
+        upsertProperty("Mixed", "embedded", "v", Value.newBuilder()
+                .setEntityValue(Entity.newBuilder().putProperties("n", integer(1))).build());
+        List<String> names = List.copyOf(ascending.keySet());
+
+        assertEquals(names, query("Mixed", null, "v"));
+        assertEquals(names.reversed(), query("Mixed", null, "-v"));
+        for (int i = 0; i < names.size(); i++) {
+            Value value = ascending.get(names.get(i));
+            assertEquals(names.subList(0, i),
+                    query("Mixed", where("v", PropertyFilter.Operator.LESS_THAN, value)));
+            assertEquals(names.subList(0, i + 1),
+                    query("Mixed", where("v", PropertyFilter.Operator.LESS_THAN_OR_EQUAL, value)));
+            assertEquals(names.subList(i + 1, names.size()),
+                    query("Mixed", where("v", PropertyFilter.Operator.GREATER_THAN, value)));
+            assertEquals(names.subList(i, names.size()),
+                    query("Mixed", where("v", PropertyFilter.Operator.GREATER_THAN_OR_EQUAL, value)));
+        }
+    }
+
+    @Test
+    void anArraySortsByItsFirstValueThatMeetsTheFilter() {
+        upsertProperty("Scores", "a", "v", arrayOf(integer(1), integer(9)));
+        upsertProperty("Scores", "b", "v", arrayOf(integer(3), integer(7)));
+        upsertProperty("Scores", "c", "v", integer(8));
+        Filter aboveTwo = where("v", PropertyFilter.Operator.GREATER_THAN, integer(2));
+
+        assertEquals(List.of("a", "b", "c"), query("Scores", null, "v"));
+        assertEquals(List.of("a", "c", "b"), query("Scores", null, "-v"));
+        assertEquals(List.of("b", "c", "a"), query("Scores", aboveTwo));
+        assertEquals(List.of("b", "a"), query("Scores",
+                where("v", PropertyFilter.Operator.IN, arrayOf(integer(1), integer(7))), "-v"));
+        assertEquals(List.of("b"), query("Scores", where("v", PropertyFilter.Operator.EQUAL, integer(7)), "-v"));
+    }
+
+    @Test
+    void oneValueOfAnArrayHasToMeetAllInequalityFilters() {
+        upsertProperty("Scores", "a", "v", arrayOf(integer(1), integer(9)));
+        upsertProperty("Scores", "b", "v", arrayOf(integer(1), integer(5)));
+        Filter aboveTwo = where("v", PropertyFilter.Operator.GREATER_THAN, integer(2));
+        Filter belowSix = where("v", PropertyFilter.Operator.LESS_THAN, integer(6));
+
+        assertEquals(List.of("b"), query("Scores", all(aboveTwo, belowSix)));
+        assertEquals(List.of("b"), query("Scores", all(aboveTwo, all(belowSix))));
+        assertEquals(List.of("a", "b"), query("Scores", all(
+                where("v", PropertyFilter.Operator.EQUAL, integer(1)), aboveTwo), "-v"));
+    }
+
+    @Test
+    void sortsAndInequalityFiltersLeaveOutEntitiesWithoutTheProperty() {
+        seedTasks();
+
+        assertEquals(List.of("t1", "t2", "t3", "t4"), query("Task", null));
+        assertEquals(List.of("t1", "t3", "t2"), query("Task", null, "priority"));
+        assertEquals(List.of("t3", "t2"),
+                query("Task", where("priority", PropertyFilter.Operator.NOT_EQUAL, integer(1))));
+        assertEquals(List.of("t3", "t2"), query("Task", composite(CompositeFilter.Operator.OR,
+                where("priority", PropertyFilter.Operator.GREATER_THAN, integer(2)),
+                where("stars", PropertyFilter.Operator.EQUAL, integer(1)))));
+    }
+
+    @Test
+    void anInequalityFilterAddsItsPropertyToTheSortOrders() {
+        seedTasks();
+        Filter prioritized = where("priority", PropertyFilter.Operator.GREATER_THAN, integer(0));
+
+        assertEquals(List.of("t1", "t3", "t2"), query("Task", prioritized));
+        assertEquals(List.of("t3", "t1", "t2"), query("Task", prioritized, "stars"));
+        assertEquals(List.of("t2", "t1", "t3"), query("Task", prioritized, "-stars"));
+    }
+
+    @Test
+    void sortsApplyInSequenceAndBeforeOffsetAndLimit() {
+        seedTasks();
+
+        assertEquals(List.of("t3", "t2", "t1"), query("Task", null, "stars", "-priority"));
+        assertEquals(List.of("t3"), namesOf(service.runQuery(PROJECT, null, queryOf("Task", null, "-priority")
+                .toBuilder().setOffset(1).setLimit(Int32Value.of(1)).build())));
+    }
+
+    @Test
+    void inAndNotInCompareWithEveryValueOfTheList() {
+        seedTasks();
+
+        assertEquals(List.of("t1", "t2"), query("Task",
+                where("priority", PropertyFilter.Operator.IN, arrayOf(integer(3), integer(1)))));
+        assertEquals(List.of("t3"), query("Task",
+                where("priority", PropertyFilter.Operator.NOT_IN, arrayOf(integer(3), integer(1)))));
+        for (PropertyFilter.Operator op : List.of(PropertyFilter.Operator.IN, PropertyFilter.Operator.NOT_IN)) {
+            for (Value value : List.of(arrayOf(), integer(1))) {
+                GcpException e = assertThrows(GcpException.class,
+                        () -> query("NoEntities", where("priority", op, value)));
+                assertEquals(io.grpc.Status.Code.INVALID_ARGUMENT, e.getGrpcCode());
+            }
+        }
+    }
+
+    @Test
+    void keysFilterAndSortWithIdsBeforeNames() {
+        Key five = Key.newBuilder().setPartitionId(PartitionId.newBuilder().setProjectId(PROJECT))
+                .addPath(Key.PathElement.newBuilder().setKind("Page").setId(5)).build();
+        Key forty = five.toBuilder().setPath(0, five.getPath(0).toBuilder().setId(40)).build();
+        for (Key key : List.of(namedKey("Page", "5"), forty, five)) {
+            service.applyMutation(PROJECT,
+                    Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(key)).build(), Instant.now());
+        }
+        Filter afterFive = where("__key__", PropertyFilter.Operator.GREATER_THAN,
+                Value.newBuilder().setKeyValue(five).build());
+
+        assertEquals(List.of(forty, namedKey("Page", "5")), keysOf(queryOf("Page", afterFive)));
+        assertEquals(List.of(namedKey("Page", "5"), forty, five), keysOf(queryOf("Page", null, "-__key__")));
+    }
+
+    @Test
+    void propertiesOfAnEmbeddedEntityFilterAndSort() {
+        for (int zip = 1; zip <= 3; zip++) {
+            upsertProperty("Person", "p" + zip, "address", Value.newBuilder()
+                    .setEntityValue(Entity.newBuilder().putProperties("zip", integer(zip))).build());
+        }
+
+        assertEquals(List.of("p3", "p2"), query("Person",
+                where("address.zip", PropertyFilter.Operator.GREATER_THAN, integer(1)), "-address.zip"));
+        assertEquals(List.of("p2"), query("Person",
+                where("address.zip", PropertyFilter.Operator.EQUAL, integer(2))));
+    }
+
+    @Test
     void sumAndAvgAggregateThePropertyInsteadOfCountingEntities() {
         seedPrices("Item", 10, 20);
 
@@ -577,6 +729,68 @@ class DatastoreServiceTest {
                 .putProperties(property, value)
                 .build();
         service.applyMutation(PROJECT, Mutation.newBuilder().setUpsert(entity).build(), Instant.now());
+    }
+
+    /** t4 has no priority. */
+    private void seedTasks() {
+        Map<String, long[]> priorityAndStars = Map.of(
+                "t1", new long[] {1, 2}, "t2", new long[] {3, 2}, "t3", new long[] {2, 1});
+        priorityAndStars.forEach((name, values) -> service.applyMutation(PROJECT, Mutation.newBuilder()
+                .setUpsert(Entity.newBuilder().setKey(namedKey("Task", name))
+                        .putProperties("priority", integer(values[0]))
+                        .putProperties("stars", integer(values[1])))
+                .build(), Instant.now()));
+        upsertProperty("Task", "t4", "stars", integer(1));
+    }
+
+    private List<String> query(String kind, Filter filter, String... orders) {
+        return namesOf(service.runQuery(PROJECT, null, queryOf(kind, filter, orders)));
+    }
+
+    private List<Key> keysOf(Query query) {
+        return service.runQuery(PROJECT, null, query).stream().map(DatastoreService::rebuildKey).toList();
+    }
+
+    /** An order with a leading minus is descending. */
+    private static Query queryOf(String kind, Filter filter, String... orders) {
+        Query.Builder query = Query.newBuilder().addKind(KindExpression.newBuilder().setName(kind));
+        if (filter != null) {
+            query.setFilter(filter);
+        }
+        for (String order : orders) {
+            boolean descending = order.startsWith("-");
+            query.addOrder(PropertyOrder.newBuilder()
+                    .setProperty(PropertyReference.newBuilder().setName(descending ? order.substring(1) : order))
+                    .setDirection(descending
+                            ? PropertyOrder.Direction.DESCENDING : PropertyOrder.Direction.ASCENDING));
+        }
+        return query.build();
+    }
+
+    private static Filter where(String property, PropertyFilter.Operator op, Value value) {
+        return Filter.newBuilder().setPropertyFilter(PropertyFilter.newBuilder()
+                .setProperty(PropertyReference.newBuilder().setName(property)).setOp(op).setValue(value)).build();
+    }
+
+    private static Filter all(Filter... filters) {
+        return composite(CompositeFilter.Operator.AND, filters);
+    }
+
+    private static Filter composite(CompositeFilter.Operator op, Filter... filters) {
+        return Filter.newBuilder().setCompositeFilter(
+                CompositeFilter.newBuilder().setOp(op).addAllFilters(List.of(filters))).build();
+    }
+
+    private static Value integer(long value) {
+        return Value.newBuilder().setIntegerValue(value).build();
+    }
+
+    private static Value string(String value) {
+        return Value.newBuilder().setStringValue(value).build();
+    }
+
+    private static Value arrayOf(Value... elements) {
+        return Value.newBuilder().setArrayValue(ArrayValue.newBuilder().addAllValues(List.of(elements))).build();
     }
 
     private List<StoredEntity> runPropertyQuery(

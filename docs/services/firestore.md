@@ -150,6 +150,16 @@ batch.set(ref2, Map.of("name", "Bob"));
 batch.commit().get();
 ```
 
+## Field Transforms
+
+`serverTimestamp()`, `increment()`, `maximum()`, `minimum()`, `arrayUnion()` and `arrayRemove()` are applied on
+the server, after the update of the same write. The numeric ones follow Firestore's rules:
+
+- A field that is missing or not a number is set to the given value.
+- `increment()` gives a double when either number is one. An integer sum stops at the 64-bit limits.
+- `maximum()` and `minimum()` keep the type of the number they choose, and the stored value when both are equal.
+- A value that is not a number fails the write with `INVALID_ARGUMENT`.
+
 ## Real-time Listeners
 
 ```java

@@ -1691,6 +1691,109 @@ class FirestoreServiceTest {
     }
 
     @Test
+    void incrementOfMixedNumbersAddsThemAsDoubles() {
+        assertEquals(dbl(10.5), afterTransform(intValue(10), increment(dbl(0.5))));
+        assertEquals(dbl(3.5), afterTransform(dbl(1.5), increment(intValue(2))));
+        assertEquals(dbl(3.75), afterTransform(dbl(1.5), increment(dbl(2.25))));
+    }
+
+    @Test
+    void incrementStopsAtTheIntegerLimits() {
+        assertEquals(intValue(Long.MAX_VALUE), afterTransform(intValue(Long.MAX_VALUE - 1), increment(intValue(2))));
+        assertEquals(intValue(Long.MIN_VALUE), afterTransform(intValue(Long.MIN_VALUE + 1), increment(intValue(-2))));
+    }
+
+    @Test
+    void maximumAndMinimumKeepTheTypeOfTheChosenNumber() {
+        assertEquals(dbl(7.5), afterTransform(intValue(7), maximum(dbl(7.5))));
+        assertEquals(intValue(7), afterTransform(intValue(7), maximum(dbl(6.5))));
+        assertEquals(dbl(6.5), afterTransform(intValue(7), minimum(dbl(6.5))));
+        assertEquals(intValue(7), afterTransform(intValue(7), minimum(dbl(7.5))));
+    }
+
+    @Test
+    void maximumAndMinimumKeepTheStoredValueWhenTheNumbersAreEqual() {
+        for (Value stored : List.of(intValue(3), dbl(3.0))) {
+            for (Value operand : List.of(intValue(3), dbl(3.0))) {
+                assertEquals(stored, afterTransform(stored, maximum(operand)));
+                assertEquals(stored, afterTransform(stored, minimum(operand)));
+            }
+        }
+        assertEquals(dbl(-0.0), afterTransform(dbl(-0.0), maximum(intValue(0))));
+        assertEquals(intValue(0), afterTransform(intValue(0), minimum(dbl(-0.0))));
+    }
+
+    @Test
+    void maximumAndMinimumWithNaNAreNaN() {
+        Value nan = dbl(Double.NaN);
+        assertEquals(nan, afterTransform(intValue(1), maximum(nan)));
+        assertEquals(nan, afterTransform(intValue(1), minimum(nan)));
+        assertEquals(nan, afterTransform(nan, maximum(intValue(1))));
+        assertEquals(nan, afterTransform(nan, minimum(intValue(1))));
+    }
+
+    @Test
+    void numericTransformsSetAFieldThatIsMissingOrNotANumber() {
+        Value text = Value.newBuilder().setStringValue("text").build();
+        for (Value stored : new Value[] {null, text, Value.newBuilder().setNullValueValue(0).build()}) {
+            assertEquals(intValue(-4), afterTransform(stored, increment(intValue(-4))));
+            assertEquals(intValue(-4), afterTransform(stored, maximum(intValue(-4))));
+            assertEquals(dbl(4.5), afterTransform(stored, minimum(dbl(4.5))));
+        }
+    }
+
+    @Test
+    void transformsOfOneWriteApplyInOrder() {
+        assertEquals(intValue(6), afterTransform(intValue(1),
+                increment(intValue(9)), minimum(intValue(5)), increment(intValue(1))));
+    }
+
+    @Test
+    void numericTransformWithoutANumberIsRefusedBeforeAnyWrite() {
+        Value text = Value.newBuilder().setStringValue("1").build();
+        Write valid = Write.newBuilder().setUpdate(profileDocument()).build();
+        for (DocumentTransform.FieldTransform.Builder transform
+                : List.of(increment(text), maximum(text), minimum(text))) {
+            GcpException ex = assertThrows(GcpException.class, () -> service.commit(
+                    List.of(valid, transformWrite(transform)), null, Instant.now()));
+            assertEquals(Status.Code.INVALID_ARGUMENT, ex.getGrpcCode());
+            assertTrue(service.getDocument(DOC_NAME).isEmpty());
+        }
+    }
+
+    private Value afterTransform(Value stored, DocumentTransform.FieldTransform.Builder... transforms) {
+        Document.Builder document = Document.newBuilder().setName(DOC_NAME);
+        if (stored != null) {
+            document.putFields("n", stored);
+        }
+        service.applyWrite(Write.newBuilder().setUpdate(document).build(), Instant.now());
+        service.applyWrite(transformWrite(transforms), Instant.now());
+        return service.getDocument(DOC_NAME).orElseThrow().getFields().get("n").toProto();
+    }
+
+    private static Write transformWrite(DocumentTransform.FieldTransform.Builder... transforms) {
+        Write.Builder write = Write.newBuilder()
+                .setUpdate(Document.newBuilder().setName(DOC_NAME))
+                .setUpdateMask(DocumentMask.getDefaultInstance());
+        for (DocumentTransform.FieldTransform.Builder transform : transforms) {
+            write.addUpdateTransforms(transform.setFieldPath("n"));
+        }
+        return write.build();
+    }
+
+    private static DocumentTransform.FieldTransform.Builder increment(Value operand) {
+        return DocumentTransform.FieldTransform.newBuilder().setIncrement(operand);
+    }
+
+    private static DocumentTransform.FieldTransform.Builder maximum(Value operand) {
+        return DocumentTransform.FieldTransform.newBuilder().setMaximum(operand);
+    }
+
+    private static DocumentTransform.FieldTransform.Builder minimum(Value operand) {
+        return DocumentTransform.FieldTransform.newBuilder().setMinimum(operand);
+    }
+
+    @Test
     void splitFieldPathUnquotesBacktickSegments() {
         assertEquals(List.of("a", "b.c", "d`e"), FirestoreService.splitFieldPath("a.`b.c`.`d\\`e`"));
     }

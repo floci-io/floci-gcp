@@ -400,4 +400,22 @@ class FirestoreTest {
             firestore.collection(collection).document("a").delete().get();
         }
     }
+
+    @Test
+    @Order(15)
+    void numericTransformsFollowTheStoredNumber() throws ExecutionException, InterruptedException {
+        DocumentReference docRef = firestore.collection(COLLECTION).document(TestFixtures.uniqueName("numeric"));
+        docRef.set(Map.of("total", 10L, "high", 5L, "low", 5L)).get();
+
+        try {
+            docRef.update(Map.of(
+                    "total", FieldValue.increment(0.5),
+                    "high", FieldValue.maximum(8),
+                    "low", FieldValue.minimum(2.5))).get();
+            DocumentSnapshot updated = docRef.get().get();
+            assertThat(updated.getData()).isEqualTo(Map.of("total", 10.5, "high", 8L, "low", 2.5));
+        } finally {
+            docRef.delete().get();
+        }
+    }
 }

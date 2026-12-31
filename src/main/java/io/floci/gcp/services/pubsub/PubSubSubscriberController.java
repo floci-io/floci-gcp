@@ -94,6 +94,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     request.hasPushConfig() ? request.getPushConfig().getPushEndpoint() : null,
                     PubSubService.PushOidcToken.of(request.getPushConfig()),
                     request.getPushConfig().getAttributesMap(),
+                    PushWrapper.fromProto(request.getPushConfig()),
                     storedBigQueryConfig(request), expirationPolicy,
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     request.hasDeadLetterPolicy() ? deadLetterPolicy.getDeadLetterTopic() : null,
@@ -582,6 +583,9 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
         }
         if (pushAttributes != null && stored.getBigQueryConfig() == null) {
             builder.getPushConfigBuilder().putAllAttributes(pushAttributes);
+        }
+        if (stored.getPushWrapper() != null && stored.getBigQueryConfig() == null) {
+            PushWrapper.addTo(builder.getPushConfigBuilder(), stored.getPushWrapper());
         }
         String retention = MessageRetention.ofSubscription(
                 stored.getMessageRetentionDuration(), stored.getExpirationPolicy());

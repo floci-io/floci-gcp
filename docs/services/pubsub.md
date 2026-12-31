@@ -366,6 +366,13 @@ publish its public key, so a receiver has to skip signature verification locally
 floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
 rejects restricted callers configuring OIDC targets in enforce mode.
 
+With `PushConfig.no_wrapper` set, the request body is the message data alone, without the JSON envelope and
+without a `Content-Type`. With `write_metadata` as well, the message attributes are sent as headers of the same
+name, so a `Content-Type` attribute sets the media type, together with `x-goog-pubsub-subscription-name`,
+`x-goog-pubsub-message-id`, `x-goog-pubsub-publish-time` and, for a message that has one,
+`x-goog-pubsub-ordering-key`. An attribute that cannot be an HTTP header is left out. As in Pub/Sub, an update
+cannot set a wrapper on a subscription without a push endpoint.
+
 `PushConfig.attributes` can name the endpoint version as `x-goog-version`: `v1`, `v1beta1` or `v1beta2`. Any
 other value is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on an `UpdateSubscription`
 whose mask names `push_config` or `push_config.attributes`. Another update does not read the version of the

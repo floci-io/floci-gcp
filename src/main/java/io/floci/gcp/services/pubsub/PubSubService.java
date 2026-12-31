@@ -598,7 +598,7 @@ public class PubSubService {
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
         return createSubscription(name, topicName, ackDeadlineSeconds, labels, retainAckedMessages,
-                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, null, bigQueryConfig,
                 expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts, enableMessageOrdering,
                 enableExactlyOnceDelivery);
     }
@@ -613,6 +613,7 @@ public class PubSubService {
             String pushEndpoint,
             PushOidcToken pushOidcToken,
             Map<String, String> pushAttributes,
+            Map<String, Object> pushWrapper,
             Map<String, Object> bigQueryConfig,
             Map<String, Object> expirationPolicy,
             Map<String, Object> retryPolicy,
@@ -652,6 +653,7 @@ public class PubSubService {
         sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
         setPushOidcToken(sub, pushOidcToken);
         setPushEndpointVersion(sub, pushEndpointVersion);
+        sub.setPushWrapper(pushWrapper);
         sub.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
@@ -794,11 +796,12 @@ public class PubSubService {
             requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), stored,
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
-                    subProto.getPushConfig().getAttributesMap());
+                    subProto.getPushConfig().getAttributesMap(), PushWrapper.fromProto(subProto.getPushConfig()));
             if (pushConfigChange != null) {
                 stored.setPushEndpoint(pushConfigChange.endpoint());
                 setPushOidcToken(stored, pushConfigChange.token());
                 setPushEndpointVersion(stored, pushConfigChange.version());
+                stored.setPushWrapper(pushConfigChange.wrapper());
             }
             if (policyMasked) {
                 keepDefaultRetention(stored);
@@ -890,7 +893,7 @@ public class PubSubService {
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
         return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
-                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, bigQueryConfig,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, null, null, bigQueryConfig,
                 expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts,
                 enableExactlyOnceDelivery, updateMaskPaths);
     }
@@ -904,6 +907,7 @@ public class PubSubService {
             String pushEndpoint,
             PushOidcToken pushOidcToken,
             Map<String, String> pushAttributes,
+            Map<String, Object> pushWrapper,
             Map<String, Object> bigQueryConfig,
             Map<String, Object> expirationPolicy,
             Map<String, Object> retryPolicy,
@@ -959,7 +963,7 @@ public class PubSubService {
                                     maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
             requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, stored,
-                    blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
+                    blankToNull(pushEndpoint), pushOidcToken, pushAttributes, pushWrapper);
 
             stored.setAckDeadlineSeconds(ackDeadline);
             if (masked(updateMaskPaths, "labels")) {
@@ -974,6 +978,7 @@ public class PubSubService {
                 stored.setPushEndpoint(pushConfigChange.endpoint());
                 setPushOidcToken(stored, pushConfigChange.token());
                 setPushEndpointVersion(stored, pushConfigChange.version());
+                stored.setPushWrapper(pushConfigChange.wrapper());
             }
             if (bigQueryMasked) {
                 stored.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
@@ -1009,15 +1014,16 @@ public class PubSubService {
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
         modifyPushConfig(subName, pushConfig == null ? null : pushConfig.getPushEndpoint(),
                 pushConfig == null ? null : PushOidcToken.of(pushConfig),
-                pushConfig == null ? null : pushConfig.getAttributesMap());
+                pushConfig == null ? null : pushConfig.getAttributesMap(),
+                pushConfig == null ? null : PushWrapper.fromProto(pushConfig));
     }
 
     public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token) {
-        modifyPushConfig(subName, pushEndpoint, token, null);
+        modifyPushConfig(subName, pushEndpoint, token, null, null);
     }
 
     public void modifyPushConfig(String subName, String pushEndpoint, PushOidcToken token,
-            Map<String, String> attributes) {
+            Map<String, String> attributes, Map<String, Object> wrapper) {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         synchronized (subscriptionLock(subName)) {
             StoredSubscription stored = getSubscription(subName).copy();
@@ -1025,11 +1031,13 @@ public class PubSubService {
             if (hasBigQuery(stored)) {
                 requireNoPushWithBigQuery(pushEndpoint);
             }
-            requireServiceAccountEmail(token);
             String version = PushAttributes.version(attributes);
+            PushWrapper.requireEndpoint(wrapper, pushEndpoint, stored);
+            requireServiceAccountEmail(token);
             stored.setPushEndpoint(pushEndpoint);
             setPushOidcToken(stored, token);
             setPushEndpointVersion(stored, version);
+            stored.setPushWrapper(wrapper);
             subStore.put(subName, stored);
         }
     }
@@ -1178,11 +1186,12 @@ public class PubSubService {
     }
 
     /**
-     * The push endpoint, OIDC token and endpoint version an update leaves: a child mask changes only that field, an
-     * unmappable path is INVALID_ARGUMENT
+     * The push endpoint, OIDC token, endpoint version and wrapper an update leaves: a child mask changes only that
+     * field, an unmappable path is INVALID_ARGUMENT
      * (https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/field_mask.proto).
      */
-    private record PushConfigChange(String endpoint, PushOidcToken token, String version) {
+    private record PushConfigChange(String endpoint, PushOidcToken token, String version,
+            Map<String, Object> wrapper) {
         private static final String ROOT = "push_config";
         private static final String ENDPOINT = ROOT + ".push_endpoint";
         private static final String TOKEN = ROOT + ".oidc_token";
@@ -1200,7 +1209,7 @@ public class PubSubService {
 
         /** Null when the mask leaves the push config alone. */
         static PushConfigChange of(List<String> updateMaskPaths, StoredSubscription stored,
-                String endpoint, PushOidcToken token, Map<String, String> attributes) {
+                String endpoint, PushOidcToken token, Map<String, String> attributes, Map<String, Object> wrapper) {
             List<String> paths = updateMaskPaths.stream()
                     .map(PubSubService::jsonMaskToProtoMask)
                     .filter(path -> path.equals(ROOT) || path.startsWith(ROOT + "."))
@@ -1209,16 +1218,23 @@ public class PubSubService {
                 return null;
             }
             for (String path : paths) {
-                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE, PushAttributes.MASK_PATH)
-                        .contains(path)) {
+                if (!Set.of(ROOT, ENDPOINT, TOKEN, TOKEN_EMAIL, TOKEN_AUDIENCE, PushAttributes.MASK_PATH,
+                        PushWrapper.PUBSUB_WRAPPER_PATH, PushWrapper.NO_WRAPPER_PATH,
+                        PushWrapper.WRITE_METADATA_PATH).contains(path)) {
                     throw GcpException.invalidArgument("Unsupported update mask path: " + path);
                 }
             }
             if (paths.contains(ROOT)) {
+                String version = PushAttributes.version(attributes);
+                PushWrapper.requireEndpoint(wrapper, endpoint, stored);
                 requireServiceAccountEmail(token);
-                return new PushConfigChange(endpoint, token, PushAttributes.version(attributes));
+                return new PushConfigChange(endpoint, token, version, wrapper);
             }
+            String version = paths.contains(PushAttributes.MASK_PATH)
+                    ? PushAttributes.version(attributes) : stored.getPushEndpointVersion();
             String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
+            Map<String, Object> newWrapper = PushWrapper.updated(paths, stored.getPushWrapper(), wrapper);
+            PushWrapper.requireEndpoint(newWrapper, newEndpoint, stored);
             String email = stored.getPushOidcServiceAccountEmail();
             String audience = stored.getPushOidcAudience();
             if (paths.contains(TOKEN)) {
@@ -1235,10 +1251,8 @@ public class PubSubService {
             if (email == null && (tokenSupplied || paths.contains(TOKEN_EMAIL) || audience != null)) {
                 throw missingServiceAccountEmail();
             }
-            String version = paths.contains(PushAttributes.MASK_PATH)
-                    ? PushAttributes.version(attributes) : stored.getPushEndpointVersion();
             return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience),
-                    version);
+                    version, newWrapper);
         }
     }
 
@@ -1447,39 +1461,20 @@ public class PubSubService {
     }
 
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
-        Map<String, Object> messageBody = new LinkedHashMap<>();
-        messageBody.put("data", Base64.getEncoder().encodeToString(message.getData()));
-        messageBody.put("attributes",
-                message.getAttributes() == null ? Map.of() : message.getAttributes());
-        messageBody.put("messageId", message.getMessageId());
-        messageBody.put("message_id", message.getMessageId());
-        messageBody.put("publishTime", message.getPublishTime());
-        messageBody.put("publish_time", message.getPublishTime());
-        if (message.getOrderingKey() != null) {
-            messageBody.put("orderingKey", message.getOrderingKey());
-        }
-
-        Map<String, Object> envelope = new LinkedHashMap<>();
-        // Sent only with a dead-letter policy, like pull's delivery_attempt:
-        // https://cloud.google.com/pubsub/docs/dead-letter-topics#track-delivery-attempts
-        if (subscription.getDeadLetterTopic() != null) {
-            envelope.put("deliveryAttempt", attempt);
-        }
-        envelope.put("message", messageBody);
-        envelope.put("subscription", subscription.getName());
-
         try {
-            String body = OBJECT_MAPPER.writeValueAsString(envelope);
-
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getPushEndpoint()))
-                    .timeout(pushRequestTimeout(subscription))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body));
+                    .timeout(pushRequestTimeout(subscription));
+            if (PushWrapper.isUnwrapped(subscription.getPushWrapper())) {
+                addUnwrappedMessage(requestBuilder, subscription, message);
+            } else {
+                requestBuilder.header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(pushEnvelope(subscription, message, attempt)));
+            }
             if (subscription.getPushOidcServiceAccountEmail() != null) {
                 String audience = subscription.getPushOidcAudience() != null
                         ? subscription.getPushOidcAudience() : subscription.getPushEndpoint();
-                requestBuilder.header("Authorization", "Bearer "
+                requestBuilder.setHeader("Authorization", "Bearer "
                         + iamCredentialsService.mintIdToken(subscription.getPushOidcServiceAccountEmail(), audience));
             }
             HttpRequest request = requestBuilder.build();
@@ -1505,6 +1500,53 @@ public class PubSubService {
             LOG.warnf(e, "Push delivery failed subscription=%s messageId=%s attempt=%d",
                     subscription.getName(), message.getMessageId(), attempt);
             retryOrDeadLetterPush(subscription, message, attempt);
+        }
+    }
+
+    private static String pushEnvelope(StoredSubscription subscription, StoredMessage message, int attempt) {
+        Map<String, Object> messageBody = new LinkedHashMap<>();
+        messageBody.put("data", Base64.getEncoder().encodeToString(message.getData()));
+        messageBody.put("attributes",
+                message.getAttributes() == null ? Map.of() : message.getAttributes());
+        messageBody.put("messageId", message.getMessageId());
+        messageBody.put("message_id", message.getMessageId());
+        messageBody.put("publishTime", message.getPublishTime());
+        messageBody.put("publish_time", message.getPublishTime());
+        if (message.getOrderingKey() != null) {
+            messageBody.put("orderingKey", message.getOrderingKey());
+        }
+
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        // Sent only with a dead-letter policy, like pull's delivery_attempt:
+        // https://cloud.google.com/pubsub/docs/dead-letter-topics#track-delivery-attempts
+        if (subscription.getDeadLetterTopic() != null) {
+            envelope.put("deliveryAttempt", attempt);
+        }
+        envelope.put("message", messageBody);
+        envelope.put("subscription", subscription.getName());
+        return OBJECT_MAPPER.writeValueAsString(envelope);
+    }
+
+    // The data is the body, and only a Content-Type attribute gives it a media type:
+    // https://cloud.google.com/pubsub/docs/payload-unwrapping
+    private static void addUnwrappedMessage(HttpRequest.Builder request, StoredSubscription subscription,
+            StoredMessage message) {
+        request.POST(HttpRequest.BodyPublishers.ofByteArray(message.getData()));
+        if (!PushWrapper.writesMetadata(subscription.getPushWrapper())) {
+            return;
+        }
+        if (message.getAttributes() != null) {
+            message.getAttributes().forEach((name, value) -> setPushHeader(request, name, value));
+        }
+        PushWrapper.metadataHeaders(subscription, message)
+                .forEach((name, value) -> setPushHeader(request, name, value));
+    }
+
+    private static void setPushHeader(HttpRequest.Builder request, String name, String value) {
+        try {
+            request.setHeader(name, value);
+        } catch (IllegalArgumentException e) {
+            LOG.debugf(e, "Push request without %s, which cannot be an HTTP header", name);
         }
     }
 

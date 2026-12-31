@@ -28,6 +28,7 @@ class StoredSubscriptionTest {
         subscription.setPushOidcServiceAccountEmail("push@p1.iam.gserviceaccount.com");
         subscription.setPushOidcAudience("audience");
         subscription.setPushEndpointVersion("v1beta1");
+        subscription.setPushWrapper(Map.of("noWrapper", Map.of("writeMetadata", true)));
         subscription.setRetainAckedMessages(true);
         subscription.setMessageRetentionDuration("600s");
         subscription.setBigQueryConfig(Map.of("table", "p1.d1.t1"));

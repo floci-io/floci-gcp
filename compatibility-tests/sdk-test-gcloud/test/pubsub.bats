@@ -41,6 +41,16 @@ teardown() {
     assert_output --partial "http://127.0.0.1:1/hook"
 }
 
+@test "pubsub: modify-push-config without a wrapper keeps the write metadata flag" {
+    run gcloud_cmd pubsub subscriptions modify-push-config "$SUB" \
+        --push-endpoint="http://127.0.0.1:1/hook" --push-no-wrapper --push-no-wrapper-write-metadata
+    assert_success
+
+    run gcloud_cmd pubsub subscriptions describe "$SUB" --format="value(pushConfig.noWrapper.writeMetadata)"
+    assert_success
+    assert_output --partial "True"
+}
+
 @test "pubsub: a retry policy with one delay gets the default for the other" {
     run gcloud_cmd pubsub subscriptions update "$SUB" --min-retry-delay=15s
     assert_success

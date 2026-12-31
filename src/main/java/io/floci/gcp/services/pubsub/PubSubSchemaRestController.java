@@ -190,7 +190,7 @@ public class PubSubSchemaRestController {
                                              @PathParam("schema") @Encoded String schema,
                                              Map<String, Object> body) {
         List<String> granted = iamService.testPermissions(name(project, schema),
-                PubSubRestController.stringOrList(body, "permissions"));
+                JsonStringList.read(body == null ? null : body.get("permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
     }
 

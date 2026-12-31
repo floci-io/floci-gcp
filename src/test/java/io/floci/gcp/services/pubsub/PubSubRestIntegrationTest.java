@@ -617,6 +617,12 @@ class PubSubRestIntegrationTest {
                 refusedAck(base + "/subscriptions/missing" + method, body, 400, "INVALID_ARGUMENT",
                         "You have not specified an ack ID in the request.");
             }
+            for (String subscription : List.of("worker", "missing")) {
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": {}}", 400,
+                        "INVALID_ARGUMENT", "Invalid value (ack_ids), Starting an object on a scalar field");
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": [\"x\", 1]}", 400,
+                        "INVALID_ARGUMENT", "Invalid value at 'ack_ids[0]' (TYPE_STRING), 1");
+            }
             for (String ackIds : List.of("[\"x\"]", "\"x\"", "[\"" + own + "\", \"x\"]")) {
                 refusedAck(base + "/subscriptions/worker" + method, "{\"ackIds\": " + ackIds + "}", 400,
                         "INVALID_ARGUMENT", "You have passed an invalid ack ID to the service (ack_id=x).");

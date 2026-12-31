@@ -86,7 +86,7 @@ final class JsonStringMap {
     }
 
     // Pub/Sub prints a string in quotes without escaping, and a whole number of 64 bits as it is.
-    private static String jsonText(Object scalar) {
+    static String jsonText(Object scalar) {
         return switch (scalar) {
             case String text -> "\"" + text + "\"";
             case BigInteger number -> fitsIn64Bits(number) ? number.toString() : doubleText(number.doubleValue());

@@ -131,6 +131,19 @@ class PubSubTestPermissionsIntegrationTest {
                 .body("permissions", equalTo(List.of("pubsub.schemas.get")));
     }
 
+    @ParameterizedTest
+    @CsvSource({"topics", "subscriptions", "snapshots", "schemas"})
+    void restRefusesPermissionsThatAreNoStringsBeforeItLooksForTheResource(String kind) {
+        for (String id : List.of("tested", "missing")) {
+            String resource = project + "/" + kind + "/" + id;
+            overRest(resource, Map.of()).statusCode(400).body("error.status", equalTo("INVALID_ARGUMENT"))
+                    .body("error.message",
+                            equalTo("Invalid value (permissions), Starting an object on a scalar field"));
+            overRest(resource, List.of(name(kind, "get"), 1)).statusCode(400)
+                    .body("error.message", equalTo("Invalid value at 'permissions[0]' (TYPE_STRING), 1"));
+        }
+    }
+
     private void assertRefused(String resource, List<String> permissions, String message) {
         StatusRuntimeException refused =
                 assertThrows(StatusRuntimeException.class, () -> overGrpc(resource, permissions));

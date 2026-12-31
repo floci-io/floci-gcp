@@ -37,6 +37,7 @@ class FirestoreServiceTest {
     private InMemoryStorage<String, StoredDocument> storage;
     private static final String DB = "projects/p1/databases/(default)";
     private static final String DOC_NAME = DB + "/documents/users/alice";
+    private static final Value NULL = Value.newBuilder().setNullValue(NullValue.NULL_VALUE).build();
 
     @BeforeEach
     void setUp() {
@@ -230,6 +231,70 @@ class FirestoreServiceTest {
 
         assertEquals(List.of(DB + "/documents/customers/different"),
                 results.stream().map(StoredDocument::getName).toList());
+    }
+
+    @Test
+    void notEqualFilterLeavesOutNullAndMissingFields() {
+        writeNullAndNaNFixture();
+        StructuredQuery.FieldFilter.Operator notEqual = StructuredQuery.FieldFilter.Operator.NOT_EQUAL;
+
+        assertEquals(List.of("nan", "two", "text"), ids(runTopLevelFilter("n", notEqual, intValue(1))));
+        assertEquals(List.of("one", "two", "text"), ids(runTopLevelFilter("n", notEqual, dbl(Double.NaN))));
+        assertEquals(List.of("nan", "one", "two", "text"), ids(runTopLevelFilter("n", notEqual, NULL)));
+    }
+
+    @Test
+    void notInFilterLeavesOutNullAndMissingFields() {
+        writeNullAndNaNFixture();
+
+        assertEquals(List.of("nan", "two", "text"), ids(runNotIn(intValue(1))));
+        assertEquals(List.of("nan", "one"), ids(runNotIn(intValue(2),
+                Value.newBuilder().setStringValue("1").build())));
+    }
+
+    @Test
+    void notInFilterWithANullMatchesNothing() {
+        writeNullAndNaNFixture();
+
+        assertEquals(List.of(), ids(runNotIn(NULL)));
+        assertEquals(List.of(), ids(runNotIn(intValue(1), NULL)));
+    }
+
+    @Test
+    void negativeUnaryFiltersLeaveOutNullAndMissingFields() {
+        writeNullAndNaNFixture();
+
+        assertEquals(List.of("one", "two", "text"),
+                ids(runUnaryFilter(StructuredQuery.UnaryFilter.Operator.IS_NOT_NAN)));
+        assertEquals(List.of("nan", "one", "two", "text"),
+                ids(runUnaryFilter(StructuredQuery.UnaryFilter.Operator.IS_NOT_NULL)));
+        assertEquals(List.of("nan"), ids(runUnaryFilter(StructuredQuery.UnaryFilter.Operator.IS_NAN)));
+        assertEquals(List.of("null"), ids(runUnaryFilter(StructuredQuery.UnaryFilter.Operator.IS_NULL)));
+    }
+
+    private void writeNullAndNaNFixture() {
+        service.applyWrite(topLevelValueDocument("missing", "other", intValue(0)), Instant.now());
+        service.applyWrite(topLevelValueDocument("null", "n", NULL), Instant.now());
+        service.applyWrite(topLevelValueDocument("nan", "n", dbl(Double.NaN)), Instant.now());
+        service.applyWrite(topLevelValueDocument("one", "n", intValue(1)), Instant.now());
+        service.applyWrite(topLevelValueDocument("two", "n", intValue(2)), Instant.now());
+        service.applyWrite(topLevelValueDocument("text", "n",
+                Value.newBuilder().setStringValue("1").build()), Instant.now());
+    }
+
+    private List<StoredDocument> runNotIn(Value... values) {
+        return runTopLevelFilter("n", StructuredQuery.FieldFilter.Operator.NOT_IN, Value.newBuilder()
+                .setArrayValue(ArrayValue.newBuilder().addAllValues(List.of(values))).build());
+    }
+
+    private List<StoredDocument> runUnaryFilter(StructuredQuery.UnaryFilter.Operator operator) {
+        return service.runQuery(DB + "/documents", StructuredQuery.newBuilder()
+                .addFrom(StructuredQuery.CollectionSelector.newBuilder().setCollectionId("customers"))
+                .setWhere(StructuredQuery.Filter.newBuilder()
+                        .setUnaryFilter(StructuredQuery.UnaryFilter.newBuilder()
+                                .setField(StructuredQuery.FieldReference.newBuilder().setFieldPath("n"))
+                                .setOp(operator)))
+                .build());
     }
 
     @Test

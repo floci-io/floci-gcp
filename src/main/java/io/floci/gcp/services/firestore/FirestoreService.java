@@ -1035,7 +1035,7 @@ public class FirestoreService {
 
         return switch (ff.getOp()) {
             case EQUAL -> stored != null && stored.matchesEqual(filterValue);
-            case NOT_EQUAL -> stored == null || !stored.matchesEqual(filterValue);
+            case NOT_EQUAL -> hasValue(stored) && !stored.matchesEqual(filterValue);
             case LESS_THAN -> filterComparison.isPresent() && filterComparison.getAsInt() < 0;
             case LESS_THAN_OR_EQUAL -> filterComparison.isPresent() && filterComparison.getAsInt() <= 0;
             case GREATER_THAN -> filterComparison.isPresent() && filterComparison.getAsInt() > 0;
@@ -1046,9 +1046,9 @@ public class FirestoreService {
             case IN -> filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
                         .anyMatch(v -> stored != null && stored.matchesEqual(v));
-            case NOT_IN -> stored == null || (filterValue.hasArrayValue()
+            case NOT_IN -> hasValue(stored) && filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
-                        .noneMatch(v -> stored.matchesEqual(v)));
+                        .noneMatch(v -> v.hasNullValue() || stored.matchesEqual(v));
             case ARRAY_CONTAINS_ANY -> stored != null && "array".equals(stored.getType())
                     && stored.getArrayValue() != null && filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
@@ -1106,16 +1106,24 @@ public class FirestoreService {
         }
     }
 
+    /**
+     * Whether the field exists and is not null. A field that fails this matches none of {@code !=},
+     * {@code not-in}, {@code IS_NOT_NULL} and {@code IS_NOT_NAN}, see
+     * <a href="https://firebase.google.com/docs/firestore/query-data/queries">Firestore queries</a>.
+     */
+    private static boolean hasValue(StoredValue stored) {
+        return stored != null && !FirestoreValueOrder.isNull(stored);
+    }
+
     private boolean matchesUnaryFilter(StoredDocument doc, StructuredQuery.UnaryFilter uf) {
         String path = uf.getField().getFieldPath();
         StoredValue stored = resolveFieldPath(doc, path);
         return switch (uf.getOp()) {
             case IS_NULL -> stored != null && "null".equals(stored.getType());
-            case IS_NOT_NULL -> stored != null && !"null".equals(stored.getType());
+            case IS_NOT_NULL -> hasValue(stored);
             case IS_NAN -> stored != null && "double".equals(stored.getType())
                     && stored.getDoubleValue() != null && Double.isNaN(stored.getDoubleValue());
-            case IS_NOT_NAN -> stored == null || !"double".equals(stored.getType())
-                    || stored.getDoubleValue() == null || !Double.isNaN(stored.getDoubleValue());
+            case IS_NOT_NAN -> hasValue(stored) && !FirestoreValueOrder.isNaN(stored);
             default -> true;
         };
     }

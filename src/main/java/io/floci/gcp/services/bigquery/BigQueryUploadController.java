@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -126,7 +127,7 @@ public class BigQueryUploadController {
 
     private Response start(String projectId, String uploadType, String contentType, byte[] body, UriInfo uriInfo,
                            HttpHeaders headers) {
-        if ("multipart".equalsIgnoreCase(uploadType)) {
+        if ("multipart".equalsIgnoreCase(uploadType) || (uploadType == null && isMultipartRelated(contentType))) {
             Multipart parts = Multipart.parse(contentType, body);
             return Response.ok(runJob(projectId, readJob(parts.metadata()), parts.media())).build();
         }
@@ -140,6 +141,11 @@ public class BigQueryUploadController {
         }
         throw GcpException.invalidArgument("Unsupported uploadType " + uploadType
                 + "; use multipart or resumable").withReason("invalid");
+    }
+
+    /** Google's PHP client sends its multipart uploads without {@code uploadType}. */
+    private static boolean isMultipartRelated(String contentType) {
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("multipart/related");
     }
 
     private Response chunk(String uploadId, String contentRange, byte[] body) {

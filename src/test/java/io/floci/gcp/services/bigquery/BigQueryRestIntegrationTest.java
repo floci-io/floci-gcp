@@ -768,6 +768,30 @@ class BigQueryRestIntegrationTest {
 
     @Test
     @Order(13)
+    void multipartUploadWithoutUploadTypeRunsALoadJob() {
+        // The request of the PHP client: no uploadType, and a Content-Disposition on each part.
+        String boundary = "0123456789abcdef";
+        String body = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n"
+                + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
+                + LOAD_JOB.formatted("no_upload_type") + "\r\n--" + boundary
+                + "\r\nContent-Type: application/octet-stream\r\n"
+                + "Content-Disposition: form-data; name=\"data\"\r\n\r\n"
+                + "{\"name\": \"a\", \"n\": 1}\n{\"name\": \"b\", \"n\": 2}\r\n--" + boundary + "--\r\n";
+        given().contentType("multipart/related; boundary=" + boundary).body(body.getBytes())
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs")
+                .then().statusCode(200)
+                .body("status.state", equalTo("DONE"))
+                .body("status.errorResult", nullValue())
+                .body("statistics.load.outputRows", equalTo("2"));
+
+        given().contentType("application/json").body(LOAD_JOB.formatted("no_upload_type"))
+                .when().post("/upload/bigquery/v2/projects/" + PROJECT + "/jobs")
+                .then().statusCode(400)
+                .body("error.message", containsString("Unsupported uploadType"));
+    }
+
+    @Test
+    @Order(13)
     void schemaLessResumableJsonUploadUsesThePartitionedBaseTableSchema() {
         String dataset = "load_partition_schema";
         String table = "precreated";

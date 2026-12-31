@@ -135,12 +135,13 @@ public class PubSubService {
     // topic's lock, so a message is either captured by them or added after them, never both and never neither.
     // It is taken before a subscription's lease lock, never inside it.
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
-    // Striped by subscription name. Both updates and ModifyPushConfig read, check and write a subscription under
-    // its lock, so no two of them can pair exactly-once delivery with a push endpoint or a BigQuery config.
-    // Nothing else is locked inside it, and it is never taken inside the topic lock or a lease lock.
+    // Striped by subscription name. Every write of a subscription holds its lock from the read or check it rests on
+    // until its queue and leases are set up or dropped. So a change never brings a deleted subscription back or pairs
+    // exactly-once delivery with a push endpoint or a BigQuery config, and one of two creates of a name fails.
+    // Only a delete locks something inside it, the IAM policy. It is never taken inside the topic or a lease lock.
     private final Object[] subscriptionLocks = subscriptionLockStripes();
     // Where each BigQuery subscription stands, by name and incarnation, as of its last create or update.
-    // Never read under another lock, and written under the subscription's own on update.
+    // Never read under another lock, and written under the subscription's own.
     private final ConcurrentHashMap<String, ExportState> exportStates = new ConcurrentHashMap<>();
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
@@ -616,10 +617,7 @@ public class PubSubService {
         SubscriptionDeadLetterPolicy deadLetterPolicy =
                 SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic, maxDeliveryAttempts);
         requireValidDeadLetterPolicy(deadLetterPolicy);
-        if (subStore.get(name).isPresent()) {
-            LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
-            throw GcpException.alreadyExists("Subscription already exists: " + name);
-        }
+        requireNewSubscription(name);
         StoredTopic topic = topicStore.get(topicName).orElse(null);
         if (topic == null) {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
@@ -647,11 +645,21 @@ public class PubSubService {
         setDeadLetterPolicy(sub, deadLetterPolicy);
         sub.setEnableMessageOrdering(enableMessageOrdering);
         sub.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
-        markExportState(sub, exportState);
-        subStore.put(name, sub);
-        queues.put(name, new ConcurrentLinkedDeque<>());
-        delivered.put(name, new ConcurrentHashMap<>());
+        synchronized (subscriptionLock(name)) {
+            requireNewSubscription(name);
+            markExportState(sub, exportState);
+            subStore.put(name, sub);
+            queues.put(name, new ConcurrentLinkedDeque<>());
+            delivered.put(name, new ConcurrentHashMap<>());
+        }
         return sub;
+    }
+
+    private void requireNewSubscription(String name) {
+        if (subStore.get(name).isPresent()) {
+            LOG.warnf("createSubscription failed: subscription already exists name=%s", name);
+            throw GcpException.alreadyExists("Subscription already exists: " + name);
+        }
     }
 
     private StoredSubscription attachedSubscription(String name) {
@@ -1237,34 +1245,37 @@ public class PubSubService {
     public void deleteSubscription(String name) {
         LOG.infof("deleteSubscription name=%s", name);
         requireSubscriptionName(name);
-        Optional<StoredSubscription> existing = subStore.get(name);
-        if (existing.isEmpty()) {
-            LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
-            throw GcpException.notFound("Subscription not found: " + name);
+        synchronized (subscriptionLock(name)) {
+            if (subStore.get(name).isEmpty()) {
+                LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
+                throw GcpException.notFound("Subscription not found: " + name);
+            }
+            iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
+            dropRuntimeState(name);
         }
-        String creationId = existing.get().getCreationId();
-        iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
-        queues.remove(name);
-        delivered.remove(name);
-        pendingPush.remove(name);
-        removeExportState(name, creationId);
         endStreams(name);
     }
 
     public void detachSubscription(String name) {
         LOG.infof("detachSubscription name=%s", name);
         requireSubscriptionName(name);
-        StoredSubscription sub = attachedSubscription(name);
-        if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
-            throw GcpException.notFound("Topic not found: " + sub.getTopic());
+        synchronized (subscriptionLock(name)) {
+            StoredSubscription sub = attachedSubscription(name);
+            if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
+                throw GcpException.notFound("Topic not found: " + sub.getTopic());
+            }
+            sub.setDetached(true);
+            subStore.put(name, sub);
+            dropRuntimeState(name);
         }
-        sub.setDetached(true);
-        subStore.put(name, sub);
+        endStreams(name);
+    }
+
+    private void dropRuntimeState(String name) {
         queues.remove(name);
         delivered.remove(name);
         pendingPush.remove(name);
-        removeExportState(name, sub.getCreationId());
-        endStreams(name);
+        exportStates.remove(name);
     }
 
     // A stream that is woken looks its subscription up again, and ends with the error it gets.
@@ -1272,12 +1283,6 @@ public class PubSubService {
         if (listeners.containsKey(name)) {
             wakeStreams(name);
         }
-    }
-
-    // Only the state of the incarnation that went: a subscription created again under the name meanwhile has its own.
-    private void removeExportState(String name, String creationId) {
-        exportStates.computeIfPresent(name,
-                (key, known) -> Objects.equals(known.creationId(), creationId) ? null : known);
     }
 
     public List<String> listTopicSubscriptions(String topicName) {

@@ -90,11 +90,25 @@ final class SubscriptionRetryPolicy {
         FieldMask.Builder fields = FieldMask.newBuilder();
         protoPaths.stream().filter(path -> path.startsWith(MASK_PATH + "."))
                 .forEach(path -> fields.addPaths(path.substring(MASK_PATH.length() + 1)));
-        RetryPolicy.Builder policy = stored == null ? RetryPolicy.newBuilder() : toProto(stored).toBuilder();
+        // As stored and not as served, or the lowered minimum of a small maximum would stay when the maximum grows.
+        Map<String, Object> current = stored == null ? Map.of() : stored;
+        RetryPolicy.Builder policy = parse(current).toBuilder();
         FieldMaskUtil.merge(fields.build(), requested == null ? RetryPolicy.getDefaultInstance() : parse(requested),
                 policy, new FieldMaskUtil.MergeOptions().setReplaceMessageFields(true));
+        Map<String, Object> left = sent(policy.build());
+        keepUnnamed(MINIMUM_BACKOFF, "minimum_backoff", fields.getPathsList(), current, left);
+        keepUnnamed(MAXIMUM_BACKOFF, "maximum_backoff", fields.getPathsList(), current, left);
         // Pub/Sub does not compare a changed backoff with the one that stays.
-        return withDefaults(sent(policy.build()));
+        return withDefaults(left);
+    }
+
+    // A stored value can be text that is not a duration, which the merge leaves out.
+    private static void keepUnnamed(String name, String protoName, List<String> paths, Map<String, Object> current,
+            Map<String, Object> left) {
+        boolean named = paths.stream().anyMatch(path -> path.equals(protoName) || path.startsWith(protoName + "."));
+        if (!named && current.containsKey(name)) {
+            left.put(name, current.get(name));
+        }
     }
 
     /** Returns the fields that a gRPC retry policy sets, in the stored form. */

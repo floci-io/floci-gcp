@@ -167,11 +167,14 @@ class SubscriptionRetryPolicyTest {
             "20s 100s,    retry_policy.minimum_backoff,                   30s 200s,   30s 100s",
             "20s 100s,    retry_policy.minimum_backoff,                   200s -,     200s 100s",
             "20s 100s,    retry_policy.maximum_backoff,                   - 15s,      20s 15s",
+            "10s 100s,    retry_policy.maximum_backoff,                   - 5s,       10s 5s",
+            "10s 5s,      retry_policy.maximum_backoff,                   - 30s,      10s 30s",
             "20s 100s,    retry_policy.minimum_backoff,                   - -,        10s 100s",
             "20s 100s,    retry_policy.maximum_backoff,                   - -,        20s 600s",
             "1s 5s,       retry_policy.minimum_backoff,                   - -,        5s 5s",
             "20s 100s,    retry_policy.minimum_backoff.seconds,           30s -,      30s 100s",
             "20s 100s,    retry_policy.minimum_backoff.nanos,             30.500s -,  20.500s 100s",
+            "10s 5s,      retry_policy.minimum_backoff.nanos,             30.500s -,  10.500s 5s",
             "20s 100s,    retry_policy.minimum_backoff.seconds,           - -,        0s 100s",
             "20s 100s,    labels retry_policy.minimum_backoff retry_policy.maximum_backoff, 30s 200s, 30s 200s",
             "20s 100s,    retry_policy.minimum_backoff retry_policy,      30s -,      30s 600s",
@@ -185,6 +188,14 @@ class SubscriptionRetryPolicyTest {
         if (request.equals("- -") && !paths.contains("retry_policy")) {
             assertEquals(backoffs(left), SubscriptionRetryPolicy.updated(paths, backoffs(stored), null));
         }
+    }
+
+    @Test
+    void maskOfOneBackoffKeepsAStoredValueThatIsNotADuration() {
+        assertEquals(backoffs("abc 30s"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.maximum_backoff"), backoffs("abc 100s"), backoffs("- 30s")));
+        assertEquals(backoffs("30s abc"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.minimum_backoff.seconds"), backoffs("20s abc"), backoffs("30s -")));
     }
 
     @Test

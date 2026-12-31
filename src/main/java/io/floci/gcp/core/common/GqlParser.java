@@ -35,7 +35,9 @@ public final class GqlParser {
     private static final Pattern ORDER_BLOCK =
             Pattern.compile("(?is)\\bORDER\\s+BY\\b(.*?)(?:\\b(?:LIMIT|OFFSET)\\b|$)");
     private static final Pattern ORDER_PATTERN =
-            Pattern.compile("(?i)`?([\\w.]+)`?(?:\\s+(ASC|DESC))?");
+            Pattern.compile("(?i)(?:`([^`]+)`|([\\w$.]+))(?:\\s+(ASC|DESC))?");
+    private static final Pattern QUOTED =
+            Pattern.compile("'[^']*'|\"[^\"]*\"|`[^`]*`");
     private static final Pattern CONDITION_PATTERN =
             Pattern.compile("(`?\\w+`?)\\s*(=|!=|<|<=|>|>=)\\s*(@\\w+|'[^']*'|\"[^\"]*\"|true|false|null|-?\\d+(?:\\.\\d+)?)");
 
@@ -43,6 +45,8 @@ public final class GqlParser {
 
     public static Query toStructuredQuery(GqlQuery gql) {
         String qs = gql.getQueryString();
+        // Quoted text can hold the words that start a clause, so the clauses are looked up with it blanked out.
+        String unquoted = QUOTED.matcher(qs).replaceAll(quoted -> "'".repeat(quoted.end() - quoted.start()));
         Query.Builder query = Query.newBuilder();
 
         Matcher fromMatcher = FROM_PATTERN.matcher(qs);
@@ -50,26 +54,26 @@ public final class GqlParser {
             query.addKind(KindExpression.newBuilder().setName(fromMatcher.group(1)).build());
         }
 
-        Matcher limitMatcher = LIMIT_PATTERN.matcher(qs);
+        Matcher limitMatcher = LIMIT_PATTERN.matcher(unquoted);
         if (limitMatcher.find()) {
             query.setLimit(Int32Value.of(Integer.parseInt(limitMatcher.group(1))));
         }
 
-        Matcher offsetMatcher = OFFSET_PATTERN.matcher(qs);
+        Matcher offsetMatcher = OFFSET_PATTERN.matcher(unquoted);
         if (offsetMatcher.find()) {
             query.setOffset(Integer.parseInt(offsetMatcher.group(1)));
         }
 
-        Matcher orderMatcher = ORDER_BLOCK.matcher(qs);
+        Matcher orderMatcher = ORDER_BLOCK.matcher(unquoted);
         if (orderMatcher.find()) {
-            for (String order : orderMatcher.group(1).split(",", -1)) {
+            for (String order : qs.substring(orderMatcher.start(1), orderMatcher.end(1)).split(",", -1)) {
                 query.addOrder(parseOrder(order.trim()));
             }
         }
 
-        Matcher whereMatcher = WHERE_BLOCK.matcher(qs);
+        Matcher whereMatcher = WHERE_BLOCK.matcher(unquoted);
         if (whereMatcher.find()) {
-            String whereClause = whereMatcher.group(1).trim();
+            String whereClause = qs.substring(whereMatcher.start(1), whereMatcher.end(1)).trim();
             Filter filter = parseWhereClause(whereClause, gql.getNamedBindingsMap(),
                     gql.getPositionalBindingsList());
             if (filter != null) {
@@ -86,8 +90,8 @@ public final class GqlParser {
             throw GcpException.invalidArgument("Invalid ORDER BY in GQL query: " + order);
         }
         return PropertyOrder.newBuilder()
-                .setProperty(PropertyReference.newBuilder().setName(m.group(1)))
-                .setDirection("DESC".equalsIgnoreCase(m.group(2))
+                .setProperty(PropertyReference.newBuilder().setName(m.group(1) != null ? m.group(1) : m.group(2)))
+                .setDirection("DESC".equalsIgnoreCase(m.group(3))
                         ? PropertyOrder.Direction.DESCENDING : PropertyOrder.Direction.ASCENDING)
                 .build();
     }

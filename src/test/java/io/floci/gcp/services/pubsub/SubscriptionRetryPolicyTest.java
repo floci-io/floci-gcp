@@ -228,6 +228,10 @@ class SubscriptionRetryPolicyTest {
             "20s 100s,    retry_policy.minimum_backoff.nanos,             30.500s -,  20.500s 100s",
             "10s 5s,      retry_policy.minimum_backoff.nanos,             30.500s -,  10.500s 5s",
             "20s 100s,    retry_policy.minimum_backoff.seconds,           - -,        0s 100s",
+            "20s 100s,    retry_policy.maximum_backoff.seconds,           - 300.500s, 20s 300s",
+            "20s 100s,    retry_policy.minimum_backoff.seconds retry_policy.minimum_backoff.nanos, 30.500s -, 30.500s 100s",
+            "-,           retry_policy.minimum_backoff.seconds,           - -,        10s 600s",
+            "-,           retry_policy.minimum_backoff.nanos,             30.500s -,  0.500s 600s",
             "20s 100s,    labels retry_policy.minimum_backoff retry_policy.maximum_backoff, 30s 200s, 30s 200s",
             "20s 100s,    retry_policy.minimum_backoff retry_policy,      30s -,      30s 600s",
             "-,           retry_policy.minimum_backoff,                   30s -,      30s 600s",
@@ -248,6 +252,17 @@ class SubscriptionRetryPolicyTest {
                 List.of("retry_policy.maximum_backoff"), backoffs("abc 100s"), backoffs("- 30s")));
         assertEquals(backoffs("30s abc"), SubscriptionRetryPolicy.updated(
                 List.of("retry_policy.minimum_backoff.seconds"), backoffs("20s abc"), backoffs("30s -")));
+    }
+
+    @Test
+    void maskOfABackoffReplacesAStoredValueThatIsNotADuration() {
+        for (String mask : List.of("minimum_backoff", "minimum_backoff.seconds", "minimum_backoff.nanos")) {
+            List<String> paths = List.of("retry_policy." + mask);
+
+            assertEquals(backoffs("10s 100s"), SubscriptionRetryPolicy.updated(paths, backoffs("abc 100s"), null));
+        }
+        assertEquals(backoffs("30s 100s"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.minimum_backoff.seconds"), backoffs("abc 100s"), backoffs("30.500s -")));
     }
 
     @Test

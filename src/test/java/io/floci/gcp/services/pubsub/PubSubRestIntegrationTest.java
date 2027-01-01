@@ -251,8 +251,11 @@ class PubSubRestIntegrationTest {
         given().contentType("application/json")
                 .body("{\"topic\": {\"kmsKeyName\": \"" + key + "2\"}, \"updateMask\": \"kmsKeyName\"}")
                 .when().patch(base + "/topics/topic").then().statusCode(200).body("kmsKeyName", equalTo(key + "2"));
-        given().contentType("application/json").body("{\"topic\": {}, \"updateMask\": \"kmsKeyName\"}")
+        given().contentType("application/json")
+                .body("{\"topic\": {\"kmsKeyName\": \"\"}, \"updateMask\": \"kmsKeyName\"}")
                 .when().patch(base + "/topics/topic").then().statusCode(200).body("$", not(hasKey("kmsKeyName")));
+        given().contentType("application/json").body("{\"kmsKeyName\": \"\"}")
+                .when().put(base + "/topics/plain").then().statusCode(200).body("$", not(hasKey("kmsKeyName")));
     }
 
     // The texts of real Pub/Sub.

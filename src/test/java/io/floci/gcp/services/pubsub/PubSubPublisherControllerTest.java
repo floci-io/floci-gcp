@@ -239,7 +239,7 @@ class PubSubPublisherControllerTest {
         assertEquals(KEY, get.only().getKmsKeyName());
 
         Topic other = Topic.newBuilder().setName(TOPIC).setKmsKeyName(KEY + "2").build();
-        assertEquals(KEY, updateTopic(other, "labels").getKmsKeyName());
+        assertEquals(KEY, updateTopic(other.toBuilder().setKmsKeyName("key").build(), "labels").getKmsKeyName());
         assertEquals(KEY + "2", updateTopic(other, "kms_key_name").getKmsKeyName());
         assertEquals("", updateTopic(Topic.newBuilder().setName(TOPIC).build(), "kms_key_name").getKmsKeyName());
         assertNull(service.getTopic(TOPIC).getKmsKeyName());

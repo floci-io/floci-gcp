@@ -26,12 +26,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -154,25 +156,38 @@ public class ComputeGuestImages {
         imageCache.ensureImageExists(base);
         LOG.infof("Building Compute guest image %s from %s; this happens once and takes a few minutes", tag, base);
         DockerClient docker = lifecycleManager.getStreamingDockerClient();
-        // Not through runDockerApi: its timeout is for single API calls, not for a build.
-        docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
-                .withTags(Set.of(tag))
-                .withBuildArg("BASE", base)
-                // Without the namespace label: containers inherit an image's labels, and every namespace shares it.
-                .withLabels(FlociLabels.defaultLabels(ContainerStorageHelper.CLOUD, null))
-                // So that removing the image fetches current packages.
-                .withNoCache(true)
-                .withForcerm(true)
-                .exec(new BuildImageResultCallback() {
-                    @Override
-                    public void onNext(BuildResponseItem item) {
-                        if (item.getStream() != null) {
-                            LOG.debug(item.getStream().stripTrailing());
+        // The end of the build's output says why it failed, which the daemon's error does not.
+        Deque<String> tail = new ConcurrentLinkedDeque<>();
+        try {
+            // Not through runDockerApi: its timeout is for single API calls, not for a build.
+            docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
+                    .withTags(Set.of(tag))
+                    .withBuildArg("BASE", base)
+                    // Without the namespace label: containers inherit an image's labels, and every namespace shares it.
+                    .withLabels(FlociLabels.defaultLabels(ContainerStorageHelper.CLOUD, null))
+                    // So that removing the image fetches current packages.
+                    .withNoCache(true)
+                    .withForcerm(true)
+                    .exec(new BuildImageResultCallback() {
+                        @Override
+                        public void onNext(BuildResponseItem item) {
+                            if (item.getStream() != null) {
+                                LOG.debug(item.getStream().stripTrailing());
+                                tail.add(item.getStream());
+                                if (tail.size() > 20) {
+                                    tail.poll();
+                                }
+                            }
+                            super.onNext(item);
                         }
-                        super.onNext(item);
-                    }
-                })
-                .awaitImageId(BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                    })
+                    .awaitImageId(BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        } catch (RuntimeException e) {
+            // Docker colors a step's stderr, which would put escape codes in the log.
+            LOG.warnf("Last output of the failed build of %s:%n%s", tag,
+                    String.join("", tail).replaceAll("\u001B\\[[0-9;]*m", "").stripTrailing());
+            throw e;
+        }
         LOG.infof("Built Compute guest image %s", tag);
     }
 

@@ -1,17 +1,19 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.InitializationHooksRunner;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.ServiceRegistry;
-import io.floci.gcp.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.gcp.lifecycle.startup.StartupSeeder;
 import io.quarkus.vertx.http.HttpServerStart;
 import io.vertx.core.http.HttpServerConfig;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
@@ -69,7 +71,8 @@ class HealthStartupGatingTest {
 
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(
                 storage, services, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
             Future<?> startup = executor.submit(() -> lifecycle.onStart(null));
@@ -102,7 +105,8 @@ class HealthStartupGatingTest {
 
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(
                 storage, services, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         assertThrows(IllegalStateException.class, () -> lifecycle.onStart(null));
 
@@ -130,7 +134,8 @@ class HealthStartupGatingTest {
 
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(
                 storage, services, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         assertThrows(IllegalStateException.class, () -> lifecycle.onStart(null));
 
@@ -171,7 +176,8 @@ class HealthStartupGatingTest {
 
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(
                 storage, services, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         CountDownLatch seedingEntered = new CountDownLatch(1);
         CountDownLatch releaseSeeding = new CountDownLatch(1);
@@ -216,7 +222,8 @@ class HealthStartupGatingTest {
 
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(
                 storage, services, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         lifecycle.onStart(null);
 
@@ -270,5 +277,12 @@ class HealthStartupGatingTest {
         HttpServerConfig serverConfig = mock(HttpServerConfig.class);
         when(serverConfig.getTcpPort()).thenReturn(port);
         return new HttpServerStart(serverConfig);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Instance<T> noBeans() {
+        Instance<T> beans = mock(Instance.class);
+        when(beans.iterator()).thenAnswer(ignored -> Collections.emptyIterator());
+        return beans;
     }
 }

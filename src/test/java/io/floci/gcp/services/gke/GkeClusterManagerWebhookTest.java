@@ -2,10 +2,10 @@ package io.floci.gcp.services.gke;
 
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.PortAllocator;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
-import io.floci.gcp.core.common.docker.PortAllocator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

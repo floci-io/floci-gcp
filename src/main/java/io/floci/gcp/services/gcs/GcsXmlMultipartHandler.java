@@ -1,10 +1,9 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.xml.XmlBuilder;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.RequestBaseUrl;
-import io.floci.gcp.core.common.XmlBuilder;
-import io.floci.gcp.core.common.XmlParser;
 import io.floci.gcp.services.gcs.model.GcsMultipartUpload;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
 import io.floci.gcp.services.iam.GcsIamAuthorizationService;
@@ -87,7 +86,7 @@ public class GcsXmlMultipartHandler {
             case "POST" -> xmlAuthorization.call(authorization, () -> authorizationService.authorizeMultipartCompletion(
                     authorization, bucket, object, requireOverwritePermission -> {
                 rejectUnsupportedHeaders(headers);
-                List<Map<String, String>> requested = XmlParser.parseRecords(new String(bytes == null ? new byte[0] : bytes, StandardCharsets.UTF_8), "CompleteMultipartUpload", "Part");
+                List<Map<String, String>> requested = GcsXmlRecords.parse(new String(bytes == null ? new byte[0] : bytes, StandardCharsets.UTF_8), "CompleteMultipartUpload", "Part");
                 String base = RequestBaseUrl.resolve(uri, headers, config.baseUrl(), config.port());
                 GcsObjectMeta meta = service.complete(
                         bucket, object, id, requested, base, requireOverwritePermission);

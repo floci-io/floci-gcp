@@ -1,17 +1,18 @@
 package io.floci.gcp.lifecycle;
 
 import io.floci.core.lifecycle.InitializationHook;
+import io.floci.core.lifecycle.InitializationHooksRunner;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.tls.TlsConfigSource;
 import io.floci.gcp.core.tls.TlsProxyServer;
-import io.floci.gcp.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.gcp.lifecycle.startup.StartupSeeder;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,7 +53,8 @@ class EmulatorLifecyclePortTest {
         StartupSeeder seeder = mock(StartupSeeder.class);
         doThrow(new IllegalStateException("Invalid startup file")).when(seeder).seed();
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(storage, null, config, hooks, state,
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         assertThrows(IllegalStateException.class, () -> lifecycle.onStart(null));
 
@@ -77,7 +79,8 @@ class EmulatorLifecyclePortTest {
         doThrow(failure).when(seeder).seed();
         EmulatorLifecycle lifecycle = new EmulatorLifecycle(mock(StorageFactory.class), null, config,
                 mock(InitializationHooksRunner.class), new InitLifecycleState(),
-                mock(PersistentPathValidator.class), null, null, seeder);
+                mock(PersistentPathValidator.class), noBeans(), noBeans(), noBeans(), noBeans(),
+                noBeans(), null, seeder);
 
         List<Throwable> logged = new CopyOnWriteArrayList<>();
         Handler capture = new Handler() {
@@ -113,7 +116,8 @@ class EmulatorLifecyclePortTest {
         when(config.port()).thenReturn(publicPort);
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        return new EmulatorLifecycle(null, null, config, null, null, null, null, null, null);
+        return new EmulatorLifecycle(null, null, config, null, null, null, null, null, null, null, null, null,
+                null);
     }
 
     @Test
@@ -162,7 +166,8 @@ class EmulatorLifecyclePortTest {
 
         AtomicBoolean aborted = new AtomicBoolean(false);
         EmulatorLifecycle lifecycle =
-                new EmulatorLifecycle(null, null, config, null, null, null, null, proxyInstance, null) {
+                new EmulatorLifecycle(null, null, config, null, null, null, null, null, null, null, null,
+                        proxyInstance, null) {
                     @Override
                     void abortStartup() {
                         aborted.set(true);
@@ -178,5 +183,12 @@ class EmulatorLifecyclePortTest {
     @Test
     void withoutTlsStartupNeverWaitsOnTheProxy() {
         assertTrue(lifecycleWith(false, 4588).awaitPublicPortIfProxied());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Instance<T> noBeans() {
+        Instance<T> beans = mock(Instance.class);
+        when(beans.iterator()).thenAnswer(ignored -> Collections.emptyIterator());
+        return beans;
     }
 }

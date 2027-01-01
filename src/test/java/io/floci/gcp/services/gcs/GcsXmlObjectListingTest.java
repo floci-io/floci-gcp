@@ -1,10 +1,15 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.xml.XmlParser;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.gcs.model.GcsBucket;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GcsXmlObjectListingTest {
 
@@ -29,5 +34,19 @@ class GcsXmlObjectListingTest {
             assertEquals(400, error.getHttpStatus(), bad);
             assertEquals("Invalid page token.", error.getMessage(), bad);
         }
+    }
+
+    /** An XML parser reads a carriage return that is written as is back as a line feed. */
+    @Test
+    void aCarriageReturnInTheEchoedPrefixReadsBackUnchanged() {
+        GcsBucket bucket = new GcsBucket();
+        bucket.setName("bucket");
+        GcsXmlObjectListing.Query query =
+                new GcsXmlObjectListing.Query("a\rb", null, null, null, "2", null, null, null);
+
+        String xml = (String) GcsXmlObjectListing.respond(bucket, List.of(), query).getEntity();
+
+        assertTrue(xml.contains("<Prefix>a&#13;b</Prefix>"), xml);
+        assertEquals("a\rb", XmlParser.extractFirst(xml, "Prefix", null));
     }
 }

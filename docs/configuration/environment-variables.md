@@ -236,6 +236,10 @@ Control the shell environment used to run initialization hook scripts.
 | `FLOCI_GCP_INIT_HOOKS_TIMEOUT_SECONDS` | `30` | Max time a single hook may run before it is killed |
 | `FLOCI_GCP_INIT_HOOKS_SHUTDOWN_GRACE_PERIOD_SECONDS` | `2` | Grace period given to hook processes on shutdown |
 
+On Windows, where there is no `/bin/sh`, `.sh` scripts are skipped with a warning naming the file, unless
+`FLOCI_GCP_INIT_HOOKS_SHELL_EXECUTABLE` points at a shell such as Git Bash. `.ps1`, `.cmd` and `.bat` scripts run there, and `.py`
+scripts run with `python` instead of `python3`.
+
 ---
 
 ## Docker Daemon

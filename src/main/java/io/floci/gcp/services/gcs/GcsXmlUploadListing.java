@@ -1,7 +1,7 @@
 package io.floci.gcp.services.gcs;
 
+import io.floci.core.xml.XmlBuilder;
 import io.floci.gcp.core.common.GcpException;
-import io.floci.gcp.core.common.XmlBuilder;
 import io.floci.gcp.services.gcs.model.GcsMultipartUpload;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;

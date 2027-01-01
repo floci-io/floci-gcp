@@ -73,7 +73,7 @@ floci-gcp follows a layered design:
 - `RequestContext`: `@RequestScoped` holder for the current project ID
 - `GcpResourceNames`: utilities for parsing and building GCP resource name strings
 - `EmulatorLifecycle`
-- `XmlBuilder` + `XmlParser`: used by GCS (REST XML)
+- `XmlBuilder` + `XmlParser`: used by GCS (REST XML), from floci-core (`io.floci.core.xml`)
 
 ---
 
@@ -114,7 +114,6 @@ request that replaces one deletes it with the tests that floci-core already has.
 - `io.floci.gcp.core.common.docker`
 - `io.floci.gcp.core.storage`
 - `io.floci.gcp.lifecycle`
-- `io.floci.gcp.lifecycle.inithook`
 - `io.floci.gcp.services.<service>`
 
 Typical service structure:

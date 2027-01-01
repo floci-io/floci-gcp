@@ -450,9 +450,8 @@ not settle (the check order, the message of a schema mismatch, a push endpoint n
 
 ## Cloud Storage Subscriptions
 
-A subscription keeps its `cloud_storage_config`, and the config is checked with the rules of Pub/Sub, over gRPC and REST.
-floci-gcp does **not** write messages to the bucket yet. Until then a message published to a Cloud Storage
-subscription is queued for pull.
+A subscription with a `cloud_storage_config` writes its messages to files in the bucket. The config is checked with the
+rules of Pub/Sub, over gRPC and REST.
 
 - The bucket has to exist. A missing one is `PERMISSION_DENIED`, as in Pub/Sub. A `gs://` in front of the name is
   dropped.
@@ -471,15 +470,38 @@ subscription is queued for pull.
 - Every update and `ModifyPushConfig` check the config again, whatever the mask names. Once the bucket is deleted they
   are `FAILED_PRECONDITION`, until an update sets another bucket or removes the config.
 
-`state` is output only. It is `ACTIVE`, or `PERMISSION_DENIED` when the Cloud Storage service is disabled
-(`floci-gcp.services.gcs.enabled=false`). The bucket is not looked up then, and the subscription's own `state` is
-`RESOURCE_ERROR`.
+A file is written once `max_duration` has passed since its first message was published, or earlier when it reaches
+`max_messages` or `max_bytes`. `max_bytes` counts the whole file. A change of the config, a detach and a delete write the
+open file at once, with the old config.
+
+- The object name is `filename_prefix`, the publish time of the first message in UTC, `_`, 6 random hex digits and
+  `filename_suffix`.
+- A text file has the data of each message and a line break. Attributes are not in it.
+- An Avro file has a block for each message, with the schema that Pub/Sub uses. With `write_metadata` a record also has
+  the subscription ID, the message ID, the publish time and the attributes. An ordering key is the attribute
+  `ordering_key`.
+- With `use_topic_schema` the messages of each schema revision get their own file. A message that was published without a
+  schema gets the format without one.
+
+`Pull`, `StreamingPull` and `ModifyAckDeadline` are `FAILED_PRECONDITION` on such a subscription.
+
+A file that cannot be written is tried again after a backoff of at most one minute, or the one of the `retry_policy` when
+it is longer. With a `dead_letter_policy` its messages go to the dead-letter topic after the most attempts. Messages that
+wait for a file are in memory only, like all queued messages.
+
+`state` is output only. It is `ACTIVE`, `NOT_FOUND` after a file failed because the bucket is gone, or
+`PERMISSION_DENIED` when the Cloud Storage service is disabled (`floci-gcp.services.gcs.enabled=false`). In the last case
+the bucket is not looked up, and the messages stay in the queue. The subscription's own `state` is `RESOURCE_ERROR`
+unless this one is `ACTIVE`.
 
 These differences from Pub/Sub remain:
 
 - Pub/Sub refuses a bucket that its service agent cannot write to, and a service account that does not exist.
   floci-gcp does not check either.
 - The permission `storage.objects.create` of the caller is not checked, also with IAM enforcement.
+- Pub/Sub can spread messages over several files that are open at the same time. floci-gcp has one open file for each
+  format.
+- A message whose schema revision was deleted before its file is written cannot be written. Pub/Sub still writes it.
 
 ## Resource Names
 

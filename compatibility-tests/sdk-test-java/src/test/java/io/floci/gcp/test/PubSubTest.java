@@ -23,6 +23,7 @@ import com.google.cloud.pubsub.v1.TopicAdminClient;
 import com.google.cloud.pubsub.v1.TopicAdminSettings;
 import com.google.cloud.pubsub.v1.stub.GrpcSubscriberStub;
 import com.google.cloud.pubsub.v1.stub.SubscriberStubSettings;
+import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BucketInfo;
 import com.google.cloud.storage.Storage;
 import com.google.iam.v1.Binding;
@@ -71,6 +72,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -1993,6 +1995,58 @@ class PubSubTest {
                 storage.delete(bucket);
             }
         }
+    }
+
+    @Test
+    @Order(49)
+    void cloudStorageSubscriptionWritesItsMessagesToFiles() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("files-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("files-sub"));
+        String bucket = TestFixtures.uniqueName("files-bucket");
+        try (Storage storage = TestFixtures.storageClient()) {
+            try {
+                topicAdminClient.createTopic(topicName);
+                storage.create(BucketInfo.of(bucket));
+                subscriptionAdminClient.createSubscription(Subscription.newBuilder()
+                        .setName(subName.toString()).setTopic(topicName.toString())
+                        .setCloudStorageConfig(CloudStorageConfig.newBuilder().setBucket(bucket)
+                                .setFilenamePrefix("text/").setFilenameSuffix(".txt")).build());
+                publishOne(topicName, "one");
+                publishOne(topicName, "two");
+                assertThatThrownBy(() -> subscriptionAdminClient.pull(subName, 1))
+                        .isInstanceOf(FailedPreconditionException.class)
+                        .hasMessageContaining("This method is not supported for this subscription type.");
+
+                // A change of the config writes the open file, so the test need not wait a minute for it.
+                subscriptionAdminClient.updateSubscription(Subscription.newBuilder().setName(subName.toString())
+                        .setCloudStorageConfig(CloudStorageConfig.newBuilder().setBucket(bucket)
+                                .setFilenamePrefix("avro/").setAvroConfig(CloudStorageConfig.AvroConfig.newBuilder()
+                                        .setWriteMetadata(true))).build(),
+                        FieldMask.newBuilder().addPaths("cloud_storage_config").build());
+                Blob text = onlyBlob(storage, bucket, "text/");
+                assertThat(text.getName())
+                        .matches("text/\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\+00:00_[0-9a-f]{6}\\.txt");
+                assertThat(text.getContentType()).isEqualTo("application/octet-stream");
+                assertThat(new String(text.getContent(), StandardCharsets.UTF_8)).isEqualTo("one\ntwo\n");
+
+                publishOne(topicName, "three");
+                subscriptionAdminClient.deleteSubscription(subName);
+                assertThat(new String(onlyBlob(storage, bucket, "avro/").getContent(), StandardCharsets.ISO_8859_1))
+                        .startsWith("Obj\u0001").contains("\"PubsubMessageWithMetadata\"")
+                        .contains(subName.getSubscription()).contains("three");
+            } finally {
+                deleteQuietly(subName, topicName);
+                storage.list(bucket).iterateAll().forEach(blob -> storage.delete(blob.getBlobId()));
+                storage.delete(bucket);
+            }
+        }
+    }
+
+    private static Blob onlyBlob(Storage storage, String bucket, String prefix) {
+        List<Blob> blobs = new ArrayList<>();
+        storage.list(bucket, Storage.BlobListOption.prefix(prefix)).iterateAll().forEach(blobs::add);
+        assertThat(blobs).hasSize(1);
+        return blobs.getFirst();
     }
 
     private static void assertThatStreamEndsAfter(Consumer<ProjectSubscriptionName> change,

@@ -2,6 +2,7 @@ package io.floci.gcp.services.bigquery;
 
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.ReachableUri;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -9,7 +10,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -189,31 +189,17 @@ public class DuckClient {
         return body;
     }
 
-    /** Resolves a host name to an address; {@link InetAddress#getByName} outside tests. */
-    interface HostResolver {
-        InetAddress resolve(String host) throws UnknownHostException;
-    }
-
     /**
-     * The URI for {@code path} on floci-duck. {@link URI} leaves the host empty for a name with an
-     * underscore, such as Docker Compose's {@code <service>.<project>_default}, and {@link HttpClient}
-     * refuses such a URI, so that name is resolved here and the request goes to its address.
+     * The URI for {@code path} on floci-duck, also at a host such as Docker Compose's
+     * {@code <service>.<project>_default}.
      */
-    static URI requestUri(String baseUrl, String path, HostResolver resolver) {
+    static URI requestUri(String baseUrl, String path, ReachableUri.HostResolver resolver) {
         URI uri = URI.create(baseUrl + path);
-        if (uri.getHost() != null || uri.getRawAuthority() == null) {
-            return uri;
-        }
-        String authority = uri.getRawAuthority();
-        int colon = authority.lastIndexOf(':');
-        String host = colon < 0 ? authority : authority.substring(0, colon);
         try {
-            int port = colon < 0 ? -1 : Integer.parseInt(authority.substring(colon + 1));
-            InetAddress address = resolver.resolve(host);
-            return new URI(uri.getScheme(), null, address.getHostAddress(), port, uri.getPath(), uri.getQuery(), null);
-        } catch (UnknownHostException | URISyntaxException | NumberFormatException e) {
+            return ReachableUri.of(uri, resolver);
+        } catch (UnknownHostException | IllegalArgumentException e) {
             throw GcpException.internal("The BigQuery SQL engine (floci-duck) is unreachable: cannot resolve "
-                    + authority + ": " + e.getMessage());
+                    + uri.getRawAuthority() + ": " + e.getMessage());
         }
     }
 

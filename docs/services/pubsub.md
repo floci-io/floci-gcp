@@ -345,6 +345,8 @@ subscriptionAdminClient.createSubscription(
 ```
 
 The endpoint must be an `http` or `https` URL. Anything else is `INVALID_ARGUMENT`. Pub/Sub itself takes `https` only.
+The host may contain an underscore, as a Docker Compose service name can. The `Host` header of such a push has the
+address of the host instead of its name.
 
 Messages are delivered as HTTP POST requests to the configured endpoint. Any response other than
 102, 200, 201, 202 or 204, and a request not answered within the subscription's ack deadline

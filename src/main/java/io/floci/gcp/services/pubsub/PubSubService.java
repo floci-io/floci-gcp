@@ -16,6 +16,7 @@ import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
+import io.floci.gcp.core.common.ReachableUri;
 import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
@@ -38,6 +39,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -1484,7 +1486,8 @@ public class PubSubService {
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
         try {
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
-                    .uri(PushEndpoint.requestUri(subscription.getPushEndpoint()))
+                    .uri(ReachableUri.of(
+                            PushEndpoint.requestUri(subscription.getPushEndpoint()), InetAddress::getByName))
                     .timeout(pushRequestTimeout(subscription));
             if (PushWrapper.isUnwrapped(subscription.getPushWrapper())) {
                 addUnwrappedMessage(requestBuilder, subscription, message);

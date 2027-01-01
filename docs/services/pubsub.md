@@ -363,7 +363,8 @@ is an RS256 JWT with `iss` `https://accounts.google.com`, `aud` from `oidc_token
 endpoint when unset), `email` set to `oidc_token.service_account_email` with `email_verified` true, and
 `sub` and `azp` set to the account's numeric unique ID; it expires after one hour. For an account floci IAM
 does not know, the ID is derived from the email, so it is the same on every token. The service account does not have to exist in floci
-IAM, and IAM enforcement does not apply. The token is signed with a key of floci's own; floci does not
+IAM, and IAM enforcement does not apply. A token with an audience but without an account, and a token on a
+subscription without a push endpoint, are `INVALID_ARGUMENT`. The token is signed with a key of floci's own; floci does not
 publish its public key, so a receiver has to skip signature verification locally.
 floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
 rejects restricted callers configuring OIDC targets in enforce mode.

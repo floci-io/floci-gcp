@@ -12,6 +12,7 @@ import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PullRequest;
+import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
@@ -166,6 +167,7 @@ public class PubSubRestController {
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
         Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(body, "");
+        PubSubService.PushOidcToken pushOidcToken = pushOidcToken(body, "push_config");
         service.requireNamesOfNewSubscription(name, topic);
         ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
@@ -181,7 +183,7 @@ public class PubSubRestController {
                 messageRetention,
                 stringValue(body, "filter"),
                 pushEndpoint(body),
-                pushOidcToken(body),
+                pushOidcToken,
                 pushAttributes(body, "push_config"),
                 pushWrapper(body, "push_config"),
                 bigQueryConfig(body, "bigquery_config"),
@@ -226,6 +228,7 @@ public class PubSubRestController {
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
         Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(subscriptionBody, "subscription");
+        PubSubService.PushOidcToken pushOidcToken = pushOidcToken(subscriptionBody, "subscription.push_config");
         service.requireSubscriptionName(subscriptionName(project, subscriptionId));
         ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
@@ -239,7 +242,7 @@ public class PubSubRestController {
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
                 stringValue(subscriptionBody, "filter"),
                 pushEndpoint(subscriptionBody),
-                pushOidcToken(subscriptionBody),
+                pushOidcToken,
                 pushAttributes,
                 pushWrapper(subscriptionBody, "subscription.push_config"),
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
@@ -323,8 +326,9 @@ public class PubSubRestController {
         if (endpoint == null && value(body, "pushConfig") instanceof Map<?, ?>) {
             endpoint = "";
         }
-        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body),
-                pushAttributes(body, "push_config"), pushWrapper(body, "push_config"));
+        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint,
+                pushOidcToken(body, "push_config"), pushAttributes(body, "push_config"),
+                pushWrapper(body, "push_config"));
         return Response.ok(Map.of()).build();
     }
 
@@ -746,11 +750,25 @@ public class PubSubRestController {
         }
     }
 
-    private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body) {
+    private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body, String pushConfigPath) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
-        Map<String, Object> oidcToken = pushConfig == null ? null : objectMap(pushConfig, "oidcToken");
-        return oidcToken == null ? null : new PubSubService.PushOidcToken(
-                stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
+        Object raw = pushConfig == null ? null : pushConfig.get("oidcToken");
+        if (raw == null) {
+            return null;
+        }
+        String path = pushConfigPath + ".oidc_token";
+        Map<?, ?> token = RestMessage.fields(raw, "oidcToken", pushConfigPath,
+                PushConfig.getDescriptor().findFieldByName("oidc_token"));
+        for (Map.Entry<?, ?> entry : token.entrySet()) {
+            switch (String.valueOf(entry.getKey())) {
+                case "serviceAccountEmail" -> BigQueryExportConfig.requireString(
+                        entry.getValue(), path, "serviceAccountEmail", "service_account_email");
+                case "audience" -> BigQueryExportConfig.requireString(entry.getValue(), path, "audience", "audience");
+                default -> throw RestMessage.unknownName(entry.getKey(), path);
+            }
+        }
+        return PubSubService.PushOidcToken.of(
+                (String) token.get("serviceAccountEmail"), (String) token.get("audience"));
     }
 
     // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.

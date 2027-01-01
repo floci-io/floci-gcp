@@ -4,6 +4,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -3519,8 +3521,7 @@ class PubSubRestIntegrationTest {
         given().contentType("application/json").body("{}")
                 .when().put("/v1/projects/pubsub-rest-oidc-create/topics/topic").then().statusCode(200);
 
-        for (String token : List.of("{\"audience\": \"https://aud.test\"}",
-                "{\"serviceAccountEmail\": \"\"}", "{\"serviceAccountEmail\": \"  \"}")) {
+        for (String token : List.of("{\"audience\": \"https://aud.test\"}", "{\"serviceAccountEmail\": \"  \"}")) {
             given().contentType("application/json")
                     .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/topic\", \"pushConfig\": "
                             + "{\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"oidcToken\": " + token + "}}")
@@ -3528,6 +3529,43 @@ class PubSubRestIntegrationTest {
                     .then().statusCode(400);
         }
         given().when().get("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/topic\", \"pushConfig\": "
+                        + "{\"pushEndpoint\": \"http://127.0.0.1:1/hook\","
+                        + " \"oidcToken\": {\"serviceAccountEmail\": \"\"}}}")
+                .when().put("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub")
+                .then().statusCode(200).body("pushConfig", not(hasKey("oidcToken")));
+    }
+
+    // What real Pub/Sub answers.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"abc\"                      | Invalid value at 'PATH.oidc_token' (type.googleapis.com/google.pubsub.v1"
+                    + ".PushConfig.OidcToken), \"abc\"",
+            "[]                         | Invalid JSON payload received. Unknown name \"oidcToken\" at 'PATH': Proto field"
+                    + " is not repeating, cannot start list.",
+            "{\"bogus\": 1}             | Invalid JSON payload received. Unknown name \"bogus\" at 'PATH.oidc_token':"
+                    + " Cannot find field.",
+            "{\"serviceAccountEmail\": 5} | Invalid value at 'PATH.oidc_token.service_account_email' (TYPE_STRING), 5",
+            "{\"audience\": true}       | Invalid value at 'PATH.oidc_token.audience' (TYPE_STRING), true"})
+    void malformedOidcTokenIsRefusedBeforeTheOtherChecksOverRest(String token, String message) {
+        String base = "/v1/projects/pubsub-rest-oidc-malformed";
+        String topic = "projects/pubsub-rest-oidc-malformed/topics/topic";
+        given().when().put("/v1/" + topic);
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/pull");
+        String pushConfig = "\"pushConfig\": {\"oidcToken\": " + token + "}";
+        String rest = "\"labels\": {\"BAD\": \"x\"}, " + pushConfig;
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\", " + rest + "}")
+                .when().put(base + "/subscriptions/refused").then().statusCode(400)
+                .body("error.message", equalTo(message.replace("PATH", "push_config")));
+        patchSubscription(base + "/subscriptions/pull", "{" + rest + "}", "labels",
+                400, "error.message", message.replace("PATH", "subscription.push_config"));
+        given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                .when().post(base + "/subscriptions/pull:modifyPushConfig").then().statusCode(400)
+                .body("error.message", equalTo(message.replace("PATH", "push_config")));
     }
 
     @Test
@@ -3536,13 +3574,14 @@ class PubSubRestIntegrationTest {
 
         patchOidcSubscription("{\"pushEndpoint\": \"http://127.0.0.1:1/other\", "
                 + "\"oidcToken\": {\"audience\": \"https://new.test\"}}", "pushConfig", 400);
-        patchOidcSubscription("{\"oidcToken\": {\"serviceAccountEmail\": \"\"}}",
+        patchOidcSubscription("{\"oidcToken\": {\"audience\": \"https://new.test\"}}",
                 "pushConfig.oidcToken", 400);
         patchOidcSubscription("{\"oidcToken\": {\"serviceAccountEmail\": \"\"}}",
                 "pushConfig.oidcToken.serviceAccountEmail", 400);
 
         assertOidcSubscriptionIntact();
     }
+
     @Test
     void malformedIntegerInARequestBodyIsRefusedWithItsProtoPath() {
         String project = "pubsub-bad-integers";

@@ -637,11 +637,11 @@ public class PubSubService {
             throw PubSubResourceName.notFound(topicName);
         }
         PushEndpoint.requireValid(pushEndpoint);
+        PushOidcToken.requireValid(pushOidcToken, pushEndpoint);
         int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
         BigQueryConfig.State exportState = exportConfig == null ? null
                 : checkExportConfig(name, exportConfig, pushEndpoint);
         SubscriptionFilter.validate(filter);
-        requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setTopicCreationId(topic.getCreationId());
@@ -1038,7 +1038,7 @@ public class PubSubService {
             String version = PushAttributes.version(attributes);
             PushEndpoint.requireValid(pushEndpoint);
             PushWrapper.requireEndpoint(wrapper, pushEndpoint, stored);
-            requireServiceAccountEmail(token);
+            PushOidcToken.requireValid(token, pushEndpoint);
             stored.setPushEndpoint(pushEndpoint);
             setPushOidcToken(stored, token);
             setPushEndpointVersion(stored, version);
@@ -1050,11 +1050,32 @@ public class PubSubService {
     /** The {@code oidc_token} of a push config: GCP signs a token for the account and sends it as a bearer. */
     public record PushOidcToken(String serviceAccountEmail, String audience) {
         static PushOidcToken of(PushConfig pushConfig) {
-            if (!pushConfig.hasOidcToken()) {
-                return null;
+            return of(pushConfig.getOidcToken().getServiceAccountEmail(), pushConfig.getOidcToken().getAudience());
+        }
+
+        /** Null when both values are empty, which is no token in Pub/Sub. */
+        static PushOidcToken of(String serviceAccountEmail, String audience) {
+            boolean empty = (serviceAccountEmail == null || serviceAccountEmail.isEmpty())
+                    && (audience == null || audience.isEmpty());
+            return empty ? null : new PushOidcToken(serviceAccountEmail, audience);
+        }
+
+        /** Checks a token next to the endpoint of its push config. Any account passes, known to IAM or not. */
+        static void requireValid(PushOidcToken token, String endpoint) {
+            if (token == null) {
+                return;
             }
-            return new PushOidcToken(pushConfig.getOidcToken().getServiceAccountEmail(),
-                    pushConfig.getOidcToken().getAudience());
+            if (endpoint == null || endpoint.isEmpty()) {
+                throw GcpException.invalidArgument(
+                        "You have passed an invalid argument to the service (argument=PushConfig::push_endpoint).");
+            }
+            if (token.serviceAccountEmail() == null || token.serviceAccountEmail().isEmpty()) {
+                throw GcpException.invalidArgument("Request contains an invalid argument.");
+            }
+            if (token.serviceAccountEmail().isBlank()) {
+                throw GcpException.invalidArgument("You have passed an invalid argument to the service"
+                        + " (argument=PushConfig::oidc_token::service_account_email).");
+            }
         }
     }
 
@@ -1180,16 +1201,6 @@ public class PubSubService {
 
     private record ExportState(String creationId, BigQueryConfig.State state) {}
 
-    private static void requireServiceAccountEmail(PushOidcToken token) {
-        if (token != null && blankToNull(token.serviceAccountEmail()) == null) {
-            throw missingServiceAccountEmail();
-        }
-    }
-
-    private static GcpException missingServiceAccountEmail() {
-        return GcpException.invalidArgument("push_config.oidc_token.service_account_email must be set");
-    }
-
     /**
      * The push endpoint, OIDC token, endpoint version and wrapper an update leaves: a child mask changes only that
      * field, an unmappable path is INVALID_ARGUMENT
@@ -1233,7 +1244,7 @@ public class PubSubService {
                 String version = PushAttributes.version(attributes);
                 PushEndpoint.requireValid(endpoint);
                 PushWrapper.requireEndpoint(wrapper, endpoint, stored);
-                requireServiceAccountEmail(token);
+                PushOidcToken.requireValid(token, endpoint);
                 return new PushConfigChange(endpoint, token, version, wrapper);
             }
             String version = paths.contains(PushAttributes.MASK_PATH)
@@ -1247,21 +1258,22 @@ public class PubSubService {
             String email = stored.getPushOidcServiceAccountEmail();
             String audience = stored.getPushOidcAudience();
             if (paths.contains(TOKEN)) {
-                email = token == null ? null : blankToNull(token.serviceAccountEmail());
-                audience = token == null ? null : blankToNull(token.audience());
+                email = token == null ? null : token.serviceAccountEmail();
+                audience = token == null ? null : token.audience();
             }
             if (paths.contains(TOKEN_EMAIL)) {
-                email = token == null ? null : blankToNull(token.serviceAccountEmail());
+                email = token == null ? null : token.serviceAccountEmail();
             }
             if (paths.contains(TOKEN_AUDIENCE)) {
-                audience = token == null ? null : blankToNull(token.audience());
+                audience = token == null ? null : token.audience();
             }
-            boolean tokenSupplied = paths.contains(TOKEN) && token != null;
-            if (email == null && (tokenSupplied || paths.contains(TOKEN_EMAIL) || audience != null)) {
-                throw missingServiceAccountEmail();
+            PushOidcToken newToken = PushOidcToken.of(email, audience);
+            boolean namesToken = paths.stream().anyMatch(path -> path.equals(TOKEN) || path.startsWith(TOKEN + "."));
+            // An older version could store a token without an endpoint. An update that leaves both alone passes.
+            if (namesToken || stored.hasPushEndpoint()) {
+                PushOidcToken.requireValid(newToken, newEndpoint);
             }
-            return new PushConfigChange(newEndpoint, email == null ? null : new PushOidcToken(email, audience),
-                    version, newWrapper);
+            return new PushConfigChange(newEndpoint, newToken, version, newWrapper);
         }
     }
 

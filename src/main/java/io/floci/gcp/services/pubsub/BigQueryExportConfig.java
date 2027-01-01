@@ -79,7 +79,7 @@ public final class BigQueryExportConfig {
         }
     }
 
-    private static void requireString(Object value, String configPath, String jsonName, String protoName) {
+    static void requireString(Object value, String configPath, String jsonName, String protoName) {
         if (value == null || value instanceof String) {
             return;
         }

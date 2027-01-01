@@ -2229,17 +2229,114 @@ class PubSubSubscriberControllerTest {
                 ((StatusRuntimeException) observer.error.get()).getStatus().getCode());
     }
 
-    @Test
-    void createSubscriptionOverGrpcRejectsAnOidcTokenWithoutAServiceAccountEmail() {
-        PubSubSubscriberController oidc = controllerWithOidcPush();
+    private static final String NO_ENDPOINT_FOR_TOKEN =
+            "You have passed an invalid argument to the service (argument=PushConfig::push_endpoint).";
+    private static final String NO_ACCOUNT_FOR_TOKEN = "Request contains an invalid argument.";
 
-        for (String email : List.of("", "  ")) {
+    @Test
+    void createSubscriptionOverGrpcRejectsAnOidcTokenWithoutAServiceAccountOrAnEndpoint() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        PushConfig.OidcToken.Builder audienceOnly = PushConfig.OidcToken.newBuilder().setAudience("https://aud.test");
+        Map<Subscription, String> refused = Map.of(
+                oidcSubscription(audienceOnly), NO_ACCOUNT_FOR_TOKEN,
+                // Checked before the ack deadline and the endpoint version, as in real Pub/Sub.
+                oidcSubscription(audienceOnly).toBuilder().setAckDeadlineSeconds(700).build(), NO_ACCOUNT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                        .setOidcToken(audienceOnly).putAttributes(VERSION, "v9")), NO_ACCOUNT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setPushEndpoint("abc").setOidcToken(audienceOnly)),
+                "Invalid push endpoint given (endpoint=abc). Refer to"
+                        + " https://cloud.google.com/pubsub/subscriber#create for more information.",
+                oidcSubscription(PushConfig.OidcToken.newBuilder().setServiceAccountEmail("  ")),
+                "You have passed an invalid argument to the service"
+                        + " (argument=PushConfig::oidc_token::service_account_email).",
+                withPushConfig(PushConfig.newBuilder().setOidcToken(audienceOnly)), NO_ENDPOINT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setOidcToken(PushConfig.OidcToken.newBuilder()
+                        .setServiceAccountEmail("sa@p.iam.gserviceaccount.com"))), NO_ENDPOINT_FOR_TOKEN);
+
+        refused.forEach((subscription, message) -> {
             RecordingObserver<Subscription> created = new RecordingObserver<>();
-            oidc.createSubscription(oidcSubscription(PushConfig.OidcToken.newBuilder()
-                    .setServiceAccountEmail(email).setAudience("https://aud.test")), created);
-            assertInvalidArgument(created);
-        }
+            oidc.createSubscription(subscription, created);
+            assertRefused(created, message);
+        });
         assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
+    }
+
+    private static Subscription withPushConfig(PushConfig.Builder pushConfig) {
+        return Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").setPushConfig(pushConfig).build();
+    }
+
+    @Test
+    void emptyOidcTokenCountsAsNoToken() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        PushConfig.OidcToken empty = PushConfig.OidcToken.getDefaultInstance();
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        oidc.createSubscription(oidcSubscription(empty.toBuilder()), created);
+        assertFalse(created.values.get(0).getPushConfig().hasOidcToken());
+
+        for (String path : List.of("push_config.oidc_token", "push_config.oidc_token.service_account_email",
+                "push_config.oidc_token.audience")) {
+            assertNull(updatePushConfig(oidc, PushConfig.newBuilder().setOidcToken(empty), path).error.get(), path);
+        }
+        // Without an endpoint too.
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(PushConfig.newBuilder().setOidcToken(empty)).build(), modified);
+        assertNull(modified.error.get());
+        assertFalse(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+    }
+
+    @Test
+    void oidcTokenIsRefusedWhenAnUpdateLeavesItWithoutAnEndpointOrAnAccount() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        oidc.createSubscription(withPushConfig(PushConfig.newBuilder()), new RecordingObserver<>());
+        PushConfig.OidcToken token = PushConfig.OidcToken.newBuilder()
+                .setServiceAccountEmail("sa@p.iam.gserviceaccount.com").build();
+        for (String path : List.of("push_config", "push_config.oidc_token",
+                "push_config.oidc_token.service_account_email")) {
+            assertRefused(updatePushConfig(oidc, PushConfig.newBuilder().setOidcToken(token), path),
+                    NO_ENDPOINT_FOR_TOKEN);
+        }
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(PushConfig.newBuilder().setOidcToken(token)).build(), modified);
+        assertRefused(modified, NO_ENDPOINT_FOR_TOKEN);
+
+        PushConfig.Builder push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook");
+        assertNull(updatePushConfig(oidc, push, "push_config").error.get());
+        push.setOidcToken(PushConfig.OidcToken.newBuilder().setAudience("https://aud.test"));
+        for (String path : List.of("push_config", "push_config.oidc_token", "push_config.oidc_token.audience")) {
+            assertRefused(updatePushConfig(oidc, push, path), NO_ACCOUNT_FOR_TOKEN);
+        }
+        // The version comes first on an update.
+        assertRefused(updatePushConfig(oidc, push.putAttributes(VERSION, "v9"), "push_config"),
+                "Invalid push endpoint version given in push config (version=v9).");
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
+    }
+
+    @Test
+    void removingOnlyThePushEndpointIsRefusedWhileAnOidcTokenIsLeft() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        assertRefused(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint"),
+                NO_ENDPOINT_FOR_TOKEN);
+        assertTrue(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+
+        assertNull(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint",
+                "push_config.oidc_token").error.get());
+        assertFalse(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+    }
+
+    @Test
+    void storedOidcTokenWithoutAnEndpointDoesNotBlockAnUpdateThatDoesNotNameIt() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+        // An earlier release stored a token without an endpoint.
+        service.getSubscription("projects/p1/subscriptions/sub1").setPushEndpoint(null);
+
+        for (String path : List.of("push_config.attributes", "push_config.push_endpoint")) {
+            assertNull(updatePushConfig(oidc, PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"), path)
+                    .error.get(), path);
+        }
     }
 
     @Test

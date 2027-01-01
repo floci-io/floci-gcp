@@ -562,6 +562,7 @@ class ComputeInstanceRuntimeTest {
         verify(containerBuilder).newContainer("guest:1");
         verify(builder, never()).withEntrypoint(any(List.class));
         verify(builder).withTty(true);
+        verify(builder).withInit(false);
         verify(builder).withHostName("vm");
         verify(builder).withSecurityOpts(List.of("writable-cgroups=true"));
         verify(builder).withCgroupnsMode("private");
@@ -582,6 +583,31 @@ class ComputeInstanceRuntimeTest {
         verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
         assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
                 .contains("Running without systemd: cgroup v1"));
+    }
+
+    @Test
+    void aGuestDockerRefusesToStartIdlesTheImageInstead() {
+        when(guestImages.imageFor(eq("debian:12"), any())).thenReturn("guest:1");
+        ContainerLifecycleManager.ContainerInfo started = lifecycleManager.createAndStart(mock(ContainerSpec.class));
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("refused")).thenReturn(started);
+
+        runtime.submit("op", List.of(intent(Kind.LAUNCH)));
+
+        verify(containerBuilder).newContainer("guest:1");
+        verify(containerBuilder).newContainer("debian:12");
+        verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Running without systemd: refused"));
+    }
+
+    @Test
+    void theHostNetworkGetsNoGuestWhoseNatRulesWouldReachTheHost() {
+        when(config.services().compute().dockerNetwork()).thenReturn(Optional.of("host"));
+
+        runtime.submit("op", List.of(intent(Kind.LAUNCH)));
+
+        verify(guestImages, never()).imageFor(anyString(), any());
+        verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
     }
 
     @Test

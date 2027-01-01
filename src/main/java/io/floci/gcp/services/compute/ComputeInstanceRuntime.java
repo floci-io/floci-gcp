@@ -363,10 +363,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 lifecycleManager.forceRemove(existing.get().getId(), null);
             }
             AtomicReference<String> started = new AtomicReference<>();
-            bringUp(() -> {
-                started.set(lifecycleManager.createAndStart(spec(intent, name, guest)).containerId());
-                LOG.infof("Started Compute instance container=%s image=%s", name, guest == null ? intent.image() : guest);
-            });
+            bringUp(() -> started.set(createAndStart(intent, name, guest)));
             return started.get();
         } catch (RuntimeException e) {
             LOG.warnf("Compute instance %s/%s/%s runs without a container: %s",
@@ -375,17 +372,43 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         }
     }
 
+    /** Runs the image itself when Docker refuses the systemd guest, as on a daemon that cannot run one. */
+    private String createAndStart(Intent intent, String name, String guestImage) {
+        if (guestImage != null) {
+            try {
+                String containerId = lifecycleManager.createAndStart(spec(intent, name, guestImage)).containerId();
+                LOG.infof("Started Compute instance container=%s image=%s", name, guestImage);
+                return containerId;
+            } catch (RuntimeException e) {
+                withoutSystemd(intent, e.getMessage());
+            }
+        }
+        String containerId = lifecycleManager.createAndStart(spec(intent, name, null)).containerId();
+        LOG.infof("Started Compute instance container=%s image=%s", name, intent.image());
+        return containerId;
+    }
+
+    private void withoutSystemd(Intent intent, String reason) {
+        LOG.warnf("Compute instance %s/%s/%s runs without systemd: %s",
+                intent.project(), intent.zone(), intent.name(), reason);
+        serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
+                "floci-gcp", "Running without systemd: " + reason));
+    }
+
     /** The systemd image to boot for the intent's image, or null to run that image itself with an idle process. */
     private String guestImage(String operationKey, Intent intent) {
+        Optional<String> network = config.services().compute().dockerNetwork().or(() -> config.docker().network());
+        if (network.filter("host"::equals).isPresent()) {
+            // A guest has NET_ADMIN and adds NAT rules for the metadata server: on this network, to the host's own.
+            withoutSystemd(intent, "systemd guests do not run on the host network");
+            return null;
+        }
         try {
             // A first build takes minutes, longer than an operation waits for its container.
             return guestImages.imageFor(intent.image(), () -> operations.computeIfPresent(operationKey, (key, tracked) ->
                     new Tracked(tracked.phase(), tracked.deadline() + ComputeGuestImages.BUILD_TIMEOUT.toMillis())));
         } catch (RuntimeException e) {
-            LOG.warnf("Compute instance %s/%s/%s runs without systemd: %s",
-                    intent.project(), intent.zone(), intent.name(), e.getMessage());
-            serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
-                    "floci-gcp", "Running without systemd: " + e.getMessage()));
+            withoutSystemd(intent, e.getMessage());
             return null;
         }
     }
@@ -924,6 +947,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             // What systemd needs to run unprivileged, plus NET_ADMIN for the metadata server's NAT rule and
             // the guest's own firewall tools.
             builder.withTty(true)
+                    // A daemon that adds its own init would take PID 1 from systemd, which then exits.
+                    .withInit(false)
                     .withHostName(intent.name())
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run/lock"))

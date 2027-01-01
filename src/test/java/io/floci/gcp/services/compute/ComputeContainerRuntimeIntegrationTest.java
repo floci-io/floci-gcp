@@ -76,6 +76,8 @@ class ComputeContainerRuntimeIntegrationTest extends ComputeTestSupport {
 
         Thread.sleep(50);
         assertEquals("TERMINATED", given().get(root + ZONE + "/instances/vm").jsonPath().getString("status"));
+        assertTrue(given().get(root + ZONE + "/operations").jsonPath().getList("items.operationType")
+                .contains("compute.instances.guestTerminate"));
         assertTrue(compute.guestPoweroff(instance), "a stopped instance needs nothing more");
     }
 

@@ -127,8 +127,9 @@ public class ComputeService {
         String status = instanceStatus(instance.project(), instance.zone(), instance.name());
         if ("PROVISIONING".equals(status) || "STAGING".equals(status)) { return false; }
         if ("RUNNING".equals(status)) {
+            // Compute Engine records a shutdown from inside the guest under its own operation type, not as a stop.
             mutate(instance.project(), "zones/" + instance.zone() + "/instances/" + instance.name() + "/stop", "POST",
-                    null, Map.of());
+                    null, Map.of(), "compute.instances.guestTerminate");
         }
         return true;
     }
@@ -384,6 +385,11 @@ public class ComputeService {
         return result;
     }
     public synchronized ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query) {
+        return mutate(project, path, verb, input, query, null);
+    }
+
+    private ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query,
+                              String recordedType) {
         if (ComputePublicImages.isPublicProject(project)) {
             throw GcpException.permissionDenied("Required 'compute.images.create' permission for 'projects/" + project + "'");
         }
@@ -433,7 +439,8 @@ public class ComputeService {
             change.context.failure = failure.fields();
             failure.leaveTrace(change.context);
         }
-        return operation(change.context, change.resource, change.operationType, requestId, requestKey);
+        return operation(change.context, change.resource, recordedType == null ? change.operationType : recordedType,
+                requestId, requestKey);
     }
     /** What one mutation changed, known before its handler runs so that a failed operation can name it too. */
     private static final class Change {

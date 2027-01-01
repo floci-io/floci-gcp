@@ -501,6 +501,9 @@ public class ContainerLifecycleManager {
             hostConfig.withSecurityOpts(spec.securityOpts());
         }
 
+        if (spec.init() != null) {
+            hostConfig.withInit(spec.init());
+        }
         if (spec.capAdd() != null && !spec.capAdd().isEmpty()) {
             hostConfig.withCapAdd(spec.capAdd().stream().map(Capability::valueOf).toArray(Capability[]::new));
         }

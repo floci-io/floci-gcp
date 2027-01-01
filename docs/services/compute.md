@@ -354,9 +354,10 @@ In such a guest:
 
 - `systemctl enable --now` works, and enabled services start again after
   `instances.stop` and `instances.start`.
-- `shutdown -h now` or `poweroff` leaves the instance `TERMINATED`, and `reboot`
-  boots it again, running its startup scripts. `halt` leaves it `RUNNING`, and
-  `reboot -f` and `poweroff -f` are refused.
+- `shutdown -h now` or `poweroff` leaves the instance `TERMINATED`, with a
+  `compute.instances.guestTerminate` zone operation, and `reboot` boots it again,
+  running its startup scripts. `halt` leaves it `RUNNING`, and `reboot -f` and
+  `poweroff -f` are refused.
 - [Serial port 1](#serial-port-output) carries systemd's console messages too.
 - The [metadata server](#metadata-server) answers on `169.254.169.254` and
   `metadata.google.internal`. A NAT rule in the nftables table `ip floci` sends
@@ -373,10 +374,12 @@ fail, and there is no kernel of its own to load modules into or tune. Shutdown
 scripts do not run when the guest shuts itself down.
 
 This needs Docker 28 or newer and cgroup v2, on a daemon that runs neither
-rootless nor with `userns-remap`. Where that is missing, or the build fails, the instance runs the bare image with an idle process and serial port 1
-says why. A failed build is not tried again until the emulator restarts. Debian
-11 is past its end of life, so its guest image takes packages from
-`archive.debian.org`.
+rootless nor with `userns-remap`. Instances on the `host` network get no guest
+either, as its metadata NAT rule would change the host's own. Where something is
+missing, the build fails or Docker refuses the guest, the instance runs the bare
+image with an idle process and serial port 1 says why. A failed build is not
+tried again until the emulator restarts. Debian 11 is past its end of life, so
+its guest image takes packages from `archive.debian.org`.
 
 Running guests share the Docker host's inotify instances, of which Linux allows
 128 per user by default, and each guest takes up to 7. Past that limit units

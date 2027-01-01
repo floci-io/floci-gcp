@@ -515,6 +515,22 @@ setup() {
     assert_success
 }
 
+@test "Terraform: Pub/Sub Cloud Storage subscription keeps its config" {
+    run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/subscriptions/floci-compat-gcs-sub"
+    assert_success
+    assert_output --partial '"filenamePrefix":"events/"'
+    assert_output --partial '"maxBytes":"5000"'
+    assert_output --partial '"ackDeadlineSeconds":60'
+}
+
+@test "Terraform: Pub/Sub Cloud Storage subscription plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_pubsub_subscription.cloud_storage \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 @test "Terraform: Pub/Sub schema IAM policy holds the viewer grant" {
     result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema:getIamPolicy")
     [[ "$result" == *'roles/pubsub.viewer'* ]]

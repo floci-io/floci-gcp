@@ -34,6 +34,7 @@ final class CloudStorageExport {
     private static final long MOST_BYTES = 10L * 1024 * 1024 * 1024;
     private static final long FEWEST_MESSAGES = 1_000;
     private static final int LONGEST_AFFIXES = 992;
+    private static final String BUCKET_URL = "gs://";
     private static final String ACME_CHALLENGE = ".well-known/acme-challenge/";
     private static final Pattern SERVICE_ACCOUNT = Pattern.compile("[^@\\s]+@[^@\\s]+");
     private static final List<String> STATES = CloudStorageConfig.State.getDescriptor().getValues().stream()
@@ -174,9 +175,15 @@ final class CloudStorageExport {
         }
     }
 
-    /** The config with the format and the duration Pub/Sub gives one that names none. */
+    /**
+     * The config as Pub/Sub keeps it: with a format and a duration when it names none, and with the bucket of a
+     * {@code gs://} URL.
+     */
     static CloudStorageConfig withDefaults(CloudStorageConfig config) {
         CloudStorageConfig.Builder complete = config.toBuilder().clearState();
+        if (config.getBucket().startsWith(BUCKET_URL)) {
+            complete.setBucket(config.getBucket().substring(BUCKET_URL.length()));
+        }
         if (!config.hasAvroConfig()) {
             complete.setTextConfig(TextConfig.getDefaultInstance());
         }
@@ -275,7 +282,7 @@ final class CloudStorageExport {
         if (!account.isEmpty() && !SERVICE_ACCOUNT.matcher(account).matches()) {
             throw invalidField("service_account_email");
         }
-        if (config.getBucket().isEmpty()) {
+        if (config.getBucket().isEmpty() || config.getBucket().contains("/")) {
             throw invalidField("bucket");
         }
     }

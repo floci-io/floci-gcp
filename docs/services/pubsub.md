@@ -386,10 +386,10 @@ request and answers with the one the subscription has. As in Pub/Sub, a push sub
 leaves the attributes out. An update whose mask names `push_config.attributes` also returns the attributes of
 the request, for a pull subscription too. floci-gcp sends the same request body for every version.
 
-A subscription with exactly-once delivery can only be pulled. A push endpoint or a BigQuery config together
-with `enable_exactly_once_delivery` is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on
-an `UpdateSubscription` whose mask names one of them. One update can turn exactly-once delivery off and set a
-push endpoint.
+A subscription with exactly-once delivery can only be pulled. A push endpoint, a BigQuery config or a Cloud Storage
+config together with `enable_exactly_once_delivery` is `INVALID_ARGUMENT` on `CreateSubscription`, on
+`ModifyPushConfig` and on an `UpdateSubscription` whose mask names one of them. One update can turn exactly-once
+delivery off and set a push endpoint.
 
 ## BigQuery Subscriptions
 
@@ -448,6 +448,34 @@ restart until it is updated.
 The status codes and texts of these checks are not verified against Pub/Sub for the cases the documentation does
 not settle (the check order, the message of a schema mismatch, a push endpoint next to a BigQuery config).
 
+## Cloud Storage Subscriptions
+
+A subscription keeps its `cloud_storage_config`, and the config is checked with the rules of Pub/Sub, over gRPC and REST.
+floci-gcp does **not** write messages to the bucket yet. Until then a message published to a Cloud Storage
+subscription is queued for pull.
+
+- The bucket has to exist. A missing one is `PERMISSION_DENIED`, as in Pub/Sub. A `gs://` in front of the name is
+  dropped.
+- `max_duration` is 1 to 10 minutes, `max_bytes` 1000 bytes to 10 GiB and `max_messages` at least 1000.
+  `filename_prefix` and `filename_suffix` have at most 992 bytes together.
+- `filename_datetime_format` needs each of year, `MM`, `DD`, `hh`, `mm` and `ss` once. It can have one `Z` and the
+  characters `-_:/T`.
+- A config without a format gets `text_config`, and one without `max_duration` gets 5 minutes.
+- The ack deadline of the subscription is always `max_duration`. Another value is dropped.
+- A push config, a BigQuery config or exactly-once delivery next to the Cloud Storage config is `INVALID_ARGUMENT`.
+- An update mask can name the whole config or one of its fields. A mask of the whole config without a config in the
+  request makes a pull subscription.
+
+`state` is output only. It is `ACTIVE`, or `PERMISSION_DENIED` when the Cloud Storage service is disabled
+(`floci-gcp.services.gcs.enabled=false`). The bucket is not looked up then, and the subscription's own `state` is
+`RESOURCE_ERROR`.
+
+These differences from Pub/Sub remain:
+
+- Pub/Sub refuses a bucket that its service agent cannot write to, and a service account that does not exist.
+  floci-gcp does not check either.
+- The permission `storage.objects.create` of the caller is not checked, also with IAM enforcement.
+
 ## Resource Names
 
 The ID of a topic, a subscription, a snapshot and a schema has 3 to 255 characters, starts with a letter and does not
@@ -478,15 +506,15 @@ an update whose mask does not name `labels`.
 `UpdateTopic` and `UpdateSubscription` need an update mask, over gRPC and REST. A request without one is
 `INVALID_ARGUMENT` and changes nothing. So is a mask with a path that names no field, or a field that cannot
 change: `name` and `satisfies_pzs` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached`,
-`state` and `analytics_hub_subscription_info` of a subscription.
+`state`, `analytics_hub_subscription_info` and `cloud_storage_config.state` of a subscription.
 
 The body of a REST update has its fields inside `topic`, `subscription` or `snapshot`. A field beside them is
 `INVALID_ARGUMENT`.
 
 ## Subscription State And Topic Retention
 
-A subscription is served with `state` `ACTIVE`, except a BigQuery subscription whose BigQuery state is not
-`ACTIVE`, which is `RESOURCE_ERROR` (see BigQuery Subscriptions). It is served with
+A subscription is served with `state` `ACTIVE`, except a BigQuery or Cloud Storage subscription whose config is not
+`ACTIVE`, which is `RESOURCE_ERROR` (see BigQuery Subscriptions and Cloud Storage Subscriptions). It is served with
 `topicMessageRetentionDuration` while its topic has a `messageRetentionDuration`, and the value follows the topic.
 A value for either field in a request is not read.
 

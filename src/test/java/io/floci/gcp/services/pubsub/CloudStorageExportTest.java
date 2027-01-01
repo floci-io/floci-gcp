@@ -136,6 +136,21 @@ class CloudStorageExportTest {
         assertDoesNotThrow(() -> CloudStorageExport.requireAccountAndBucket(fromRest("{'bucket':'b'}")));
     }
 
+    @Test
+    void bucketUrlIsReadAsItsBucketAndAPathIsRefused() {
+        for (String url : List.of("gs://events", "events")) {
+            CloudStorageConfig config = CloudStorageConfig.newBuilder().setBucket(url).build();
+            assertEquals("events", CloudStorageExport.withDefaults(config).getBucket());
+        }
+        for (String path : List.of("gs://", "gs:///", "gs://events/", "GS://events", "events/", "events/dir",
+                "gs://events/dir", "//events", "gs://gs://events", "projects/_/buckets/events")) {
+            CloudStorageConfig config = CloudStorageExport.withDefaults(
+                    CloudStorageConfig.newBuilder().setBucket(path).build());
+            assertEquals("You have passed an invalid argument to the service (argument=CloudStorageConfig::bucket).",
+                    refusal(() -> CloudStorageExport.requireAccountAndBucket(config)), path);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             // stored | mask below cloud_storage_config | sent | left

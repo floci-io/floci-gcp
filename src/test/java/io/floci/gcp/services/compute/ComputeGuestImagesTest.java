@@ -73,6 +73,8 @@ class ComputeGuestImagesTest {
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(docker.infoCmd().exec().getServerVersion()).thenReturn("29.0.0");
         when(docker.infoCmd().exec().getCGroupVersion()).thenReturn("2");
+        // unstubbed, the deep stub would record an answer at call time, which two callers cannot do at once
+        when(docker.infoCmd().exec().getSecurityOptions()).thenReturn(List.of());
         when(docker.inspectImageCmd("image").exec()).thenThrow(new NotFoundException("no such image"));
         CountDownLatch waiting = new CountDownLatch(2);
         when(docker.buildImageCmd(any(InputStream.class))).thenAnswer(invocation -> {

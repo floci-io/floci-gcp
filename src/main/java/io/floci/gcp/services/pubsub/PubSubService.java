@@ -146,7 +146,8 @@ public class PubSubService {
     // Striped by subscription name. Every write of a subscription holds its lock from the read or check it rests on
     // until its queue and leases are set up or dropped. So a change never brings a deleted subscription back or pairs
     // exactly-once delivery with a push endpoint or an export config, and one of two creates of a name fails.
-    // Only a delete locks something inside it, the IAM policy. It is never taken inside the topic or a lease lock.
+    // A delete takes the lock of the IAM policy inside it, and a file of a Cloud Storage subscription the lease lock.
+    // It is never taken inside the topic or a lease lock.
     private final Object[] subscriptionLocks = lockStripes();
     // Striped by snapshot name. Every write of a snapshot holds its lock from the check it rests on until its backlog is
     // set up, changed or dropped. So an update never brings a deleted snapshot back, and one of two creates of a name

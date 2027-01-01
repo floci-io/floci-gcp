@@ -183,7 +183,7 @@ public class ComputeWorkloadResources implements ComputeResourceHandler {
             case "setMachineType" -> {
                 requireState(r, "TERMINATED"); r.put("machineType", required(body, "machineType")); machine(c, r);
                 // The container is recreated with the new limits on the next start.
-                c.runtime(ComputeInstanceRuntime.Kind.REMOVE, r);
+                c.runtime(ComputeInstanceRuntime.Kind.RESIZE, r);
             }
             case "addResourcePolicies", "removeResourcePolicies" ->
                     ComputeResourcePolicyResources.change(c, r, body, action.startsWith("add"));

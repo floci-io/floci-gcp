@@ -590,19 +590,29 @@ docker run --name=web --restart=always --detach -p 80:80 \
   instance itself.
 - Containers reach the metadata server on `169.254.169.254`. The name
   `metadata.google.internal` resolves only with `--network=host`.
-- The `gcplogs` log driver is not supported.
+- `--log-driver=gcplogs` fails: the driver only talks to Google's Cloud Logging.
+- Attached disks are not devices in the instance, so a startup script cannot
+  format or mount one.
 - Images and containers stay on a volume named after the instance container with
-  `-docker` appended, until the instance is deleted.
+  `-docker` appended, until the instance is deleted. `setMachineType` keeps it.
 
 Docker runs in a user namespace inside the instance, with
 [pasta](https://passt.top/passt/about/) for its network, so the instance is not
 `--privileged`. It still needs unconfined seccomp, the `rootlesskit` AppArmor
 profile (or none, where the host lacks it), unmasked `/proc` and `/sys`,
-`/dev/net/tun` and the host's `/sys` on `/mnt/sys`. **Root in such an instance can
-change the Docker host**, for example its kernel settings in `/proc/sys`, which is
-why the setting is off by default. The instance's systemd also raises the host's
-`fs.nr_open`. Without the setting, these instances have no Docker and serial
-port 1 says so.
+`/dev/net/tun` and the host's `/sys` on `/mnt/sys`.
+
+**Root in such an instance is effectively root on the Docker host**, as in a
+`--privileged` container: it can write the host's kernel settings in `/proc/sys`,
+`kernel.core_pattern` among them, which makes the host run a program. Only allow it
+where whoever can create instances, set their metadata or SSH into them is trusted
+with the Docker host. The user namespace keeps mistakes inside the instance, and is
+not a security boundary. The instance's systemd also raises the host's
+`fs.nr_open` and `fs.file-max`.
+
+Without the setting, new instances have no Docker and serial port 1 says so. An
+existing instance keeps what it was created with: delete it and insert it again
+after changing the setting.
 
 ### Serial port output
 

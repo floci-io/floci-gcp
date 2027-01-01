@@ -3,6 +3,7 @@ package io.floci.gcp.services.compute;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.BindOptions;
 import com.github.dockerjava.api.model.Container;
@@ -79,7 +80,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     /** Keeps PID 1 alive and lets {@code docker stop} end it at once instead of after the kill timeout. */
     static final List<String> IDLE_ENTRYPOINT = List.of("/bin/sh", "-c",
             "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
-    private static final int STOP_TIMEOUT_SECONDS = 10;
+    // a guest running Docker gives its own containers 10 seconds before it can stop
+    private static final int STOP_TIMEOUT_SECONDS = 30;
     /** The volume of a Container-Optimized OS instance's Docker, after its container's name. */
     private static final String DOCKER_VOLUME_SUFFIX = "-docker";
     /** The host names of Artifact Registry's Docker repositories. */
@@ -100,7 +102,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private static final int DOCKER_CALLS_PER_START = 4;
 
     /** METADATA re-applies the guest's SSH keys after a metadata change, as the guest agent does on its own. */
-    public enum Kind { LAUNCH, START, STOP, RESTART, REMOVE, METADATA }
+    public enum Kind { LAUNCH, START, STOP, RESTART, REMOVE, RESIZE, METADATA }
 
     /**
      * One Docker step for one instance. {@code image}, {@code cpus} and {@code memoryMb} matter for LAUNCH and START.
@@ -113,16 +115,10 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     public record Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
                          Map<String, String> metadata, List<Integer> ports, boolean docker) {
 
-        /** A boot image without Docker. */
-        public Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
-                      Map<String, String> metadata, List<Integer> ports) {
-            this(kind, project, zone, name, image, cpus, memoryMb, metadata, ports, false);
-        }
-
         /** Publishes no ports, as a boot after an emulator restart does (its container keeps the ones it has). */
         public Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
                       Map<String, String> metadata) {
-            this(kind, project, zone, name, image, cpus, memoryMb, metadata, List.of());
+            this(kind, project, zone, name, image, cpus, memoryMb, metadata, List.of(), false);
         }
     }
 
@@ -266,7 +262,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     // Teardown began during this step and may have listed containers before it started this one.
                     ownedContainer(name).filter(container -> "running".equals(container.getState()))
                             .ifPresent(container -> stop(container.getId()));
-                } else if (intent.kind() == Kind.STOP || intent.kind() == Kind.REMOVE) {
+                } else if (intent.kind() == Kind.STOP || intent.kind() == Kind.REMOVE || intent.kind() == Kind.RESIZE) {
                     // Only now: the shutdown scripts ran inside the step and could still read their metadata.
                     addresses.values().removeIf(instance::equals);
                 } else {
@@ -330,14 +326,17 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             });
             case METADATA -> ownedContainer(name).filter(container -> "running".equals(container.getState()))
                     .ifPresent(container -> applyAccounts(intent, container.getId()));
-            case REMOVE -> {
+            // RESIZE removes the container only: the next start creates it with the new limits
+            case REMOVE, RESIZE -> {
                 endBoot(intent);
                 ownedContainer(name).ifPresent(container -> {
                     runShutdownScripts(intent, container);
                     lifecycleManager.forceRemove(container.getId(), null);
                 });
                 removeWorkload(intent.project(), intent.zone(), intent.name());
-                removeDockerVolume(name);
+                if (intent.kind() == Kind.REMOVE) {
+                    removeDockerVolume(name);
+                }
                 close(consoles.remove(instanceKey(intent.project(), intent.zone(), intent.name())), intent.name());
                 boots.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
                 accountRequests.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
@@ -385,7 +384,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             if (guest != null && intent.docker() && !docker) {
                 serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
                         "floci-gcp", "Docker is not installed: set "
-                                + "FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS=true"));
+                                + "FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS=true and create the "
+                                + "instance again"));
             }
             if (intent.kind() == Kind.LAUNCH) {
                 // A new instance gets a new disk, not one that an earlier instance of its name left behind
@@ -458,8 +458,15 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
 
     private void removeDockerVolume(String containerName) {
         String volume = containerName + DOCKER_VOLUME_SUFFIX;
-        if (lifecycleManager.volumeExists(volume)) {
-            lifecycleManager.removeVolume(volume);
+        try {
+            lifecycleManager.runDockerApi("remove Docker volume " + volume, () -> {
+                lifecycleManager.getDockerClient().removeVolumeCmd(volume).exec();
+                return null;
+            });
+        } catch (NotFoundException ignored) {
+            // most instances have none
+        } catch (RuntimeException e) {
+            LOG.warnf("Could not remove Docker volume %s: %s", volume, e.getMessage());
         }
     }
 

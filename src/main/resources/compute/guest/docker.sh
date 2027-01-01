@@ -15,6 +15,7 @@ rm -rf /var/lib/apt/lists/*
 cp /usr/bin/pasta /usr/local/bin/pasta
 
 cp /floci-guest/floci-docker.service /etc/systemd/system/docker.service
+cp /floci-guest/floci-docker.sh /usr/local/sbin/
 # dockerd runs containerd itself, which keeps everything on Docker's volume: overlayfs cannot write on top of the
 # instance's own
 ln -sf /dev/null /etc/systemd/system/containerd.service

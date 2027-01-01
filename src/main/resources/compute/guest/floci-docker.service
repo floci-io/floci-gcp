@@ -6,12 +6,9 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=all
-# A user namespace, where Docker has every capability but none over the instance, and a network namespace that
-# pasta connects to the instance's, forwarding the ports that Docker publishes
+# A user namespace, where Docker has every capability but none over the instance
 ExecStart=/usr/bin/unshare --user --map-users=0:0:65536 --map-groups=0:0:65536 --setgroups=allow --mount \
-    /bin/sh -euc 'touch /run/docker-netns; unshare --net=/run/docker-netns true; \
-    pasta --config-net --netns-only --runas 0 --no-map-gw --tcp-ports auto --udp-ports auto --tcp-ns none \
-    --udp-ns none --netns /run/docker-netns; exec nsenter --net=/run/docker-netns dockerd'
+    /bin/sh /usr/local/sbin/floci-docker.sh
 Restart=always
 RestartSec=2
 # as in the unit that Docker ships

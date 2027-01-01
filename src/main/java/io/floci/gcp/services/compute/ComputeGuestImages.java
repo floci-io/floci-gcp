@@ -53,7 +53,7 @@ public class ComputeGuestImages {
     private static final int MINIMUM_DOCKER_MAJOR = 28;
     private static final List<String> RECIPE = List.of("Dockerfile", "install.sh", "floci-metadata.service",
             "floci-metadata.sh", "floci-power.sh", "floci-power.conf",
-            "floci-ssh-host-keys.service", "docker.sh", "floci-docker.service");
+            "floci-ssh-host-keys.service", "docker.sh", "floci-docker.service", "floci-docker.sh");
 
     private final EmulatorConfig config;
     private final ContainerBuilder containerBuilder;

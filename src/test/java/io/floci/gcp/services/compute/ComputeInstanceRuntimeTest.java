@@ -217,7 +217,7 @@ class ComputeInstanceRuntimeTest {
 
         runtime.submit("op", List.of(intent(Kind.STOP), intent(Kind.RESTART), intent(Kind.REMOVE)));
 
-        verify(docker.stopContainerCmd("c-1").withTimeout(10)).exec();
+        verify(docker.stopContainerCmd("c-1").withTimeout(30)).exec();
         verify(docker.restartContainerCmd("c-1").withTimeout(0)).exec();
         verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
     }
@@ -310,8 +310,9 @@ class ComputeInstanceRuntimeTest {
         verify(docker.startContainerCmd("running-stopped")).exec();
         verify(docker, never()).startContainerCmd("terminated");
         verify(docker, never()).stopContainerCmd("terminated");
-        verify(docker.stopContainerCmd("terminated-running").withTimeout(10)).exec();
+        verify(docker.stopContainerCmd("terminated-running").withTimeout(30)).exec();
         verify(lifecycleManager).forceRemove(eq("deleted"), isNull());
+        verify(docker).removeVolumeCmd(contains("vm-gone-docker"));
         verify(lifecycleManager, never()).forceRemove(eq("foreign"), any());
         verify(lifecycleManager, never()).forceRemove(eq("terminated"), any());
     }
@@ -399,7 +400,7 @@ class ComputeInstanceRuntimeTest {
         release.countDown();
         teardown.join(15_000);
 
-        verify(docker.stopContainerCmd("new").withTimeout(10), timeout(5_000).atLeastOnce()).exec();
+        verify(docker.stopContainerCmd("new").withTimeout(30), timeout(5_000).atLeastOnce()).exec();
     }
 
     @Test
@@ -465,7 +466,7 @@ class ComputeInstanceRuntimeTest {
 
         runtime.stopManagedContainers();
 
-        verify(docker.stopContainerCmd("mine").withTimeout(10)).exec();
+        verify(docker.stopContainerCmd("mine").withTimeout(30)).exec();
         verify(docker, never()).stopContainerCmd("mine-stopped");
         verify(docker, never()).stopContainerCmd("foreign");
     }
@@ -618,26 +619,47 @@ class ComputeInstanceRuntimeTest {
         when(config.services().artifactregistry().enabled()).thenReturn(true);
         when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenReturn("guest:docker");
         String volume = CONTAINER + "-docker";
-        when(lifecycleManager.volumeExists(volume)).thenReturn(true);
-        InOrder order = inOrder(lifecycleManager);
+        InOrder order = inOrder(docker, lifecycleManager);
 
         runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
 
         // what an earlier instance of this name left behind goes first
-        order.verify(lifecycleManager).removeVolume(volume);
+        order.verify(docker).removeVolumeCmd(volume);
         order.verify(lifecycleManager).ensureVolume(volume);
         order.verify(lifecycleManager).createAndStart(any());
         verify(builder).withSecurityOpts(List.of("seccomp=unconfined", "apparmor=rootlesskit"));
         verify(builder).withUnmaskedSystemPaths();
         verify(builder).withDevice("/dev/net/tun");
         verify(builder).withEnv(eq("FLOCI_REGISTRIES"), contains("us-central1-docker.pkg.dev"));
+        ArgumentCaptor<Mount> mounts = ArgumentCaptor.forClass(Mount.class);
+        verify(builder, times(4)).withMount(mounts.capture());
+        assertEquals(List.of("/run", "/run/lock", "/mnt/sys", "/var/lib/docker"),
+                mounts.getAllValues().stream().map(Mount::getTarget).toList());
+        assertEquals(volume, mounts.getAllValues().get(3).getSource());
 
         Container vm = container("c-1", "running", Map.of());
         when(lifecycleManager.findByName(CONTAINER)).thenReturn(Optional.of(vm));
         runtime.submit("delete", List.of(cos(Kind.REMOVE)));
 
         order.verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
-        order.verify(lifecycleManager).removeVolume(volume);
+        order.verify(docker).removeVolumeCmd(volume);
+    }
+
+    @Test
+    void aMachineTypeChangeAndALaterStartKeepTheDockerDisk() {
+        when(config.services().compute().allowPrivilegedContainers()).thenReturn(true);
+        when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenReturn("guest:docker");
+        Container vm = container("c-1", "exited", Map.of());
+        when(lifecycleManager.findByName(CONTAINER)).thenReturn(Optional.of(vm)).thenReturn(Optional.empty());
+
+        runtime.submit("resize", List.of(cos(Kind.RESIZE)));
+        runtime.submit("start", List.of(cos(Kind.START)));
+
+        verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
+        verify(docker, never()).removeVolumeCmd(anyString());
+        verify(lifecycleManager).ensureVolume(CONTAINER + "-docker");
+        // floci-gcp serves no registry here, so the instance is not pointed at one
+        verify(builder, never()).withEnv(eq("FLOCI_REGISTRIES"), anyString());
     }
 
     @Test
@@ -1086,7 +1108,7 @@ class ComputeInstanceRuntimeTest {
     void aBootPublishesTheIntentPortsReportsThemAndAppliesTheSshKeys() {
         runtime.sshKeys((project, zone, name) -> List.of("alice:ssh-ed25519 AAAAC3Nz alice"));
         Intent launch = new Intent(Kind.LAUNCH, "p", "us-central1-a", "vm", "debian:12", 2, 8192, METADATA,
-                List.of(22, 80));
+                List.of(22, 80), false);
         Ports bindings = new Ports();
         bindings.bind(ExposedPort.tcp(22), Ports.Binding.bindPort(32768));
         bindings.bind(ExposedPort.tcp(80), Ports.Binding.bindPort(32769));

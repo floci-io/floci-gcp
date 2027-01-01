@@ -10698,6 +10698,68 @@ final class SqlDialectTranslator {
     }
 
     /**
+     * The STRUCT columns a star's {@code REPLACE (... AS c)} items compute, read from the item after the star at
+     * {@code after}: a constructor's fields, or the fields of a source column the item passes on.
+     */
+    private Map<String, Map<String, List<Token>>> replacedStructColumns(List<Token> item, int after,
+                                                                        List<SourceStructColumns> sources) {
+        Map<String, Map<String, List<Token>>> replaced = new LinkedHashMap<>();
+        for (int k = after; k + 1 < item.size(); k++) {
+            if (!item.get(k).isKeyword("REPLACE") || !item.get(k + 1).isPunct("(")) {
+                continue;
+            }
+            int depth = 0;
+            int start = k + 2;
+            for (int j = k + 1; j < item.size(); j++) {
+                Token token = item.get(j);
+                if (token.isPunct("(") || token.isPunct("{")) {
+                    depth++;
+                } else if (token.isPunct(")") || token.isPunct("}")) {
+                    depth--;
+                }
+                if (depth == 0 || depth == 1 && token.isPunct(",")) {
+                    addReplacedStructColumn(item.subList(start, j), sources, replaced);
+                    start = j + 1;
+                }
+                if (depth == 0) {
+                    break;
+                }
+            }
+            // A star has one REPLACE list. Any REPLACE after it belongs to a query nested in that list.
+            return replaced;
+        }
+        return replaced;
+    }
+
+    private void addReplacedStructColumn(List<Token> replacement, List<SourceStructColumns> sources,
+                                         Map<String, Map<String, List<Token>>> replaced) {
+        int depth = 0;
+        int as = -1;
+        for (int i = 0; i < replacement.size(); i++) {
+            Token token = replacement.get(i);
+            if (token.isPunct("(") || token.isPunct("{")) {
+                depth++;
+            } else if (token.isPunct(")") || token.isPunct("}")) {
+                depth--;
+            } else if (depth == 0 && token.isKeyword("AS")) {
+                as = i;
+            }
+        }
+        if (as < 1 || as + 1 >= replacement.size() || !isName(replacement.get(as + 1))) {
+            return;
+        }
+        List<Token> expression = replacement.subList(0, as);
+        Map<String, List<Token>> fields = nestedStructFields(expression);
+        if (fields == null) {
+            List<String> path = identifierPath(expression);
+            fields = path == null ? null : passedStructColumn(sources, path);
+        }
+        if (fields != null) {
+            replaced.put(replacement.get(as + 1).identifierText().toLowerCase(Locale.ROOT), fields);
+        }
+    }
+
+    /**
      * The fields of the STRUCT each {@code ... AS name} item of a parenthesized query builds, or passes on from its
      * own sources as it is ({@code s}, {@code q.s AS w}, {@code *}, {@code q.*}).
      */
@@ -10794,6 +10856,7 @@ final class SqlDialectTranslator {
                                 columns.putIfAbsent(column, fields);
                             }
                         });
+                        replacedStructColumns(written, starEnd, sources).forEach(columns::putIfAbsent);
                     } else {
                         Map<String, List<Token>> passed = passedStructColumn(sources, path);
                         if (passed != null) {

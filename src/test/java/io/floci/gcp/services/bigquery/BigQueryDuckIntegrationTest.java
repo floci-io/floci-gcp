@@ -4281,6 +4281,13 @@ class BigQueryDuckIntegrationTest {
                 {"SELECT t.s.m._field_3 AS v FROM (SELECT STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS m) AS s) t",
                         "1"},
                 {"SELECT s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)", "1"},
+                {"WITH o AS (SELECT 1 AS n),"
+                        + " r AS (SELECT * REPLACE ((SELECT n FROM (SELECT * REPLACE (STRUCT(8 AS _field_3, 9 AS a,"
+                        + " 4 AS a) AS w) FROM (SELECT 2 AS n, 0 AS w) b) t) AS n),"
+                        + " STRUCT(7 AS _field_3, 6 AS _field_1) AS w FROM o)"
+                        + " SELECT r.w._field_3 AS v FROM r", "7"},
+                {"SELECT r.s._field_3 AS v FROM (SELECT * REPLACE (STRUCT<_field_3 INT64, a INT64, a INT64>(8, 9, 4)"
+                        + " AS s) FROM (SELECT STRUCT(7 AS _field_3, 6 AS a, 5 AS a) AS s) x) r", "8"},
                 {"SELECT 'hit' AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s UNION ALL"
                         + " SELECT STRUCT(4, 5, 6)) t WHERE t.s._field_3 = 1", "hit"},
         };
@@ -4494,6 +4501,13 @@ class BigQueryDuckIntegrationTest {
                         + " SELECT r.s._field_3 AS v FROM r", "1"},
                 {"WITH q AS (" + q + ", 9 AS n), r AS (SELECT * REPLACE (n + 1 AS n) FROM q)"
                         + " SELECT r.s._field_3 AS v FROM r", "1"},
+                // A REPLACE that computes the column as a new STRUCT, as another column, or through q.*.
+                {"WITH q AS (" + q + "), r AS (SELECT * REPLACE (STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS s) FROM q)"
+                        + " SELECT r.s._field_3 AS v FROM r", "8"},
+                {"WITH q AS (" + q + ", STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS w),"
+                        + " r AS (SELECT * REPLACE (w AS s) FROM q) SELECT r.s._field_3 AS v FROM r", "8"},
+                {"WITH q AS (" + q + ") SELECT r.s._field_3 AS v FROM"
+                        + " (SELECT q.* REPLACE (STRUCT(8 AS _field_3, 9 AS a, 4 AS a) AS s) FROM q) r", "8"},
                 {"SELECT d.s._field_3 AS v FROM (SELECT item.* FROM"
                         + " UNNEST([STRUCT(STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s)]) AS item) d", "1"},
                 // The nearest scope that binds s wins, with or without STRUCT columns of its own.

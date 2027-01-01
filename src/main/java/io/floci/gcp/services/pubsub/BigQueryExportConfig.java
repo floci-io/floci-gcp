@@ -79,14 +79,14 @@ public final class BigQueryExportConfig {
         }
     }
 
-    private static void requireString(Object value, String configPath, String jsonName, String protoName) {
+    static void requireString(Object value, String configPath, String jsonName, String protoName) {
         if (value == null || value instanceof String) {
             return;
         }
         throw wrongType(value, configPath, jsonName, protoName, "TYPE_STRING");
     }
 
-    private static void requireBoolean(Object value, String configPath, String jsonName, String protoName) {
+    static void requireBoolean(Object value, String configPath, String jsonName, String protoName) {
         if (value == null || value instanceof Boolean || "true".equals(value) || "false".equals(value)) {
             return;
         }

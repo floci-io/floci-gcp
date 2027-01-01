@@ -5,6 +5,7 @@ import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
 import io.floci.gcp.services.gcs.GcsIamAuthorizationAdapter;
+import io.floci.gcp.services.gcs.GcsSignedUrlSigner;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import io.floci.gcp.services.iam.authorization.IamIdentityKind;
@@ -51,7 +52,7 @@ class GcsIamAuthorizationServiceTest {
         IamAuthorizationService authorization = mock(IamAuthorizationService.class);
         GcsIamAuthorizationAdapter adapter = mock(GcsIamAuthorizationAdapter.class);
         GcsIamAuthorizationService service = new GcsIamAuthorizationService(
-                cabAuthorization, authorization, adapter);
+                cabAuthorization, authorization, adapter, new GcsSignedUrlSigner());
 
         service.requireBucketPermission(null, "bucket", "storage.buckets.get");
 
@@ -65,7 +66,7 @@ class GcsIamAuthorizationServiceTest {
         IamAuthorizationService authorization = mock(IamAuthorizationService.class);
         GcsIamAuthorizationAdapter adapter = mock(GcsIamAuthorizationAdapter.class);
         GcsIamAuthorizationService service = new GcsIamAuthorizationService(
-                cabAuthorization, authorization, adapter);
+                cabAuthorization, authorization, adapter, new GcsSignedUrlSigner());
         List<String> requested = List.of("storage.buckets.get", "storage.objects.list");
 
         List<String> granted = service.testBucketPermissions(null, "bucket", requested);
@@ -81,7 +82,7 @@ class GcsIamAuthorizationServiceTest {
         IamAuthorizationService authorization = mock(IamAuthorizationService.class);
         GcsIamAuthorizationAdapter adapter = mock(GcsIamAuthorizationAdapter.class);
         GcsIamAuthorizationService service = new GcsIamAuthorizationService(
-                cabAuthorization, authorization, adapter);
+                cabAuthorization, authorization, adapter, new GcsSignedUrlSigner());
         when(authorization.enabled()).thenReturn(true);
         IamResource previous = IamResource.gcsBucket("bucket", "previous-project");
         IamResource current = IamResource.gcsBucket("bucket", "current-project");
@@ -328,7 +329,7 @@ class GcsIamAuthorizationServiceTest {
                 registry,
                 mock(IamRequestIdentity.class));
         return new GcsIamAuthorizationService(
-                mock(GcsAuthorizationService.class), authorization, adapter);
+                mock(GcsAuthorizationService.class), authorization, adapter, new GcsSignedUrlSigner());
     }
 
     private static StoredPolicy objectAdminPolicy() {

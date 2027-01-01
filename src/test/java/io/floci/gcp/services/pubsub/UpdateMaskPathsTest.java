@@ -20,7 +20,11 @@ class UpdateMaskPathsTest {
     @ParameterizedTest
     @EnumSource(UpdateMaskPaths.class)
     void maskWithoutPathsIsRefused(UpdateMaskPaths paths) {
-        String request = paths == UpdateMaskPaths.TOPIC ? "UpdateTopicRequest" : "UpdateSubscriptionRequest";
+        String request = switch (paths) {
+            case SNAPSHOT -> "UpdateSnapshotRequest";
+            case SUBSCRIPTION -> "UpdateSubscriptionRequest";
+            case TOPIC -> "UpdateTopicRequest";
+        };
 
         assertRefused("The update_mask in the " + request + " must be set, and must contain a non-empty paths list.",
                 () -> paths.requirePresent(List.of()));
@@ -35,6 +39,7 @@ class UpdateMaskPathsTest {
                 "dead_letter_policy.dead_letter_topic")));
         assertDoesNotThrow(() -> UpdateMaskPaths.TOPIC.requireMutable(List.of("labels", "state", "kms_key_name",
                 "schema_settings", "message_storage_policy.allowed_persistence_regions")));
+        assertDoesNotThrow(() -> UpdateMaskPaths.SNAPSHOT.requireMutable(List.of("labels", "expire_time.seconds")));
     }
 
     @ParameterizedTest
@@ -68,6 +73,14 @@ class UpdateMaskPathsTest {
         assertRefused("Invalid update_mask provided in the UpdateTopicRequest: the '" + field
                         + "' field in the Topic is not mutable.",
                 () -> UpdateMaskPaths.TOPIC.requireMutable(List.of("labels", field)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"name", "topic", "expire_time"})
+    void snapshotFieldThatCannotChangeIsRefused(String field) {
+        assertRefused("Invalid update_mask provided in the UpdateSnapshotRequest: the '" + field
+                        + "' field in the Snapshot is not mutable.",
+                () -> UpdateMaskPaths.SNAPSHOT.requireMutable(List.of("labels", field)));
     }
 
     @Test

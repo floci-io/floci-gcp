@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import io.floci.gcp.core.common.GcpException;
@@ -12,6 +13,7 @@ import java.util.Set;
 /** The checks Pub/Sub runs on the paths of an update mask. Paths are proto field paths. */
 enum UpdateMaskPaths {
 
+    SNAPSHOT(Snapshot.getDescriptor(), Set.of("name", "topic", "expire_time")),
     SUBSCRIPTION(Subscription.getDescriptor(), Set.of("name", "topic", "detached", "state", "filter",
             "enable_message_ordering", "analytics_hub_subscription_info")),
     TOPIC(Topic.getDescriptor(), Set.of("name", "satisfies_pzs"));

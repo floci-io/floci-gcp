@@ -17,6 +17,7 @@ class PubSubResourceNameTest {
         assertDoesNotThrow(() -> PubSubResourceName.TOPIC.requireValid("projects/p1/topics/" + id));
         assertDoesNotThrow(() -> PubSubResourceName.SUBSCRIPTION.requireValid("projects/p1/subscriptions/" + id));
         assertDoesNotThrow(() -> PubSubResourceName.SNAPSHOT.requireValid("projects/p1/snapshots/" + id));
+        assertDoesNotThrow(() -> PubSubResourceName.SCHEMA.requireValid("projects/p1/schemas/" + id));
     }
 
     @ParameterizedTest
@@ -27,6 +28,7 @@ class PubSubResourceNameTest {
         assertRefused(PubSubResourceName.TOPIC, "projects/p1/topics/" + id);
         assertRefused(PubSubResourceName.SUBSCRIPTION, "projects/p1/subscriptions/" + id);
         assertRefused(PubSubResourceName.SNAPSHOT, "projects/p1/snapshots/" + id);
+        assertRefused(PubSubResourceName.SCHEMA, "projects/p1/schemas/" + id);
     }
 
     @Test

@@ -38,12 +38,24 @@ import com.google.monitoring.v3.NotificationChannelServiceGrpc;
 import com.google.monitoring.v3.UptimeCheckServiceGrpc;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.CommitSchemaRequest;
+import com.google.pubsub.v1.CreateSnapshotRequest;
+import com.google.pubsub.v1.DeadLetterPolicy;
+import com.google.pubsub.v1.Encoding;
 import com.google.pubsub.v1.GetTopicRequest;
 import com.google.pubsub.v1.PublisherGrpc;
 import com.google.pubsub.v1.Schema;
 import com.google.pubsub.v1.SchemaServiceGrpc;
+import com.google.pubsub.v1.SchemaSettings;
+import com.google.pubsub.v1.SeekRequest;
+import com.google.pubsub.v1.Snapshot;
+import com.google.pubsub.v1.SubscriberGrpc;
+import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
+import com.google.pubsub.v1.UpdateSnapshotRequest;
+import com.google.pubsub.v1.UpdateSubscriptionRequest;
+import com.google.pubsub.v1.UpdateTopicRequest;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
 import com.google.storage.v2.CancelResumableWriteRequest;
@@ -73,6 +85,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -81,6 +94,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -642,6 +656,147 @@ class ServiceUsageEnforcementIntegrationTest {
         enable(enabled, "pubsub.googleapis.com");
         postJson(commit, Map.of("schema", schema)).then().statusCode(200);
         postJson(validateMessage, message).then().statusCode(200);
+    }
+
+    @Test
+    void pubSubSubscriptionAndSnapshotMethodsCheckTheProjectsNamedInTheBody() {
+        String enabled = "su-enforce-pubsub-on";
+        String disabled = "su-enforce-pubsub-off";
+        String ownTopic = "projects/" + enabled + "/topics/events";
+        String otherTopic = "projects/" + disabled + "/topics/events";
+        String own = "projects/" + enabled + "/subscriptions/own";
+        String other = "projects/" + disabled + "/subscriptions/other";
+        String ownSnapshot = "projects/" + enabled + "/snapshots/own";
+        String otherSnapshot = "projects/" + disabled + "/snapshots/other";
+        enable(enabled, "pubsub.googleapis.com");
+        enable(disabled, "pubsub.googleapis.com");
+        putJson("/v1/" + ownTopic, Map.of()).then().statusCode(200);
+        putJson("/v1/" + otherTopic, Map.of()).then().statusCode(200);
+        putJson("/v1/" + other, Map.of("topic", otherTopic)).then().statusCode(200);
+        putJson("/v1/" + otherSnapshot, Map.of("subscription", other)).then().statusCode(200);
+        disable(disabled, "pubsub.googleapis.com");
+
+        SubscriberGrpc.SubscriberBlockingStub subscriber = SubscriberGrpc.newBlockingStub(channel);
+        DeadLetterPolicy deadLetterPolicy = DeadLetterPolicy.newBuilder().setDeadLetterTopic(otherTopic).build();
+        for (Executable call : List.<Executable>of(
+                () -> subscriber.createSubscription(Subscription.newBuilder().setName(own).setTopic(otherTopic).build()),
+                () -> subscriber.createSubscription(Subscription.newBuilder().setName(own).setTopic(ownTopic)
+                        .setDeadLetterPolicy(deadLetterPolicy).build()),
+                () -> subscriber.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                        .setSubscription(Subscription.newBuilder().setName(own).setDeadLetterPolicy(deadLetterPolicy))
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("dead_letter_policy")).build()),
+                () -> subscriber.updateSubscription(UpdateSubscriptionRequest.newBuilder()
+                        .setSubscription(Subscription.newBuilder().setName(own).setTopic(otherTopic))
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build()),
+                () -> subscriber.updateSnapshot(UpdateSnapshotRequest.newBuilder()
+                        .setSnapshot(Snapshot.newBuilder().setName(ownSnapshot).setTopic(otherTopic))
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("labels")).build()),
+                () -> subscriber.seek(SeekRequest.newBuilder().setSubscription(own).setSnapshot(otherSnapshot).build()),
+                () -> subscriber.createSnapshot(CreateSnapshotRequest.newBuilder().setName(ownSnapshot)
+                        .setSubscription(other).build()))) {
+            StatusRuntimeException refused = assertThrows(StatusRuntimeException.class, call);
+            assertEquals("projects/" + disabled, errorInfo(refused).getMetadataOrThrow("consumer"));
+        }
+
+        Map<String, Object> toOther = Map.of("deadLetterTopic", otherTopic);
+        List<Supplier<Response>> requests = List.of(
+                () -> putJson("/v1/" + own, Map.of("topic", otherTopic)),
+                () -> putJson("/v1/" + own + "-2", Map.of("topic", ownTopic, "deadLetterPolicy", toOther)),
+                () -> patchJson("/v1/" + own + "?updateMask=deadLetterPolicy",
+                        Map.of("subscription", Map.of("deadLetterPolicy", toOther))),
+                () -> patchJson("/v1/" + own + "?updateMask=dead_letter_policy", Map.of("subscription",
+                        Map.of("dead_letter_policy", Map.of("dead_letter_topic", otherTopic)))),
+                () -> postJson("/v1/" + own + ":seek", Map.of("snapshot", otherSnapshot)),
+                () -> patchJson("/v1/" + own + "?updateMask=labels",
+                        Map.of("subscription", Map.of("topic", otherTopic, "labels", Map.of("env", "a")))),
+                () -> putJson("/v1/" + ownSnapshot, Map.of("subscription", other)),
+                () -> patchJson("/v1/" + ownSnapshot + "?updateMask=labels",
+                        Map.of("snapshot", Map.of("topic", otherTopic, "labels", Map.of("env", "a")))));
+        for (Supplier<Response> request : requests) {
+            request.get().then().statusCode(403)
+                    .body("error.details[0].metadata.service", equalTo("pubsub.googleapis.com"))
+                    .body("error.details[0].metadata.consumer", equalTo("projects/" + disabled));
+        }
+
+        enable(disabled, "pubsub.googleapis.com");
+        for (Supplier<Response> request : requests) {
+            request.get().then().statusCode(200);
+        }
+    }
+
+    @Test
+    void pubSubTopicMethodsCheckTheProjectOfTheSchemaNamedInTheBody() {
+        String enabled = "su-enforce-topic-schema-on";
+        String disabled = "su-enforce-topic-schema-off";
+        String own = "projects/" + enabled + "/topics/own";
+        String schema = "projects/" + disabled + "/schemas/numbers";
+        enable(enabled, "pubsub.googleapis.com");
+        enable(disabled, "pubsub.googleapis.com");
+        postJson("/v1/projects/" + disabled + "/schemas?schemaId=numbers",
+                Map.of("type", "AVRO", "definition", "\"int\"")).then().statusCode(200);
+        disable(disabled, "pubsub.googleapis.com");
+
+        PublisherGrpc.PublisherBlockingStub publisher = PublisherGrpc.newBlockingStub(channel);
+        Topic topic = Topic.newBuilder().setName(own).setSchemaSettings(SchemaSettings.newBuilder()
+                .setSchema(schema).setEncoding(Encoding.JSON)).build();
+        for (Executable call : List.<Executable>of(
+                () -> publisher.createTopic(topic),
+                () -> publisher.updateTopic(UpdateTopicRequest.newBuilder().setTopic(topic)
+                        .setUpdateMask(FieldMask.newBuilder().addPaths("schema_settings")).build()))) {
+            StatusRuntimeException refused = assertThrows(StatusRuntimeException.class, call);
+            assertEquals("projects/" + disabled, errorInfo(refused).getMetadataOrThrow("consumer"));
+        }
+
+        Map<String, Object> settings = Map.of("schema", schema, "encoding", "JSON");
+        List<Supplier<Response>> requests = List.of(
+                () -> putJson("/v1/" + own, Map.of("schemaSettings", settings)),
+                () -> putJson("/v1/" + own + "-2", Map.of("schema_settings", settings)),
+                () -> patchJson("/v1/" + own + "?updateMask=schemaSettings",
+                        Map.of("topic", Map.of("schemaSettings", settings))),
+                () -> patchJson("/v1/" + own + "?updateMask=schema_settings",
+                        Map.of("topic", Map.of("schema_settings", settings))));
+        for (Supplier<Response> request : requests) {
+            request.get().then().statusCode(403)
+                    .body("error.details[0].metadata.service", equalTo("pubsub.googleapis.com"))
+                    .body("error.details[0].metadata.consumer", equalTo("projects/" + disabled));
+        }
+
+        enable(disabled, "pubsub.googleapis.com");
+        for (Supplier<Response> request : requests) {
+            request.get().then().statusCode(200);
+        }
+    }
+
+    @Test
+    void pubSubMethodsThatReadNoNameFromTheBodyCheckOnlyTheProjectOfThePath() {
+        String enabled = "su-enforce-pubsub-ignored-on";
+        String disabled = "su-enforce-pubsub-ignored-off";
+        String topic = "/v1/projects/" + enabled + "/topics/events";
+        String subscription = "/v1/projects/" + enabled + "/subscriptions/events";
+        String snapshot = "/v1/projects/" + enabled + "/snapshots/events";
+        enable(enabled, "pubsub.googleapis.com");
+        enable(disabled, "pubsub.googleapis.com");
+        disable(disabled, "pubsub.googleapis.com");
+        putJson(topic, Map.of()).then().statusCode(200);
+        putJson(subscription, Map.of("topic", topic.substring(4))).then().statusCode(200);
+        putJson(snapshot, Map.of("subscription", subscription.substring(4))).then().statusCode(200);
+
+        postJson(topic + ":publish", Map.of("messages", List.of(Map.of("data", "eA==")),
+                "schemaSettings", Map.of("schema", "projects/" + disabled + "/schemas/numbers")))
+                .then().statusCode(200);
+        postJson(subscription + ":pull", Map.of("maxMessages", 1, "topic", "projects/" + disabled + "/topics/events"))
+                .then().statusCode(200);
+        postJson(snapshot + ":setIamPolicy", Map.of("policy", Map.of(),
+                "subscription", "projects/" + disabled + "/subscriptions/events"))
+                .then().statusCode(200);
+    }
+
+    private static Response patchJson(String path, Map<String, Object> body) {
+        return given().urlEncodingEnabled(false).contentType("application/json").body(body).when().patch(path);
+    }
+
+    private static Response putJson(String path, Map<String, Object> body) {
+        return given().urlEncodingEnabled(false).contentType("application/json").body(body).when().put(path);
     }
 
     @Test

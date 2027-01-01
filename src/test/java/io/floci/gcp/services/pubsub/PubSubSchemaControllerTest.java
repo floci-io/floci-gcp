@@ -7,6 +7,7 @@ import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PublishResponse;
 import com.google.pubsub.v1.PubsubMessage;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.grpc.Status;
@@ -53,7 +54,7 @@ class PubSubSchemaControllerTest {
             }
         };
         PubSubSchemaController controller = new PubSubSchemaController(
-                new PubSubSchemaService(store, Clock.systemUTC(), () -> "00000001"));
+                new PubSubSchemaService(store, Clock.systemUTC(), IamServices.inMemory(), () -> "00000001"));
         CompletableFuture<ListSchemasResponse> answer = new CompletableFuture<>();
 
         vertx.getOrCreateContext().runOnContext(ignored -> controller.listSchemas(
@@ -73,10 +74,11 @@ class PubSubSchemaControllerTest {
                 return super.get(key);
             }
         };
-        PubSubSchemaService schemas = new PubSubSchemaService(store, Clock.systemUTC());
+        IamService iam = IamServices.inMemory();
+        PubSubSchemaService schemas = new PubSubSchemaService(store, Clock.systemUTC(), iam);
         String schema = schemas.create("projects/p1", "names", "AVRO", "\"string\"").name();
         PubSubService service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), IamServices.inMemory(), Clock.systemUTC(),
+                new InMemoryStorage<>(), iam, Clock.systemUTC(),
                 Executors.newScheduledThreadPool(1), null, null, Duration.ZERO, BigQueryExportWriter.NONE, schemas);
         try {
             service.createTopic(TOPIC, null, null, null, new TopicSchemaSettings.Values(schema, "JSON", "", ""));

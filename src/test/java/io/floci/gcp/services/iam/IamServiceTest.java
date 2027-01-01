@@ -943,6 +943,27 @@ class IamServiceTest {
     }
 
     @Test
+    void testPermissionsWithRegisteredPermissionsRefusesOthersAndReportsAMissingResource() {
+        service.registerPolicyResourceResolver("projects/*/widgets/*", resource -> {
+            if (resource.endsWith("/missing")) {
+                throw GcpException.notFound("Widget not found: " + resource);
+            }
+        });
+        service.registerTestablePermissions("projects/*/widgets/*", Set.of("a.widgets.get"));
+
+        assertEquals(List.of("a.widgets.get"),
+                service.testPermissions("projects/p1/widgets/w1", List.of("a.widgets.get")));
+        assertEquals("Permission a.widgets.list is not valid for this resource.", assertThrows(GcpException.class,
+                () -> service.testPermissions("projects/p1/widgets/w1", List.of("a.widgets.get", "a.widgets.list")))
+                .getMessage());
+        assertEquals("Widget not found: projects/p1/widgets/missing", assertThrows(GcpException.class,
+                () -> service.testPermissions("projects/p1/widgets/missing", List.of("a.widgets.list")))
+                .getMessage());
+        assertEquals(List.of("a.widgets.list"),
+                service.testPermissions("projects/p1/gadgets/g1", List.of("a.widgets.list")));
+    }
+
+    @Test
     void policiesSurviveServiceRestart() {
         InMemoryStorage<String, StoredPolicy> policyStore = new InMemoryStorage<>();
         IamService first = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), policyStore);
@@ -1136,6 +1157,34 @@ class IamServiceTest {
             Thread.currentThread().interrupt();
             throw new AssertionError("Interrupted while awaiting test latch", e);
         }
+    }
+
+    @Test
+    void workThatWaitsForThePolicyLocksRunsOnceTheOutermostOnesAreReleased() {
+        List<String> steps = new ArrayList<>();
+
+        service.withPolicyLock("projects/p1", () -> {
+            service.withPolicyLock("projects/p1/topics/t1", () -> {
+                service.afterPolicyLocks(() -> steps.add("waited"));
+                return steps.add("inner");
+            });
+            return steps.add("outer");
+        });
+        service.afterPolicyLocks(() -> steps.add("at once"));
+
+        assertEquals(List.of("inner", "outer", "waited", "at once"), steps);
+    }
+
+    @Test
+    void workThatWaitsForThePolicyLocksAlsoRunsWhenTheLockedActionFails() {
+        List<String> steps = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> service.withPolicyLock("projects/p1", () -> {
+            service.afterPolicyLocks(() -> steps.add("waited"));
+            throw new IllegalStateException("failed");
+        }));
+
+        assertEquals(List.of("waited"), steps);
     }
 
     private static final class FailingOnceHybridStorage extends HybridStorage<String, StoredPolicy> {

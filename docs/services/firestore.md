@@ -150,6 +150,16 @@ batch.set(ref2, Map.of("name", "Bob"));
 batch.commit().get();
 ```
 
+## Field Transforms
+
+`serverTimestamp()`, `increment()`, `maximum()`, `minimum()`, `arrayUnion()` and `arrayRemove()` are applied on
+the server, after the update of the same write. The numeric ones follow Firestore's rules:
+
+- A field that is missing or not a number is set to the given value.
+- `increment()` gives a double when either number is one. An integer sum stops at the 64-bit limits.
+- `maximum()` and `minimum()` keep the type of the number they choose, and the stored value when both are equal.
+- A value that is not a number fails the write with `INVALID_ARGUMENT`.
+
 ## Real-time Listeners
 
 ```java
@@ -196,11 +206,9 @@ registration.remove();
 - `RunAggregationQuery` does not reject duplicate aliases, or a request with no
   aggregations or more than five, although the proto requires unique aliases and
   one to five aggregations.
-- Queries do not add the implicit trailing `__name__` order, so documents with
-  equal `order_by` values come back in storage order rather than by name.
-- Documents that lack an `order_by` field are not excluded from the results.
-- `ListDocuments` ignores `order_by`, `page_size` and `page_token`: it returns
-  every document of the collection in one page, in storage order.
+- `in` matches a null or NaN field when its list holds that value, and `not-in` leaves
+  out NaN fields when its list holds NaN. Google's emulator does neither; what
+  production does was not verified.
 - Transactions expire after 15 minutes instead of Firestore's shorter
   server-side deadlines.
 - Transaction state is held in memory; transactions do not survive an emulator

@@ -3,6 +3,7 @@ package io.floci.gcp.services.bigquery;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.TableFieldSchema;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -5390,5 +5391,18 @@ class SqlDialectTranslatorTest {
                 "SELECT * REPLACE(t.range < 2 AS flag, 3 AS n) FROM (SELECT 1 AS `range`, FALSE AS flag, 0 AS n) t");
         assertTrue(replacedComparison.contains("AS flag"), replacedComparison);
         assertTrue(replacedComparison.contains("3 AS n"), replacedComparison);
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aChainOfCtesThatEachReadTheLastOneTwiceIsReadOncePerBody() {
+        // Each body is read once: without that, the 40 bodies here would be read 2^40 times.
+        StringBuilder query = new StringBuilder("WITH c0 AS (SELECT 1 AS s)");
+        for (int k = 1; k <= 40; k++) {
+            query.append(", c").append(k).append(" AS (SELECT a.s FROM c").append(k - 1).append(" a, c")
+                    .append(k - 1).append(" b)");
+        }
+        query.append(" SELECT c40.s FROM c40");
+        assertTrue(sql(query.toString()).contains("c40"));
     }
 }

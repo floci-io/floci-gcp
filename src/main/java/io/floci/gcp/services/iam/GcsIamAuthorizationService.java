@@ -3,6 +3,7 @@ package io.floci.gcp.services.iam;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
 import io.floci.gcp.services.gcs.GcsIamAuthorizationAdapter;
+import io.floci.gcp.services.gcs.GcsSignedUrlSigner;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,13 +22,16 @@ public class GcsIamAuthorizationService {
     private final GcsAuthorizationService cabAuthorization;
     private final IamAuthorizationService authorization;
     private final GcsIamAuthorizationAdapter adapter;
+    private final GcsSignedUrlSigner signedUrlSigner;
 
     @Inject
     public GcsIamAuthorizationService(GcsAuthorizationService cabAuthorization,
-            IamAuthorizationService authorization, GcsIamAuthorizationAdapter adapter) {
+            IamAuthorizationService authorization, GcsIamAuthorizationAdapter adapter,
+            GcsSignedUrlSigner signedUrlSigner) {
         this.cabAuthorization = cabAuthorization;
         this.authorization = authorization;
         this.adapter = adapter;
+        this.signedUrlSigner = signedUrlSigner;
     }
 
     public void requireBucketPermission(String authorizationHeader, String bucket, String permission) {
@@ -293,9 +297,7 @@ public class GcsIamAuthorizationService {
         if (!authorization.enabled()) {
             return;
         }
-        IamResource resource = adapter.bucketResource(bucket);
-        authorization.authorize(
-                authorizationHeader, adapter, new IamPermissionCheck(permission, resource));
+        authorize(authorizationHeader, new IamPermissionCheck(permission, adapter.bucketResource(bucket)));
     }
 
     private void requireObjectIamPermission(
@@ -303,9 +305,17 @@ public class GcsIamAuthorizationService {
         if (!authorization.enabled()) {
             return;
         }
-        IamResource resource = adapter.objectResource(bucket, object);
-        authorization.authorize(
-                authorizationHeader, adapter, new IamPermissionCheck(permission, resource));
+        authorize(authorizationHeader, new IamPermissionCheck(permission, adapter.objectResource(bucket, object)));
+    }
+
+    private void authorize(String authorizationHeader, IamPermissionCheck check) {
+        IamPrincipal signer = signedUrlSigner.principal();
+        if (signer == null) {
+            authorization.authorize(authorizationHeader, adapter, check);
+        } else {
+            // Not an identity the request merely names: its signature was verified.
+            authorization.authorizeServicePrincipal(signer, check);
+        }
     }
 
     /** Opening-time authorization snapshot carried by a mutation into its storage lock. */

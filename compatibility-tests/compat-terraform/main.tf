@@ -287,6 +287,12 @@ resource "google_pubsub_schema" "compat" {
   })
 }
 
+resource "google_pubsub_schema_iam_member" "viewer" {
+  schema = google_pubsub_schema.compat.name
+  role   = "roles/pubsub.viewer"
+  member = "serviceAccount:${google_service_account.compat.email}"
+}
+
 resource "google_pubsub_topic" "compat_schema" {
   name = "floci-compat-schema-topic"
 

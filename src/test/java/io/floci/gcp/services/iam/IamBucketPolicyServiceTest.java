@@ -6,6 +6,7 @@ import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.services.credentials.GcsAuthorizationService;
 import io.floci.gcp.services.credentials.StoredCredentialToken;
 import io.floci.gcp.services.gcs.GcsIamAuthorizationAdapter;
+import io.floci.gcp.services.gcs.GcsSignedUrlSigner;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.gcs.model.GcsBucket;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
@@ -87,7 +88,7 @@ class IamBucketPolicyServiceTest {
                 config, principalResolver, policyEvaluator, new IamResourceHierarchy(), roleCatalog,
                 conditionEvaluator, iamService, registry, new IamRequestIdentity()));
         GcsIamAuthorizationService authorizationService = new GcsIamAuthorizationService(
-                new GcsAuthorizationService(tokenService), sharedAuthorization, adapter);
+                new GcsAuthorizationService(tokenService), sharedAuthorization, adapter, new GcsSignedUrlSigner());
         IamBucketPolicyService policyService = new IamBucketPolicyService(
                 iamService,
                 gcsService,

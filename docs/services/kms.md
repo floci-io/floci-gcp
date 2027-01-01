@@ -169,7 +169,8 @@ selects the version that produced the ciphertext. Rotate by calling `CreateCrypt
 `destroy_scheduled_duration` reports the 30 day default (`2592000s`). As the proto requires,
 `rotation_period` and `next_rotation_time` are accepted only on `ENCRYPT_DECRYPT` keys,
 `rotation_period` must be between 24 and 876,000 hours, and `next_rotation_time` must be set
-with it; anything else is `INVALID_ARGUMENT`.
+with it; anything else is `INVALID_ARGUMENT`. So is a `destroy_scheduled_duration` below 24 hours
+(0 for import-only keys) or above 120 days.
 
 `UpdateCryptoKey` applies the fields its update mask names (`labels`, `rotation_period`,
 `next_rotation_time`, `version_template.algorithm`); a named field left out of the request is
@@ -179,8 +180,6 @@ Deviations:
 
 - Keys are never rotated automatically: `next_rotation_time` is stored and returned, but no
   version is created when it passes.
-- `destroy_scheduled_duration` is not validated against a range, so a short one can be used to see a
-  version reach `DESTROYED`.
 - Update mask paths floci does not support, including immutable fields such as
   `destroy_scheduled_duration` and `purpose`, are ignored rather than rejected.
 - The `INVALID_ARGUMENT` messages are floci's own; production's wording was not verified.

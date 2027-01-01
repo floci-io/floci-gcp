@@ -7,32 +7,42 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.List;
 import java.util.Map;
 
 final class GcsSignedUrl {
 
     private static final DateTimeFormatter V4_DATE_FORMATTER = DateTimeFormatter
-            .ofPattern("yyyyMMdd'T'HHmmss'Z'")
+            .ofPattern("uuuuMMdd'T'HHmmss'Z'")
+            .withResolverStyle(ResolverStyle.STRICT)
             .withZone(ZoneOffset.UTC);
     private static final long MAX_EXPIRES_SECONDS = 604_800;
     private GcsSignedUrl() {}
 
     static void checkNotExpired(UriInfo uriInfo) {
-        String signedDate = firstQueryParameter(uriInfo, "X-Goog-Date");
-        String signedTtl = firstQueryParameter(uriInfo, "X-Goog-Expires");
+        checkNotExpired(firstQueryParameter(uriInfo, "X-Goog-Date"),
+                firstQueryParameter(uriInfo, "X-Goog-Expires"), Instant.now());
+    }
+
+    static void checkNotExpired(String signedDate, String signedTtl, Instant now) {
         if (signedDate == null || signedTtl == null) {
             return;
         }
+        requireNotExpired(signedAt(signedDate), ttlSeconds(signedTtl), now);
+    }
 
-        Instant expiresAt;
-        long ttlSeconds;
+    static Instant signedAt(String signedDate) {
         try {
-            expiresAt = V4_DATE_FORMATTER.parse(signedDate, Instant::from);
+            return V4_DATE_FORMATTER.parse(signedDate, Instant::from);
         }
         catch (DateTimeParseException e) {
             throw malformedSecurityHeader("Date not in valid ISO 8601 format.", "Date");
         }
+    }
+
+    static long ttlSeconds(String signedTtl) {
+        long ttlSeconds;
         try {
             ttlSeconds = Long.parseLong(signedTtl);
         }
@@ -42,9 +52,11 @@ final class GcsSignedUrl {
         if (ttlSeconds < 1 || ttlSeconds > MAX_EXPIRES_SECONDS) {
             throw malformedSecurityHeader("Expires must be between 1 and 604800.", "Expires");
         }
+        return ttlSeconds;
+    }
 
-        expiresAt = expiresAt.plusSeconds(ttlSeconds);
-        if (Instant.now().isAfter(expiresAt)) {
+    static void requireNotExpired(Instant signedAt, long ttlSeconds, Instant now) {
+        if (now.isAfter(signedAt.plusSeconds(ttlSeconds))) {
             throw new GcsXmlException(GcsXmlErrorResponse.of(
                     Response.Status.BAD_REQUEST.getStatusCode(),
                     "ExpiredToken", "The provided token has expired."));

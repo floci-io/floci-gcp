@@ -305,14 +305,14 @@ abstract class IamEnforcementContract {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unimplemented/resource", "schemas/deferred"})
+    @ValueSource(strings = {"unimplemented/resource"})
     void sharedIamMixinRejectsUnmappedResourceKindsLoudly(String suffix) {
         String unknown = project + "/" + suffix;
         if (enforced()) {
             StatusRuntimeException exception = assertThrows(StatusRuntimeException.class, () -> grpcRead(authenticated, unknown));
             assertEquals(Status.Code.FAILED_PRECONDITION, exception.getStatus().getCode());
             assertTrue(exception.getMessage().contains(unknown));
-        } else if (suffix.startsWith("unimplemented") || suffix.startsWith("schemas")) {
+        } else if (suffix.startsWith("unimplemented")) {
             grpcRead(authenticated, unknown);
         } else {
             // Existing resource resolvers reject absent topics and secrets in disabled mode.
@@ -641,6 +641,29 @@ abstract class IamEnforcementContract {
     }
 
     @Test
+    void domainScopedProjectsAreCheckedLikeOthers() {
+        String domainProject = "projects/example.com:iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String readable = createSecret(domainProject, "readable");
+        String sibling = createSecret(domainProject, "sibling");
+        String version = addVersion(readable);
+        String siblingVersion = addVersion(sibling);
+        grant(readable, "roles/secretmanager.secretAccessor", null);
+        grant(domainProject, "roles/browser", null);
+
+        assertEquals("payload", secretStub().accessSecretVersion(AccessSecretVersionRequest.newBuilder()
+                .setName(version).build()).getPayload().getData().toStringUtf8());
+        request().header("Authorization", credential).get("/v1/" + version + ":access").then().statusCode(200);
+        grpcDenied(() -> secretStub().accessSecretVersion(AccessSecretVersionRequest.newBuilder()
+                .setName(siblingVersion).build()));
+        grpcDenied(() -> secretStub().addSecretVersion(AddSecretVersionRequest.newBuilder().setParent(readable)
+                .setPayload(SecretPayload.newBuilder().setData(ByteString.copyFromUtf8("more"))).build()));
+        request().header("Authorization", credential).get("/v1/" + domainProject).then().statusCode(200)
+                .body("projectId", equalTo(domainProject.substring("projects/".length())));
+        restDenied(request().header("Authorization", credential).contentType("application/json")
+                .body(Map.of("policy", policy("roles/owner", null))).post("/v1/" + domainProject + ":setIamPolicy"));
+    }
+
+    @Test
     void sharedIamMixinRejectsSecretVersionPolicyWrites() {
         String version = addVersion(createSecret("version-policy"));
         grant(project, "roles/secretmanager.admin", null);
@@ -683,9 +706,13 @@ abstract class IamEnforcementContract {
     }
 
     private String createSecret(String id) {
+        return createSecret(project, id);
+    }
+
+    private String createSecret(String parent, String id) {
         return request().contentType("application/json").queryParam("secretId", id)
                 .body(Map.of("replication", Map.of("automatic", Map.of())))
-                .post("/v1/" + project + "/secrets").then().statusCode(200)
+                .post("/v1/" + parent + "/secrets").then().statusCode(200)
                 .extract().jsonPath().getString("name");
     }
 

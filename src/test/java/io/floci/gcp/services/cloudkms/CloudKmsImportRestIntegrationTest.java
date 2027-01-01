@@ -23,6 +23,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 /** Import jobs and ImportCryptoKeyVersion on the KMS REST transport. */
@@ -227,18 +228,49 @@ class CloudKmsImportRestIntegrationTest {
                 .body("error.status", equalTo("INVALID_ARGUMENT"));
     }
 
+    @Test
+    void aDestroyedVersionReportsItsDestroyEventTimeInsteadOfItsDestroyTime() throws Exception {
+        String pem = createImportJob("job-destroy-now");
+        json().queryParam("cryptoKeyId", "destroy-now").queryParam("skipInitialVersionCreation", true)
+                .body("{\"purpose\": \"ENCRYPT_DECRYPT\", \"importOnly\": true,"
+                        + " \"destroyScheduledDuration\": \"0s\"}")
+                .when().post(KEY_RING + "/cryptoKeys")
+                .then().statusCode(200)
+                .body("destroyScheduledDuration", equalTo("0s"));
+        String key = KEY_RING + "/cryptoKeys/destroy-now";
+        json().body("{\"algorithm\": \"GOOGLE_SYMMETRIC_ENCRYPTION\","
+                        + " \"importJob\": \"" + KEY_RING_NAME + "/importJobs/job-destroy-now\","
+                        + " \"wrappedKey\": \"" + b64(rsaAesWrap(pem, aes256())) + "\"}")
+                .when().post(key + "/cryptoKeyVersions:import")
+                .then().statusCode(200);
+        String version = key + "/cryptoKeyVersions/1";
+
+        String destroyTime = json().body("{}")
+                .when().post(version + ":destroy")
+                .then().statusCode(200)
+                .body("state", equalTo("DESTROY_SCHEDULED"))
+                .body("destroyEventTime", nullValue())
+                .extract().path("destroyTime");
+
+        json().when().get(version)
+                .then().statusCode(200)
+                .body("state", equalTo("DESTROYED"))
+                .body("destroyEventTime", equalTo(destroyTime))
+                .body("destroyTime", nullValue());
+    }
+
     private static String b64(byte[] data) {
         return Base64.getEncoder().encodeToString(data);
     }
 
-    private static byte[] aes256() throws Exception {
+    static byte[] aes256() throws Exception {
         KeyGenerator gen = KeyGenerator.getInstance("AES");
         gen.init(256);
         return gen.generateKey().getEncoded();
     }
 
     /** Client-side wrapping for {@code RSA_OAEP_3072_SHA256_AES_256}, as the GCP import docs describe it. */
-    private static byte[] rsaAesWrap(String pem, byte[] targetKey) throws Exception {
+    static byte[] rsaAesWrap(String pem, byte[] targetKey) throws Exception {
         PublicKey wrappingKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(
                 Base64.getDecoder().decode(pem.replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", ""))));
         byte[] ephemeral = aes256();

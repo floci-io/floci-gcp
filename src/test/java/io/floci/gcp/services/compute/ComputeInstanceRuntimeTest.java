@@ -823,6 +823,8 @@ class ComputeInstanceRuntimeTest {
         verify(containerBuilder).newContainer("nginx:1.27");
         verify(builder).withName(WORKLOAD);
         verify(builder).withNetworkMode("container:new-id");
+        // Only the instance: Docker refuses DNS servers for a container in the network of another one.
+        verify(builder).withEmbeddedDns();
         verify(builder).withEntrypoint(List.of("/bin/sh"));
         verify(builder).withCmd(List.of("-c", "echo hi"));
         verify(builder).withEnv(List.of("MODE=test"));

@@ -944,7 +944,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             if (intent.memoryMb() > 0) { builder.withMemoryMb(intent.memoryMb()); }
         }
         for (int port : intent.ports()) { builder.withDynamicPort(port); }
-        return builder.build();
+        return builder.withEmbeddedDns().build();
     }
 
     private void stage(String operationKey) {

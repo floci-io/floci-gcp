@@ -6,6 +6,8 @@ import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.RestFieldNames;
+import io.floci.gcp.services.iam.IamPolicyCodec;
+import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,16 +49,19 @@ public class PubSubSchemaRestController {
     private static final List<String> SCHEMA_SPEC = List.of("name", "schema");
 
     private final PubSubSchemaService service;
+    private final IamService iamService;
     private final ProjectRegistry projects;
 
     PubSubSchemaRestController() {
         this.service = null;
+        this.iamService = null;
         this.projects = null;
     }
 
     @Inject
-    public PubSubSchemaRestController(PubSubSchemaService service, ProjectRegistry projects) {
+    public PubSubSchemaRestController(PubSubSchemaService service, IamService iamService, ProjectRegistry projects) {
         this.service = service;
+        this.iamService = iamService;
         this.projects = projects;
     }
 
@@ -160,6 +165,33 @@ public class PubSubSchemaRestController {
                         ? null : AvroMessages.Encoding.valueOf(encoding),
                 bytes(value(body, "message")));
         return Response.ok(Map.of()).build();
+    }
+
+    @GET
+    @Path("/schemas/{schema}:getIamPolicy")
+    public Response getSchemaIamPolicy(@PathParam("project") String project,
+                                       @PathParam("schema") @Encoded String schema) {
+        return Response.ok(iamService.getPolicy(name(project, schema))).build();
+    }
+
+    @POST
+    @Path("/schemas/{schema}:setIamPolicy")
+    @SuppressWarnings("unchecked")
+    public Response setSchemaIamPolicy(@PathParam("project") String project,
+                                       @PathParam("schema") @Encoded String schema,
+                                       Map<String, Object> body) {
+        Map<String, Object> policy = body != null ? (Map<String, Object>) body.get("policy") : null;
+        return Response.ok(iamService.setPolicy(name(project, schema), IamPolicyCodec.fromJsonMap(policy))).build();
+    }
+
+    @POST
+    @Path("/schemas/{schema}:testIamPermissions")
+    public Response testSchemaIamPermissions(@PathParam("project") String project,
+                                             @PathParam("schema") @Encoded String schema,
+                                             Map<String, Object> body) {
+        List<String> granted = iamService.testPermissions(name(project, schema),
+                JsonStringList.read(body == null ? null : body.get("permissions"), "permissions"));
+        return Response.ok(Map.of("permissions", granted)).build();
     }
 
     private static Response page(List<Revision> all, String view, int pageSize, String pageToken) {

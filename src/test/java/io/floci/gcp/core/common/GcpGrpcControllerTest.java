@@ -1,6 +1,7 @@
 package io.floci.gcp.core.common;
 
 import io.grpc.stub.StreamObserver;
+import io.smallrye.common.vertx.VertxContext;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
@@ -62,6 +63,58 @@ class GcpGrpcControllerTest {
 
         assertEquals("false alice", seen.get(10, TimeUnit.SECONDS));
         assertTrue(answeredOnEventLoop.get(10, TimeUnit.SECONDS));
+    }
+
+    /**
+     * Quarkus serves each gRPC call on a duplicated context, which keeps one gRPC context for the event loop and the
+     * worker. Leaving an interceptor puts the outer interceptor's context back there.
+     */
+    @Test
+    void respondBlockingKeepsTheCallsGrpcContextWhileTheInterceptorsReturn() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch returned = new CountDownLatch(1);
+        CompletableFuture<String> seen = new CompletableFuture<>();
+        Runnable handler = () -> {
+            GcpGrpcController.respondBlocking(ignoringObserver(), () -> {
+                started.countDown();
+                returned.await(10, TimeUnit.SECONDS);
+                seen.complete(CALLER.get());
+                return "done";
+            });
+            awaitQuietly(started);
+        };
+
+        VertxContext.createNewDuplicatedContext(vertx.getOrCreateContext()).runOnContext(ignored ->
+                io.grpc.Context.current().withValue(CALLER, "outer interceptor").run(() -> {
+                    io.grpc.Context.current().withValue(CALLER, "alice").run(handler);
+                    returned.countDown();
+                }));
+
+        assertEquals("alice", seen.get(20, TimeUnit.SECONDS));
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static StreamObserver<String> ignoringObserver() {
+        return new StreamObserver<>() {
+            @Override
+            public void onNext(String value) {
+            }
+
+            @Override
+            public void onError(Throwable t) {
+            }
+
+            @Override
+            public void onCompleted() {
+            }
+        };
     }
 
     @Test

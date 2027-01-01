@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -68,6 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -162,7 +164,7 @@ class PubSubServiceTest {
         assertBadName(sub, () -> service.updateSubscription(
                 Subscription.newBuilder().setName(sub).putAllLabels(badLabels).build(), noMask));
         assertBadName(sub, () -> service.updateSubscription(sub, 0, badLabels, null, null, null, null, null, null, null,
-                null, null, null, null, null, List.of()));
+                null, null, null, null, null, null, List.of()));
         assertBadName(sub, () -> service.deleteSubscription(sub));
         assertBadName(sub, () -> service.detachSubscription(sub));
         assertBadName(sub, () -> service.modifyPushConfig(sub, "", null));
@@ -174,7 +176,7 @@ class PubSubServiceTest {
         assertBadName(sub, () -> service.createSnapshot(snapshot, sub, badLabels));
         assertBadName(snapshot, () -> service.createSnapshot(snapshot, SUB, badLabels));
         assertBadName(snapshot, () -> service.getSnapshot(snapshot));
-        assertBadName(snapshot, () -> service.updateSnapshot(snapshot, badLabels, null, List.of()));
+        assertBadName(snapshot, () -> service.updateSnapshot(snapshot, badLabels, List.of()));
         assertBadName(snapshot, () -> service.deleteSnapshot(snapshot));
 
         assertEquals(1, service.listTopics("p1").size());
@@ -233,7 +235,7 @@ class PubSubServiceTest {
     }
 
     private void createSubscriptionWithDeadLetterTopic(String name, String topic, String deadLetterTopic) {
-        service.createSubscription(name, topic, 10, null, false, null, null, null, null, null, null, null, null,
+        service.createSubscription(name, topic, 10, null, false, null, null, null, null, null, null, null, null, null,
                 deadLetterTopic, 5, false, false);
     }
 
@@ -615,14 +617,14 @@ class PubSubServiceTest {
         assertBadLabel(() -> service.updateTopic(TOPIC + "x", bad, "1s", null, labelsLeftOut));
         assertBadLabel(() -> service.updateTopic(TOPIC + "x", Topic.newBuilder().putAllLabels(bad).build(), noPaths));
         assertBadLabel(() -> service.createSubscription(SUB, TOPIC + "x", 700, bad, false, "1s", "((", null, null,
-                null, null, null, null, null, 0, false, false));
+                null, null, null, null, null, null, 0, false, false));
         assertBadLabel(() -> service.updateSubscription(SUB + "x", 700, bad, null, "1s", null, null, null, null, null,
-                null, null, null, null, null, labelsLeftOut));
+                null, null, null, null, null, null, labelsLeftOut));
         assertBadLabel(() -> service.updateSubscription(Subscription.newBuilder().setName(SUB + "x")
                 .putAllLabels(bad).setRetryPolicy(RetryPolicy.newBuilder()
                         .setMinimumBackoff(Durations.fromSeconds(700))).build(), noPaths));
         assertBadLabel(() -> service.createSnapshot(SNAP, SUB + "x", bad));
-        assertBadLabel(() -> service.updateSnapshot(SNAP + "x", bad, null, List.of()));
+        assertBadLabel(() -> service.updateSnapshot(SNAP + "x", bad, List.of()));
     }
 
     private static void assertBadLabel(Runnable request) {
@@ -636,6 +638,7 @@ class PubSubServiceTest {
     void updateWithoutAMaskIsRefusedAfterTheLookupAndChangesNothing() {
         service.createTopic(TOPIC, Map.of("env", "a"), null);
         service.createSubscription(SUB, TOPIC, 20);
+        service.createSnapshot(SNAPSHOT, SUB, Map.of("env", "a"));
         String none = "projects/p1/subscriptions/none";
 
         for (List<String> noPaths : Arrays.asList(null, List.<String>of())) {
@@ -644,6 +647,8 @@ class PubSubServiceTest {
             assertMaskRequired("Topic", () -> service.updateTopic(TOPIC, Map.of("env", "b"), "1s", null, noPaths));
             assertNotFound(() -> service.updateTopic(TOPIC + "x", null, null, null, noPaths));
         }
+        assertMaskRequired("Snapshot", () -> service.updateSnapshot(SNAPSHOT, Map.of("env", "b"), List.of()));
+        assertNotFound(() -> service.updateSnapshot(SNAPSHOT + "x", null, List.of()));
         FieldMask noPaths = FieldMask.getDefaultInstance();
         assertMaskRequired("Subscription", () -> service.updateSubscription(
                 Subscription.newBuilder().setName(SUB).setAckDeadlineSeconds(700).build(), noPaths));
@@ -655,6 +660,7 @@ class PubSubServiceTest {
         assertNull(service.getSubscription(SUB).getLabels());
         assertEquals(20, service.getSubscription(SUB).getAckDeadlineSeconds());
         assertEquals(Map.of("env", "a"), service.getTopic(TOPIC).getLabels());
+        assertEquals(Map.of("env", "a"), service.getSnapshot(SNAPSHOT).getLabels());
     }
 
     private void updateLabels(String subscription, List<String> maskPaths) {
@@ -1478,7 +1484,7 @@ class PubSubServiceTest {
         service.createTopic("projects/p1/topics/topic1");
         service.createSubscription(subscription, "projects/p1/topics/topic1", 10);
         String noIds = "You have not specified an ack ID in the request.";
-        String notFound = "Subscription not found: " + missing;
+        String notFound = "Resource not found (resource=missing).";
         String malformed = "You have passed an invalid ack ID to the service (ack_id=x).";
 
         assertRefused("INVALID_ARGUMENT", noIds, () -> service.acknowledge(missing, List.of()));
@@ -1519,6 +1525,52 @@ class PubSubServiceTest {
 
         service.modifyAckDeadline(subscription, List.of(ackId), 0);
         assertEquals("msg", pullOne(subscription).getMessage().getData().toStringUtf8());
+    }
+
+    @Test
+    void missingOrTakenNameIsReportedByItsId() {
+        String topic = "projects/p1/topics/no-topic";
+        String subscription = "projects/p1/subscriptions/no-sub";
+        String snapshot = "projects/p1/snapshots/no-snap";
+        FieldMask labels = FieldMask.newBuilder().addPaths("labels").build();
+        service.createTopic(TOPIC);
+        service.createSubscription(SUB, TOPIC, 10);
+        service.createSnapshot(SNAPSHOT, SUB, null);
+
+        assertNotFound("no-topic",
+                () -> service.getTopic(topic),
+                () -> service.deleteTopic(topic),
+                () -> service.updateTopic(topic, Topic.getDefaultInstance(), labels),
+                () -> service.publishRequest(topic, List.of(message("x", "key", "value"))),
+                () -> service.publish(topic, List.of(message("x", "key", "value"))),
+                () -> service.listTopicSubscriptions(topic),
+                () -> service.createSubscription(subscription, topic, 10));
+        assertNotFound("no-sub",
+                () -> service.getSubscription(subscription),
+                () -> service.deleteSubscription(subscription),
+                () -> service.updateSubscription(Subscription.newBuilder().setName(subscription).build(), labels),
+                () -> service.modifyPushConfig(subscription, PushConfig.getDefaultInstance()),
+                () -> service.detachSubscription(subscription),
+                () -> service.pull(subscription, 1),
+                () -> service.seek(subscription, null, Timestamp.getDefaultInstance()),
+                () -> service.seek(subscription, snapshot, null),
+                () -> service.createSnapshot(snapshot, subscription, null));
+        assertNotFound("no-snap",
+                () -> service.seek(SUB, snapshot, null),
+                () -> service.getSnapshot(snapshot),
+                () -> service.deleteSnapshot(snapshot));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=topic1).",
+                () -> service.createTopic(TOPIC));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=sub1).",
+                () -> service.createSubscription(SUB, topic, 10));
+        assertRefused("ALREADY_EXISTS", "Resource already exists in the project (resource=snap).",
+                () -> service.createSnapshot(SNAPSHOT, subscription, null));
+    }
+
+    private static void assertNotFound(String id, Runnable... requests) {
+        for (Runnable request : requests) {
+            assertRefused("NOT_FOUND", "Resource not found (resource=" + id + ").", request);
+        }
     }
 
     private static void assertRefused(String status, String message, Runnable request) {
@@ -2099,6 +2151,18 @@ class PubSubServiceTest {
 
     private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, AtomicReference<String> endpointUsed)
             throws Exception {
+        return pushAndCapture(oidcToken, null, endpointUsed,
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build());
+    }
+
+    private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
+            AtomicReference<String> endpointUsed, PubsubMessage message) throws Exception {
+        return pushAndCapture(oidcToken, wrapper, endpointUsed, message, UnaryOperator.identity());
+    }
+
+    private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
+            AtomicReference<String> endpointUsed, PubsubMessage message, UnaryOperator<String> pushEndpoint)
+            throws Exception {
         AtomicReference<PushedRequest> received = new AtomicReference<>();
         CountDownLatch delivered = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -2118,9 +2182,8 @@ class PubSubServiceTest {
             endpointUsed.set(endpoint);
             withCredentials.createTopic("projects/p/topics/topic");
             withCredentials.createSubscription("projects/p/subscriptions/sub", "projects/p/topics/topic", 10, null,
-                    false, null, null, endpoint, oidcToken, null, null, null, null, 0, false, false);
-            withCredentials.publish("projects/p/topics/topic",
-                    List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build()));
+                    false, null, null, pushEndpoint.apply(endpoint), oidcToken, null, wrapper, null, null, null, null, 0, false, false);
+            withCredentials.publish("projects/p/topics/topic", List.of(message));
             assertTrue(delivered.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
         } finally {
             server.stop(0);
@@ -2138,6 +2201,30 @@ class PubSubServiceTest {
 
     private IamCredentialsService credentials() {
         return IamCredentialsServices.over(iamService, clock);
+    }
+
+    @Test
+    void pushReachesAnEndpointThatIsNotAPlainUriAndNamesItInTheTokenWithoutTheWhiteSpace() throws Exception {
+        AtomicReference<String> endpoint = new AtomicReference<>();
+
+        PushedRequest pushed = pushAndCapture(
+                new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null), null, endpoint,
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(),
+                url -> " " + url + "/<a>%zz\n");
+
+        assertEquals(endpoint.get() + "/<a>%zz",
+                bearerClaims(pushed.headers().getFirst("Authorization")).get("aud").asString());
+    }
+
+    // Java reads no host from 127.1, as from a Docker Compose name with an underscore, and resolves it without DNS.
+    @Test
+    void pushReachesAHostThatJavaReadsNoHostFrom() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, null, new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(),
+                url -> url.replace("127.0.0.1", "127.1"));
+
+        assertEquals("body", new String(Base64.getDecoder().decode(CoreJackson.jsonMapper().readTree(pushed.body())
+                .path("message").path("data").asString()), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -2173,6 +2260,63 @@ class PubSubServiceTest {
         assertNull(pushed.headers().getFirst("HTTP2-Settings"));
         String data = CoreJackson.jsonMapper().readTree(pushed.body()).path("message").path("data").asString();
         assertEquals("body", new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void pushWithoutAWrapperSendsTheDataAloneAsTheBody() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("noWrapper", Map.of()), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("{\"a\": 1}"))
+                        .putAttributes("Content-Type", "application/json").putAttributes("color", "red").build());
+
+        assertEquals("{\"a\": 1}", pushed.body());
+        assertNull(pushed.headers().getFirst("Content-Type"));
+        assertNull(pushed.headers().getFirst("color"));
+        assertEquals(List.of(), pushed.headers().keySet().stream()
+                .filter(name -> name.toLowerCase(Locale.ROOT).startsWith("x-goog-")).toList());
+    }
+
+    @Test
+    void pushWithoutAWrapperWritesTheMetadataAndTheAttributesAsHeaders() throws Exception {
+        PushedRequest pushed = pushAndCapture(
+                new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null),
+                Map.of("noWrapper", Map.of("writeMetadata", true)), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("text")).setOrderingKey("key-1")
+                        .putAttributes("Content-Type", "text/plain").putAttributes("color", "red")
+                        .putAttributes("Authorization", "mine").putAttributes("x-goog-pubsub-message-id", "mine")
+                        .putAttributes("no header", "a").putAttributes("host", "elsewhere").build());
+
+        assertEquals("text", pushed.body());
+        assertEquals(List.of("text/plain"), pushed.headers().get("Content-Type"));
+        assertEquals(List.of("red"), pushed.headers().get("color"));
+        assertEquals("projects/p/subscriptions/sub", pushed.headers().getFirst("x-goog-pubsub-subscription-name"));
+        assertEquals("key-1", pushed.headers().getFirst("x-goog-pubsub-ordering-key"));
+        assertEquals(clock.instant(), Instant.parse(pushed.headers().getFirst("x-goog-pubsub-publish-time")));
+        // The attributes do not replace what Pub/Sub writes, and those that cannot be a header are left out.
+        assertEquals(1, pushed.headers().get("x-goog-pubsub-message-id").size());
+        assertNotEquals("mine", pushed.headers().getFirst("x-goog-pubsub-message-id"));
+        assertEquals(1, pushed.headers().get("Authorization").size());
+        assertEquals("taltap@appspot.gserviceaccount.com",
+                bearerClaims(pushed.headers().getFirst("Authorization")).get("email").asString());
+        assertTrue(pushed.headers().getFirst("Host").startsWith("127.0.0.1:"));
+    }
+
+    @Test
+    void pushWithoutAWrapperWritesNoOrderingKeyHeaderForAMessageWithoutOne() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("noWrapper", Map.of("writeMetadata", true)),
+                new AtomicReference<>(), PubsubMessage.newBuilder().putAttributes("color", "red").build());
+
+        assertEquals("", pushed.body());
+        assertNotNull(pushed.headers().getFirst("x-goog-pubsub-message-id"));
+        assertNull(pushed.headers().getFirst("x-goog-pubsub-ordering-key"));
+    }
+
+    @Test
+    void pushWithThePubSubWrapperSendsTheEnvelope() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("pubsubWrapper", Map.of()), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build());
+
+        assertEquals("application/json", pushed.headers().getFirst("Content-Type"));
+        assertTrue(CoreJackson.jsonMapper().readTree(pushed.body()).has("message"));
     }
 
     private final List<Long> pushArrivalsNanos = Collections.synchronizedList(new ArrayList<>());
@@ -2961,7 +3105,7 @@ class PubSubServiceTest {
         assertEquals(ON_DELETED_TOPIC, snapshot.getMessage());
         assertTrue(service.listSnapshots("p1").isEmpty());
         assertEquals("NOT_FOUND", detach.getGcpStatus());
-        assertEquals("Topic not found: " + TOPIC, detach.getMessage());
+        assertEquals("Resource not found (resource=topic1).", detach.getMessage());
         assertFalse(service.getSubscription(SUB).isDetached());
     }
 
@@ -3226,6 +3370,71 @@ class PubSubServiceTest {
                         Map.of("team", "a"), null, null, List.of("labels"))));
     }
 
+    static Stream<Arguments> changesOfASubscription() {
+        List<String> paths = List.of("ack_deadline_seconds", "labels", "push_config", "retain_acked_messages",
+                "message_retention_duration", "expiration_policy", "retry_policy", "dead_letter_policy");
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateSubscription(
+                        Subscription.newBuilder().setName(SUB).build(),
+                        FieldMask.newBuilder().addAllPaths(paths).build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateSubscription(
+                        SUB, 0, null, false, null, null, null, null, null, null, null, null, null, paths)),
+                Arguments.of("modifyPushConfig", (Consumer<PubSubService>) pubSub -> pubSub.modifyPushConfig(
+                        SUB, PushConfig.getDefaultInstance())),
+                Arguments.of("detach", (Consumer<PubSubService>) pubSub -> pubSub.detachSubscription(SUB)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("changesOfASubscription")
+    void aSubscriptionThatWasReadKeepsItsValuesWhenItChanges(String name, Consumer<PubSubService> change) {
+        service.shutdownExecutors();
+        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                iamService, clock, new RecordingRetryExecutor(), PUSH_TIMEOUT, credentials());
+        String deadLetterTopic = "projects/p1/topics/dead";
+        service.createTopic(TOPIC);
+        service.createTopic(deadLetterTopic);
+        service.createSubscription(SUB, TOPIC, 20, Map.of("env", "a"), true, "86400s", null,
+                "https://example.com/push", new PubSubService.PushOidcToken("push@p1.iam.gserviceaccount.com", "audience"),
+                null, Map.of("noWrapper", Map.of("writeMetadata", true)), null, Map.of("ttl", "172800s"), Map.of("minimumBackoff", "20s"),
+                deadLetterTopic, 6, false, false);
+        ObjectMapper mapper = CoreJackson.jsonMapper();
+        StoredSubscription read = service.getSubscription(SUB);
+        JsonNode before = mapper.valueToTree(read);
+
+        change.accept(service);
+
+        assertEquals(before, mapper.<JsonNode>valueToTree(read));
+        assertNotEquals(before, mapper.<JsonNode>valueToTree(service.getSubscription(SUB)));
+    }
+
+    static Stream<Arguments> topicUpdatesThatClear() {
+        List<String> paths = List.of("labels", "message_retention_duration", "message_storage_policy");
+        return Stream.of(
+                Arguments.of("update with a proto mask", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        Topic.getDefaultInstance(), FieldMask.newBuilder().addAllPaths(paths).build())),
+                Arguments.of("update with mask paths", (Consumer<PubSubService>) pubSub -> pubSub.updateTopic(TOPIC,
+                        null, null, null, paths)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("topicUpdatesThatClear")
+    void aTopicThatWasReadKeepsItsValuesWhenAnUpdateClearsThem(String name, Consumer<PubSubService> update) {
+        Map<String, Object> regions = Map.of("allowedPersistenceRegions", List.of("us-central1"));
+        service.createTopic(TOPIC, Map.of("env", "a"), "600s", regions);
+        StoredTopic read = service.getTopic(TOPIC);
+
+        update.accept(service);
+
+        assertEquals(Map.of("env", "a"), read.getLabels());
+        assertEquals("600s", read.getMessageRetentionDuration());
+        assertEquals(regions, read.getMessageStoragePolicy());
+        StoredTopic now = service.getTopic(TOPIC);
+        assertNull(now.getLabels());
+        assertNull(now.getMessageRetentionDuration());
+        assertNull(now.getMessageStoragePolicy());
+        assertEquals(read.getCreationId(), now.getCreationId());
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("topicUpdates")
     void topicDeleteWaitsForAnUpdateSoTheUpdateCannotStoreTheTopicAgain(String name, Consumer<PubSubService> update)
@@ -3479,13 +3688,18 @@ class PubSubServiceTest {
         service.createSubscription(SUB, TOPIC, 10);
         service.createSnapshot(SNAPSHOT, SUB, null);
         clock.advance(Duration.ofDays(7).plusSeconds(1));
-        assertEquals("NOT_FOUND",
-                assertThrows(GcpException.class, () -> service.seek(SUB, SNAPSHOT, null)).getGcpStatus());
+        assertRefused("NOT_FOUND", "Resource not found (resource=snap).", () -> service.seek(SUB, SNAPSHOT, null));
 
         service.createSnapshot("projects/p1/snapshots/gone", SUB, null);
         service.deleteSnapshot("projects/p1/snapshots/gone");
         assertEquals("NOT_FOUND", assertThrows(GcpException.class,
                 () -> service.seek(SUB, "projects/p1/snapshots/gone", null)).getGcpStatus());
+    }
+
+    @Test
+    void deletingAMissingSnapshotIsNotFound() {
+        assertEquals("NOT_FOUND",
+                assertThrows(GcpException.class, () -> service.deleteSnapshot(SNAPSHOT)).getGcpStatus());
     }
 
     @Test
@@ -3910,7 +4124,7 @@ class PubSubServiceTest {
                 null, null, null, Map.of("table", "p1.d1.t1"), null, null, null, 0, false, true));
 
         assertEquals("NOT_FOUND", noTopic.getGcpStatus());
-        assertEquals("Topic not found: projects/p1/topics/gone", noTopic.getMessage());
+        assertEquals("Resource not found (resource=gone).", noTopic.getMessage());
         assertEquals("A subscription cannot have bigquery config set with exactly once delivery configured.",
                 exactlyOnce.getMessage());
         assertEquals(List.of(), writer.validated);
@@ -4206,7 +4420,7 @@ class PubSubServiceTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("endsOfASubscription")
-    void aDeleteOrDetachThatRacesARecreateLeavesTheStateOfTheNewSubscription(
+    void aRecreateDuringADeleteOrDetachWaitsAndKeepsItsState(
             String name, Consumer<PubSubService> end) throws Exception {
         PausableSubscriptionStore store = new PausableSubscriptionStore();
         RecordingExportWriter writer = useExportWriter();
@@ -4218,20 +4432,28 @@ class PubSubServiceTest {
         createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
         store.armEndPause();
 
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             // The end has removed the subscription from the store and not its state yet.
             Future<?> endCall = executor.submit(() -> end.accept(service));
+            AtomicReference<Thread> recreating = new AtomicReference<>();
+            Future<?> recreate;
             try {
                 assertTrue(store.endEntered.await(5, TimeUnit.SECONDS), name + " never reached the store");
-                if (name.equals("detach")) {
-                    service.deleteSubscription(BQ_SUB);
-                }
                 writer.state = BigQueryConfig.State.PERMISSION_DENIED;
-                createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+                recreate = executor.submit(() -> {
+                    recreating.set(Thread.currentThread());
+                    if (name.equals("detach")) {
+                        service.deleteSubscription(BQ_SUB);
+                    }
+                    createBigQuerySubscription(Map.of("table", "p1.d1.t1"));
+                });
+                ThreadStates.awaitBlockedOrDone(recreating, recreate);
+                assertFalse(recreate.isDone());
             } finally {
                 store.endRelease.countDown();
             }
             endCall.get(5, TimeUnit.SECONDS);
+            recreate.get(5, TimeUnit.SECONDS);
         }
 
         assertEquals(BigQueryConfig.State.PERMISSION_DENIED, service.bigQueryState(service.getSubscription(BQ_SUB)));

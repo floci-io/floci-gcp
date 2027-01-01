@@ -117,7 +117,7 @@ public class ResourceManagerIamAuthorizationAdapter implements IamAuthorizationA
 
     @Override
     public Optional<IamResource> resource(String name) {
-        return name.matches("projects/[^/:]+") ? Optional.of(IamResource.project(name)) : Optional.empty();
+        return name.matches("projects/[^/]+") ? Optional.of(IamResource.project(name)) : Optional.empty();
     }
 
     @Override

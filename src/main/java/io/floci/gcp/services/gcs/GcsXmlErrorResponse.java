@@ -17,6 +17,9 @@ final class GcsXmlErrorResponse {
     private static final Set<String> MULTIPART_CODES = Set.of(
             "NoSuchUpload", "NoSuchPart", "BadDigest", "MalformedXML", "InvalidPart", "InvalidPartOrder", "InvalidArgument");
 
+    static final String SIGNATURE_MISMATCH_DETAILS = "The request signature we calculated does not match the signature"
+            + " you provided. Check your Google secret key and signing method.";
+
     private GcsXmlErrorResponse() {
     }
 
@@ -88,6 +91,19 @@ final class GcsXmlErrorResponse {
 
     static Response of(int status, String code, String message) {
         return of(status, code, message, null, null);
+    }
+
+    static Response signatureDoesNotMatch(String stringToSign, String canonicalRequest) {
+        String body = new XmlBuilder()
+                .start("Error")
+                .elem("Code", "SignatureDoesNotMatch")
+                .elem("Message", "Access denied.")
+                .elem("Details", SIGNATURE_MISMATCH_DETAILS)
+                .elem("StringToSign", stringToSign)
+                .elem("CanonicalRequest", canonicalRequest)
+                .end("Error")
+                .build();
+        return Response.status(403).type(MediaType.APPLICATION_XML).entity(body).build();
     }
 
     static Response of(int status, String code, String message, String details, String parameterName) {

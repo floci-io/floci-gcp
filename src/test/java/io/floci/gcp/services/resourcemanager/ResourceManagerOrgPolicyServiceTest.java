@@ -51,6 +51,10 @@ class ResourceManagerOrgPolicyServiceTest {
         service = new ResourceManagerOrgPolicyService(storage, projects);
     }
 
+    private static Map<String, Object> unset(String constraint) {
+        return Map.of("constraint", constraint, "etag", "BwVUSr8Q7Ng=");
+    }
+
     private static Map<String, Object> booleanPolicy(String constraint, boolean enforced) {
         return Map.of("policy", Map.of("constraint", constraint, "booleanPolicy", Map.of("enforced", enforced)));
     }
@@ -78,8 +82,8 @@ class ResourceManagerOrgPolicyServiceTest {
     }
 
     @Test
-    void getOfAConstraintWithoutAPolicyNamesOnlyTheConstraint() {
-        assertEquals(Map.of("constraint", SKIP_NETWORK),
+    void getOfAConstraintWithoutAPolicyReturnsTheConstraintAndTheUnsetEtag() {
+        assertEquals(unset(SKIP_NETWORK),
                 service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
     }
 
@@ -105,7 +109,7 @@ class ResourceManagerOrgPolicyServiceTest {
     void policiesOfOneProjectAreNotVisibleInAnother() {
         service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true));
 
-        assertEquals(Map.of("constraint", SKIP_NETWORK),
+        assertEquals(unset(SKIP_NETWORK),
                 service.getOrgPolicy("proj-b", Map.of("constraint", SKIP_NETWORK)));
         assertFalse(service.listOrgPolicies("proj-b").containsKey("policies"));
     }
@@ -117,9 +121,26 @@ class ResourceManagerOrgPolicyServiceTest {
         service.clearOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK));
         service.clearOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK));
 
-        assertEquals(Map.of("constraint", SKIP_NETWORK),
+        assertEquals(unset(SKIP_NETWORK),
                 service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
         assertFalse(service.listOrgPolicies("proj-a").containsKey("policies"));
+    }
+
+    @Test
+    void aPolicyStoredUnderAMalformedNameByAnEarlierVersionCanBeCleared() {
+        String malformed = "constraints/x";
+        storage.put("projects/proj-a/orgPolicies/" + malformed, Map.of("constraint", malformed,
+                "etag", "c3RvcmVk", "booleanPolicy", Map.of("enforced", true)));
+
+        assertEquals(409, assertThrows(GcpException.class, () -> service.clearOrgPolicy("proj-a",
+                Map.of("constraint", malformed, "etag", "c3RhbGU="))).getHttpStatus());
+        assertEquals(400, assertThrows(GcpException.class, () -> service.clearOrgPolicy("proj-b",
+                Map.of("constraint", malformed))).getHttpStatus());
+        service.clearOrgPolicy("proj-a", Map.of("constraint", malformed));
+
+        assertFalse(service.listOrgPolicies("proj-a").containsKey("policies"));
+        assertEquals(400, assertThrows(GcpException.class, () -> service.clearOrgPolicy("proj-a",
+                Map.of("constraint", malformed))).getHttpStatus());
     }
 
     @Test
@@ -137,6 +158,52 @@ class ResourceManagerOrgPolicyServiceTest {
 
         assertEquals(first.get("etag"),
                 service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)).get("etag"));
+    }
+
+    @Test
+    void theUnsetEtagAppliesOnlyWhileTheConstraintHasNoPolicy() {
+        Object unset = service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)).get("etag");
+        service.clearOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK, "etag", unset));
+
+        Map<String, Object> created = service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true, unset));
+
+        assertEquals(409, assertThrows(GcpException.class,
+                () -> service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, false, unset))).getHttpStatus());
+        assertEquals(409, assertThrows(GcpException.class, () -> service.clearOrgPolicy("proj-a",
+                Map.of("constraint", SKIP_NETWORK, "etag", unset))).getHttpStatus());
+        assertEquals(created, service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
+    }
+
+    @Test
+    void ofTwoFirstWritesWithTheUnsetEtagOnlyOneApplies() throws Exception {
+        Object unset = unset(SKIP_NETWORK).get("etag");
+
+        race(() -> service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true, unset)),
+                () -> service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, false, unset)));
+
+        assertEquals(Map.of("enforced", true),
+                service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)).get("booleanPolicy"));
+    }
+
+    @Test
+    void anEtagMatchesByItsBytesInEitherBase64Alphabet() {
+        Map<String, Object> stored = Map.of("constraint", SKIP_NETWORK, "etag", "+/+/+/+/+/8=",
+                "booleanPolicy", Map.of("enforced", true));
+        storage.put("projects/proj-a/orgPolicies/" + SKIP_NETWORK, stored);
+
+        service.clearOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK, "etag", "-_-_-_-_-_8"));
+
+        assertEquals(unset(SKIP_NETWORK), service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
+    }
+
+    @Test
+    void anEtagThatIsNotBase64IsRejected() {
+        assertEquals(400, assertThrows(GcpException.class,
+                () -> service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true, "not base64!"))).getHttpStatus());
+        for (Object etag : List.of("not base64!", 7)) {
+            assertEquals(400, assertThrows(GcpException.class, () -> service.clearOrgPolicy("proj-a",
+                    Map.of("constraint", SKIP_NETWORK, "etag", etag))).getHttpStatus());
+        }
     }
 
     @Test
@@ -168,7 +235,7 @@ class ResourceManagerOrgPolicyServiceTest {
         race(() -> service.clearOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK, "etag", etag)),
                 () -> service.setOrgPolicy("proj-a", booleanPolicy(SKIP_NETWORK, true, etag)));
 
-        assertEquals(Map.of("constraint", SKIP_NETWORK),
+        assertEquals(unset(SKIP_NETWORK),
                 service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
     }
 
@@ -222,7 +289,7 @@ class ResourceManagerOrgPolicyServiceTest {
             assertEquals(400, assertThrows(GcpException.class,
                     () -> service.setOrgPolicy("proj-a", Map.of("policy", policy))).getHttpStatus(), body.toString());
         }
-        assertEquals(Map.of("constraint", SKIP_NETWORK),
+        assertEquals(unset(SKIP_NETWORK),
                 service.getOrgPolicy("proj-a", Map.of("constraint", SKIP_NETWORK)));
     }
 

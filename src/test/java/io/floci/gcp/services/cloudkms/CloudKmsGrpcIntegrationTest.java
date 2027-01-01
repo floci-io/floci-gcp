@@ -2,6 +2,7 @@ package io.floci.gcp.services.cloudkms;
 
 import com.google.cloud.kms.v1.AsymmetricSignRequest;
 import com.google.cloud.kms.v1.CreateCryptoKeyRequest;
+import com.google.cloud.kms.v1.CreateImportJobRequest;
 import com.google.cloud.kms.v1.CreateKeyRingRequest;
 import com.google.cloud.kms.v1.CryptoKey;
 import com.google.cloud.kms.v1.CryptoKeyVersion;
@@ -13,6 +14,8 @@ import com.google.cloud.kms.v1.EncryptRequest;
 import com.google.cloud.kms.v1.GetCryptoKeyRequest;
 import com.google.cloud.kms.v1.GetCryptoKeyVersionRequest;
 import com.google.cloud.kms.v1.GetPublicKeyRequest;
+import com.google.cloud.kms.v1.ImportCryptoKeyVersionRequest;
+import com.google.cloud.kms.v1.ImportJob;
 import com.google.cloud.kms.v1.KeyManagementServiceGrpc;
 import com.google.cloud.kms.v1.MacSignRequest;
 import com.google.cloud.kms.v1.MacSignResponse;
@@ -272,13 +275,27 @@ class CloudKmsGrpcIntegrationTest {
     }
 
     @Test
-    void aDestroyedVersionReportsItsDestroyEventTimeInsteadOfItsDestroyTime() {
+    void aDestroyedVersionReportsItsDestroyEventTimeInsteadOfItsDestroyTime() throws Exception {
         kms.createKeyRing(CreateKeyRingRequest.newBuilder().setParent(LOCATION).setKeyRingId("destroy-ring").build());
-        String version = kms.createCryptoKey(CreateCryptoKeyRequest.newBuilder()
+        ImportJob job = kms.createImportJob(CreateImportJobRequest.newBuilder()
+                .setParent(LOCATION + "/keyRings/destroy-ring").setImportJobId("job")
+                .setImportJob(ImportJob.newBuilder()
+                        .setImportMethod(ImportJob.ImportMethod.RSA_OAEP_3072_SHA256_AES_256)
+                        .setProtectionLevel(ProtectionLevel.SOFTWARE))
+                .build());
+        String key = kms.createCryptoKey(CreateCryptoKeyRequest.newBuilder()
                 .setParent(LOCATION + "/keyRings/destroy-ring").setCryptoKeyId("now")
+                .setSkipInitialVersionCreation(true)
                 .setCryptoKey(CryptoKey.newBuilder().setPurpose(CryptoKey.CryptoKeyPurpose.ENCRYPT_DECRYPT)
+                        .setImportOnly(true)
                         .setDestroyScheduledDuration(Durations.ZERO))
-                .build()).getPrimary().getName();
+                .build()).getName();
+        String version = kms.importCryptoKeyVersion(ImportCryptoKeyVersionRequest.newBuilder()
+                .setParent(key).setImportJob(job.getName())
+                .setAlgorithm(CryptoKeyVersion.CryptoKeyVersionAlgorithm.GOOGLE_SYMMETRIC_ENCRYPTION)
+                .setWrappedKey(ByteString.copyFrom(CloudKmsImportRestIntegrationTest.rsaAesWrap(
+                        job.getPublicKey().getPem(), CloudKmsImportRestIntegrationTest.aes256())))
+                .build()).getName();
 
         CryptoKeyVersion scheduled = kms.destroyCryptoKeyVersion(
                 DestroyCryptoKeyVersionRequest.newBuilder().setName(version).build());

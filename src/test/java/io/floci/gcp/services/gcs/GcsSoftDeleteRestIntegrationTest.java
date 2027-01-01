@@ -235,8 +235,8 @@ class GcsSoftDeleteRestIntegrationTest {
     }
 
     @Test
-    void aRetentionOutsideSevenToNinetyDaysIsRejected() {
-        for (String retention : List.of("86400", "7776001", "seven days")) {
+    void aRetentionOutsideThreeToNinetyDaysIsRejected() {
+        for (String retention : List.of("1", "259199", "7776001", "seven days")) {
             given().contentType("application/json")
                     .body(Map.of("name", "invalid-soft-delete-bucket",
                             "softDeletePolicy", Map.of("retentionDurationSeconds", retention)))
@@ -244,12 +244,29 @@ class GcsSoftDeleteRestIntegrationTest {
                     .then().statusCode(400)
                     .body("error.errors[0].reason", equalTo("invalid"));
         }
-        given().contentType("application/json")
-                .body(Map.of("name", "ninety-day-soft-delete-bucket",
-                        "softDeletePolicy", Map.of("retentionDurationSeconds", 7776000)))
+        for (int retention : new int[] {259200, 7776000}) {
+            given().contentType("application/json")
+                    .body(Map.of("name", "soft-delete-" + retention + "-bucket",
+                            "softDeletePolicy", Map.of("retentionDurationSeconds", retention)))
+                    .when().post("/storage/v1/b?project=test-project")
+                    .then().statusCode(200)
+                    .body("softDeletePolicy.retentionDurationSeconds", equalTo(String.valueOf(retention)));
+        }
+    }
+
+    @Test
+    void aBucketCanBePatchedDownToThreeDays() {
+        String bucket = "three-day-patch-soft-delete-bucket";
+        given().contentType("application/json").body(Map.of("name", bucket))
                 .when().post("/storage/v1/b?project=test-project")
                 .then().statusCode(200)
-                .body("softDeletePolicy.retentionDurationSeconds", equalTo("7776000"));
+                .body("softDeletePolicy.retentionDurationSeconds", equalTo("604800"));
+
+        given().contentType("application/json")
+                .body(Map.of("softDeletePolicy", Map.of("retentionDurationSeconds", "259200")))
+                .when().patch("/storage/v1/b/" + bucket)
+                .then().statusCode(200)
+                .body("softDeletePolicy.retentionDurationSeconds", equalTo("259200"));
     }
 
     @Test

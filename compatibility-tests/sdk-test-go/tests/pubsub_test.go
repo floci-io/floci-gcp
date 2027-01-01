@@ -130,11 +130,10 @@ func TestPubSub(t *testing.T) {
 		assert.Equal(t, perms, granted)
 	})
 
-	t.Run("TestIAMPermissionsFailsOpenForMissingTopic", func(t *testing.T) {
-		granted, err := client.Topic(uniqueName("go-perm-missing")).IAM().TestPermissions(ctx,
+	t.Run("TestIAMPermissionsOnMissingTopicIsNotFound", func(t *testing.T) {
+		_, err := client.Topic(uniqueName("go-perm-missing")).IAM().TestPermissions(ctx,
 			[]string{"pubsub.topics.publish"})
-		require.NoError(t, err, "missing resource should fail open, not error")
-		assert.Empty(t, granted)
+		assert.Equal(t, codes.NotFound, status.Code(err))
 	})
 
 	t.Run("PublishAndReceive", func(t *testing.T) {

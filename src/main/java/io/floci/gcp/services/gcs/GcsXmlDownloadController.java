@@ -48,16 +48,18 @@ public class GcsXmlDownloadController {
     private final EmulatorConfig config;
     private final GcsXmlMultipartHandler multipart;
     private final GcsIamAuthorizationService iamAuthorizationService;
+    private final GcsSignedUrlBodyHash signedUrlBodyHash;
 
     @Inject
     public GcsXmlDownloadController(GcsService service, EmulatorConfig config,
             GcsXmlMultipartHandler multipart, GcsIamAuthorizationService iamAuthorizationService,
-            GcsXmlAuthorization xmlAuthorization) {
+            GcsXmlAuthorization xmlAuthorization, GcsSignedUrlBodyHash signedUrlBodyHash) {
         this.xmlAuthorization = xmlAuthorization;
         this.multipart = multipart;
         this.service = service;
         this.config = config;
         this.iamAuthorizationService = iamAuthorizationService;
+        this.signedUrlBodyHash = signedUrlBodyHash;
     }
 
     @POST
@@ -93,7 +95,6 @@ public class GcsXmlDownloadController {
             @HeaderParam("Range") String rangeHeader,
             @HeaderParam("Accept-Encoding") String acceptEncoding) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("GET", bucket, objectPath, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectRead(authorization, bucket, objectPath));
         GcsCustomerEncryption customerEncryption = GcsCustomerEncryption.fromKeySha256(customerEncryptionKeySha256);
         GcsObjectDownload download = service.getObjectForDownload(bucket, objectPath, generation, customerEncryption);
@@ -112,18 +113,23 @@ public class GcsXmlDownloadController {
             @Context HttpHeaders headers,
             byte[] body) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("PUT", bucket, objectPath, uriInfo, headers, body); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
-        GcsContentLengthRange.check(headers, body != null ? body.length : 0);
+        byte[] data = body != null ? body : new byte[0];
         String contentType = headers.getHeaderString(HttpHeaders.CONTENT_TYPE);
         String baseUrl = RequestBaseUrl.resolve(uriInfo, headers, config.baseUrl(), config.port());
         Function<GcsIamAuthorizationService.OverwriteAuthorization, Response> upload = overwriteAuthorization -> {
+            signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+            GcsContentLengthRange.check(headers, data.length);
             GcsObjectMeta meta = service.putObject(
-                    bucket, objectPath, contentType, body != null ? body : new byte[0],
+                    bucket, objectPath, contentType, data,
                     GcsCustomerEncryption.fromHeaders(headers), googMetaHeaders(headers), null,
                     preconditionsFromHeaders(headers), baseUrl, overwriteAuthorization::require);
             return GcsMediaResponses.uploadResponse(meta);
         };
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
+        // Live GCS compares the body hash before it reports a missing bucket.
+        if (service.findBucket(bucket).isEmpty()) {
+            signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+        }
         return xmlAuthorization.call(authorization, () -> iamAuthorizationService.authorizeObjectCreate(
                 authorization, bucket, objectPath, upload));
     }
@@ -142,7 +148,6 @@ public class GcsXmlDownloadController {
             @QueryParam("generation") String generation,
             @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("DELETE", bucket, objectPath, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectDelete(authorization, bucket, objectPath));
         service.deleteObjectOrThrow(bucket, objectPath, generation);
         return Response.noContent().build();
@@ -162,7 +167,6 @@ public class GcsXmlDownloadController {
             @Context HttpHeaders headers,
             @HeaderParam(HttpHeaders.AUTHORIZATION) String authorization) {
         if (GcsXmlMultipartHandler.matches(uriInfo)) { return multipart.handle("GET", bucket, null, uriInfo, headers, null); }
-        GcsSignedUrl.checkNotExpired(uriInfo);
         GcsXmlObjectListing.Query query = GcsXmlObjectListing.Query.of(uriInfo.getQueryParameters());
         xmlAuthorization.require(authorization, () -> iamAuthorizationService.requireObjectList(authorization, bucket, query.prefix()));
         GcsBucket stored = service.getBucket(bucket);

@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.json.CoreJackson;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
@@ -25,9 +26,11 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -215,6 +218,17 @@ class KafkaClusterLifecycleServiceTest {
     }
 
     @Test
+    void aStoredClusterKeepsItsCapacityWhenItIsReadBack() {
+        StoredCluster cluster = new StoredCluster(NAME);
+        cluster.setVcpuCount(6);
+
+        StoredCluster read = MAPPER.readValue(MAPPER.writeValueAsString(cluster), StoredCluster.class);
+
+        assertEquals(6, read.getVcpuCount());
+        assertEquals(Map.of("vcpuCount", "6", "memoryBytes", "3221225472"), read.getCapacityConfig());
+    }
+
+    @Test
     void capacityThatIsNotAPositiveIntegerIsInvalid() {
         KafkaService service = service(Duration.ofSeconds(5));
 
@@ -326,6 +340,39 @@ class KafkaClusterLifecycleServiceTest {
         assertTrue(clusters.get("projects/p/locations/us-central1/clusters/c2").isEmpty());
         assertTrue(operations.unfinished().isEmpty());
         verify(redpanda, times(2)).removeBroker(any());
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheBrokers() {
+        KafkaService service = activeCluster();
+
+        assertInstanceOf(ContainerTeardown.class, service).stopManagedContainers();
+        service.shutdown();
+
+        verify(redpanda).stopContainer(any());
+    }
+
+    @Test
+    void anInterruptedCreateOrDeleteIsLeftForTheNextStart() {
+        KafkaService service = activeCluster();
+        ObjectNode delete = service.deleteCluster(P, L, "c1");
+        ObjectNode create = service.createCluster(P, L, "c2", Map.of());
+        doThrow(new IllegalStateException("no such image")).when(redpanda).startContainer(any());
+        doAnswer(call -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        }).when(redpanda).removeBroker(any());
+
+        try {
+            runBackground();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertEquals(ClusterState.DELETING, service.getCluster(P, L, "c1").getState());
+        assertEquals(ClusterState.CREATING, service.getCluster(P, L, "c2").getState());
+        assertFalse(operation(delete).path("done").asBoolean());
+        assertFalse(operation(create).path("done").asBoolean());
     }
 
     @Test

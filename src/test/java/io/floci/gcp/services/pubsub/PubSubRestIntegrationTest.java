@@ -1822,8 +1822,12 @@ class PubSubRestIntegrationTest {
                 .when().put(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(60));
 
         patchedAckDeadline(worker, "{\"subscription\": {}, \"updateMask\": \"ackDeadlineSeconds\"}", 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": false},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery\"}", 10);
+        given().when().get(worker).then().body("enableExactlyOnceDelivery", equalTo(false));
         patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": true},"
                 + " \"updateMask\": \"enableExactlyOnceDelivery\"}", 10);
+        given().when().get(worker).then().body("enableExactlyOnceDelivery", equalTo(true));
         patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": true},"
                 + " \"updateMask\": \"ackDeadlineSeconds\"}", 60);
         patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": false},"

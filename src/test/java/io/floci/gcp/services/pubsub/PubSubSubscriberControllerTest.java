@@ -2866,7 +2866,10 @@ class PubSubSubscriberControllerTest {
 
         assertEquals(60, createOnce(exactlyOnce).values.get(0).getAckDeadlineSeconds());
         assertEquals(10, ackDeadlineAfter(Subscription.newBuilder(), "ack_deadline_seconds"));
+        assertEquals(10, ackDeadlineAfter(Subscription.newBuilder(), "enable_exactly_once_delivery"));
+        assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
         assertEquals(10, ackDeadlineAfter(exactlyOnce, "enable_exactly_once_delivery"));
+        assertTrue(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
         assertEquals(60, ackDeadlineAfter(exactlyOnce, "ack_deadline_seconds"));
         assertEquals(30, ackDeadlineAfter(ackDeadline(30).setEnableExactlyOnceDelivery(true), "ack_deadline_seconds"));
         assertEquals(30, ackDeadlineAfter(Subscription.newBuilder(), "enable_exactly_once_delivery"));

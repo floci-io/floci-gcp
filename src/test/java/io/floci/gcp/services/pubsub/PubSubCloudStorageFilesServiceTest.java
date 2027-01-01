@@ -29,8 +29,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -52,6 +54,7 @@ class PubSubCloudStorageFilesServiceTest {
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
     private final Bucket bucket = new Bucket();
+    private final SubscriptionStore subscriptions = new SubscriptionStore();
     private PubSubSchemaService schemas;
     private PubSubService service;
 
@@ -77,7 +80,7 @@ class PubSubCloudStorageFilesServiceTest {
     void setUp() {
         IamService iam = IamServices.inMemory();
         schemas = new PubSubSchemaService(new InMemoryStorage<>(), clock, iam);
-        service = new PubSubService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), iam,
+        service = new PubSubService(new InMemoryStorage<>(), subscriptions, new InMemoryStorage<>(), iam,
                 clock, Executors.newScheduledThreadPool(1), null, null, java.time.Duration.ZERO,
                 BigQueryExportWriter.NONE, schemas, bucket);
         service.createTopic(TOPIC);
@@ -102,6 +105,9 @@ class PubSubCloudStorageFilesServiceTest {
         service.writeDueFiles();
         service.writeDueFiles();
 
+        clock.advance(MINUTE);
+        service.expireLeases();
+        service.writeDueFiles();
         assertEquals(List.of("one\ntwo\n"), bucket.files());
         assertTrue(bucket.names.getFirst().matches("bucket1:a/2026-01-01T00:00:00\\+00:00_[0-9a-f]{6}\\.txt"),
                 bucket.names.toString());
@@ -379,38 +385,28 @@ class PubSubCloudStorageFilesServiceTest {
     }
 
     @Test
-    void updateToPullWaitsForAFileThatIsBeingTaken() throws Exception {
-        create(config());
+    void messagePublishedAfterAnUpdateToPullGoesToNoFile() throws Exception {
+        create(config().setMaxMessages(1000));
         publish("one");
-        clock.advance(MINUTE);
         AtomicReference<Thread> updater = new AtomicReference<>();
-        CompletableFuture<Void> update = new CompletableFuture<>();
-        AtomicReference<Boolean> doneDuringTheTake = new AtomicReference<>();
-        // The first read is the start of the run. The second one is inside the locks.
-        clock.onNextRead(() -> clock.onNextRead(() -> {
-            Thread thread = new Thread(() -> {
-                try {
-                    update(service, Subscription.getDefaultInstance(), MASK);
-                    update.complete(null);
-                } catch (RuntimeException e) {
-                    update.completeExceptionally(e);
-                }
-            });
-            updater.set(thread);
-            thread.start();
-            assertDoesNotThrow(() -> ThreadStates.awaitBlockedOrDone(updater, update));
-            doneDuringTheTake.set(update.isDone());
-        }));
+        FutureTask<Void> updateAndPublish = new FutureTask<>(() -> {
+            update(service, Subscription.getDefaultInstance(), MASK);
+            publish(IntStream.range(0, 1000).mapToObj(Integer::toString).toArray(String[]::new));
+            return null;
+        });
+        // The second read of the run is the one that a file rests on.
+        subscriptions.afterRead(2, () -> {
+            updater.set(new Thread(updateAndPublish));
+            updater.get().start();
+            assertDoesNotThrow(() -> ThreadStates.awaitBlockedOrDone(updater, updateAndPublish));
+        });
 
         service.writeDueFiles();
-        update.get(10, TimeUnit.SECONDS);
-        publish("two");
-        clock.advance(MINUTE);
+        updateAndPublish.get(10, TimeUnit.SECONDS);
         service.writeDueFiles();
 
-        assertEquals(false, doneDuringTheTake.get());
         assertEquals(List.of("one\n"), bucket.files());
-        assertEquals(List.of("two"), pull(SUBSCRIPTION));
+        assertEquals("0", pull(SUBSCRIPTION).getFirst());
     }
 
     @Test
@@ -487,6 +483,28 @@ class PubSubCloudStorageFilesServiceTest {
     private List<String> pull(String subscription) {
         return service.pull(subscription, 10).stream()
                 .map(ReceivedMessage::getMessage).map(message -> message.getData().toStringUtf8()).toList();
+    }
+
+    /** Runs a hook on the thread that has just read a subscription. */
+    private static final class SubscriptionStore extends InMemoryStorage<String, StoredSubscription> {
+        private int readsToHook;
+        private Runnable hook;
+
+        void afterRead(int number, Runnable hook) {
+            readsToHook = number;
+            this.hook = hook;
+        }
+
+        @Override
+        public Optional<StoredSubscription> get(String key) {
+            Optional<StoredSubscription> read = super.get(key);
+            if (hook != null && --readsToHook == 0) {
+                Runnable due = hook;
+                hook = null;
+                due.run();
+            }
+            return read;
+        }
     }
 
     /** Keeps the files that the service writes, and fails like a bucket does. */

@@ -486,8 +486,8 @@ open file at once, with the old config.
 `Pull`, `StreamingPull` and `ModifyAckDeadline` are `FAILED_PRECONDITION` on such a subscription.
 
 A file that cannot be written is tried again after a backoff of at most one minute, or the one of the `retry_policy` when
-it is longer. With a `dead_letter_policy` its messages go to the dead-letter topic after the most attempts. Messages that
-wait for a file are in memory only, like all queued messages.
+it is longer. With a `dead_letter_policy` its messages go to the dead-letter topic after `max_delivery_attempts` tries.
+Messages that wait for a file are in memory only, like all queued messages.
 
 `state` is output only. It is `ACTIVE`, `NOT_FOUND` after a file failed because the bucket is gone, or
 `PERMISSION_DENIED` when the Cloud Storage service is disabled (`floci-gcp.services.gcs.enabled=false`). In the last case

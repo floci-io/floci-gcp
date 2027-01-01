@@ -12,6 +12,8 @@ if command -v apt-get >/dev/null 2>&1; then
     apt-get install -y --no-install-recommends \
         systemd systemd-sysv libpam-systemd dbus dbus-user-session \
         openssh-server sudo curl ca-certificates iproute2 lsb-release nftables
+    # the base image's policy stops packages from starting their services, as docker build needs; a VM has none
+    rm -f /usr/sbin/policy-rc.d
     rm -rf /var/lib/apt/lists/*
 elif command -v dnf >/dev/null 2>&1; then
     # EL9 images ship curl-minimal, which conflicts with curl

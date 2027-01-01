@@ -9,6 +9,8 @@ import io.floci.gcp.core.common.docker.ImageCacheService;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -38,11 +40,13 @@ class ComputeGuestImagesTest {
 
     @Test
     void systemdNeedsDocker28AndCgroupV2() {
-        assertEquals("", ComputeGuestImages.unsupported("28.0.1", "2"));
-        assertEquals("", ComputeGuestImages.unsupported("29.10.2", "2"));
-        assertFalse(ComputeGuestImages.unsupported("27.5.1", "2").isEmpty());
-        assertFalse(ComputeGuestImages.unsupported("29.0.0", "1").isEmpty());
-        assertFalse(ComputeGuestImages.unsupported(null, null).isEmpty());
+        assertEquals("", ComputeGuestImages.unsupported("28.0.1", "2", null));
+        assertEquals("", ComputeGuestImages.unsupported("29.10.2", "2", List.of("name=cgroupns")));
+        assertFalse(ComputeGuestImages.unsupported("27.5.1", "2", null).isEmpty());
+        assertFalse(ComputeGuestImages.unsupported("29.0.0", "1", null).isEmpty());
+        assertFalse(ComputeGuestImages.unsupported(null, null, null).isEmpty());
+        assertFalse(ComputeGuestImages.unsupported("29.0.0", "2", List.of("name=rootless")).isEmpty());
+        assertFalse(ComputeGuestImages.unsupported("29.0.0", "2", List.of("name=userns")).isEmpty());
     }
 
     @Test
@@ -55,6 +59,9 @@ class ComputeGuestImagesTest {
         assertTrue(tag.startsWith("floci-gcp-compute-guest:quay.io-centos-centos-stream9-"), tag);
         assertTrue(dockerTag.matcher(longTag).matches(), longTag);
         assertNotEquals(tag, ComputeGuestImages.tag("debian:12", ComputeGuestImages.recipe()));
+        Map<String, byte[]> changed = new LinkedHashMap<>(ComputeGuestImages.recipe());
+        changed.put("install.sh", new byte[0]);
+        assertNotEquals(tag, ComputeGuestImages.tag("quay.io/centos/centos:stream9", changed));
     }
 
     @Test

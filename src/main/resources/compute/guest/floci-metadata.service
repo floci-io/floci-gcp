@@ -1,5 +1,7 @@
 [Unit]
 Description=Compute Engine metadata server address
+# services that wait for the network find the address routed
+Before=network.target network-online.target
 
 [Service]
 Type=oneshot

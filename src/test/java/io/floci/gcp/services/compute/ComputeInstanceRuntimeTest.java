@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -565,6 +566,9 @@ class ComputeInstanceRuntimeTest {
         verify(builder).withSecurityOpts(List.of("writable-cgroups=true"));
         verify(builder).withCgroupnsMode("private");
         verify(builder).withCapAdd("NET_ADMIN");
+        ArgumentCaptor<Mount> mounts = ArgumentCaptor.forClass(Mount.class);
+        verify(builder, times(2)).withMount(mounts.capture());
+        assertEquals(List.of("/run", "/run/lock"), mounts.getAllValues().stream().map(Mount::getTarget).toList());
         verify(builder).withExtraHost("metadata.google.internal", "169.254.169.254");
         verify(builder).withEnv("FLOCI_METADATA", "host.docker.internal:4588");
     }

@@ -124,11 +124,11 @@ public class ComputeGuestImages {
         }
         Info info = lifecycleManager.runDockerApi("read Docker info",
                 () -> lifecycleManager.getDockerClient().infoCmd().exec());
-        unsupported = unsupported(info.getServerVersion(), info.getCGroupVersion());
+        unsupported = unsupported(info.getServerVersion(), info.getCGroupVersion(), info.getSecurityOptions());
         return unsupported;
     }
 
-    static String unsupported(String serverVersion, String cgroupVersion) {
+    static String unsupported(String serverVersion, String cgroupVersion, List<String> securityOptions) {
         int major = 0;
         if (serverVersion != null && serverVersion.matches("\\d+\\..*")) {
             major = Integer.parseInt(serverVersion.substring(0, serverVersion.indexOf('.')));
@@ -138,6 +138,11 @@ public class ComputeGuestImages {
         }
         if (!"2".equals(cgroupVersion)) {
             return "systemd guests need cgroup v2 on the Docker host";
+        }
+        // Docker refuses writable-cgroups with either of them
+        if (securityOptions != null
+                && (securityOptions.contains("name=rootless") || securityOptions.contains("name=userns"))) {
+            return "systemd guests need a Docker daemon without rootless mode and userns-remap";
         }
         return "";
     }
@@ -158,7 +163,19 @@ public class ComputeGuestImages {
         DockerClient docker = lifecycleManager.getStreamingDockerClient();
         // The end of the build's output says why it failed, which the daemon's error does not.
         Deque<String> tail = new ConcurrentLinkedDeque<>();
-        try {
+        try (BuildImageResultCallback progress = new BuildImageResultCallback() {
+            @Override
+            public void onNext(BuildResponseItem item) {
+                if (item.getStream() != null) {
+                    LOG.debug(item.getStream().stripTrailing());
+                    tail.add(item.getStream());
+                    if (tail.size() > 20) {
+                        tail.poll();
+                    }
+                }
+                super.onNext(item);
+            }
+        }) {
             // Not through runDockerApi: its timeout is for single API calls, not for a build.
             docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
                     .withTags(Set.of(tag))
@@ -168,20 +185,10 @@ public class ComputeGuestImages {
                     // So that removing the image fetches current packages.
                     .withNoCache(true)
                     .withForcerm(true)
-                    .exec(new BuildImageResultCallback() {
-                        @Override
-                        public void onNext(BuildResponseItem item) {
-                            if (item.getStream() != null) {
-                                LOG.debug(item.getStream().stripTrailing());
-                                tail.add(item.getStream());
-                                if (tail.size() > 20) {
-                                    tail.poll();
-                                }
-                            }
-                            super.onNext(item);
-                        }
-                    })
+                    .exec(progress)
                     .awaitImageId(BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         } catch (RuntimeException e) {
             // Docker colors a step's stderr, which would put escape codes in the log.
             LOG.warnf("Last output of the failed build of %s:%n%s", tag,

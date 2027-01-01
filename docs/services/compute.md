@@ -372,8 +372,8 @@ can pose as another instance and read its metadata. Without `SYS_ADMIN` it canno
 fail, and there is no kernel of its own to load modules into or tune. Shutdown
 scripts do not run when the guest shuts itself down.
 
-This needs Docker 28 or newer and cgroup v2. Where that is missing, or the build
-fails, the instance runs the bare image with an idle process and serial port 1
+This needs Docker 28 or newer and cgroup v2, on a daemon that runs neither
+rootless nor with `userns-remap`. Where that is missing, or the build fails, the instance runs the bare image with an idle process and serial port 1
 says why. A failed build is not tried again until the emulator restarts. Debian
 11 is past its end of life, so its guest image takes packages from
 `archive.debian.org`.
@@ -389,7 +389,8 @@ Set
 `FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD=false` to always run the bare image.
 
 An existing instance keeps the kind of container it was created with, across
-upgrades and changes of that setting. Delete and create it to change.
+upgrades and changes of that setting, until the container is created again: on
+delete and insert, or on the next start after `setMachineType`.
 
 ### Startup and shutdown scripts
 

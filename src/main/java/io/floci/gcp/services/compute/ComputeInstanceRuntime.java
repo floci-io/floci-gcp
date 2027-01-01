@@ -61,7 +61,7 @@ import java.util.stream.Collectors;
  *
  * <p>{@link ComputeService} records what each mutation needs as {@link Intent}s and hands them over after the
  * mutation is committed, so a request that fails validation never starts a container. The intents of one
- * operation run in order on a bounded executor, and the operation reaches DONE only once they finish (see
+ * operation run in order on a background executor, and the operation reaches DONE only once they finish (see
  * {@link #finished}). A container that cannot be created leaves the instance running without one: the API
  * state never depends on Docker. Instance containers carry no state of their own on the resource; they are found
  * by a name derived from project, zone and instance name, and a container another deployment owns under that name
@@ -473,13 +473,13 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     }
 
     /**
-     * A console stream ended: the container stopped, unless Docker only dropped the stream. A stop, reset or delete
-     * ends the boot before it touches the container, so what is left here is the guest stopping itself, or the
-     * container stopping on its own.
+     * A console stream ended: the container stopped, unless Docker only dropped the stream. A stop or delete ends the
+     * boot before it touches the container, and a reset starts a new one under the instance's lock, so what is left
+     * here is the guest stopping itself, or the container stopping on its own.
      */
     void consoleEnded(InstanceRef instance, String containerId, BooleanSupplier current) {
         InspectContainerResponse.ContainerState state = null;
-        // Docker may still report the container running for a moment after its output ends, or be restarting.
+        // The wait covers the moment in which Docker still reports the container running.
         for (int attempt = 0; state == null && !closed && current.getAsBoolean() && attempt < 30; attempt++) {
             if (!sleep(CONSOLE_SETTLE_MILLIS)) { return; }
             state = containerState(containerId);
@@ -499,6 +499,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 return;
             }
             if (!"poweroff".equals(power)) {
+                // Docker may give its addresses to another container now
+                addresses.values().removeIf(instance::equals);
                 LOG.warnf("The container of Compute instance %s/%s/%s stopped on its own, with exit code %s",
                         instance.project(), instance.zone(), instance.name(), state.getExitCodeLong());
                 return;

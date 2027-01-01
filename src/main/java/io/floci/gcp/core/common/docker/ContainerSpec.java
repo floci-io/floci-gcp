@@ -28,6 +28,8 @@ import java.util.Map;
  * @param extraHosts Extra /etc/hosts entries as "hostname:ip" strings
  * @param labels Container labels merged over the default floci-gcp labels
  * @param logConfig Docker log driver configuration (null = daemon default)
+ * @param hostName Container hostname (null = Docker's default)
+ * @param capAdd Linux capabilities added to the container
  * @param privileged Whether to run the container in privileged mode (required for k3s)
  * @param cgroupnsMode Docker cgroup namespace mode (for example, "host")
  * @param dnsServers DNS server IPs to inject into the container (e.g. floci-gcp's embedded DNS)

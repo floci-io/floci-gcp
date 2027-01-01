@@ -62,6 +62,7 @@ import java.util.stream.Stream;
 public class FirestoreService {
 
     private static final Logger LOG = Logger.getLogger(FirestoreService.class);
+    private static final Value NULL_VALUE = Value.newBuilder().setNullValue(NullValue.NULL_VALUE).build();
     private static final String NAME_FIELD = "__name__";
     private static final Set<StructuredQuery.FieldFilter.Operator> INEQUALITY_OPERATORS = EnumSet.of(
             StructuredQuery.FieldFilter.Operator.LESS_THAN,
@@ -158,7 +159,8 @@ public class FirestoreService {
 
     // ── Writes ─────────────────────────────────────────────────────────────────
 
-    public record WriteCommitResult(String updateTime) {}
+    /** {@code transformResults} holds one value for each field transform of the write, in the same order. */
+    public record WriteCommitResult(String updateTime, List<Value> transformResults) {}
 
     public WriteCommitResult applyWrite(Write request, Instant commitTime) {
         Write write = canonical(request);
@@ -331,47 +333,50 @@ public class FirestoreService {
             }
 
             // Apply field transforms (server timestamps etc.) after the update
-            applyTransforms(name, write, now);
-
-            return new WriteCommitResult(now);
+            return new WriteCommitResult(now, applyDocumentTransform(name, write.getUpdateTransformsList(), now));
         }
 
         if (!write.getDelete().isEmpty()) {
             documentStore.delete(write.getDelete());
-            return new WriteCommitResult(null);
+            return new WriteCommitResult(null, List.of());
         }
 
         // standalone transform
         if (write.hasTransform()) {
             String docName = write.getTransform().getDocument();
-            applyDocumentTransform(docName, write.getTransform().getFieldTransformsList(), now);
-            return new WriteCommitResult(now);
+            return new WriteCommitResult(now,
+                    applyDocumentTransform(docName, write.getTransform().getFieldTransformsList(), now));
         }
 
-        return new WriteCommitResult(now);
+        return new WriteCommitResult(now, List.of());
     }
 
-    private void applyTransforms(String name, Write write, String now) {
-        if (write.getUpdateTransformsCount() == 0) return;
+    /** Applies the transforms in order, creating the document when it is missing, and returns their results. */
+    private List<Value> applyDocumentTransform(String name, List<DocumentTransform.FieldTransform> transforms,
+            String now) {
+        if (transforms.isEmpty()) {
+            return List.of();
+        }
         Optional<StoredDocument> existing = documentStore.get(name);
-        existing.ifPresent(doc -> {
-            Map<String, StoredValue> fields = new LinkedHashMap<>(doc.getFields());
-            for (DocumentTransform.FieldTransform transform : write.getUpdateTransformsList()) {
-                applyFieldTransform(fields, transform, now);
-            }
-            documentStore.put(name, new StoredDocument(name, doc.getCreateTime(), now, fields));
-        });
-    }
-
-    private void applyDocumentTransform(String name, List<com.google.firestore.v1.DocumentTransform.FieldTransform> transforms, String now) {
-        Optional<StoredDocument> existing = documentStore.get(name);
-        if (existing.isEmpty()) return;
-        StoredDocument doc = existing.get();
-        Map<String, StoredValue> fields = new LinkedHashMap<>(doc.getFields());
+        Map<String, StoredValue> fields = new LinkedHashMap<>(
+                existing.map(StoredDocument::getFields).orElse(Map.of()));
+        List<Value> results = new ArrayList<>(transforms.size());
         for (DocumentTransform.FieldTransform transform : transforms) {
             applyFieldTransform(fields, transform, now);
+            results.add(transformResult(fields, transform));
         }
-        documentStore.put(name, new StoredDocument(name, doc.getCreateTime(), now, fields));
+        String createTime = existing.map(StoredDocument::getCreateTime).orElse(now);
+        documentStore.put(name, new StoredDocument(name, createTime, now, fields));
+        return results;
+    }
+
+    /** The value the transform left in its field, or null for the two array transforms (write.proto). */
+    private static Value transformResult(Map<String, StoredValue> fields, DocumentTransform.FieldTransform transform) {
+        if (transform.hasAppendMissingElements() || transform.hasRemoveAllFromArray()) {
+            return NULL_VALUE;
+        }
+        StoredValue value = getAtPath(fields, splitFieldPath(transform.getFieldPath()));
+        return value == null ? NULL_VALUE : value.toProto();
     }
 
     private void applyFieldTransform(Map<String, StoredValue> fields,

@@ -180,7 +180,7 @@ final class CloudStorageExport {
      * {@code gs://} URL.
      */
     static CloudStorageConfig withDefaults(CloudStorageConfig config) {
-        CloudStorageConfig.Builder complete = config.toBuilder().clearState();
+        CloudStorageConfig.Builder complete = config.toBuilder();
         if (config.getBucket().startsWith(BUCKET_URL)) {
             complete.setBucket(config.getBucket().substring(BUCKET_URL.length()));
         }

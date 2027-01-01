@@ -253,6 +253,9 @@ class PubSubCloudStorageConfigIntegrationTest {
         assertEquals(PUSH.getPushEndpoint(), push.getPushConfig().getPushEndpoint());
         assertRefused(Status.Code.INVALID_ARGUMENT, NO_SECOND_DESTINATION.formatted("PushConfig"),
                 () -> update(Subscription.newBuilder().setCloudStorageConfig(config()), "cloud_storage_config"));
+        rest("PATCH", "{'subscription':{'cloudStorageConfig':{'bucket':'" + bucket + "'}},"
+                + "'updateMask':'cloudStorageConfig'}")
+                .statusCode(400).body("error.message", equalTo(NO_SECOND_DESTINATION.formatted("PushConfig")));
 
         Subscription export = update(Subscription.newBuilder().setCloudStorageConfig(config()),
                 "push_config", "cloud_storage_config");

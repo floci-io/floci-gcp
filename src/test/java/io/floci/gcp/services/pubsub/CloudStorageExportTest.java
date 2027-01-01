@@ -1,5 +1,6 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.protobuf.Duration;
 import com.google.pubsub.v1.CloudStorageConfig;
 import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-// Every answer is the one of real Pub/Sub.
+// The answers are those of real Pub/Sub, except for the invalid gRPC duration, which was not tried there.
 class CloudStorageExportTest {
 
     private static final ObjectMapper JSON = CoreJackson.jsonMapper();
@@ -54,6 +55,7 @@ class CloudStorageExportTest {
             "5                       | Invalid value at 'cloud_storage_config' (type.googleapis.com/google.pubsub.v1.CloudStorageConfig), 5",
             "[]                      | Invalid JSON payload received. Unknown name \"cloudStorageConfig\": Proto field is not repeating, cannot start list.",
             "{'a':1}                 | Invalid JSON payload received. Unknown name \"a\" at 'cloud_storage_config': Cannot find field.",
+            "{'a':null}              | Invalid JSON payload received. Unknown name \"a\" at 'cloud_storage_config': Cannot find field.",
             "{'bucket':5}            | Invalid value at 'cloud_storage_config.bucket' (TYPE_STRING), 5",
             "{'bucket':[]}           | Invalid JSON payload received. Unknown name \"bucket\" at 'cloud_storage_config': Proto field is not repeating, cannot start list.",
             "{'maxBytes':'abc'}      | Invalid value at 'cloud_storage_config.max_bytes' (TYPE_INT64), \"abc\"",
@@ -124,6 +126,16 @@ class CloudStorageExportTest {
     void configAtTheLimitsIsAccepted(String sent) {
         assertDoesNotThrow(() -> CloudStorageExport.requireValidFiles(
                 CloudStorageExport.withDefaults(fromRest(sent))));
+    }
+
+    @Test
+    void grpcDurationThatIsNoDurationIsRefused() {
+        CloudStorageConfig config = CloudStorageExport.withDefaults(CloudStorageConfig.newBuilder()
+                .setMaxDuration(Duration.newBuilder().setSeconds(60).setNanos(-1)).build());
+
+        assertEquals("You have passed an invalid argument to the service"
+                + " (argument=CloudStorageConfig::max_duration).",
+                refusal(() -> CloudStorageExport.requireValidFiles(config)));
     }
 
     @Test

@@ -2660,6 +2660,23 @@ class PubSubServiceTest {
     }
 
     @Test
+    void pushGoesToAnEndpointWithWhiteSpaceAroundIt() throws Exception {
+        service.createTopic("projects/p1/topics/topic1");
+        HttpServer server = failingPushServer(new AtomicInteger(), 0);
+        try {
+            createPushSubscription(server, null, null, 0);
+            String endpoint = service.getSubscription("projects/p1/subscriptions/push").getPushEndpoint();
+            service.modifyPushConfig("projects/p1/subscriptions/push", " " + endpoint + "\n", null);
+
+            publishAndGetId("m");
+
+            assertTrue(firstPushArrived.await(5, TimeUnit.SECONDS), "no push arrived");
+        } finally {
+            stopPushServer(server);
+        }
+    }
+
+    @Test
     void pushDeadLetterToTopicWithoutSubscriptionDropsMessage() throws Exception {
         service.createTopic("projects/p1/topics/topic1");
         service.createTopic("projects/p1/topics/dlq");

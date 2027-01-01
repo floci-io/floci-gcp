@@ -70,11 +70,7 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
             List<FirestoreService.WriteCommitResult> results = service.commit(
                     request.getWritesList(), request.getTransaction().toByteArray(), commitTime);
             for (FirestoreService.WriteCommitResult result : results) {
-                WriteResult.Builder wr = WriteResult.newBuilder();
-                if (result.updateTime() != null) {
-                    wr.setUpdateTime(toTimestamp(result.updateTime()));
-                }
-                response.addWriteResults(wr.build());
+                response.addWriteResults(toWriteResult(result));
             }
 
             responseObserver.onNext(response.build());
@@ -319,11 +315,7 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
             for (Write write : request.getWritesList()) {
                 try {
                     FirestoreService.WriteCommitResult result = service.applyWrite(write, commitTime);
-                    WriteResult.Builder wr = WriteResult.newBuilder();
-                    if (result.updateTime() != null) {
-                        wr.setUpdateTime(toTimestamp(result.updateTime()));
-                    }
-                    resp.addWriteResults(wr.build());
+                    resp.addWriteResults(toWriteResult(result));
                     resp.addStatus(Status.newBuilder().setCode(0).build());
                 } catch (RuntimeException e) {
                     io.grpc.Status mapped = GcpGrpcController.grpcException(e).getStatus();
@@ -383,11 +375,7 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
                             .setCommitTime(toTimestamp(now.toString()));
                     for (FirestoreService.WriteCommitResult r
                             : service.commit(req.getWritesList(), null, now)) {
-                        WriteResult.Builder wr = WriteResult.newBuilder();
-                        if (r.updateTime() != null) {
-                            wr.setUpdateTime(toTimestamp(r.updateTime()));
-                        }
-                        resp.addWriteResults(wr.build());
+                        resp.addWriteResults(toWriteResult(r));
                     }
                     responseObserver.onNext(resp.build());
                 } catch (Exception e) {
@@ -447,6 +435,14 @@ public class FirestoreController extends FirestoreGrpc.FirestoreImplBase {
                 .setUpdateTime(toTimestamp(stored.getUpdateTime()));
         if (stored.getFields() != null) {
             stored.getFields().forEach((k, v) -> builder.putFields(k, v.toProto()));
+        }
+        return builder.build();
+    }
+
+    private static WriteResult toWriteResult(FirestoreService.WriteCommitResult result) {
+        WriteResult.Builder builder = WriteResult.newBuilder().addAllTransformResults(result.transformResults());
+        if (result.updateTime() != null) {
+            builder.setUpdateTime(toTimestamp(result.updateTime()));
         }
         return builder.build();
     }

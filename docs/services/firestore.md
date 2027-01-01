@@ -160,6 +160,10 @@ the server, after the update of the same write. The numeric ones follow Firestor
 - `maximum()` and `minimum()` keep the type of the number they choose, and the stored value when both are equal.
 - A value that is not a number fails the write with `INVALID_ARGUMENT`.
 
+`Commit`, `BatchWrite` and `Write` return one entry in `transform_results` for each transform, in the same order:
+the value left in the field, or null for `arrayUnion()` and `arrayRemove()`. A write that is only a `transform`
+creates the document when it does not exist.
+
 ## Real-time Listeners
 
 ```java

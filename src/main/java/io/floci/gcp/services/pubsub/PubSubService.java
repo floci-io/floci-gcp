@@ -90,6 +90,7 @@ public class PubSubService {
     public static final int MAX_ACK_DEADLINE_SECONDS = 600;
 
     private static final int MIN_STREAM_ACK_DEADLINE_SECONDS = MIN_ACK_DEADLINE_SECONDS;
+    private static final int EXACTLY_ONCE_ACK_DEADLINE_SECONDS = 60;
 
     private static final Duration LEASE_EXPIRY_INTERVAL = Duration.ofSeconds(1);
 
@@ -665,7 +666,7 @@ public class PubSubService {
         }
         PushEndpoint.requireValid(pushEndpoint);
         PushOidcToken.requireValid(pushOidcToken, pushEndpoint);
-        int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
+        int deadline = subscriptionAckDeadline(ackDeadlineSeconds, enableExactlyOnceDelivery);
         BigQueryConfig.State exportState = exportConfig == null ? null
                 : checkExportConfig(name, exportConfig, pushEndpoint);
         SubscriptionFilter.validate(filter);
@@ -776,7 +777,9 @@ public class PubSubService {
             UpdateMaskPaths.SUBSCRIPTION.requireMutable(updateMask.getPathsList());
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(updateMask.getPathsList());
             int ackDeadline = updateMask.getPathsList().contains("ack_deadline_seconds")
-                    ? subscriptionAckDeadline(subProto.getAckDeadlineSeconds()) : stored.getAckDeadlineSeconds();
+                    ? subscriptionAckDeadline(subProto.getAckDeadlineSeconds(),
+                            subProto.getEnableExactlyOnceDelivery())
+                    : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = updateMask.getPathsList().contains("message_retention_duration");
             Map<String, Object> expirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -956,7 +959,8 @@ public class PubSubService {
             SubscriptionExpiration.Mask policyMask = SubscriptionExpiration.Mask.of(protoMaskPaths);
             boolean ackDeadlineMasked = masked(updateMaskPaths, "ack_deadline_seconds");
             int ackDeadline = ackDeadlineMasked
-                    ? subscriptionAckDeadline(ackDeadlineSeconds) : stored.getAckDeadlineSeconds();
+                    ? subscriptionAckDeadline(ackDeadlineSeconds, Boolean.TRUE.equals(enableExactlyOnceDelivery))
+                    : stored.getAckDeadlineSeconds();
             boolean policyMasked = policyMask.namesPolicy();
             boolean retentionMasked = masked(updateMaskPaths, "message_retention_duration");
             Map<String, Object> newExpirationPolicy = SubscriptionExpiration.updated(policyMask,
@@ -1493,9 +1497,12 @@ public class PubSubService {
         return (int) ackDeadlineSeconds;
     }
 
-    // Pub/Sub stores its shortest deadline for a request that names none.
-    private static int subscriptionAckDeadline(int requested) {
-        return requested == 0 ? MIN_ACK_DEADLINE_SECONDS : validateSubscriptionAckDeadlineSeconds(requested);
+    // The default follows the exactly-once flag of the request, also when an update mask does not name the flag.
+    private static int subscriptionAckDeadline(int requested, boolean exactlyOnceRequested) {
+        if (requested == 0) {
+            return exactlyOnceRequested ? EXACTLY_ONCE_ACK_DEADLINE_SECONDS : MIN_ACK_DEADLINE_SECONDS;
+        }
+        return validateSubscriptionAckDeadlineSeconds(requested);
     }
 
     // ackDeadlineSeconds, 10 to 600 seconds, "is also used to set the request timeout for the call to the push

@@ -1592,7 +1592,8 @@ class PubSubTest {
                     .isInstanceOf(InvalidArgumentException.class)
                     .hasMessageContaining(refusal);
 
-            subscriptionAdminClient.createSubscription(subscription.build());
+            assertThat(subscriptionAdminClient.createSubscription(subscription.build()).getAckDeadlineSeconds())
+                    .isEqualTo(60);
             assertThatThrownBy(() -> subscriptionAdminClient.modifyPushConfig(subName, push))
                     .isInstanceOf(InvalidArgumentException.class)
                     .hasMessageContaining(refusal);

@@ -1853,6 +1853,29 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void defaultAckDeadlineFollowsTheExactlyOnceFlagOfTheRequestOverRest() {
+        String base = "/v1/projects/pubsub-rest-ack-deadline-default";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        String worker = base + "/subscriptions/worker";
+        given().contentType("application/json").body("{\"topic\": \"projects/pubsub-rest-ack-deadline-default/topics/"
+                        + "events\", \"enableExactlyOnceDelivery\": true}")
+                .when().put(worker).then().statusCode(200).body("ackDeadlineSeconds", equalTo(60));
+
+        patchedAckDeadline(worker, "{\"subscription\": {}, \"updateMask\": \"ackDeadlineSeconds\"}", 10);
+        patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": false},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery\"}", 10);
+        given().when().get(worker).then().body("enableExactlyOnceDelivery", equalTo(false));
+        patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": true},"
+                + " \"updateMask\": \"enableExactlyOnceDelivery\"}", 10);
+        given().when().get(worker).then().body("enableExactlyOnceDelivery", equalTo(true));
+        patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": true},"
+                + " \"updateMask\": \"ackDeadlineSeconds\"}", 60);
+        patchedAckDeadline(worker, "{\"subscription\": {\"enableExactlyOnceDelivery\": false},"
+                + " \"updateMask\": \"ackDeadlineSeconds\"}", 10);
+    }
+
+    @Test
     void ackDeadlineOutsideTenToSixHundredSecondsIsRefusedOverRest() {
         String project = "pubsub-rest-ack-deadline-range";
         String base = "/v1/projects/" + project;

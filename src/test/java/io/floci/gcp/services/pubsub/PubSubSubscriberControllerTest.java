@@ -2859,6 +2859,35 @@ class PubSubSubscriberControllerTest {
         assertEquals(10, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
     }
 
+    @Test
+    void defaultAckDeadlineFollowsTheExactlyOnceFlagOfTheRequest() {
+        service.createTopic("projects/p1/topics/topic1");
+        Subscription.Builder exactlyOnce = Subscription.newBuilder().setEnableExactlyOnceDelivery(true);
+
+        assertEquals(60, createOnce(exactlyOnce).values.get(0).getAckDeadlineSeconds());
+        assertEquals(10, ackDeadlineAfter(Subscription.newBuilder(), "ack_deadline_seconds"));
+        assertEquals(10, ackDeadlineAfter(Subscription.newBuilder(), "enable_exactly_once_delivery"));
+        assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertEquals(10, ackDeadlineAfter(exactlyOnce, "enable_exactly_once_delivery"));
+        assertTrue(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+        assertEquals(60, ackDeadlineAfter(exactlyOnce, "ack_deadline_seconds"));
+        assertEquals(30, ackDeadlineAfter(ackDeadline(30).setEnableExactlyOnceDelivery(true), "ack_deadline_seconds"));
+        assertEquals(30, ackDeadlineAfter(Subscription.newBuilder(), "enable_exactly_once_delivery"));
+        // The flag counts for the default without being in the mask, and is not stored then.
+        assertEquals(60, ackDeadlineAfter(exactlyOnce, "ack_deadline_seconds"));
+        assertFalse(service.getSubscription(ONCE_SUB).isEnableExactlyOnceDelivery());
+
+        service.deleteSubscription(ONCE_SUB);
+        assertEquals(20, createOnce(ackDeadline(20).setEnableExactlyOnceDelivery(true)).values.get(0)
+                .getAckDeadlineSeconds());
+    }
+
+    private int ackDeadlineAfter(Subscription.Builder change, String path) {
+        int answered = updateOnce(change.clone(), path).values.get(0).getAckDeadlineSeconds();
+        assertEquals(answered, service.getSubscription(ONCE_SUB).getAckDeadlineSeconds());
+        return answered;
+    }
+
     private Subscription served(String name) {
         RecordingObserver<Subscription> read = new RecordingObserver<>();
         controller.getSubscription(GetSubscriptionRequest.newBuilder().setSubscription(name).build(), read);

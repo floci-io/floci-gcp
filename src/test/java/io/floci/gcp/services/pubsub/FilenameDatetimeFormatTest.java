@@ -5,6 +5,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,5 +46,14 @@ class FilenameDatetimeFormatTest {
         assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
         assertEquals("Invalid Cloud Storage filename datetime format given (value=" + format + "): " + problem,
                 refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "'', 2027-01-02T03:04:05+00:00",
+            "YYYY/MM/DD/hh_mm_ssZ, 2027/01/02/03_04_05Z",
+            "YY-DD-MMThh:mm:ss, 27-02-01T03:04:05"})
+    void timeIsShownInUtc(String format, String expected) {
+        assertEquals(expected, FilenameDatetimeFormat.format(format, Instant.parse("2027-01-02T03:04:05.999Z")));
     }
 }

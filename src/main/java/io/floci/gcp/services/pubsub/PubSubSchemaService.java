@@ -34,6 +34,10 @@ public class PubSubSchemaService {
     static final String AVRO = "AVRO";
     static final String TYPE_UNSPECIFIED = "TYPE_UNSPECIFIED";
     static final int MOST_REVISIONS = 20;
+    // What each message of a topic with a schema has.
+    static final String NAME_ATTRIBUTE = "googclient_schemaname";
+    static final String ENCODING_ATTRIBUTE = "googclient_schemaencoding";
+    static final String REVISION_ATTRIBUTE = "googclient_schemarevisionid";
 
     private static final String INVALID_ARGUMENT = "Request contains an invalid argument.";
     private static final String SCHEMA_DOCS =
@@ -342,6 +346,26 @@ public class PubSubSchemaService {
         if (!usable) {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
+    }
+
+    /**
+     * The Avro file format for a message of a topic with a schema, or empty when its schema is gone or the message fits
+     * in no such file. A message that was published without a schema gets the format without one.
+     */
+    Optional<CloudStorageFileFormat> fileFormat(Map<String, String> attributes, boolean withMetadata) {
+        String revisionId = attributes.get(REVISION_ATTRIBUTE);
+        if (revisionId == null) {
+            return Optional.of(withMetadata ? CloudStorageFileFormat.AVRO_WITH_METADATA : CloudStorageFileFormat.AVRO);
+        }
+        if (!AvroMessages.Encoding.BINARY.name().equals(attributes.get(ENCODING_ATTRIBUTE))) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(attributes.get(NAME_ATTRIBUTE))
+                .flatMap(this::find)
+                .flatMap(schema -> revision(schema, revisionId))
+                .map(StoredSchemaRevision::getDefinition)
+                .filter(definition -> !withMetadata || hasRoomForMetadata(AvroDefinition.parse(definition)))
+                .map(definition -> CloudStorageFileFormat.ofTopicSchema(definition, withMetadata));
     }
 
     private static boolean hasRoomForMetadata(Schema schema) {

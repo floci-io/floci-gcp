@@ -4,12 +4,16 @@ import com.google.pubsub.v1.CloudStorageConfig;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.gcs.GcsService;
+import io.floci.gcp.services.gcs.model.GcsObjectPreconditions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 /** Reaches Cloud Storage for the subscriptions that export to it. A bucket name belongs to no project. */
 @ApplicationScoped
 public class PubSubCloudStorageWriter implements CloudStorageExportWriter {
+
+    // So that a file never replaces another one.
+    private static final GcsObjectPreconditions NEW_OBJECT = new GcsObjectPreconditions(0L, null, null, null);
 
     private final GcsService storage;
     private final EmulatorConfig config;
@@ -34,6 +38,12 @@ public class PubSubCloudStorageWriter implements CloudStorageExportWriter {
             }
             throw e;
         }
+    }
+
+    @Override
+    public void write(String bucket, String object, byte[] data) {
+        storage.putObject(bucket, object, "application/octet-stream", data, NEW_OBJECT,
+                config.effectiveBaseUrl(), null);
     }
 
     @Override

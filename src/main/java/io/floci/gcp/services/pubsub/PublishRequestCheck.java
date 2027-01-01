@@ -28,9 +28,9 @@ final class PublishRequestCheck {
             "googclient_opentelemetryspancontext",
             "googclient_opencensustagcontextkey",
             "googclient_opencensustracecontextkey",
-            "googclient_schemaname",
-            "googclient_schemaencoding",
-            "googclient_schemarevisionid");
+            PubSubSchemaService.NAME_ATTRIBUTE,
+            PubSubSchemaService.ENCODING_ATTRIBUTE,
+            PubSubSchemaService.REVISION_ATTRIBUTE);
     private static final String QUOTAS = " Refer to https://cloud.google.com/pubsub/quotas for more information.";
 
     private PublishRequestCheck() {

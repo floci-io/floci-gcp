@@ -624,7 +624,7 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
             builder.setBigqueryConfig(bigQuery.build());
         }
         if (stored.getCloudStorageConfig() != null) {
-            CloudStorageConfig.State state = service.cloudStorageState();
+            CloudStorageConfig.State state = service.cloudStorageState(stored);
             builder.setCloudStorageConfig(
                     CloudStorageExport.fromStored(stored.getCloudStorageConfig()).toBuilder().setState(state));
             builder.setState(state == CloudStorageConfig.State.ACTIVE

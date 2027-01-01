@@ -54,9 +54,11 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -76,6 +78,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -112,6 +115,8 @@ public class PubSubService {
     private static final int RESPONSE_BYTES_PER_MESSAGE = 96;
 
     private static final int RESPONSE_BYTES_PER_ATTRIBUTE = 12;
+    // How often the files of Cloud Storage subscriptions are looked at.
+    private static final Duration FILE_INTERVAL = Duration.ofSeconds(1);
     private static final CopyOnWriteArrayList<OpenStream> NO_STREAMS = new CopyOnWriteArrayList<>();
 
     private final StorageBackend<String, StoredTopic> topicStore;
@@ -151,6 +156,9 @@ public class PubSubService {
     // Where each BigQuery subscription stands, by name and incarnation, as of its last create or update.
     // Never read under another lock, and written under the subscription's own.
     private final ConcurrentHashMap<String, ExportState> exportStates = new ConcurrentHashMap<>();
+    // The subscription as it was when its last file failed because the bucket was gone, by name. Another bucket or
+    // subscription since then makes an entry void.
+    private final ConcurrentHashMap<String, StoredSubscription> missingBuckets = new ConcurrentHashMap<>();
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
     // Both resolved on use: BigQuery depends on Cloud Storage, which depends on this service.
@@ -166,6 +174,8 @@ public class PubSubService {
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
     private final ScheduledExecutorService leaseExpiryExecutor;
+    // Writes the files of Cloud Storage subscriptions, so that a large one does not hold up the lease expiry thread.
+    private final ScheduledExecutorService fileExecutor = Executors.newSingleThreadScheduledExecutor();
     // Runs the stream deliveries of a due wake, so that they do not hold up the lease expiry thread.
     private final ExecutorService streamWakeExecutor;
     private final Set<String> pendingStreamWakes = ConcurrentHashMap.newKeySet();
@@ -288,8 +298,25 @@ public class PubSubService {
             Duration streamDeliveryDelay,
             BigQueryExportWriter bigQueryWriter,
             PubSubSchemaService schemaService) {
+        this(topicStore, subStore, snapshotStore, iamService, clock, pushRetryExecutor, pushRequestTimeoutOverride,
+                iamCredentialsService, streamDeliveryDelay, bigQueryWriter, schemaService,
+                CloudStorageExportWriter.NONE);
+    }
+
+    PubSubService(StorageBackend<String, StoredTopic> topicStore,
+            StorageBackend<String, StoredSubscription> subStore,
+            StorageBackend<String, StoredSnapshot> snapshotStore,
+            IamService iamService,
+            Clock clock,
+            ScheduledExecutorService pushRetryExecutor,
+            Duration pushRequestTimeoutOverride,
+            IamCredentialsService iamCredentialsService,
+            Duration streamDeliveryDelay,
+            BigQueryExportWriter bigQueryWriter,
+            PubSubSchemaService schemaService,
+            CloudStorageExportWriter cloudStorageWriter) {
         this.bigQueryWriter = () -> bigQueryWriter;
-        this.cloudStorageWriter = () -> CloudStorageExportWriter.NONE;
+        this.cloudStorageWriter = () -> cloudStorageWriter;
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
@@ -322,6 +349,7 @@ public class PubSubService {
         pushRetryExecutor.shutdownNow();
         pushDeliveryExecutor.shutdownNow();
         streamWakeExecutor.shutdownNow();
+        fileExecutor.shutdownNow();
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -341,6 +369,8 @@ public class PubSubService {
         registerPolicyResolvers();
         leaseExpiryExecutor.scheduleWithFixedDelay(this::expireLeasesSafely,
                 LEASE_EXPIRY_INTERVAL.toMillis(), LEASE_EXPIRY_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+        fileExecutor.scheduleWithFixedDelay(this::writeDueFilesSafely,
+                FILE_INTERVAL.toMillis(), FILE_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     private void registerPolicyResolvers() {
@@ -810,6 +840,8 @@ public class PubSubService {
         if (subProto.hasRetryPolicy()) {
             SubscriptionRetryPolicy.requireValid(subProto.getRetryPolicy());
         }
+        StoredSubscription updated;
+        List<TakenFile> openFiles;
         synchronized (subscriptionLock(subProto.getName())) {
             StoredSubscription stored = getSubscription(subProto.getName()).copy();
             UpdateMaskPaths.SUBSCRIPTION.requirePresent(updateMask.getPathsList());
@@ -917,10 +949,12 @@ public class PubSubService {
                     && !subProto.hasMessageRetentionDuration()) {
                 stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
             }
-            setCloudStorageConfig(stored, storageConfig);
+            openFiles = changeCloudStorageConfig(stored, storageConfig);
             subStore.put(subProto.getName(), stored);
-            return stored;
+            updated = stored;
         }
+        openFiles.forEach(this::writeFile);
+        return updated;
     }
 
     // The retention an update leaves, to check against the TTL. An update that unsets it gives the default,
@@ -1023,6 +1057,8 @@ public class PubSubService {
         LOG.infof("updateSubscription name=%s", name);
         requireSubscriptionName(name);
         ResourceLabels.requireValid(labels);
+        StoredSubscription updated;
+        List<TakenFile> openFiles;
         synchronized (subscriptionLock(name)) {
             StoredSubscription stored = getSubscription(name).copy();
             List<String> protoMaskPaths = protoMaskPaths(updateMaskPaths);
@@ -1116,11 +1152,13 @@ public class PubSubService {
             if (exactlyOnceMasked) {
                 stored.setEnableExactlyOnceDelivery(Boolean.TRUE.equals(enableExactlyOnceDelivery));
             }
-            setCloudStorageConfig(stored, storageConfig);
+            openFiles = changeCloudStorageConfig(stored, storageConfig);
 
             subStore.put(name, stored);
-            return stored;
+            updated = stored;
         }
+        openFiles.forEach(this::writeFile);
+        return updated;
     }
 
     public void modifyPushConfig(String subName, PushConfig pushConfig) {
@@ -1213,6 +1251,13 @@ public class PubSubService {
         }
     }
 
+    // A Cloud Storage subscription gives its messages to files only.
+    private static void requireNoFiles(StoredSubscription sub) {
+        if (sub.getCloudStorageConfig() != null) {
+            throw GcpException.failedPrecondition("This method is not supported for this subscription type.");
+        }
+    }
+
     // A subscription that exports to Cloud Storage has no other destination.
     private static void requireNoOtherDestination(boolean push, boolean bigQuery) {
         if (push || bigQuery) {
@@ -1251,6 +1296,14 @@ public class PubSubService {
         }
     }
 
+    // Returns the files that were open under the config from before, for the caller to write without the lock.
+    private List<TakenFile> changeCloudStorageConfig(StoredSubscription stored, CloudStorageConfig config) {
+        Map<String, Object> before = stored.getCloudStorageConfig();
+        setCloudStorageConfig(stored, config);
+        return before == null || before.equals(stored.getCloudStorageConfig())
+                ? List.of() : takeOpenFiles(stored.getName());
+    }
+
     private static void setCloudStorageConfig(StoredSubscription subscription, CloudStorageConfig config) {
         subscription.setCloudStorageConfig(config == null ? null : CloudStorageExport.toStored(config));
         if (config != null) {
@@ -1259,8 +1312,12 @@ public class PubSubService {
     }
 
     /** The state of the config of a Cloud Storage subscription. */
-    CloudStorageConfig.State cloudStorageState() {
-        return cloudStorageWriter.get().state();
+    CloudStorageConfig.State cloudStorageState(StoredSubscription sub) {
+        StoredSubscription failed = missingBuckets.get(sub.getName());
+        boolean missing = failed != null && Objects.equals(failed.getCreationId(), sub.getCreationId())
+                && failed.getCloudStorageConfig().get("bucket").equals(sub.getCloudStorageConfig().get("bucket"));
+        CloudStorageConfig.State state = cloudStorageWriter.get().state();
+        return missing && state == CloudStorageConfig.State.ACTIVE ? CloudStorageConfig.State.NOT_FOUND : state;
     }
 
     // A subscription delivers to a push endpoint or to BigQuery, not both.
@@ -1462,30 +1519,36 @@ public class PubSubService {
     public void deleteSubscription(String name) {
         LOG.infof("deleteSubscription name=%s", name);
         requireSubscriptionName(name);
+        List<TakenFile> openFiles;
         synchronized (subscriptionLock(name)) {
             if (subStore.get(name).isEmpty()) {
                 LOG.warnf("deleteSubscription failed: subscription not found name=%s", name);
                 throw PubSubResourceName.notFound(name);
             }
+            openFiles = takeOpenFiles(name);
             iamService.deleteResourceAndPolicy(name, () -> subStore.delete(name));
             dropRuntimeState(name);
         }
         endStreams(name);
+        openFiles.forEach(this::writeFile);
     }
 
     public void detachSubscription(String name) {
         LOG.infof("detachSubscription name=%s", name);
         requireSubscriptionName(name);
+        List<TakenFile> openFiles;
         synchronized (subscriptionLock(name)) {
             StoredSubscription sub = attachedSubscription(name).copy();
             if (existingTopic(sub.getTopic(), sub.getTopicCreationId()).isEmpty()) {
                 throw PubSubResourceName.notFound(sub.getTopic());
             }
+            openFiles = takeOpenFiles(name);
             sub.setDetached(true);
             subStore.put(name, sub);
             dropRuntimeState(name);
         }
         endStreams(name);
+        openFiles.forEach(this::writeFile);
     }
 
     private void dropRuntimeState(String name) {
@@ -1493,6 +1556,7 @@ public class PubSubService {
         delivered.remove(name);
         pendingPush.remove(name);
         exportStates.remove(name);
+        missingBuckets.remove(name);
     }
 
     // A stream that is woken looks its subscription up again, and ends with the error it gets.
@@ -1603,11 +1667,11 @@ public class PubSubService {
         for (int i = 0; i < messages.size(); i++) {
             PubsubMessage message = messages.get(i);
             PubsubMessage.Builder named = message.toBuilder()
-                    .putAttributes("googclient_schemaencoding", settings.getEncoding())
-                    .putAttributes("googclient_schemarevisionid", revisionIds.get(i));
+                    .putAttributes(PubSubSchemaService.ENCODING_ATTRIBUTE, settings.getEncoding())
+                    .putAttributes(PubSubSchemaService.REVISION_ATTRIBUTE, revisionIds.get(i));
             // Pub/Sub keeps a schema name the publisher sent and replaces the other two.
-            if (!message.containsAttributes("googclient_schemaname")) {
-                named.putAttributes("googclient_schemaname", settings.getSchema());
+            if (!message.containsAttributes(PubSubSchemaService.NAME_ATTRIBUTE)) {
+                named.putAttributes(PubSubSchemaService.NAME_ATTRIBUTE, settings.getSchema());
             }
             checked.add(named.build());
         }
@@ -1887,6 +1951,7 @@ public class PubSubService {
             LOG.warnf("pull failed: subscription not found name=%s", subName);
             return stream == null ? PubSubResourceName.notFound(subName) : deletedWhileStreaming(subName);
         });
+        requireNoFiles(sub);
         requireAttached(sub);
         int ackDeadlineSeconds = streamAckDeadlineSeconds > 0
                 ? Math.clamp(streamAckDeadlineSeconds, MIN_STREAM_ACK_DEADLINE_SECONDS, MAX_ACK_DEADLINE_SECONDS)
@@ -2087,6 +2152,7 @@ public class PubSubService {
     public void modifyAckDeadline(String subName, List<String> ackIds, int ackDeadlineSeconds) {
         requireSubscriptionName(subName);
         requireAckIds(ackIds);
+        requireNoFiles(getSubscription(subName));
         attachedSubscription(subName);
         requireAckDeadlineInRange(ackDeadlineSeconds);
         AckId.requireOf(subName, ackIds);
@@ -2109,7 +2175,7 @@ public class PubSubService {
             extendLeases(subName, ackIds, ackDeadlineSeconds);
             return NO_FOLLOW_UP;
         }
-        return subStore.get(subName).map(sub -> nack(sub, ackIds)).orElse(NO_FOLLOW_UP);
+        return subStore.get(subName).map(sub -> nack(sub, ackIds, Lease::requeued)).orElse(NO_FOLLOW_UP);
     }
 
     private void extendLeases(String subName, List<String> ackIds, int ackDeadlineSeconds) {
@@ -2126,7 +2192,7 @@ public class PubSubService {
         }
     }
 
-    private Runnable nack(StoredSubscription sub, List<String> ackIds) {
+    private Runnable nack(StoredSubscription sub, List<String> ackIds, Function<Lease, QueuedMessage> requeued) {
         String subName = sub.getName();
         ConcurrentHashMap<String, Lease> deliveredMap = delivered.get(subName);
         ConcurrentLinkedDeque<QueuedMessage> queue = queues.get(subName);
@@ -2144,14 +2210,14 @@ public class PubSubService {
                     released.add(lease);
                 }
             }
-            deadLetters = requeueOrDeadLetter(queue, released, deadLetterThreshold);
+            deadLetters = requeueOrDeadLetter(queue, released, deadLetterThreshold, requeued);
         }
         if (released.isEmpty()) {
             return NO_FOLLOW_UP;
         }
         LOG.debugf("nack subscription=%s requeued=%d deadLettered=%d",
                 subName, released.size() - deadLetters.size(), deadLetters.size());
-        return followUp(sub, deliveredMap, queue, released.size() > deadLetters.size(), deadLetters);
+        return followUp(sub, deliveredMap, queue, released.size() > deadLetters.size(), deadLetters, requeued);
     }
 
     private void expireLeasesSafely() {
@@ -2168,6 +2234,146 @@ public class PubSubService {
             requeueExpiredLeases(entry.getKey(), entry.getValue()).run();
         }
         dropExpiredBacklogs(clock.instant());
+    }
+
+    private void writeDueFilesSafely() {
+        try {
+            writeDueFiles();
+        } catch (Exception e) {
+            // An exception would cancel the fixed-delay schedule and stop all files.
+            LOG.warnf(e, "Cloud Storage subscription sweep failed");
+        }
+    }
+
+    /**
+     * Writes the files of Cloud Storage subscriptions that are due. A message waits for its file in the queue, like one
+     * that waits for a pull. So a seek, a snapshot and a delete need to know nothing of files.
+     */
+    void writeDueFiles() {
+        // One time for the whole run. What fails in it is due again later than that, so each loop ends.
+        Instant now = clock.instant();
+        for (String name : subStore.keys()) {
+            if (subStore.get(name).filter(sub -> sub.getCloudStorageConfig() != null).isEmpty()) {
+                continue;
+            }
+            Optional<TakenFile> file = takeFile(name, now);
+            while (file.isPresent()) {
+                writeFile(file.get());
+                file = takeFile(name, now);
+            }
+        }
+    }
+
+    /**
+     * Moves the messages of one due file from the queue to leases. It holds the lock of the subscription, so the config
+     * is the one that the subscription has while the messages leave its queue. After an update, a detach or a delete
+     * has returned, no file takes a message under the config from before it.
+     */
+    private Optional<TakenFile> takeFile(String name, Instant now) {
+        synchronized (subscriptionLock(name)) {
+            StoredSubscription sub = subStore.get(name).orElse(null);
+            ConcurrentLinkedDeque<QueuedMessage> queue = queues.get(name);
+            ConcurrentHashMap<String, Lease> deliveredMap = delivered.get(name);
+            if (sub == null || sub.getCloudStorageConfig() == null || sub.isDetached() || queue == null
+                    || deliveredMap == null || cloudStorageWriter.get().state() != CloudStorageConfig.State.ACTIVE) {
+                return Optional.empty();
+            }
+            synchronized (deliveredMap) {
+                OpenFile due = dueFile(sub, queue, now);
+                if (due == null) {
+                    return Optional.empty();
+                }
+                Set<QueuedMessage> taken = Collections.newSetFromMap(new IdentityHashMap<>());
+                taken.addAll(due.messages);
+                queue.removeIf(taken::contains);
+                Instant expiry = clock.instant().plusSeconds(sub.getAckDeadlineSeconds());
+                List<String> ackIds = new ArrayList<>();
+                for (QueuedMessage queued : due.messages) {
+                    String ackId = AckId.create(name);
+                    deliveredMap.put(ackId, new Lease(queued.message(), queued.deliveryCount() + 1, expiry));
+                    ackIds.add(ackId);
+                }
+                return Optional.of(new TakenFile(sub, due.format,
+                        due.messages.stream().map(QueuedMessage::message).toList(), ackIds));
+            }
+        }
+    }
+
+    // Takes all that waits for a file, before the subscription loses the config of these files. Called under the lock of
+    // the subscription. The caller writes the files once it has left the lock.
+    private List<TakenFile> takeOpenFiles(String name) {
+        List<TakenFile> files = new ArrayList<>();
+        for (Optional<TakenFile> file = takeFile(name, Instant.MAX); file.isPresent();
+                file = takeFile(name, Instant.MAX)) {
+            files.add(file.get());
+        }
+        return files;
+    }
+
+    // Called under the lease lock. Sorts the queue into one open file for each format and returns the first that is due.
+    private OpenFile dueFile(StoredSubscription sub, ConcurrentLinkedDeque<QueuedMessage> queue, Instant now) {
+        CloudStorageConfig config = CloudStorageExport.fromStored(sub.getCloudStorageConfig());
+        String subscriptionId = subscriptionId(sub);
+        Map<String, Optional<CloudStorageFileFormat>> formats = new HashMap<>();
+        Map<Optional<CloudStorageFileFormat>, OpenFile> files = new LinkedHashMap<>();
+        for (QueuedMessage queued : queue) {
+            if (queued.fileRetry() != null && queued.fileRetry().isAfter(now)) {
+                continue;
+            }
+            OpenFile file = files.computeIfAbsent(fileFormat(config, queued.message(), formats), OpenFile::new);
+            if (file.add(queued, config, subscriptionId)) {
+                return file;
+            }
+        }
+        Instant openedBefore = now.minusNanos(Durations.toNanos(config.getMaxDuration()));
+        return files.values().stream()
+                .filter(file -> !file.firstPublished().isAfter(openedBefore)).findFirst().orElse(null);
+    }
+
+    private Optional<CloudStorageFileFormat> fileFormat(CloudStorageConfig config, StoredMessage message,
+            Map<String, Optional<CloudStorageFileFormat>> ofSchemas) {
+        if (!config.hasAvroConfig()) {
+            return Optional.of(CloudStorageFileFormat.TEXT);
+        }
+        boolean metadata = config.getAvroConfig().getWriteMetadata();
+        Map<String, String> attributes = config.getAvroConfig().getUseTopicSchema() && message.getAttributes() != null
+                ? message.getAttributes() : Map.of();
+        // The format of a topic schema is made once for a run, and not again for each message.
+        String schema = attributes.get(PubSubSchemaService.NAME_ATTRIBUTE) + "@"
+                + attributes.get(PubSubSchemaService.REVISION_ATTRIBUTE);
+        return ofSchemas.computeIfAbsent(schema, ignored -> schemaService.fileFormat(attributes, metadata));
+    }
+
+    // Holds no lock. Cloud Storage can publish a notification of the bucket from here.
+    private void writeFile(TakenFile file) {
+        StoredSubscription sub = file.subscription();
+        CloudStorageConfig config = CloudStorageExport.fromStored(sub.getCloudStorageConfig());
+        try {
+            CloudStorageFileFormat format = file.format().orElseThrow(
+                    () -> GcpException.failedPrecondition("The topic schema of the messages cannot be used in a file"));
+            cloudStorageWriter.get().write(config.getBucket(),
+                    CloudStorageExport.objectName(config,
+                            publishInstant(file.messages().getFirst().getPublishTime())),
+                    format.write(file.messages(), subscriptionId(sub)));
+        } catch (RuntimeException e) {
+            LOG.warnf("file failed subscription=%s bucket=%s messages=%d: %s",
+                    sub.getName(), config.getBucket(), file.messages().size(), e.getMessage());
+            if (!cloudStorageWriter.get().hasBucket(config.getBucket())) {
+                missingBuckets.put(sub.getName(), sub);
+            }
+            Instant failedAt = clock.instant();
+            nack(sub, file.ackIds(), lease -> lease.requeuedForFile(failedAt.plusNanos(
+                    SubscriptionRetryPolicy.pushBackoffNanos(sub.getRetryPolicy(), lease.deliveryCount())))).run();
+            return;
+        }
+        LOG.debugf("file written subscription=%s bucket=%s messages=%d",
+                sub.getName(), config.getBucket(), file.messages().size());
+        missingBuckets.remove(sub.getName());
+        applyAcks(sub.getName(), file.ackIds()).run();
+    }
+
+    private static String subscriptionId(StoredSubscription sub) {
+        return sub.getName().substring(sub.getName().lastIndexOf('/') + 1);
     }
 
     private Runnable requeueExpiredLeases(String subName, ConcurrentHashMap<String, Lease> deliveredMap) {
@@ -2192,26 +2398,27 @@ public class PubSubService {
                     expired.add(lease);
                 }
             }
-            deadLetters = requeueOrDeadLetter(queue, expired, deadLetterThreshold);
+            deadLetters = requeueOrDeadLetter(queue, expired, deadLetterThreshold, Lease::requeued);
         }
         if (expired.isEmpty()) {
             return NO_FOLLOW_UP;
         }
         LOG.debugf("lease expiry subscription=%s requeued=%d deadLettered=%d",
                 subName, expired.size() - deadLetters.size(), deadLetters.size());
-        return followUp(sub.get(), deliveredMap, queue, expired.size() > deadLetters.size(), deadLetters);
+        return followUp(sub.get(), deliveredMap, queue, expired.size() > deadLetters.size(), deadLetters,
+                Lease::requeued);
     }
 
     // Called under the lease lock. Returns the leases to dead-letter and puts the rest back in the queue.
     private static List<Lease> requeueOrDeadLetter(ConcurrentLinkedDeque<QueuedMessage> queue, List<Lease> released,
-            int deadLetterThreshold) {
+            int deadLetterThreshold, Function<Lease, QueuedMessage> requeue) {
         List<QueuedMessage> requeued = new ArrayList<>();
         List<Lease> deadLetters = new ArrayList<>();
         for (Lease lease : released) {
             if (lease.deliveryCount() >= deadLetterThreshold) {
                 deadLetters.add(lease);
             } else {
-                requeued.add(lease.requeued());
+                requeued.add(requeue.apply(lease));
             }
         }
         requeueAtFront(queue, requeued);
@@ -2237,20 +2444,22 @@ public class PubSubService {
     }
 
     private Runnable followUp(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,
-            ConcurrentLinkedDeque<QueuedMessage> queue, boolean requeued, List<Lease> deadLetters) {
+            ConcurrentLinkedDeque<QueuedMessage> queue, boolean requeued, List<Lease> deadLetters,
+            Function<Lease, QueuedMessage> requeue) {
         return () -> {
             // A dead-lettered lease also makes room on its stream for what is still queued.
             if (requeued || !queue.isEmpty()) {
                 notifyListeners(sub.getName());
             }
             if (!deadLetters.isEmpty()) {
-                forwardToDeadLetterTopic(sub, deliveredMap, queue, deadLetters);
+                forwardToDeadLetterTopic(sub, deliveredMap, queue, deadLetters, requeue);
             }
         };
     }
 
     private void forwardToDeadLetterTopic(StoredSubscription sub, ConcurrentHashMap<String, Lease> deliveredMap,
-            ConcurrentLinkedDeque<QueuedMessage> queue, List<Lease> deadLetters) {
+            ConcurrentLinkedDeque<QueuedMessage> queue, List<Lease> deadLetters,
+            Function<Lease, QueuedMessage> requeue) {
         // One by one, so a message that does not fit the schema of the dead-letter topic does not hold up the others.
         List<Lease> refused = new ArrayList<>();
         for (Lease lease : deadLetters) {
@@ -2269,7 +2478,7 @@ public class PubSubService {
                 // Deleted, detached or recreated in the meantime: these messages belong to no live queue.
                 return;
             }
-            List<QueuedMessage> requeued = new ArrayList<>(refused.stream().map(Lease::requeued).toList());
+            List<QueuedMessage> requeued = new ArrayList<>(refused.stream().map(requeue).toList());
             synchronized (deliveredMap) {
                 requeueAtFront(queue, requeued);
             }
@@ -2310,11 +2519,51 @@ public class PubSubService {
     // A message waiting in one subscription's queue. The count is per subscription, which a shared StoredMessage
     // can't hold, and it survives nacks, expiry and seeks like GCP's delivery attempt does.
     // The hold is set on a first delivery only, so a redelivery goes to a stream at once.
-    private record QueuedMessage(StoredMessage message, int deliveryCount, StreamHold hold) {
+    // The retry time is set after a file with the message failed. Only the files of a subscription wait for it.
+    private record QueuedMessage(StoredMessage message, int deliveryCount, StreamHold hold, Instant fileRetry) {
+        QueuedMessage(StoredMessage message, int deliveryCount, StreamHold hold) {
+            this(message, deliveryCount, hold, null);
+        }
+
         QueuedMessage(StoredMessage message, int deliveryCount) {
-            this(message, deliveryCount, null);
+            this(message, deliveryCount, null, null);
         }
     }
+
+    // The messages in the queue of a Cloud Storage subscription that go to the same file. A format is missing when the
+    // topic schema of the messages cannot be used.
+    private static final class OpenFile {
+        final Optional<CloudStorageFileFormat> format;
+        final List<QueuedMessage> messages = new ArrayList<>();
+        long bytes;
+
+        OpenFile(Optional<CloudStorageFileFormat> format) {
+            this.format = format;
+        }
+
+        /** Adds the message unless it is too large for the rest of the file. Returns whether the file is complete. */
+        boolean add(QueuedMessage queued, CloudStorageConfig config, String subscriptionId) {
+            if (config.getMaxBytes() > 0 && format.isPresent()) {
+                long size = format.get().sizeOf(queued.message(), subscriptionId)
+                        + (messages.isEmpty() ? format.get().headerSize() : 0);
+                // A message above the limit still gets a file of its own.
+                if (!messages.isEmpty() && bytes + size > config.getMaxBytes()) {
+                    return true;
+                }
+                bytes += size;
+            }
+            messages.add(queued);
+            return messages.size() == config.getMaxMessages();
+        }
+
+        Instant firstPublished() {
+            return publishInstant(messages.getFirst().message().getPublishTime());
+        }
+    }
+
+    // A file to write, with its messages leased under these ack IDs.
+    private record TakenFile(StoredSubscription subscription, Optional<CloudStorageFileFormat> format,
+            List<StoredMessage> messages, List<String> ackIds) {}
 
     // One Publish call. Its messages stay out of the streams until the call has stored them all and the
     // stream delivery delay has passed after that, however long the call takes.
@@ -2345,6 +2594,10 @@ public class PubSubService {
 
         Lease withExpiry(Instant newExpiry) {
             return new Lease(message, deliveryCount, newExpiry);
+        }
+
+        QueuedMessage requeuedForFile(Instant retry) {
+            return new QueuedMessage(message, deliveryCount, null, retry);
         }
 
         QueuedMessage requeued() {

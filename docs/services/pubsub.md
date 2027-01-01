@@ -536,9 +536,12 @@ is then redelivered and not forwarded.
 
 ## Subscription Ack Deadline
 
-`ackDeadlineSeconds` is 10 to 600, and 0 or unset stores 10. `CreateSubscription`, and an `UpdateSubscription`
-whose mask names it, answer `INVALID_ARGUMENT` for a value out of range. An update whose mask names it
-stores 10 when the request has no value.
+`ackDeadlineSeconds` is 10 to 600. `CreateSubscription`, and an `UpdateSubscription` whose mask names it, answer
+`INVALID_ARGUMENT` for a value out of range.
+
+For 0 or no value they store the default. It is 60 when the request has `enableExactlyOnceDelivery: true`, and 10
+otherwise. An update reads that flag from the request even when its mask does not name it. An update that turns
+exactly-once delivery on and has a mask without `ackDeadlineSeconds` keeps the stored deadline.
 
 ## Snapshots
 

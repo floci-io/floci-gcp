@@ -1,9 +1,7 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Duration;
-import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
-import com.google.protobuf.util.FieldMaskUtil;
 import com.google.pubsub.v1.RetryPolicy;
 import com.google.pubsub.v1.Subscription;
 import io.floci.gcp.core.common.GcpException;
@@ -89,28 +87,41 @@ final class SubscriptionRetryPolicy {
         if (protoPaths.contains(MASK_PATH)) {
             return requested == null ? null : withDefaults(requested);
         }
-        FieldMask.Builder fields = FieldMask.newBuilder();
-        protoPaths.stream().filter(path -> path.startsWith(MASK_PATH + "."))
-                .forEach(path -> fields.addPaths(path.substring(MASK_PATH.length() + 1)));
         // As stored and not as served, or the lowered minimum of a small maximum would stay when the maximum grows.
-        Map<String, Object> current = stored == null ? Map.of() : stored;
-        RetryPolicy.Builder policy = parse(current).toBuilder();
-        FieldMaskUtil.merge(fields.build(), requested == null ? RetryPolicy.getDefaultInstance() : parse(requested),
-                policy, new FieldMaskUtil.MergeOptions().setReplaceMessageFields(true));
-        Map<String, Object> left = sent(policy.build());
-        keepUnnamed(MINIMUM_BACKOFF, "minimum_backoff", fields.getPathsList(), current, left);
-        keepUnnamed(MAXIMUM_BACKOFF, "maximum_backoff", fields.getPathsList(), current, left);
+        Map<String, Object> left = new LinkedHashMap<>(stored == null ? Map.of() : stored);
+        Map<String, Object> sent = requested == null ? Map.of() : requested;
+        change(left, MINIMUM_BACKOFF, MASK_PATH + ".minimum_backoff", protoPaths, sent);
+        change(left, MAXIMUM_BACKOFF, MASK_PATH + ".maximum_backoff", protoPaths, sent);
         // Pub/Sub does not compare a changed backoff with the one that stays.
         return withDefaults(left);
     }
 
-    // An earlier release could store text that is not a duration, which the merge leaves out.
-    private static void keepUnnamed(String name, String protoName, List<String> paths, Map<String, Object> current,
-            Map<String, Object> left) {
-        boolean named = paths.stream().anyMatch(path -> path.equals(protoName) || path.startsWith(protoName + "."));
-        if (!named && current.containsKey(name)) {
-            left.put(name, current.get(name));
+    // Without FieldMaskUtil, which fails in the native image: RetryPolicy is not registered for reflection there.
+    private static void change(Map<String, Object> left, String name, String path, List<String> protoPaths,
+            Map<String, Object> sent) {
+        if (protoPaths.contains(path)) {
+            left.remove(name);
+            if (sent.containsKey(name)) {
+                left.put(name, sent.get(name));
+            }
+            return;
         }
+        boolean seconds = protoPaths.contains(path + ".seconds");
+        boolean nanos = protoPaths.contains(path + ".nanos");
+        Duration source = parsed(sent.get(name));
+        Duration current = parsed(left.get(name));
+        if (!seconds && !nanos || source == null && current == null) {
+            return;
+        }
+        Duration from = source == null ? Duration.getDefaultInstance() : source;
+        Duration.Builder merged = current == null ? Duration.newBuilder() : current.toBuilder();
+        if (seconds) {
+            merged.setSeconds(from.getSeconds());
+        }
+        if (nanos) {
+            merged.setNanos(from.getNanos());
+        }
+        left.put(name, Durations.toString(merged.build()));
     }
 
     /** Returns the fields that a gRPC retry policy sets, in the stored form. */
@@ -247,24 +258,26 @@ final class SubscriptionRetryPolicy {
 
     private static RetryPolicy parse(Map<String, Object> stored) {
         RetryPolicy.Builder builder = RetryPolicy.newBuilder();
-        setIfParseable(stored.get(MINIMUM_BACKOFF), builder, true);
-        setIfParseable(stored.get(MAXIMUM_BACKOFF), builder, false);
+        Duration minimum = parsed(stored.get(MINIMUM_BACKOFF));
+        Duration maximum = parsed(stored.get(MAXIMUM_BACKOFF));
+        if (minimum != null) {
+            builder.setMinimumBackoff(minimum);
+        }
+        if (maximum != null) {
+            builder.setMaximumBackoff(maximum);
+        }
         return builder.build();
     }
 
-    private static void setIfParseable(Object value, RetryPolicy.Builder builder, boolean minimum) {
+    private static Duration parsed(Object value) {
         if (value == null) {
-            return;
+            return null;
         }
         try {
-            Duration duration = Durations.parse(value.toString());
-            if (minimum) {
-                builder.setMinimumBackoff(duration);
-            } else {
-                builder.setMaximumBackoff(duration);
-            }
+            return Durations.parse(value.toString());
         } catch (ParseException ignored) {
             // An earlier release stored a REST backoff as sent, so it can be text that is not a duration.
+            return null;
         }
     }
 }

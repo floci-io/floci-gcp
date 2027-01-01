@@ -1213,6 +1213,12 @@ class PubSubTest {
                     .setRetryPolicy(RetryPolicy.newBuilder().setMaximumBackoff(seconds(5))).build());
             assertThat(created.getRetryPolicy().getMinimumBackoff()).isEqualTo(seconds(5));
             assertThat(created.getRetryPolicy().getMaximumBackoff()).isEqualTo(seconds(5));
+
+            Subscription updated = subscriptionAdminClient.updateSubscription(
+                    subscription.clone().setRetryPolicy(RetryPolicy.newBuilder().setMaximumBackoff(seconds(30))).build(),
+                    FieldMask.newBuilder().addPaths("retry_policy.maximum_backoff").build());
+            assertThat(updated.getRetryPolicy().getMinimumBackoff()).isEqualTo(seconds(5));
+            assertThat(updated.getRetryPolicy().getMaximumBackoff()).isEqualTo(seconds(30));
         } finally {
             deleteQuietly(subName, topicName);
         }

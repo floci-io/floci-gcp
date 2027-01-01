@@ -1,12 +1,15 @@
 package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Duration;
+import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
+import com.google.protobuf.util.FieldMaskUtil;
 import com.google.pubsub.v1.RetryPolicy;
 import io.floci.gcp.core.common.GcpException;
 
 import java.text.ParseException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -19,6 +22,8 @@ import java.util.Map;
  * immediate redelivery.
  */
 final class SubscriptionRetryPolicy {
+
+    static final String MASK_PATH = "retry_policy";
 
     private static final String MINIMUM_BACKOFF = "minimumBackoff";
     private static final String MAXIMUM_BACKOFF = "maximumBackoff";
@@ -68,12 +73,54 @@ final class SubscriptionRetryPolicy {
             return null;
         }
         requireValid(policy);
-        Map<String, Object> stored = new LinkedHashMap<>();
-        stored.put(MINIMUM_BACKOFF, Durations.toString(
-                policy.hasMinimumBackoff() ? policy.getMinimumBackoff() : defaultMinimumBackoff(policy)));
-        stored.put(MAXIMUM_BACKOFF, Durations.toString(
-                policy.hasMaximumBackoff() ? policy.getMaximumBackoff() : DEFAULT_MAXIMUM_BACKOFF));
-        return stored;
+        return withDefaults(sent(policy));
+    }
+
+    /**
+     * Returns the stored form of the policy an update leaves, or null when it leaves none. A mask of the whole policy
+     * takes the one in the request. A path below it changes that field of the policy the subscription has.
+     *
+     * @param requested the fields that the request sets, or null when it has no policy
+     */
+    static Map<String, Object> updated(List<String> protoPaths, Map<String, Object> stored,
+            Map<String, Object> requested) {
+        if (protoPaths.contains(MASK_PATH)) {
+            return requested == null ? null : withDefaults(requested);
+        }
+        FieldMask.Builder fields = FieldMask.newBuilder();
+        protoPaths.stream().filter(path -> path.startsWith(MASK_PATH + "."))
+                .forEach(path -> fields.addPaths(path.substring(MASK_PATH.length() + 1)));
+        // As stored and not as served, or the lowered minimum of a small maximum would stay when the maximum grows.
+        Map<String, Object> current = stored == null ? Map.of() : stored;
+        RetryPolicy.Builder policy = parse(current).toBuilder();
+        FieldMaskUtil.merge(fields.build(), requested == null ? RetryPolicy.getDefaultInstance() : parse(requested),
+                policy, new FieldMaskUtil.MergeOptions().setReplaceMessageFields(true));
+        Map<String, Object> left = sent(policy.build());
+        keepUnnamed(MINIMUM_BACKOFF, "minimum_backoff", fields.getPathsList(), current, left);
+        keepUnnamed(MAXIMUM_BACKOFF, "maximum_backoff", fields.getPathsList(), current, left);
+        // Pub/Sub does not compare a changed backoff with the one that stays.
+        return withDefaults(left);
+    }
+
+    // A stored value can be text that is not a duration, which the merge leaves out.
+    private static void keepUnnamed(String name, String protoName, List<String> paths, Map<String, Object> current,
+            Map<String, Object> left) {
+        boolean named = paths.stream().anyMatch(path -> path.equals(protoName) || path.startsWith(protoName + "."));
+        if (!named && current.containsKey(name)) {
+            left.put(name, current.get(name));
+        }
+    }
+
+    /** Returns the fields that a gRPC retry policy sets, in the stored form. */
+    static Map<String, Object> sent(RetryPolicy policy) {
+        Map<String, Object> sent = new LinkedHashMap<>();
+        if (policy.hasMinimumBackoff()) {
+            sent.put(MINIMUM_BACKOFF, Durations.toString(policy.getMinimumBackoff()));
+        }
+        if (policy.hasMaximumBackoff()) {
+            sent.put(MAXIMUM_BACKOFF, Durations.toString(policy.getMaximumBackoff()));
+        }
+        return sent;
     }
 
     /** Refuses a backoff outside 0 to 10 minutes, and a maximum below the minimum. */
@@ -111,6 +158,11 @@ final class SubscriptionRetryPolicy {
 
     /** Returns the stored form of a REST retry policy, with the defaults for the fields it leaves unset. */
     static Map<String, Object> toStored(Map<?, ?> policy) {
+        return withDefaults(sent(policy));
+    }
+
+    /** Returns the fields that a REST retry policy sets, and refuses unknown names and values out of range. */
+    static Map<String, Object> sent(Map<?, ?> policy) {
         Map<String, Object> sent = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : policy.entrySet()) {
             String name = jsonName(String.valueOf(entry.getKey()));
@@ -123,11 +175,14 @@ final class SubscriptionRetryPolicy {
             }
         }
         // A value that is not a duration is skipped here and stored as sent.
-        RetryPolicy parsed = parse(sent);
-        requireValid(parsed);
+        requireValid(parse(sent));
+        return sent;
+    }
+
+    private static Map<String, Object> withDefaults(Map<String, Object> sent) {
         Map<String, Object> stored = new LinkedHashMap<>();
         stored.put(MINIMUM_BACKOFF, sent.containsKey(MINIMUM_BACKOFF)
-                ? sent.get(MINIMUM_BACKOFF) : Durations.toString(defaultMinimumBackoff(parsed)));
+                ? sent.get(MINIMUM_BACKOFF) : Durations.toString(defaultMinimumBackoff(parse(sent))));
         stored.put(MAXIMUM_BACKOFF, sent.getOrDefault(MAXIMUM_BACKOFF, Durations.toString(DEFAULT_MAXIMUM_BACKOFF)));
         return stored;
     }

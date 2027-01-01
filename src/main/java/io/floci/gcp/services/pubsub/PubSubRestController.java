@@ -239,7 +239,8 @@ public class PubSubRestController {
                 pushAttributes,
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
-                retryPolicy(subscriptionBody),
+                value(subscriptionBody, "retryPolicy") instanceof Map<?, ?> retryPolicy
+                        ? SubscriptionRetryPolicy.sent(retryPolicy) : null,
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),

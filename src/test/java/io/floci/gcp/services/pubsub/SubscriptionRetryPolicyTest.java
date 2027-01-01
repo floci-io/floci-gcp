@@ -5,6 +5,8 @@ import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.RetryPolicy;
 import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -155,6 +157,66 @@ class SubscriptionRetryPolicyTest {
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "5s")));
         assertEquals("The specified maximum_backoff 5s cannot be smaller than minimum_backoff 10s.",
                 refused.getMessage());
+    }
+
+    // What real Pub/Sub answers. "-" stands for a field that the request does not set or a policy that is not stored.
+    @ParameterizedTest
+    @CsvSource({
+            // stored     mask                                            request     left
+            "20s 100s,    retry_policy.maximum_backoff,                   - 300s,     20s 300s",
+            "20s 100s,    retry_policy.minimum_backoff,                   30s 200s,   30s 100s",
+            "20s 100s,    retry_policy.minimum_backoff,                   200s -,     200s 100s",
+            "20s 100s,    retry_policy.maximum_backoff,                   - 15s,      20s 15s",
+            "10s 100s,    retry_policy.maximum_backoff,                   - 5s,       10s 5s",
+            "10s 5s,      retry_policy.maximum_backoff,                   - 30s,      10s 30s",
+            "20s 100s,    retry_policy.minimum_backoff,                   - -,        10s 100s",
+            "20s 100s,    retry_policy.maximum_backoff,                   - -,        20s 600s",
+            "1s 5s,       retry_policy.minimum_backoff,                   - -,        5s 5s",
+            "20s 100s,    retry_policy.minimum_backoff.seconds,           30s -,      30s 100s",
+            "20s 100s,    retry_policy.minimum_backoff.nanos,             30.500s -,  20.500s 100s",
+            "10s 5s,      retry_policy.minimum_backoff.nanos,             30.500s -,  10.500s 5s",
+            "20s 100s,    retry_policy.minimum_backoff.seconds,           - -,        0s 100s",
+            "20s 100s,    labels retry_policy.minimum_backoff retry_policy.maximum_backoff, 30s 200s, 30s 200s",
+            "20s 100s,    retry_policy.minimum_backoff retry_policy,      30s -,      30s 600s",
+            "-,           retry_policy.minimum_backoff,                   30s -,      30s 600s",
+            "-,           retry_policy.maximum_backoff,                   - 5s,       5s 5s",
+            "-,           retry_policy.minimum_backoff,                   - -,        10s 600s"})
+    void maskOfOneBackoffKeepsTheOther(String stored, String mask, String request, String left) {
+        List<String> paths = List.of(mask.split(" "));
+
+        assertEquals(backoffs(left), SubscriptionRetryPolicy.updated(paths, backoffs(stored), backoffs(request)));
+        if (request.equals("- -") && !paths.contains("retry_policy")) {
+            assertEquals(backoffs(left), SubscriptionRetryPolicy.updated(paths, backoffs(stored), null));
+        }
+    }
+
+    @Test
+    void maskOfOneBackoffKeepsAStoredValueThatIsNotADuration() {
+        assertEquals(backoffs("abc 30s"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.maximum_backoff"), backoffs("abc 100s"), backoffs("- 30s")));
+        assertEquals(backoffs("30s abc"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.minimum_backoff.seconds"), backoffs("20s abc"), backoffs("30s -")));
+    }
+
+    @Test
+    void maskOfTheWholePolicyRemovesItWhenTheRequestHasNone() {
+        assertNull(SubscriptionRetryPolicy.updated(List.of("retry_policy.minimum_backoff", "retry_policy"),
+                backoffs("20s 100s"), null));
+    }
+
+    private static Map<String, Object> backoffs(String values) {
+        if (values.equals("-")) {
+            return null;
+        }
+        String[] fields = values.split(" ");
+        Map<String, Object> policy = new LinkedHashMap<>();
+        if (!fields[0].equals("-")) {
+            policy.put("minimumBackoff", fields[0]);
+        }
+        if (!fields[1].equals("-")) {
+            policy.put("maximumBackoff", fields[1]);
+        }
+        return policy;
     }
 
     private static void assertRefused(String message, RetryPolicy policy) {

@@ -822,9 +822,12 @@ public class PubSubService {
                     }
                     case "enable_exactly_once_delivery" -> stored.setEnableExactlyOnceDelivery(
                             subProto.getEnableExactlyOnceDelivery());
-                    case "retry_policy" -> stored.setRetryPolicy(emptyObjectMapToNull(SubscriptionRetryPolicy.toStored(
-                            subProto.hasRetryPolicy(), subProto.getRetryPolicy())));
                 }
+            }
+            if (masked(updateMask.getPathsList(), SubscriptionRetryPolicy.MASK_PATH)) {
+                stored.setRetryPolicy(SubscriptionRetryPolicy.updated(updateMask.getPathsList(),
+                        stored.getRetryPolicy(), subProto.hasRetryPolicy()
+                                ? SubscriptionRetryPolicy.sent(subProto.getRetryPolicy()) : null));
             }
             if (deadLetterMasked) {
                 setDeadLetterPolicy(stored, deadLetterPolicy);
@@ -989,8 +992,9 @@ public class PubSubService {
                 stored.setMessageRetentionDuration(retention != null
                         ? retention : MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
             }
-            if (masked(updateMaskPaths, "retry_policy")) {
-                stored.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
+            if (masked(updateMaskPaths, SubscriptionRetryPolicy.MASK_PATH)) {
+                stored.setRetryPolicy(SubscriptionRetryPolicy.updated(protoMaskPaths, stored.getRetryPolicy(),
+                        retryPolicy));
             }
             if (deadLetterMasked) {
                 setDeadLetterPolicy(stored, deadLetterPolicy);

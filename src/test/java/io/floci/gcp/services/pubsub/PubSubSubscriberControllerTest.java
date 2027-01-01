@@ -2727,6 +2727,30 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void maskOfOneBackoffKeepsTheOtherOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        createOnce(Subscription.newBuilder().setRetryPolicy(retryPolicy(20, 100)));
+        Subscription.Builder change = Subscription.newBuilder().setRetryPolicy(retryPolicy(30, 200));
+
+        assertNull(updateOnce(change, "retry_policy.minimum_backoff").error.get());
+        assertEquals(retryPolicy(30, 100), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(Subscription.newBuilder(), "retry_policy.maximum_backoff").error.get());
+        assertEquals(retryPolicy(30, 600), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(change, "retry_policy").error.get());
+        assertEquals(retryPolicy(30, 200), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(Subscription.newBuilder(), "retry_policy").error.get());
+        assertFalse(served(ONCE_SUB).hasRetryPolicy());
+    }
+
+    private static RetryPolicy retryPolicy(int minimumSeconds, int maximumSeconds) {
+        return RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromSeconds(minimumSeconds))
+                .setMaximumBackoff(Durations.fromSeconds(maximumSeconds)).build();
+    }
+
+    @Test
     void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
         service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder());

@@ -2315,13 +2315,28 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void removingOnlyThePushEndpointIsRefusedWhileAnOidcTokenIsLeft() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        assertRefused(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint"),
+                NO_ENDPOINT_FOR_TOKEN);
+        assertTrue(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+
+        assertNull(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint",
+                "push_config.oidc_token").error.get());
+        assertFalse(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+    }
+
+    @Test
     void storedOidcTokenWithoutAnEndpointDoesNotBlockAnUpdateThatDoesNotNameIt() {
         PubSubSubscriberController oidc = controllerWithOidcSubscription();
         // An earlier release stored a token without an endpoint.
         service.getSubscription("projects/p1/subscriptions/sub1").setPushEndpoint(null);
 
-        assertNull(updatePushConfig(oidc, PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"),
-                "push_config.attributes").error.get());
+        for (String path : List.of("push_config.attributes", "push_config.push_endpoint")) {
+            assertNull(updatePushConfig(oidc, PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"), path)
+                    .error.get(), path);
+        }
     }
 
     @Test

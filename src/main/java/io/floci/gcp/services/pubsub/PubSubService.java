@@ -1268,7 +1268,9 @@ public class PubSubService {
                 audience = token == null ? null : token.audience();
             }
             PushOidcToken newToken = PushOidcToken.of(email, audience);
-            if (paths.stream().anyMatch(path -> path.equals(TOKEN) || path.startsWith(TOKEN + "."))) {
+            boolean namesToken = paths.stream().anyMatch(path -> path.equals(TOKEN) || path.startsWith(TOKEN + "."));
+            // An older version could store a token without an endpoint. An update that leaves both alone passes.
+            if (namesToken || stored.hasPushEndpoint()) {
                 PushOidcToken.requireValid(newToken, newEndpoint);
             }
             return new PushConfigChange(newEndpoint, newToken, version, newWrapper);

@@ -525,10 +525,15 @@ class DatastoreServiceTest {
     void anInequalityFilterAddsItsPropertyToTheSortOrders() {
         seedTasks();
         Filter prioritized = where("priority", PropertyFilter.Operator.GREATER_THAN, integer(0));
+        Filter afterT = where("__key__", PropertyFilter.Operator.GREATER_THAN,
+                Value.newBuilder().setKeyValue(namedKey("Task", "t")).build());
 
         assertEquals(List.of("t1", "t3", "t2"), query("Task", prioritized));
         assertEquals(List.of("t3", "t1", "t2"), query("Task", prioritized, "stars"));
         assertEquals(List.of("t2", "t1", "t3"), query("Task", prioritized, "-stars"));
+        assertEquals(List.of("t1", "t3", "t2"), query("Task", all(prioritized, afterT)));
+        assertEquals(List.of("t2", "t1", "t4", "t3"), query("Task", afterT, "-stars"));
+        assertEquals(List.of("t1", "t2", "t3", "t4"), query("Task", null, "-stars"));
     }
 
     @Test
@@ -571,6 +576,35 @@ class DatastoreServiceTest {
 
         assertEquals(List.of(forty, namedKey("Page", "5")), keysOf(queryOf("Page", afterFive)));
         assertEquals(List.of(namedKey("Page", "5"), forty, five), keysOf(queryOf("Page", null, "-__key__")));
+    }
+
+    @Test
+    void keysWithParentsFilterAndSortByTheirWholePath() {
+        Key ofAlice = childKey("alice", "first");
+        Key ofBob = childKey("bob", "first");
+        Key root = namedKey("Post", "first");
+        upsertOwned(ofAlice, "alice");
+        upsertOwned(ofBob, "bob");
+        upsertOwned(root, "nobody");
+        Value alice = Value.newBuilder().setKeyValue(ofAlice).build();
+        Value aliceWithoutProject = Value.newBuilder().setKeyValue(ofAlice.toBuilder().clearPartitionId()).build();
+        Filter belowAlice = where("__key__", PropertyFilter.Operator.HAS_ANCESTOR,
+                Value.newBuilder().setKeyValue(namedKey("Author", "alice")).build());
+
+        assertEquals(List.of(root, ofBob, ofAlice), keysOf(queryOf("Post", null, "-__key__")));
+        assertEquals(List.of(ofBob, root),
+                keysOf(queryOf("Post", where("__key__", PropertyFilter.Operator.GREATER_THAN, alice))));
+        for (Value key : List.of(alice, aliceWithoutProject)) {
+            assertEquals(List.of(ofAlice),
+                    keysOf(queryOf("Post", where("__key__", PropertyFilter.Operator.EQUAL, key))));
+            assertEquals(List.of(ofAlice),
+                    keysOf(queryOf("Post", where("__key__", PropertyFilter.Operator.IN, arrayOf(key)))));
+            assertEquals(List.of(ofBob, root),
+                    keysOf(queryOf("Post", where("__key__", PropertyFilter.Operator.NOT_EQUAL, key))));
+        }
+        assertEquals(List.of(ofAlice), keysOf(queryOf("Post", belowAlice, "-__key__")));
+        assertEquals(List.of(), keysOf(queryOf("Post", all(belowAlice,
+                where("owner", PropertyFilter.Operator.EQUAL, string("bob"))))));
     }
 
     @Test

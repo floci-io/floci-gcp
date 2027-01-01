@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -94,21 +95,24 @@ final class DatastoreQueryEvaluator {
 
     private static Predicate<StoredProperty> valueTest(PropertyFilter filter) {
         Value expected = filter.getValue();
+        // Some clients leave the project out of a key, so the key of an entity compares by its path.
+        BiPredicate<StoredProperty, Value> equal = KEY.equals(filter.getProperty().getName())
+                ? (value, key) -> compare(value, key) == 0 : StoredProperty::matchesEqual;
         return switch (filter.getOp()) {
             case LESS_THAN -> value -> compare(value, expected) < 0;
             case LESS_THAN_OR_EQUAL -> value -> compare(value, expected) <= 0;
             case GREATER_THAN -> value -> compare(value, expected) > 0;
             case GREATER_THAN_OR_EQUAL -> value -> compare(value, expected) >= 0;
-            case EQUAL -> value -> value.matchesEqual(expected);
-            case NOT_EQUAL -> value -> !value.matchesEqual(expected);
+            case EQUAL -> value -> equal.test(value, expected);
+            case NOT_EQUAL -> value -> !equal.test(value, expected);
             case IN, NOT_IN -> {
                 List<Value> options = expected.getArrayValue().getValuesList();
                 if (options.isEmpty()) {
                     throw GcpException.invalidArgument(filter.getOp() + " requires a non-empty ArrayValue");
                 }
                 yield filter.getOp() == PropertyFilter.Operator.IN
-                        ? value -> options.stream().anyMatch(value::matchesEqual)
-                        : value -> options.stream().noneMatch(value::matchesEqual);
+                        ? value -> options.stream().anyMatch(option -> equal.test(value, option))
+                        : value -> options.stream().noneMatch(option -> equal.test(value, option));
             }
             case HAS_ANCESTOR -> {
                 if (!expected.hasKeyValue()) {
@@ -140,7 +144,10 @@ final class DatastoreQueryEvaluator {
 
     // ── Order ──────────────────────────────────────────────────────────────────
 
-    /** The orders of the query, then the ones that its inequality filters imply, in the direction of the last. */
+    /**
+     * The orders of the query, then the ones that its inequality filters imply, in the direction of the last: by
+     * property name, and the key at the end.
+     */
     private static List<Sort> sorts(Query query) {
         List<PropertyOrder> orders = new ArrayList<>(query.getOrderList());
         PropertyOrder.Direction direction = orders.isEmpty()
@@ -151,7 +158,7 @@ final class DatastoreQueryEvaluator {
                 .filter(name -> query.getOrderList().stream()
                         .noneMatch(order -> order.getProperty().getName().equals(name)))
                 .distinct()
-                .sorted()
+                .sorted(Comparator.<String, Boolean>comparing(KEY::equals).thenComparing(Comparator.naturalOrder()))
                 .forEach(name -> orders.add(PropertyOrder.newBuilder()
                         .setProperty(PropertyReference.newBuilder().setName(name))
                         .setDirection(direction)

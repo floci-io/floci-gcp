@@ -255,6 +255,17 @@ class SubscriptionRetryPolicyTest {
     }
 
     @Test
+    void maskOfABackoffReplacesAStoredValueThatIsNotADuration() {
+        for (String mask : List.of("minimum_backoff", "minimum_backoff.seconds", "minimum_backoff.nanos")) {
+            List<String> paths = List.of("retry_policy." + mask);
+
+            assertEquals(backoffs("10s 100s"), SubscriptionRetryPolicy.updated(paths, backoffs("abc 100s"), null));
+        }
+        assertEquals(backoffs("30s 100s"), SubscriptionRetryPolicy.updated(
+                List.of("retry_policy.minimum_backoff.seconds"), backoffs("abc 100s"), backoffs("30.500s -")));
+    }
+
+    @Test
     void maskOfTheWholePolicyRemovesItWhenTheRequestHasNone() {
         assertNull(SubscriptionRetryPolicy.updated(List.of("retry_policy.minimum_backoff", "retry_policy"),
                 backoffs("20s 100s"), null));

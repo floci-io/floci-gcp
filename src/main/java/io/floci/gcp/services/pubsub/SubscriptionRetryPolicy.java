@@ -108,9 +108,13 @@ final class SubscriptionRetryPolicy {
         }
         boolean seconds = protoPaths.contains(path + ".seconds");
         boolean nanos = protoPaths.contains(path + ".nanos");
+        if (!seconds && !nanos) {
+            return;
+        }
         Duration source = parsed(sent.get(name));
-        Duration current = parsed(left.get(name));
-        if (!seconds && !nanos || source == null && current == null) {
+        // Also removes text that is not a duration, which an earlier release could store.
+        Duration current = parsed(left.remove(name));
+        if (source == null && current == null) {
             return;
         }
         Duration from = source == null ? Duration.getDefaultInstance() : source;

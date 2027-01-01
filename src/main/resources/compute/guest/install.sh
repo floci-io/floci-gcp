@@ -40,6 +40,8 @@ systemctl enable floci-metadata.service floci-ssh-host-keys.service
 mkdir -p /lib/systemd/system-shutdown
 install -m 755 floci-power.sh /lib/systemd/system-shutdown/floci-power
 
+# rockylinux:8 masks logind, without which an SSH login gets no user session
+systemctl unmask systemd-logind.service
 # a tmpfs on /tmp needs CAP_SYS_ADMIN, which instances do not have
 systemctl mask tmp.mount
 # floci-gcp runs the cloud-init stages itself, with the instance's own seed. Skipped by a condition rather than

@@ -3211,6 +3211,56 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void pushWrapperRoundTripsAndNeedsAPushEndpointInAnUpdateOverRest() {
+        String project = "pubsub-push-wrapper";
+        String sub = "/v1/projects/" + project + "/subscriptions/sub";
+        String topic = "\"topic\": \"projects/" + project + "/topics/topic\"";
+        String noEndpoint = "Cannot set push wrapper without an existing push endpoint or setting a push endpoint.";
+        Map<String, Object> withMetadata = Map.of("noWrapper", Map.of("writeMetadata", true));
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"noWrapper\": {}, \"pubsubWrapper\": {}}}")
+                .when().put(sub).then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'push_config' (oneof), oneof field 'wrapper' is"
+                        + " already set. Cannot set 'pubsubWrapper'"));
+
+        // Pub/Sub keeps the wrapper of a new pull subscription, but an update may not set one.
+        given().contentType("application/json")
+                .body("{" + topic + ", \"push_config\": {\"no_wrapper\": {\"write_metadata\": true}}}")
+                .when().put(sub).then().statusCode(200).body("pushConfig", equalTo(withMetadata));
+        given().when().get(sub).then().statusCode(200).body("pushConfig", equalTo(withMetadata));
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}}}", "pushConfig",
+                400, "error.message", noEndpoint);
+        // The version is checked before the wrapper, and the wrapper before the token.
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}, \"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                "pushConfig", 400, "error.message",
+                "Invalid push endpoint version given in push config (version=v9).");
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}, \"oidcToken\": {\"audience\": \"a\"}}}",
+                "pushConfig", 400, "error.message", noEndpoint);
+        patchSubscription(sub, "{\"pushConfig\": {\"noWrapper\": {\"writeMetadata\": 1}}}", "pushConfig",
+                400, "error.message", "Invalid value at 'subscription.push_config.no_wrapper.write_metadata'"
+                        + " (TYPE_BOOL), 1");
+
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}",
+                "pushConfig.pushEndpoint", 200, "pushConfig", Map.of("pushEndpoint", "http://127.0.0.1:1/hook",
+                        "noWrapper", Map.of("writeMetadata", true), "attributes", Map.of("x-goog-version", "v1")));
+        patchSubscription(sub, "{}", "pushConfig.noWrapper.writeMetadata", 200, "pushConfig.noWrapper", Map.of());
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"noWrapper\": {}, \"oidcToken\": {\"audience\": \"a\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                .body("error.message", equalTo(noEndpoint));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"pubsubWrapper\": {}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(200);
+        given().when().get(sub).then().statusCode(200).body("pushConfig",
+                equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook", "pubsubWrapper", Map.of())));
+        patchSubscription(sub, "{}", "pushConfig", 200, "pushConfig",
+                Map.of("attributes", Map.of("x-goog-version", "v1")));
+        given().when().get(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+    }
+
+    @Test
     void pushAttributesThatAreNoMapOfStringsAreRefusedAndChangeNothing() {
         String project = "pubsub-push-malformed";
         String sub = "/v1/projects/" + project + "/subscriptions/sub";

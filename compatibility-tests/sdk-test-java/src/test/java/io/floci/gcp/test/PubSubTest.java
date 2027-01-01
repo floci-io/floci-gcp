@@ -1003,6 +1003,25 @@ class PubSubTest {
     }
 
     @Test
+    void pushConfigWithoutAWrapperRoundTripsAndIsCleared() {
+        ProjectTopicName topic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("no-wrapper-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("no-wrapper-sub"));
+        PushConfig unwrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                .setNoWrapper(PushConfig.NoWrapper.newBuilder().setWriteMetadata(true)).build();
+        try {
+            topicAdminClient.createTopic(topic);
+            subscriptionAdminClient.createSubscription(sub, topic, unwrapped, 10);
+            assertThat(subscriptionAdminClient.getSubscription(sub).getPushConfig()).isEqualTo(unwrapped);
+
+            PushConfig wrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
+            subscriptionAdminClient.modifyPushConfig(sub, wrapped);
+            assertThat(subscriptionAdminClient.getSubscription(sub).getPushConfig()).isEqualTo(wrapped);
+        } finally {
+            deleteQuietly(sub, topic);
+        }
+    }
+
+    @Test
     @Order(24)
     void seekToASnapshotRedeliversWhatWasAckedSinceIt() throws Exception {
         ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("snapshot-topic"));

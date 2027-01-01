@@ -2118,6 +2118,54 @@ class PubSubSubscriberControllerTest {
         assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
     }
 
+    @Test
+    void pushWrapperIsStoredReturnedAndChangedByItsMasksOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        PushConfig unwrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                .setNoWrapper(PushConfig.NoWrapper.newBuilder().setWriteMetadata(true)).build();
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").setPushConfig(unwrapped).build(), created);
+        assertNull(created.error.get());
+        assertEquals(unwrapped.getNoWrapper(), created.values.get(0).getPushConfig().getNoWrapper());
+        assertEquals(unwrapped, servedPushConfig());
+
+        assertNull(updatePushConfig(controller, PushConfig.newBuilder(), "push_config.no_wrapper.write_metadata")
+                .error.get());
+        assertEquals(unwrapped.toBuilder().setNoWrapper(PushConfig.NoWrapper.getDefaultInstance()).build(),
+                servedPushConfig());
+
+        assertInvalidArgument("Cannot set push wrapper without an existing push endpoint or setting a push endpoint.",
+                updatePushConfig(controller, PushConfig.newBuilder(), "push_config.push_endpoint"));
+        assertEquals("http://127.0.0.1:1/hook", servedPushConfig().getPushEndpoint());
+
+        assertNull(updatePushConfig(controller, PushConfig.newBuilder()
+                .setPubsubWrapper(PushConfig.PubsubWrapper.getDefaultInstance()), "push_config.pubsub_wrapper")
+                .error.get());
+        assertTrue(servedPushConfig().hasPubsubWrapper());
+
+        RecordingObserver<Empty> refused = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(unwrapped.toBuilder().clearPushEndpoint()).build(), refused);
+        assertInvalidArgument("Cannot set push wrapper without an existing push endpoint or setting a push endpoint.",
+                refused);
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").setPushConfig(unwrapped).build(),
+                new RecordingObserver<>());
+        assertEquals(unwrapped, servedPushConfig());
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").build(), new RecordingObserver<>());
+        assertEquals(PushConfig.WrapperCase.WRAPPER_NOT_SET, servedPushConfig().getWrapperCase());
+    }
+
+    private PushConfig servedPushConfig() {
+        RecordingObserver<Subscription> got = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").build(), got);
+        return got.values.get(0).getPushConfig();
+    }
+
     private static void assertInvalidArgument(String description, RecordingObserver<?> observer) {
         assertInvalidArgument(observer);
         assertEquals(description, Status.fromThrowable(observer.error.get()).getDescription());

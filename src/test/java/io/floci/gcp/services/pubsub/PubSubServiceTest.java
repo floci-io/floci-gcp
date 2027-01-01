@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -162,7 +163,7 @@ class PubSubServiceTest {
         assertBadName(sub, () -> service.updateSubscription(
                 Subscription.newBuilder().setName(sub).putAllLabels(badLabels).build(), noMask));
         assertBadName(sub, () -> service.updateSubscription(sub, 0, badLabels, null, null, null, null, null, null, null,
-                null, null, null, null, null, List.of()));
+                null, null, null, null, null, null, List.of()));
         assertBadName(sub, () -> service.deleteSubscription(sub));
         assertBadName(sub, () -> service.detachSubscription(sub));
         assertBadName(sub, () -> service.modifyPushConfig(sub, "", null));
@@ -233,7 +234,7 @@ class PubSubServiceTest {
     }
 
     private void createSubscriptionWithDeadLetterTopic(String name, String topic, String deadLetterTopic) {
-        service.createSubscription(name, topic, 10, null, false, null, null, null, null, null, null, null, null,
+        service.createSubscription(name, topic, 10, null, false, null, null, null, null, null, null, null, null, null,
                 deadLetterTopic, 5, false, false);
     }
 
@@ -615,9 +616,9 @@ class PubSubServiceTest {
         assertBadLabel(() -> service.updateTopic(TOPIC + "x", bad, "1s", null, labelsLeftOut));
         assertBadLabel(() -> service.updateTopic(TOPIC + "x", Topic.newBuilder().putAllLabels(bad).build(), noPaths));
         assertBadLabel(() -> service.createSubscription(SUB, TOPIC + "x", 700, bad, false, "1s", "((", null, null,
-                null, null, null, null, null, 0, false, false));
+                null, null, null, null, null, null, 0, false, false));
         assertBadLabel(() -> service.updateSubscription(SUB + "x", 700, bad, null, "1s", null, null, null, null, null,
-                null, null, null, null, null, labelsLeftOut));
+                null, null, null, null, null, null, labelsLeftOut));
         assertBadLabel(() -> service.updateSubscription(Subscription.newBuilder().setName(SUB + "x")
                 .putAllLabels(bad).setRetryPolicy(RetryPolicy.newBuilder()
                         .setMinimumBackoff(Durations.fromSeconds(700))).build(), noPaths));
@@ -2149,6 +2150,12 @@ class PubSubServiceTest {
 
     private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, AtomicReference<String> endpointUsed)
             throws Exception {
+        return pushAndCapture(oidcToken, null, endpointUsed,
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build());
+    }
+
+    private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
+            AtomicReference<String> endpointUsed, PubsubMessage message) throws Exception {
         AtomicReference<PushedRequest> received = new AtomicReference<>();
         CountDownLatch delivered = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -2168,9 +2175,8 @@ class PubSubServiceTest {
             endpointUsed.set(endpoint);
             withCredentials.createTopic("projects/p/topics/topic");
             withCredentials.createSubscription("projects/p/subscriptions/sub", "projects/p/topics/topic", 10, null,
-                    false, null, null, endpoint, oidcToken, null, null, null, null, 0, false, false);
-            withCredentials.publish("projects/p/topics/topic",
-                    List.of(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build()));
+                    false, null, null, endpoint, oidcToken, null, wrapper, null, null, null, null, 0, false, false);
+            withCredentials.publish("projects/p/topics/topic", List.of(message));
             assertTrue(delivered.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
         } finally {
             server.stop(0);
@@ -2223,6 +2229,63 @@ class PubSubServiceTest {
         assertNull(pushed.headers().getFirst("HTTP2-Settings"));
         String data = CoreJackson.jsonMapper().readTree(pushed.body()).path("message").path("data").asString();
         assertEquals("body", new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void pushWithoutAWrapperSendsTheDataAloneAsTheBody() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("noWrapper", Map.of()), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("{\"a\": 1}"))
+                        .putAttributes("Content-Type", "application/json").putAttributes("color", "red").build());
+
+        assertEquals("{\"a\": 1}", pushed.body());
+        assertNull(pushed.headers().getFirst("Content-Type"));
+        assertNull(pushed.headers().getFirst("color"));
+        assertEquals(List.of(), pushed.headers().keySet().stream()
+                .filter(name -> name.toLowerCase(Locale.ROOT).startsWith("x-goog-")).toList());
+    }
+
+    @Test
+    void pushWithoutAWrapperWritesTheMetadataAndTheAttributesAsHeaders() throws Exception {
+        PushedRequest pushed = pushAndCapture(
+                new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null),
+                Map.of("noWrapper", Map.of("writeMetadata", true)), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("text")).setOrderingKey("key-1")
+                        .putAttributes("Content-Type", "text/plain").putAttributes("color", "red")
+                        .putAttributes("Authorization", "mine").putAttributes("x-goog-pubsub-message-id", "mine")
+                        .putAttributes("no header", "a").putAttributes("host", "elsewhere").build());
+
+        assertEquals("text", pushed.body());
+        assertEquals(List.of("text/plain"), pushed.headers().get("Content-Type"));
+        assertEquals(List.of("red"), pushed.headers().get("color"));
+        assertEquals("projects/p/subscriptions/sub", pushed.headers().getFirst("x-goog-pubsub-subscription-name"));
+        assertEquals("key-1", pushed.headers().getFirst("x-goog-pubsub-ordering-key"));
+        assertEquals(clock.instant(), Instant.parse(pushed.headers().getFirst("x-goog-pubsub-publish-time")));
+        // The attributes do not replace what Pub/Sub writes, and those that cannot be a header are left out.
+        assertEquals(1, pushed.headers().get("x-goog-pubsub-message-id").size());
+        assertNotEquals("mine", pushed.headers().getFirst("x-goog-pubsub-message-id"));
+        assertEquals(1, pushed.headers().get("Authorization").size());
+        assertEquals("taltap@appspot.gserviceaccount.com",
+                bearerClaims(pushed.headers().getFirst("Authorization")).get("email").asString());
+        assertTrue(pushed.headers().getFirst("Host").startsWith("127.0.0.1:"));
+    }
+
+    @Test
+    void pushWithoutAWrapperWritesNoOrderingKeyHeaderForAMessageWithoutOne() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("noWrapper", Map.of("writeMetadata", true)),
+                new AtomicReference<>(), PubsubMessage.newBuilder().putAttributes("color", "red").build());
+
+        assertEquals("", pushed.body());
+        assertNotNull(pushed.headers().getFirst("x-goog-pubsub-message-id"));
+        assertNull(pushed.headers().getFirst("x-goog-pubsub-ordering-key"));
+    }
+
+    @Test
+    void pushWithThePubSubWrapperSendsTheEnvelope() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, Map.of("pubsubWrapper", Map.of()), new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build());
+
+        assertEquals("application/json", pushed.headers().getFirst("Content-Type"));
+        assertTrue(CoreJackson.jsonMapper().readTree(pushed.body()).has("message"));
     }
 
     private final List<Long> pushArrivalsNanos = Collections.synchronizedList(new ArrayList<>());
@@ -3301,7 +3364,7 @@ class PubSubServiceTest {
         service.createTopic(deadLetterTopic);
         service.createSubscription(SUB, TOPIC, 20, Map.of("env", "a"), true, "86400s", null,
                 "https://example.com/push", new PubSubService.PushOidcToken("push@p1.iam.gserviceaccount.com", "audience"),
-                null, null, Map.of("ttl", "172800s"), Map.of("minimumBackoff", "20s"),
+                null, Map.of("noWrapper", Map.of("writeMetadata", true)), null, Map.of("ttl", "172800s"), Map.of("minimumBackoff", "20s"),
                 deadLetterTopic, 6, false, false);
         ObjectMapper mapper = CoreJackson.jsonMapper();
         StoredSubscription read = service.getSubscription(SUB);

@@ -182,6 +182,7 @@ public class PubSubRestController {
                 pushEndpoint(body),
                 pushOidcToken(body),
                 pushAttributes(body, "push_config"),
+                pushWrapper(body, "push_config"),
                 bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
                 retryPolicy(body),
@@ -237,6 +238,7 @@ public class PubSubRestController {
                 pushEndpoint(subscriptionBody),
                 pushOidcToken(subscriptionBody),
                 pushAttributes,
+                pushWrapper(subscriptionBody, "subscription.push_config"),
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 value(subscriptionBody, "retryPolicy") instanceof Map<?, ?> retryPolicy
@@ -320,7 +322,7 @@ public class PubSubRestController {
             endpoint = "";
         }
         service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body),
-                pushAttributes(body, "push_config"));
+                pushAttributes(body, "push_config"), pushWrapper(body, "push_config"));
         return Response.ok(Map.of()).build();
     }
 
@@ -597,12 +599,12 @@ public class PubSubRestController {
                 }
                 pushConfig.put("oidcToken", oidcToken);
             }
-            if (pushAttributes != null) {
-                pushConfig.put("attributes", pushAttributes);
-            }
+            addAttributesAndWrapper(pushConfig, pushAttributes, subscription);
             response.put("pushConfig", pushConfig);
         } else if (subscription.getBigQueryConfig() == null) {
-            response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
+            Map<String, Object> pushConfig = new LinkedHashMap<>();
+            addAttributesAndWrapper(pushConfig, pushAttributes, subscription);
+            response.put("pushConfig", pushConfig);
         }
         String subscriptionState = "ACTIVE";
         if (subscription.getBigQueryConfig() != null) {
@@ -726,6 +728,20 @@ public class PubSubRestController {
     private static Map<String, String> pushAttributes(Map<String, Object> body, String pushConfigPath) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
         return pushConfig == null ? null : PushAttributes.fromJson(pushConfig.get("attributes"), pushConfigPath);
+    }
+
+    private static Map<String, Object> pushWrapper(Map<String, Object> body, String pushConfigPath) {
+        return PushWrapper.fromRest(objectMap(body, "pushConfig"), pushConfigPath);
+    }
+
+    private static void addAttributesAndWrapper(Map<String, Object> pushConfig, Map<String, String> pushAttributes,
+            StoredSubscription subscription) {
+        if (pushAttributes != null) {
+            pushConfig.put("attributes", pushAttributes);
+        }
+        if (subscription.getPushWrapper() != null) {
+            pushConfig.putAll(subscription.getPushWrapper());
+        }
     }
 
     private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body) {

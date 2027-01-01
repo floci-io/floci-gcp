@@ -985,8 +985,9 @@ public class PubSubService {
             if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
                 String endpointAfter = PushConfigChange.endpointAfter(updateMaskPaths, stored, pushEndpoint);
                 requirePullWithExactlyOnce(
-                        exactlyOnceMasked && enableExactlyOnceDelivery != null
-                                ? enableExactlyOnceDelivery : stored.isEnableExactlyOnceDelivery(),
+                        exactlyOnceMasked
+                                ? Boolean.TRUE.equals(enableExactlyOnceDelivery)
+                                : stored.isEnableExactlyOnceDelivery(),
                         endpointAfter, bigQueryAfter);
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
@@ -1004,9 +1005,7 @@ public class PubSubService {
                 stored.setLabels(emptyToNull(labels));
             }
             if (masked(updateMaskPaths, "retain_acked_messages")) {
-                if (retainAckedMessages != null) {
-                    stored.setRetainAckedMessages(retainAckedMessages);
-                }
+                stored.setRetainAckedMessages(Boolean.TRUE.equals(retainAckedMessages));
             }
             if (pushConfigChange != null) {
                 stored.setPushEndpoint(pushConfigChange.endpoint());
@@ -1035,10 +1034,8 @@ public class PubSubService {
             if (deadLetterMasked) {
                 setDeadLetterPolicy(stored, deadLetterPolicy);
             }
-            if (masked(updateMaskPaths, "enable_exactly_once_delivery")) {
-                if (enableExactlyOnceDelivery != null) {
-                    stored.setEnableExactlyOnceDelivery(enableExactlyOnceDelivery);
-                }
+            if (exactlyOnceMasked) {
+                stored.setEnableExactlyOnceDelivery(Boolean.TRUE.equals(enableExactlyOnceDelivery));
             }
 
             subStore.put(name, stored);

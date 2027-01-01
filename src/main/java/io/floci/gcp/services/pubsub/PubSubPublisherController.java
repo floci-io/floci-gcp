@@ -48,13 +48,15 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         try {
             PubSubResourceName.TOPIC.requireValid(request.getName());
             ResourceLabels.requireValid(request.getLabelsMap());
+            TopicKmsKey.requireValid(request.getKmsKeyName());
             if (request.hasMessageRetentionDuration()) {
                 MessageRetention.requireInRange(request.getMessageRetentionDuration());
             }
             StoredTopic stored = service.createTopic(request.getName(), request.getLabelsMap(),
                     request.hasMessageRetentionDuration()
                             ? Durations.toString(request.getMessageRetentionDuration()) : null,
-                    TopicMessageStoragePolicy.toStored(request), TopicSchemaSettings.fromProto(request));
+                    TopicMessageStoragePolicy.toStored(request), TopicSchemaSettings.fromProto(request),
+                    request.getKmsKeyName());
             responseObserver.onNext(buildTopic(stored));
             responseObserver.onCompleted();
         } catch (Exception e) {
@@ -229,6 +231,9 @@ public class PubSubPublisherController extends PublisherGrpc.PublisherImplBase {
         TopicSchemaSettings.Values schemaSettings = service.shownSchemaSettings(stored);
         if (schemaSettings != null) {
             builder.setSchemaSettings(TopicSchemaSettings.toProto(schemaSettings));
+        }
+        if (stored.getKmsKeyName() != null) {
+            builder.setKmsKeyName(stored.getKmsKeyName());
         }
         return builder.build();
     }

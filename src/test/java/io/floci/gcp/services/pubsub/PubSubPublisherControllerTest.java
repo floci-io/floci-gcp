@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PubSubPublisherControllerTest {
 
@@ -226,6 +227,38 @@ class PubSubPublisherControllerTest {
                 .setTopic(fiveMinutes.toBuilder().setName("projects/p1/topics/missing"))
                 .setUpdateMask(FieldMask.newBuilder().addPaths("message_retention_duration")).build(), missing);
         assertEquals(Status.Code.NOT_FOUND, missing.failure());
+    }
+
+    private static final String KEY = "projects/p1/locations/us-central1/keyRings/ring/cryptoKeys/key";
+
+    @Test
+    void kmsKeyNameIsKeptOnCreateAndChangedOnlyByItsMask() {
+        assertEquals(KEY, createTopic(Topic.newBuilder().setName(TOPIC).setKmsKeyName(KEY).build()).getKmsKeyName());
+        Recorder<Topic> get = new Recorder<>();
+        controller.getTopic(GetTopicRequest.newBuilder().setTopic(TOPIC).build(), get);
+        assertEquals(KEY, get.only().getKmsKeyName());
+
+        Topic other = Topic.newBuilder().setName(TOPIC).setKmsKeyName(KEY + "2").build();
+        assertEquals(KEY, updateTopic(other.toBuilder().setKmsKeyName("key").build(), "labels").getKmsKeyName());
+        assertEquals(KEY + "2", updateTopic(other, "kms_key_name").getKmsKeyName());
+        assertEquals("", updateTopic(Topic.newBuilder().setName(TOPIC).build(), "kms_key_name").getKmsKeyName());
+        assertNull(service.getTopic(TOPIC).getKmsKeyName());
+    }
+
+    @Test
+    void malformedKmsKeyNameIsRefusedBeforeTheRetentionAndChangesNothing() {
+        Topic.Builder malformed = Topic.newBuilder().setName(TOPIC).setKmsKeyName("key")
+                .setMessageRetentionDuration(Duration.newBuilder().setSeconds(1));
+        Recorder<Topic> create = new Recorder<>();
+        controller.createTopic(malformed.build(), create);
+        assertTrue(create.error.getMessage().contains("a Cloud KMS CryptoKey was invalid"), create.error.getMessage());
+
+        createTopic(Topic.newBuilder().setName(TOPIC).setKmsKeyName(KEY).build());
+        Recorder<Topic> update = new Recorder<>();
+        controller.updateTopic(UpdateTopicRequest.newBuilder().setTopic(malformed)
+                .setUpdateMask(FieldMask.newBuilder().addPaths("kms_key_name")).build(), update);
+        assertEquals(Status.Code.INVALID_ARGUMENT, update.failure());
+        assertEquals(KEY, service.getTopic(TOPIC).getKmsKeyName());
     }
 
     @Test

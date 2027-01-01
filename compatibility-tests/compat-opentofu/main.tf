@@ -228,7 +228,8 @@ resource "google_kms_crypto_key" "compat" {
 
 # ── Pub/Sub ───────────────────────────────────────────────────────────────────
 resource "google_pubsub_topic" "compat" {
-  name = "floci-compat-topic-tofu"
+  name         = "floci-compat-topic-tofu"
+  kms_key_name = google_kms_crypto_key.compat.id
 
   labels = {
     env = "compat-test"

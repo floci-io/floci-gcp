@@ -592,6 +592,12 @@ the request has no policy, such an update removes the stored one.
 removes the policy. The gcloud help says that Pub/Sub then recomputes the regions from the
 organization's "Resource Location Restriction" policy. floci has no such policy and recomputes nothing.
 
+## Topic Encryption Key
+
+A topic keeps the `kmsKeyName` it is given. Create, get, list and update return it. A name that is not
+`projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}` is `INVALID_ARGUMENT`. floci does not
+encrypt messages and does not look for the key, so a key that does not exist is accepted. Pub/Sub refuses such a key.
+
 ## Schemas
 
 The schema service keeps Avro schemas and their revisions, over gRPC and REST. A schema holds up to 20

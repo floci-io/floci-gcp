@@ -50,8 +50,8 @@ final class PubSubRestJson {
 
     /** The refusal of an object where the proto field {@code field} of the message at {@code path} takes a scalar. */
     static GcpException objectOnScalar(String path, String field) {
-        return GcpException.invalidArgument("Invalid value at '" + path + "' (" + field
-                + "), Starting an object on a scalar field");
+        return GcpException.invalidArgument("Invalid value" + (path.isEmpty() ? "" : " at '" + path + "'")
+                + " (" + field + "), Starting an object on a scalar field");
     }
 
     /** A JSON value as an error text quotes it. */

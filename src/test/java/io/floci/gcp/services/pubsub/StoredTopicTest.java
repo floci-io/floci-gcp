@@ -28,6 +28,7 @@ class StoredTopicTest {
         StoredSchemaSettings settings = new StoredSchemaSettings();
         settings.setSchema("projects/p1/schemas/schema1");
         topic.setSchemaSettings(settings);
+        topic.setKmsKeyName("projects/p1/locations/us-central1/keyRings/r/cryptoKeys/k");
         ObjectMapper mapper = CoreJackson.jsonMapper();
         JsonNode original = mapper.valueToTree(topic);
 

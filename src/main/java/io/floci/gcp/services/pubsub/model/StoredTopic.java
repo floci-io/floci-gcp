@@ -16,6 +16,7 @@ public class StoredTopic {
     private String messageRetentionDuration;
     private Map<String, Object> messageStoragePolicy;
     private StoredSchemaSettings schemaSettings;
+    private String kmsKeyName;
 
     public StoredTopic() {}
 
@@ -34,6 +35,7 @@ public class StoredTopic {
         copy.messageRetentionDuration = messageRetentionDuration;
         copy.messageStoragePolicy = messageStoragePolicy;
         copy.schemaSettings = schemaSettings;
+        copy.kmsKeyName = kmsKeyName;
         return copy;
     }
 
@@ -58,4 +60,7 @@ public class StoredTopic {
 
     public StoredSchemaSettings getSchemaSettings() { return schemaSettings; }
     public void setSchemaSettings(StoredSchemaSettings schemaSettings) { this.schemaSettings = schemaSettings; }
+
+    public String getKmsKeyName() { return kmsKeyName; }
+    public void setKmsKeyName(String kmsKeyName) { this.kmsKeyName = kmsKeyName; }
 }

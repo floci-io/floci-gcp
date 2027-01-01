@@ -393,9 +393,15 @@ public class PubSubService {
 
     public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
             Map<String, Object> messageStoragePolicy, TopicSchemaSettings.Values schemaSettings) {
+        return createTopic(name, labels, messageRetentionDuration, messageStoragePolicy, schemaSettings, null);
+    }
+
+    public StoredTopic createTopic(String name, Map<String, String> labels, String messageRetentionDuration,
+            Map<String, Object> messageStoragePolicy, TopicSchemaSettings.Values schemaSettings, String kmsKeyName) {
         LOG.infof("createTopic name=%s", name);
         PubSubResourceName.TOPIC.requireValid(name);
         ResourceLabels.requireValid(labels);
+        TopicKmsKey.requireValid(kmsKeyName);
         MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
         synchronized (topicLock(name)) {
             if (topicStore.get(name).isPresent()) {
@@ -408,6 +414,7 @@ public class PubSubService {
             topic.setLabels(emptyToNull(labels));
             topic.setMessageRetentionDuration(blankToNull(messageRetentionDuration));
             topic.setMessageStoragePolicy(messageStoragePolicy);
+            topic.setKmsKeyName(blankToNull(kmsKeyName));
             if (schemaSettings != null) {
                 topic.setSchemaSettings(schemaService.bind(name, null, schemaSettings, TopicSchemaSettings.Named.ALL));
             }
@@ -466,6 +473,9 @@ public class PubSubService {
                 MessageRetention.requireInRange(topicProto.getMessageRetentionDuration());
             }
             UpdateMaskPaths.TOPIC.requireMutable(updateMask.getPathsList());
+            if (updateMask.getPathsList().contains(TopicKmsKey.MASK)) {
+                TopicKmsKey.requireValid(topicProto.getKmsKeyName());
+            }
             boolean replacePolicy = TopicMessageStoragePolicy.masked(updateMask.getPathsList());
             Map<String, Object> storagePolicy = TopicMessageStoragePolicy.toStored(topicProto);
             if (replacePolicy) {
@@ -485,6 +495,7 @@ public class PubSubService {
                     case "message_retention_duration" -> updated.setMessageRetentionDuration(
                             topicProto.hasMessageRetentionDuration()
                                     ? Durations.toString(topicProto.getMessageRetentionDuration()) : null);
+                    case TopicKmsKey.MASK -> updated.setKmsKeyName(blankToNull(topicProto.getKmsKeyName()));
                 }
             }
             topicStore.put(name, updated);
@@ -501,6 +512,13 @@ public class PubSubService {
     public StoredTopic updateTopic(String name, Map<String, String> labels,
             String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
             TopicSchemaSettings.Values schemaSettings, List<String> updateMaskPaths) {
+        return updateTopic(name, labels, messageRetentionDuration, messageStoragePolicy, schemaSettings, null,
+                updateMaskPaths);
+    }
+
+    public StoredTopic updateTopic(String name, Map<String, String> labels,
+            String messageRetentionDuration, Map<String, Object> messageStoragePolicy,
+            TopicSchemaSettings.Values schemaSettings, String kmsKeyName, List<String> updateMaskPaths) {
         LOG.infof("updateTopic name=%s", name);
         requireTopicName(name);
         ResourceLabels.requireValid(labels);
@@ -513,6 +531,10 @@ public class PubSubService {
                 MessageRetention.requireInRange(blankToNull(messageRetentionDuration));
             }
             UpdateMaskPaths.TOPIC.requireMutable(protoMaskPaths);
+            boolean kmsKeyMasked = protoMaskPaths.contains(TopicKmsKey.MASK);
+            if (kmsKeyMasked) {
+                TopicKmsKey.requireValid(kmsKeyName);
+            }
             boolean replacePolicy = TopicMessageStoragePolicy.masked(protoMaskPaths);
             if (replacePolicy) {
                 TopicMessageStoragePolicy.requireRegions(messageStoragePolicy);
@@ -527,6 +549,9 @@ public class PubSubService {
             }
             if (replacePolicy) {
                 updated.setMessageStoragePolicy(messageStoragePolicy);
+            }
+            if (kmsKeyMasked) {
+                updated.setKmsKeyName(blankToNull(kmsKeyName));
             }
             topicStore.put(name, updated);
             return updated;

@@ -480,6 +480,9 @@ an update whose mask does not name `labels`.
 change: `name` and `satisfies_pzs` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached`,
 `state` and `analytics_hub_subscription_info` of a subscription.
 
+The body of a REST update has its fields inside `topic`, `subscription` or `snapshot`. A field beside them is
+`INVALID_ARGUMENT`.
+
 ## Subscription State And Topic Retention
 
 A subscription is served with `state` `ACTIVE`, except a BigQuery subscription whose BigQuery state is not

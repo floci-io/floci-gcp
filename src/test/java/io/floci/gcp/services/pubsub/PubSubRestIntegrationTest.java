@@ -114,10 +114,10 @@ class PubSubRestIntegrationTest {
                 .contentType("application/json")
                 .queryParam("updateMask", "labels,ackDeadlineSeconds")
                 .body("""
-                        {
+                        {"subscription": {
                           "ackDeadlineSeconds": 20,
                           "labels": {"app": "orders", "sink": "worker"}
-                        }
+                        }}
                         """)
                 .when().patch("/v1/projects/" + project + "/subscriptions/" + subscription)
                 .then()
@@ -307,8 +307,8 @@ class PubSubRestIntegrationTest {
         given().contentType("application/json")
                 .queryParam("updateMask", "message_storage_policy.enforce_in_transit")
                 .body("""
-                        {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-west1"],
-                          "enforceInTransit": true}}
+                        {"topic": {"messageStoragePolicy": {"allowedPersistenceRegions": ["us-west1"],
+                          "enforceInTransit": true}}}
                         """)
                 .when().patch(base + "/topics/topic")
                 .then().statusCode(200)
@@ -546,7 +546,7 @@ class PubSubRestIntegrationTest {
 
         given().contentType("application/json")
                 .queryParam("updateMask", "ackDeadlineSeconds")
-                .body("{\"ackDeadlineSeconds\": 20}")
+                .body("{\"subscription\": {\"ackDeadlineSeconds\": 20}}")
                 .when().patch(base + "/subscriptions/never")
                 .then().statusCode(200).body("expirationPolicy", anEmptyMap());
     }
@@ -956,7 +956,7 @@ class PubSubRestIntegrationTest {
         given()
                 .contentType("application/json")
                 .queryParam("updateMask", "filter")
-                .body("{\"filter\": \"attributes.event_type = \\\"b\\\"\"}")
+                .body("{\"subscription\": {\"filter\": \"attributes.event_type = \\\"b\\\"\"}}")
                 .when().patch(base + "/subscriptions/immutable")
                 .then()
                 .statusCode(400)
@@ -965,7 +965,7 @@ class PubSubRestIntegrationTest {
         given()
                 .contentType("application/json")
                 .queryParam("updateMask", "filter")
-                .body("{\"filter\": \"attributes.event_type = \\\"a\\\"\"}")
+                .body("{\"subscription\": {\"filter\": \"attributes.event_type = \\\"a\\\"\"}}")
                 .when().patch(base + "/subscriptions/immutable")
                 .then()
                 .statusCode(400)
@@ -980,7 +980,7 @@ class PubSubRestIntegrationTest {
         given()
                 .contentType("application/json")
                 .queryParam("updateMask", "labels")
-                .body("{\"labels\": {\"env\": \"local\"}}")
+                .body("{\"subscription\": {\"labels\": {\"env\": \"local\"}}}")
                 .when().patch(base + "/subscriptions/immutable")
                 .then()
                 .statusCode(200)
@@ -991,16 +991,57 @@ class PubSubRestIntegrationTest {
                 .contentType("application/json")
                 .queryParam("updateMask", "labels")
                 .body("""
-                        {
+                        {"subscription": {
                           "labels": {"env": "echoed"},
                           "filter": "attributes.event_type = \\"ignored\\""
-                        }
+                        }}
                         """)
                 .when().patch(base + "/subscriptions/immutable")
                 .then()
                 .statusCode(200)
                 .body("labels.env", equalTo("echoed"))
                 .body("filter", equalTo("attributes.event_type = \"a\""));
+    }
+
+    // The texts of real Pub/Sub.
+    @Test
+    void updateRefusesAFieldOutsideItsResource() {
+        String base = "/v1/projects/pubsub-rest-update-wrapper";
+        String labels = "{\"labels\": {\"env\": \"b\"}";
+        given().contentType("application/json").body("{\"labels\": {\"env\": \"a\"}}")
+                .when().put(base + "/topics/events").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/pubsub-rest-update-wrapper/topics/events\"}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{\"subscription\": \"projects/pubsub-rest-update-wrapper/subscriptions/worker\"}")
+                .when().put(base + "/snapshots/point").then().statusCode(200);
+
+        // The body is read before the resource is looked up.
+        for (String path : List.of("/topics/events", "/subscriptions/worker", "/snapshots/point", "/topics/none")) {
+            refusedSubscription("PATCH", base + path + "?updateMask=labels", labels + "}", noField("labels"));
+        }
+        String topic = base + "/topics/events";
+        refusedSubscription("PATCH", topic, labels + ", \"updateMask\": \"labels\"}", noField("labels"));
+        refusedSubscription("PATCH", topic, labels + ", \"topic\": {}, \"kms_key_name\": null}",
+                noField("labels") + "\n" + noField("kms_key_name"));
+        refusedSubscription("PATCH", topic + "?updateMask=labels", "{\"topic\": \"x\"}",
+                "Invalid value at 'topic' (type.googleapis.com/google.pubsub.v1.Topic), \"x\"");
+        refusedSubscription("PATCH", topic + "?updateMask=labels", "{\"topic\": [" + labels + "}]}",
+                "Invalid JSON payload received. Unknown name \"topic\": Proto field is not repeating, cannot start"
+                        + " list.");
+        given().when().get(topic).then().statusCode(200).body("labels", equalTo(Map.of("env", "a")));
+
+        for (String empty : List.of("", "{}", "{\"topic\": null}")) {
+            given().contentType("application/json").body("{\"topic\": {\"labels\": {\"env\": \"a\"}}}")
+                    .when().patch(topic + "?updateMask=labels").then().statusCode(200).body("labels.env", equalTo("a"));
+            given().contentType("application/json").body(empty)
+                    .when().patch(topic + "?updateMask=labels").then().statusCode(200).body("$", not(hasKey("labels")));
+        }
+    }
+
+    private static String noField(String name) {
+        return "Invalid JSON payload received. Unknown name \"" + name + "\": Cannot find field.";
     }
 
     @Test

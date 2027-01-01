@@ -1,10 +1,13 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import io.floci.gcp.core.common.GcpException;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Reads a message field from a REST body the way Pub/Sub's JSON front end does, with its error texts. The parent path
@@ -30,6 +33,20 @@ final class RestMessage {
             throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + name + "\""
                     + (parentPath.isEmpty() ? "" : " at '" + parentPath + "'")
                     + ": Proto field is not repeating, cannot start list.");
+        }
+    }
+
+    /** Refuses every name in a request body that is not the JSON name of a field. Pub/Sub lists all of them. */
+    static void requireKnownNames(Map<String, Object> body, Descriptor request) {
+        if (body == null) {
+            return;
+        }
+        Set<String> known = request.getFields().stream().map(FieldDescriptor::getJsonName).collect(Collectors.toSet());
+        String unknown = body.keySet().stream().filter(name -> !known.contains(name))
+                .map(name -> "Invalid JSON payload received. Unknown name \"" + name + "\": Cannot find field.")
+                .collect(Collectors.joining("\n"));
+        if (!unknown.isEmpty()) {
+            throw GcpException.invalidArgument(unknown);
         }
     }
 

@@ -128,7 +128,7 @@ public class PubSubRestController {
                                 @QueryParam("update_mask") String protoUpdateMask,
                                 Map<String, Object> body) {
         body = jsonNames(body, UpdateTopicRequest.getDescriptor());
-        Map<String, Object> topicBody = updateResource(body, "topic");
+        Map<String, Object> topicBody = updateResource(body, UpdateTopicRequest.getDescriptor(), "topic");
         StoredTopic topic = service.updateTopic(topicName(project, topicId),
                 labels(topicBody, "topic", Topic.getDescriptor()),
                 messageRetention(topicBody, "topic.message_retention_duration"),
@@ -226,7 +226,8 @@ public class PubSubRestController {
                                        @QueryParam("update_mask") String protoUpdateMask,
                                        Map<String, Object> body) {
         body = jsonNames(body, UpdateSubscriptionRequest.getDescriptor());
-        Map<String, Object> subscriptionBody = updateResource(body, "subscription");
+        Map<String, Object> subscriptionBody = updateResource(body, UpdateSubscriptionRequest.getDescriptor(),
+                "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
         Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(subscriptionBody, "subscription");
@@ -381,7 +382,7 @@ public class PubSubRestController {
                                    @QueryParam("update_mask") String protoUpdateMask,
                                    Map<String, Object> body) {
         body = jsonNames(body, UpdateSnapshotRequest.getDescriptor());
-        Map<String, Object> snapshotBody = updateResource(body, "snapshot");
+        Map<String, Object> snapshotBody = updateResource(body, UpdateSnapshotRequest.getDescriptor(), "snapshot");
         String expireTime = stringValue(snapshotBody, "expireTime");
         if (expireTime != null) {
             // It cannot change, but Pub/Sub still refuses a malformed one.
@@ -726,9 +727,15 @@ public class PubSubRestController {
         return String.join(",", masks);
     }
 
-    private static Map<String, Object> updateResource(Map<String, Object> body, String key) {
-        Map<String, Object> nested = objectMap(body, key);
-        return nested == null ? body : nested;
+    /** The resource in the body of an update, empty without one. A field of the resource beside it is refused. */
+    private static Map<String, Object> updateResource(Map<String, Object> body, Descriptor request, String name) {
+        RestMessage.requireKnownNames(body, request);
+        Object sent = value(body, name);
+        if (sent != null) {
+            RestMessage.fields(sent, name, "", request.findFieldByName(name));
+        }
+        Map<String, Object> resource = objectMap(body, name);
+        return resource == null ? Map.of() : resource;
     }
 
     private static String pushEndpoint(Map<String, Object> body) {

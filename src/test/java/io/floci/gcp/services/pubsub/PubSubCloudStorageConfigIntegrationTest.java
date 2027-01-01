@@ -122,6 +122,16 @@ class PubSubCloudStorageConfigIntegrationTest {
         assertEquals(CloudStorageConfig.State.ACTIVE, stored.getState());
     }
 
+    // Real Pub/Sub shows one, although a request cannot set both.
+    @Test
+    void responseHasAPushConfigLikeThatOfAPullSubscription() {
+        rest("PUT", "{'topic':'" + topic + "','cloudStorageConfig':{'bucket':'" + bucket + "'}}")
+                .statusCode(200).body("pushConfig", equalTo(Map.of()));
+        given().when().get("/v1/" + name).then().statusCode(200).body("pushConfig", equalTo(Map.of()));
+        rest("PATCH", "{'updateMask':'labels','subscription':{'labels':{'a':'b'}}}").statusCode(200)
+                .body("pushConfig", equalTo(Map.of("attributes", Map.of("x-goog-version", "v1"))));
+    }
+
     @Test
     void createNeedsABucketThatExistsAndChecksItBeforeTheRanges() {
         Status.Code denied = Status.Code.PERMISSION_DENIED;

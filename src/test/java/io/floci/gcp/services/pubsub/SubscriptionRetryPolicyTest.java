@@ -15,7 +15,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -165,14 +164,18 @@ class SubscriptionRetryPolicyTest {
                 SubscriptionRetryPolicy.toStored(fromRest(rest)));
     }
 
-    @Test
-    void backoffThatAnEarlierReleaseStoredAsTextIsServedAndHasNoGrpcForm() {
-        for (Object value : new Object[] {"abc", "abcs", "1.5.5s", 10}) {
-            Map<String, Object> stored = Map.of("minimumBackoff", value, "maximumBackoff", "600s");
+    @ParameterizedTest
+    @CsvSource({"abc 600s, 10s 600s", "abcs 600s, 10s 600s", "1.5.5s 600s, 10s 600s", "10 5s, 5s 5s",
+            "20s abc, 20s 600s", "abc abc, 10s 600s"})
+    void backoffThatAnEarlierReleaseStoredAsTextIsServedAsTheDefault(String stored, String served) {
+        Map<String, Object> policy = SubscriptionRetryPolicy.served(backoffs(stored));
 
-            assertEquals(stored, SubscriptionRetryPolicy.served(stored));
-            assertFalse(SubscriptionRetryPolicy.toProto(stored).hasMinimumBackoff(), String.valueOf(value));
-        }
+        assertEquals(backoffs(served), policy);
+        assertEquals(policy, SubscriptionRetryPolicy.sent(SubscriptionRetryPolicy.toProto(backoffs(stored))));
+        // A client can send back what it read.
+        Map<String, Object> sentBack = fromRest(policy);
+        SubscriptionRetryPolicy.requireValid(sentBack);
+        assertEquals(policy, sentBack);
     }
 
     @Test
@@ -194,8 +197,7 @@ class SubscriptionRetryPolicyTest {
         for (Map<String, Object> kept : List.<Map<String, Object>>of(
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "600s"),
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "10s"),
-                Map.of("minimumBackoff", "7s", "maximumBackoff", "5s"),
-                Map.of("minimumBackoff", "10s"))) {
+                Map.of("minimumBackoff", "7s", "maximumBackoff", "5s"))) {
             assertEquals(kept, SubscriptionRetryPolicy.served(kept));
         }
         assertNull(SubscriptionRetryPolicy.served(null));

@@ -220,21 +220,24 @@ final class SubscriptionRetryPolicy {
     }
 
     /**
-     * Returns a stored policy as it is served. Older builds stored the 10 second default minimum above a
-     * smaller maximum, a pair that is refused when a client sends it back.
+     * Returns a stored policy as it is served, which is one that a client can send back. Older builds stored text that
+     * is not a duration, and the 10 second default minimum above a smaller maximum. The default replaces both.
      */
     static Map<String, Object> served(Map<String, Object> stored) {
         if (stored == null) {
             return null;
         }
         RetryPolicy policy = parse(stored);
-        if (!policy.hasMaximumBackoff() || !DEFAULT_MINIMUM_BACKOFF.equals(policy.getMinimumBackoff())
-                || Durations.compare(policy.getMaximumBackoff(), DEFAULT_MINIMUM_BACKOFF) >= 0) {
-            return stored;
+        Map<String, Object> served = new LinkedHashMap<>(stored);
+        boolean aboveMaximum = policy.hasMaximumBackoff() && DEFAULT_MINIMUM_BACKOFF.equals(policy.getMinimumBackoff())
+                && Durations.compare(policy.getMaximumBackoff(), DEFAULT_MINIMUM_BACKOFF) < 0;
+        if (!policy.hasMinimumBackoff() || aboveMaximum) {
+            served.remove(MINIMUM_BACKOFF);
         }
-        Map<String, Object> lowered = new LinkedHashMap<>(stored);
-        lowered.put(MINIMUM_BACKOFF, stored.get(MAXIMUM_BACKOFF));
-        return lowered;
+        if (!policy.hasMaximumBackoff()) {
+            served.remove(MAXIMUM_BACKOFF);
+        }
+        return withDefaults(served);
     }
 
     /** Returns the gRPC retry policy for a stored one, or null when none is stored. */

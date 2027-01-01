@@ -38,7 +38,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -1473,7 +1472,7 @@ public class PubSubService {
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
         try {
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(subscription.getPushEndpoint().strip()))
+                    .uri(PushEndpoint.requestUri(subscription.getPushEndpoint()))
                     .timeout(pushRequestTimeout(subscription));
             if (PushWrapper.isUnwrapped(subscription.getPushWrapper())) {
                 addUnwrappedMessage(requestBuilder, subscription, message);
@@ -1483,7 +1482,7 @@ public class PubSubService {
             }
             if (subscription.getPushOidcServiceAccountEmail() != null) {
                 String audience = subscription.getPushOidcAudience() != null
-                        ? subscription.getPushOidcAudience() : subscription.getPushEndpoint();
+                        ? subscription.getPushOidcAudience() : subscription.getPushEndpoint().strip();
                 requestBuilder.setHeader("Authorization", "Bearer "
                         + iamCredentialsService.mintIdToken(subscription.getPushOidcServiceAccountEmail(), audience));
             }

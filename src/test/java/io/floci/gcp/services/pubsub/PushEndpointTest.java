@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -37,6 +38,18 @@ class PushEndpointTest {
         assertEquals("Invalid push endpoint given (endpoint=" + endpoint + "). Refer to"
                         + " https://cloud.google.com/pubsub/subscriber#create for more information.",
                 assertThrows(GcpException.class, () -> PushEndpoint.requireValid(endpoint)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = ' ', value = {
+            "https://example.com/push?a=1&b=%20#frag https://example.com/push?a=1&b=%20",
+            "https://[::1]:443/push https://[::1]:443/push",
+            "https://example.com https://example.com",
+            "https://example.com/%zz%4 https://example.com/%25zz%254",
+            "https://example.com/<a>\"b\"?c=[d]^|{}` https://example.com/%3Ca%3E%22b%22?c=%5Bd%5D%5E%7C%7B%7D%60",
+            "https://example.com/プ#a#b https://example.com/%E3%83%97"})
+    void requestGoesToAnEndpointWithTheIllegalCharactersEncoded(String endpoint, String uri) {
+        assertEquals(uri, PushEndpoint.requestUri(" " + endpoint + "\n").toString());
     }
 
     @Test

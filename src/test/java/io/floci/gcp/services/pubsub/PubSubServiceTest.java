@@ -2156,6 +2156,11 @@ class PubSubServiceTest {
 
     private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
             AtomicReference<String> endpointUsed, PubsubMessage message) throws Exception {
+        return pushAndCapture(oidcToken, wrapper, endpointUsed, message, "%s");
+    }
+
+    private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
+            AtomicReference<String> endpointUsed, PubsubMessage message, String endpointFormat) throws Exception {
         AtomicReference<PushedRequest> received = new AtomicReference<>();
         CountDownLatch delivered = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -2175,7 +2180,7 @@ class PubSubServiceTest {
             endpointUsed.set(endpoint);
             withCredentials.createTopic("projects/p/topics/topic");
             withCredentials.createSubscription("projects/p/subscriptions/sub", "projects/p/topics/topic", 10, null,
-                    false, null, null, endpoint, oidcToken, null, wrapper, null, null, null, null, 0, false, false);
+                    false, null, null, endpointFormat.formatted(endpoint), oidcToken, null, wrapper, null, null, null, null, 0, false, false);
             withCredentials.publish("projects/p/topics/topic", List.of(message));
             assertTrue(delivered.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
         } finally {
@@ -2194,6 +2199,18 @@ class PubSubServiceTest {
 
     private IamCredentialsService credentials() {
         return IamCredentialsServices.over(iamService, clock);
+    }
+
+    @Test
+    void pushReachesAnEndpointThatIsNotAPlainUriAndNamesItInTheTokenWithoutTheWhiteSpace() throws Exception {
+        AtomicReference<String> endpoint = new AtomicReference<>();
+
+        PushedRequest pushed = pushAndCapture(
+                new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null), null, endpoint,
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(), " %s/<a>%%zz\n");
+
+        assertEquals(endpoint.get() + "/<a>%zz",
+                bearerClaims(pushed.headers().getFirst("Authorization")).get("aud").asString());
     }
 
     @Test
@@ -2654,23 +2671,6 @@ class PubSubServiceTest {
             JsonNode root = CoreJackson.jsonMapper().readTree(pushBodies.get(0));
             assertTrue(root.has("message"));
             assertFalse(root.has("deliveryAttempt"));
-        } finally {
-            stopPushServer(server);
-        }
-    }
-
-    @Test
-    void pushGoesToAnEndpointWithWhiteSpaceAroundIt() throws Exception {
-        service.createTopic("projects/p1/topics/topic1");
-        HttpServer server = failingPushServer(new AtomicInteger(), 0);
-        try {
-            createPushSubscription(server, null, null, 0);
-            String endpoint = service.getSubscription("projects/p1/subscriptions/push").getPushEndpoint();
-            service.modifyPushConfig("projects/p1/subscriptions/push", " " + endpoint + "\n", null);
-
-            publishAndGetId("m");
-
-            assertTrue(firstPushArrived.await(5, TimeUnit.SECONDS), "no push arrived");
         } finally {
             stopPushServer(server);
         }

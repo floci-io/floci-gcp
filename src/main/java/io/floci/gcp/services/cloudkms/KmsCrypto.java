@@ -67,11 +67,15 @@ final class KmsCrypto {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int AES_256_KEY_BYTES = 32;
     private static final String UNWRAP_FAILED = "wrapped key could not be unwrapped with the import job's key";
-    private static final X9ECParameters P256 = ECNamedCurveTable.getByName("secp256r1");
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
 
-    private static final String EC_SIGN_ALGORITHM = "EC_SIGN_P256_SHA256";
+    /** Curve, as GCP and the JCA name it, and hash (JCA name) of each elliptic curve algorithm. */
+    private record EcSpec(String curve, String jcaCurve, String hash) {}
+
+    private static final Map<String, EcSpec> EC_SPECS = Map.of(
+            "EC_SIGN_P256_SHA256", new EcSpec("P-256", "secp256r1", "SHA-256"),
+            "EC_SIGN_P384_SHA384", new EcSpec("P-384", "secp384r1", "SHA-384"));
 
     private enum RsaScheme { PSS, PKCS1, OAEP }
 
@@ -98,7 +102,7 @@ final class KmsCrypto {
             Map.entry("RSA_DECRYPT_OAEP_3072_SHA1", new RsaSpec(3072, "SHA-1", RsaScheme.OAEP)),
             Map.entry("RSA_DECRYPT_OAEP_4096_SHA1", new RsaSpec(4096, "SHA-1", RsaScheme.OAEP)));
 
-    static final Set<String> SIGN_ALGORITHMS = Stream.concat(Stream.of(EC_SIGN_ALGORITHM),
+    static final Set<String> SIGN_ALGORITHMS = Stream.concat(EC_SPECS.keySet().stream(),
             rsaAlgorithms(RsaScheme.PSS, RsaScheme.PKCS1).stream()).collect(Collectors.toUnmodifiableSet());
     static final Set<String> DECRYPT_ALGORITHMS = rsaAlgorithms(RsaScheme.OAEP);
 
@@ -127,9 +131,9 @@ final class KmsCrypto {
                     SecretKey key = gen.generateKey();
                     yield new GeneratedKey(Base64.getEncoder().encodeToString(key.getEncoded()), null);
                 }
-                case EC_SIGN_ALGORITHM -> {
+                case "EC_SIGN_P256_SHA256", "EC_SIGN_P384_SHA384" -> {
                     KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
-                    gen.initialize(new ECGenParameterSpec("secp256r1"));
+                    gen.initialize(new ECGenParameterSpec(EC_SPECS.get(algorithm).jcaCurve()));
                     yield encodePair(gen.generateKeyPair());
                 }
                 default -> {
@@ -244,19 +248,21 @@ final class KmsCrypto {
                     }
                     yield new GeneratedKey(Base64.getEncoder().encodeToString(material), null);
                 }
-                case EC_SIGN_ALGORITHM -> {
+                case "EC_SIGN_P256_SHA256", "EC_SIGN_P384_SHA384" -> {
+                    EcSpec ec = EC_SPECS.get(algorithm);
+                    X9ECParameters curve = ECNamedCurveTable.getByName(ec.jcaCurve());
                     KeyFactory factory = KeyFactory.getInstance("EC");
                     if (!(factory.generatePrivate(new PKCS8EncodedKeySpec(material)) instanceof ECPrivateKey key)
-                            || !P256.getN().equals(key.getParams().getOrder())) {
-                        throw new IllegalArgumentException("expected a PKCS#8 EC private key on curve P-256");
+                            || !curve.getN().equals(key.getParams().getOrder())) {
+                        throw new IllegalArgumentException("expected a PKCS#8 EC private key on curve " + ec.curve());
                     }
                     BigInteger d = key.getS();
                     // BouncyCastle ECPoint and ECPrivateKey are qualified: they clash with the imported
                     // java.security.spec.ECPoint and java.security.interfaces.ECPrivateKey.
-                    org.bouncycastle.math.ec.ECPoint q = P256.getG().multiply(d).normalize();
+                    org.bouncycastle.math.ec.ECPoint q = curve.getG().multiply(d).normalize();
                     ASN1BitString embedded = org.bouncycastle.asn1.sec.ECPrivateKey
                             .getInstance(PrivateKeyInfo.getInstance(material).parsePrivateKey()).getPublicKey();
-                    if (embedded != null && !P256.getCurve().decodePoint(embedded.getOctets()).equals(q)) {
+                    if (embedded != null && !curve.getCurve().decodePoint(embedded.getOctets()).equals(q)) {
                         throw new IllegalArgumentException("embedded public key does not match the private key");
                     }
                     PublicKey publicKey = factory.generatePublic(new ECPublicKeySpec(
@@ -353,8 +359,9 @@ final class KmsCrypto {
 
     /** The hash, by JCA name, whose digest a signing algorithm signs. */
     static String signingHash(String algorithm) {
-        if (EC_SIGN_ALGORITHM.equals(algorithm)) {
-            return "SHA-256";
+        EcSpec ec = EC_SPECS.get(algorithm);
+        if (ec != null) {
+            return ec.hash();
         }
         RsaSpec rsa = RSA_SPECS.get(algorithm);
         if (rsa == null || rsa.scheme() == RsaScheme.OAEP) {
@@ -367,7 +374,7 @@ final class KmsCrypto {
         String hash = signingHash(algorithm);
         try {
             byte[] der = Base64.getDecoder().decode(privateKeyBase64);
-            if (EC_SIGN_ALGORITHM.equals(algorithm)) {
+            if (EC_SPECS.containsKey(algorithm)) {
                 PrivateKey key = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(der));
                 Signature sig = Signature.getInstance("NONEwithECDSA");
                 sig.initSign(key);

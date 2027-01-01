@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.PublicKey;
+import java.security.spec.ECGenParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
@@ -109,6 +112,34 @@ class CloudKmsImportRestIntegrationTest {
                 .when().post(key + ":decrypt")
                 .then().statusCode(200)
                 .body("plaintext", equalTo(b64(plaintext)));
+    }
+
+    @Test
+    void importedP384KeyReturnsItsPublicKey() throws Exception {
+        String pem = createImportJob("job-p384");
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
+        gen.initialize(new ECGenParameterSpec("secp384r1"));
+        KeyPair pair = gen.generateKeyPair();
+        String key = KEY_RING + "/cryptoKeys/imported-p384";
+        json().queryParam("cryptoKeyId", "imported-p384").queryParam("skipInitialVersionCreation", true)
+                .body("{\"purpose\": \"ASYMMETRIC_SIGN\", \"importOnly\": true,"
+                        + " \"versionTemplate\": {\"algorithm\": \"EC_SIGN_P384_SHA384\"}}")
+                .when().post(KEY_RING + "/cryptoKeys")
+                .then().statusCode(200);
+
+        json().body("{\"algorithm\": \"EC_SIGN_P384_SHA384\","
+                        + " \"importJob\": \"" + KEY_RING_NAME + "/importJobs/job-p384\","
+                        + " \"wrappedKey\": \"" + b64(rsaAesWrap(pem, pair.getPrivate().getEncoded())) + "\"}")
+                .when().post(key + "/cryptoKeyVersions:import")
+                .then().statusCode(200)
+                .body("state", equalTo("ENABLED"))
+                .body("algorithm", equalTo("EC_SIGN_P384_SHA384"));
+
+        String publicKey = given().when().get(key + "/cryptoKeyVersions/1/publicKey")
+                .then().statusCode(200)
+                .extract().path("pem");
+        assertThat(publicKey.replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", ""),
+                equalTo(b64(pair.getPublic().getEncoded())));
     }
 
     @Test

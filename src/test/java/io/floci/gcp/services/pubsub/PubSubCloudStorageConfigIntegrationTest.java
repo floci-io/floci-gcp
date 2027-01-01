@@ -4,6 +4,7 @@ import com.google.protobuf.FieldMask;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.BigQueryConfig;
 import com.google.pubsub.v1.CloudStorageConfig;
+import com.google.pubsub.v1.CloudStorageConfig.AvroConfig;
 import com.google.pubsub.v1.GetSubscriptionRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublisherGrpc;
@@ -12,6 +13,7 @@ import com.google.pubsub.v1.SubscriberGrpc;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -23,8 +25,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +41,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // The statuses and texts are those of real Pub/Sub.
 @QuarkusTest
@@ -48,6 +54,9 @@ class PubSubCloudStorageConfigIntegrationTest {
             "A subscription cannot have cloud storage config set with exactly once delivery configured.";
     private static final String NO_BUCKET =
             "You have passed an invalid argument to the service (argument=CloudStorageConfig::bucket).";
+    private static final String JSON_SCHEMA = "Cloud Storage subscriptions with Avro output format and use_topic_schema"
+            + " enabled cannot have JSON topic message encoding. The message encoding must be BINARY.";
+    private static final AvroConfig TOPIC_SCHEMA = AvroConfig.newBuilder().setUseTopicSchema(true).build();
     private static final PushConfig PUSH = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
 
     @TestHTTPResource
@@ -108,7 +117,7 @@ class PubSubCloudStorageConfigIntegrationTest {
                 .body("cloudStorageConfig.state", equalTo("ACTIVE"));
 
         CloudStorageConfig stored = stored().getCloudStorageConfig();
-        assertEquals(CloudStorageConfig.AvroConfig.newBuilder().setWriteMetadata(true).build(),
+        assertEquals(AvroConfig.newBuilder().setWriteMetadata(true).build(),
                 stored.getAvroConfig());
         assertEquals(CloudStorageConfig.State.ACTIVE, stored.getState());
     }
@@ -248,7 +257,8 @@ class PubSubCloudStorageConfigIntegrationTest {
     void oneUpdateSwitchesBetweenAPushEndpointAndABucket() {
         stub().createSubscription(subscription(config()));
 
-        Subscription push = update(Subscription.newBuilder().setPushConfig(PUSH), "push_config", "cloud_storage_config");
+        Subscription push = update(Subscription.newBuilder().setPushConfig(PUSH),
+                "push_config", "cloud_storage_config");
         assertFalse(push.hasCloudStorageConfig());
         assertEquals(PUSH.getPushEndpoint(), push.getPushConfig().getPushEndpoint());
         assertRefused(Status.Code.INVALID_ARGUMENT, NO_SECOND_DESTINATION.formatted("PushConfig"),
@@ -261,6 +271,153 @@ class PubSubCloudStorageConfigIntegrationTest {
                 "push_config", "cloud_storage_config");
         assertEquals(bucket, export.getCloudStorageConfig().getBucket());
         assertEquals("", export.getPushConfig().getPushEndpoint());
+    }
+
+    @Test
+    void everyUpdateChecksTheBucketAgain() {
+        stub().createSubscription(subscription(config()));
+        given().when().delete("/storage/v1/b/" + bucket).then().statusCode(204);
+        String gone = "Cloud Pub/Sub did not have the necessary permissions configured to access the provided bucket "
+                + bucket + " (or the bucket may not exist). Please verify that the service account service-"
+                + ProjectNumbers.of(PROJECT) + "@gcp-sa-pubsub.iam.gserviceaccount.com was granted the Storage Legacy"
+                + " Bucket Reader and Storage Object Creator roles for the provided bucket. These roles must be granted"
+                + " at the bucket level, not the project level. If you must grant roles at the project level, you may"
+                + " instead grant the Storage Admin role for the project containing the provided bucket.";
+        Status.Code precondition = Status.Code.FAILED_PRECONDITION;
+
+        assertRefused(precondition, gone, () -> update(Subscription.newBuilder().putLabels("a", "1"), "labels"));
+        assertRefused(precondition, gone,
+                () -> update(Subscription.newBuilder().setCloudStorageConfig(config()), "cloud_storage_config"));
+        assertRefused(precondition, gone, () -> stub().modifyPushConfig(
+                ModifyPushConfigRequest.newBuilder().setSubscription(name).build()));
+        for (String body : List.of("{'subscription':{'labels':{'a':'1'}},'updateMask':'labels'}",
+                "{'subscription':{'cloudStorageConfig':{'maxDuration':'61s'}},"
+                        + "'updateMask':'cloudStorageConfig.maxDuration'}")) {
+            rest("PATCH", body).statusCode(400).body("error.status", equalTo("FAILED_PRECONDITION"))
+                    .body("error.message", equalTo(gone));
+        }
+
+        assertUpdateInvalid("Invalid ack deadline given (ack_deadline=5). The ack deadline must be between 10 and 600"
+                + " seconds.", Subscription.newBuilder().setAckDeadlineSeconds(5), "ack_deadline_seconds");
+        assertUpdateInvalid("The value for Cloud Storage file batching bytes is out of bounds. You passed 1 in the"
+                + " request, but the value must be between 1000 and 10737418240.",
+                Subscription.newBuilder().setCloudStorageConfig(config().setMaxBytes(1)),
+                "cloud_storage_config.max_bytes");
+        assertRefused(Status.Code.PERMISSION_DENIED, "Caller does not have permission storage.objects.create on Cloud"
+                + " Storage bucket " + missing + ", or the bucket does not exist.",
+                () -> update(Subscription.newBuilder().setCloudStorageConfig(config().setBucket(missing)),
+                        "cloud_storage_config.bucket"));
+        assertEquals(0, stored().getLabelsCount());
+
+        Subscription pull = update(Subscription.newBuilder().putLabels("a", "2"), "labels", "cloud_storage_config");
+        assertFalse(pull.hasCloudStorageConfig());
+        assertEquals(Map.of("a", "2"), pull.getLabelsMap());
+    }
+
+    @Test
+    void topicSchemaNeedsTheBinaryEncoding() {
+        bindSchema("{'type':'record','name':'State','fields':[{'name':'name','type':'string'}]}", "JSON");
+
+        assertRefused(Status.Code.INVALID_ARGUMENT, JSON_SCHEMA, create(config().setAvroConfig(TOPIC_SCHEMA)));
+        assertInvalid(JSON_SCHEMA, subscription(config().setAvroConfig(TOPIC_SCHEMA)).toBuilder()
+                .setAckDeadlineSeconds(5));
+        assertInvalid("The value for Cloud Storage file batching messages is too small. You passed 1 in the request,"
+                + " but the minimum value is 1000.",
+                subscription(config().setAvroConfig(TOPIC_SCHEMA).setMaxMessages(1)).toBuilder());
+        rest("PUT", "{'topic':'" + topic + "','cloudStorageConfig':{'bucket':'" + bucket
+                + "','avroConfig':{'useTopicSchema':true}}}")
+                .statusCode(400).body("error.message", equalTo(JSON_SCHEMA));
+
+        stub().createSubscription(subscription(config().setAvroConfig(AvroConfig.getDefaultInstance())));
+        Subscription.Builder topicSchema =
+                Subscription.newBuilder().setCloudStorageConfig(config().setAvroConfig(TOPIC_SCHEMA));
+        assertUpdateInvalid(JSON_SCHEMA, topicSchema, "cloud_storage_config.avro_config.use_topic_schema");
+
+        encode("BINARY");
+        assertEquals(TOPIC_SCHEMA, update(topicSchema, "cloud_storage_config.avro_config.use_topic_schema")
+                .getCloudStorageConfig().getAvroConfig());
+        encode("JSON");
+        assertUpdateInvalid(JSON_SCHEMA, Subscription.newBuilder().putLabels("a", "1"), "labels");
+        assertRefused(Status.Code.INVALID_ARGUMENT, JSON_SCHEMA, () -> stub().modifyPushConfig(
+                ModifyPushConfigRequest.newBuilder().setSubscription(name).build()));
+
+        given().when().delete("/v1/" + topic).then().statusCode(200);
+        assertEquals(Map.of("a", "1"),
+                update(Subscription.newBuilder().putLabels("a", "1"), "labels").getLabelsMap());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {'type':'record','name':'R','fields':[{'name':'subscription_name','type':'string'}]}      | false
+            {'type':'record','name':'R','fields':[{'name':'message_id','type':'long'}]}               | false
+            {'type':'record','name':'R','fields':[{'name':'publish_time','type':'string'}]}           | false
+            {'type':'record','name':'R','fields':[{'name':'attributes','type':'string'}]}             | false
+            {'type':'map','values':'string'}                                                          | false
+            {'type':'record','name':'R','fields':[{'name':'data','type':'string'}]}                   | true
+            {'type':'record','name':'R','fields':[{'name':'MESSAGE_ID','type':'string'}]}             | true
+            """, quoteCharacter = '`')
+    void metadataNeedsARecordWithoutItsFieldNames(String definition, boolean accepted) {
+        bindSchema(definition, "BINARY");
+        stub().createSubscription(subscription(config().setAvroConfig(TOPIC_SCHEMA)));
+        Subscription.Builder metadata = Subscription.newBuilder()
+                .setCloudStorageConfig(config().setAvroConfig(TOPIC_SCHEMA.toBuilder().setWriteMetadata(true)));
+        String mask = "cloud_storage_config.avro_config.write_metadata";
+
+        if (accepted) {
+            assertTrue(update(metadata, mask).getCloudStorageConfig().getAvroConfig().getWriteMetadata());
+        } else {
+            assertUpdateInvalid("Request contains an invalid argument.", metadata, mask);
+        }
+    }
+
+    @Test
+    void oneUsableRevisionInTheRangeOfTheTopicIsEnough() {
+        String clashing = "{'type':'record','name':'R','fields':[{'name':'a','type':'string'},"
+                + "{'name':'message_id','type':'string','default':''}]}";
+        String usable = "{'type':'record','name':'R','fields':[{'name':'a','type':'string'}]}";
+        bindSchema(usable, "BINARY");
+        String second = given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("schema", Map.of(
+                        "name", schema(), "type", "AVRO", "definition", clashing.replace('\'', '"'))))
+                .when().post("/v1/" + schema() + ":commit").then().statusCode(200).extract().path("revisionId");
+        AvroConfig metadata = TOPIC_SCHEMA.toBuilder().setWriteMetadata(true).build();
+        stub().createSubscription(subscription(config().setAvroConfig(metadata)));
+        Subscription.Builder labels = Subscription.newBuilder().putLabels("a", "1");
+
+        encode(Map.of("encoding", "BINARY", "lastRevisionId", second));
+        update(labels, "labels");
+        encode(Map.of("encoding", "BINARY", "firstRevisionId", second));
+        assertUpdateInvalid("Request contains an invalid argument.", labels, "labels");
+        Subscription.Builder topicSchema =
+                Subscription.newBuilder().setCloudStorageConfig(config().setAvroConfig(TOPIC_SCHEMA));
+        update(topicSchema, "cloud_storage_config");
+
+        given().when().delete("/v1/" + schema()).then().statusCode(200);
+        assertUpdateInvalid("Request contains an invalid argument.", labels, "labels");
+        assertUpdateInvalid("Request contains an invalid argument.", topicSchema, "cloud_storage_config");
+    }
+
+    private String schema() {
+        return "projects/" + PROJECT + "/schemas/schema-" + id;
+    }
+
+    private void bindSchema(String definition, String encoding) {
+        given().contentType("application/json")
+                .body(Map.of("type", "AVRO", "definition", definition.replace('\'', '"')))
+                .when().post("/v1/projects/" + PROJECT + "/schemas?schemaId=schema-" + id).then().statusCode(200);
+        encode(encoding);
+    }
+
+    private void encode(String encoding) {
+        encode(Map.of("encoding", encoding));
+    }
+
+    private void encode(Map<String, String> settings) {
+        Map<String, String> bound = new HashMap<>(settings);
+        bound.put("schema", schema());
+        given().contentType("application/json")
+                .body(Map.of("updateMask", "schemaSettings", "topic", Map.of("schemaSettings", bound)))
+                .when().patch("/v1/" + topic).then().statusCode(200);
     }
 
     private CloudStorageConfig.Builder config() {
@@ -299,8 +456,12 @@ class PubSubCloudStorageConfigIntegrationTest {
             rest("PATCH", "{'subscription':" + json + ",'updateMask':'" + mask + "'}")
                     .statusCode(400).body("error.message", equalTo(message));
         } else {
-            assertRefused(Status.Code.INVALID_ARGUMENT, message, () -> update(change, mask));
+            assertUpdateInvalid(message, change, mask);
         }
+    }
+
+    private void assertUpdateInvalid(String message, Subscription.Builder change, String mask) {
+        assertRefused(Status.Code.INVALID_ARGUMENT, message, () -> update(change, mask));
     }
 
     private static void assertRefused(Status.Code code, String message, Executable call) {

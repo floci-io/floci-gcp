@@ -8,6 +8,7 @@ import com.google.pubsub.v1.CloudStorageConfig.AvroConfig;
 import com.google.pubsub.v1.CloudStorageConfig.TextConfig;
 import com.google.pubsub.v1.Subscription;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.ProjectNumbers;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -292,7 +293,24 @@ final class CloudStorageExport {
                 "You have passed an invalid argument to the service (argument=CloudStorageConfig::" + field + ").");
     }
 
-    /** What Pub/Sub checks once it has found the bucket, in its order. The config has its defaults. */
+    /** The answer for a missing bucket that the request names for the first time. */
+    static GcpException bucketClosedToCaller(String bucket) {
+        return GcpException.permissionDenied("Caller does not have permission storage.objects.create on Cloud Storage"
+                + " bucket " + bucket + ", or the bucket does not exist.");
+    }
+
+    /** The answer for a bucket that is gone since the subscription got it. */
+    static GcpException bucketClosedToPubSub(String bucket, String project) {
+        return GcpException.failedPrecondition("Cloud Pub/Sub did not have the necessary permissions configured to"
+                + " access the provided bucket " + bucket + " (or the bucket may not exist). Please verify that the"
+                + " service account service-" + ProjectNumbers.of(project)
+                + "@gcp-sa-pubsub.iam.gserviceaccount.com was granted the Storage Legacy Bucket Reader and Storage"
+                + " Object Creator roles for the provided bucket. These roles must be granted at the bucket level,"
+                + " not the project level. If you must grant roles at the project level, you may instead grant the"
+                + " Storage Admin role for the project containing the provided bucket.");
+    }
+
+    /** What Pub/Sub checks between the two answers for a missing bucket, in its order. The config has its defaults. */
     static void requireValidFiles(CloudStorageConfig config) {
         if (!config.getFilenameDatetimeFormat().isEmpty()) {
             FilenameDatetimeFormat.requireValid(config.getFilenameDatetimeFormat());

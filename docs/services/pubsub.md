@@ -463,8 +463,13 @@ subscription is queued for pull.
 - A config without a format gets `text_config`, and one without `max_duration` gets 5 minutes.
 - The ack deadline of the subscription is always `max_duration`. Another value is dropped.
 - A push config, a BigQuery config or exactly-once delivery next to the Cloud Storage config is `INVALID_ARGUMENT`.
+- `avro_config.use_topic_schema` needs the encoding `BINARY` in the schema settings of the topic. Together with
+  `write_metadata` the schema has to be a record without the fields `subscription_name`, `message_id`, `publish_time`
+  and `attributes`. One such revision in the range of the topic is enough. A deleted schema is refused.
 - An update mask can name the whole config or one of its fields. A mask of the whole config without a config in the
   request makes a pull subscription.
+- Every update and `ModifyPushConfig` check the config again, whatever the mask names. Once the bucket is deleted they
+  are `FAILED_PRECONDITION`, until an update sets another bucket or removes the config.
 
 `state` is output only. It is `ACTIVE`, or `PERMISSION_DENIED` when the Cloud Storage service is disabled
 (`floci-gcp.services.gcs.enabled=false`). The bucket is not looked up then, and the subscription's own `state` is

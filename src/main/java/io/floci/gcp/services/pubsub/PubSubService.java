@@ -700,7 +700,7 @@ public class PubSubService {
             // In a create even an empty push or BigQuery config counts.
             requireNoOtherDestination(pushEndpoint != null, bigQueryConfig != null);
             storageConfig = CloudStorageExport.withDefaults(cloudStorageConfig);
-            requireValidStorageConfig(storageConfig);
+            requireValidStorageConfig(name, storageConfig, topic, false);
         }
         PushEndpoint.requireValid(pushEndpoint);
         PushOidcToken.requireValid(pushOidcToken, pushEndpoint);
@@ -870,9 +870,7 @@ public class PubSubService {
                                             ? subProto.getDeadLetterPolicy().getDeadLetterTopic() : null,
                                     subProto.getDeadLetterPolicy().getMaxDeliveryAttempts()));
             requireValidDeadLetterPolicy(deadLetterPolicy);
-            if (storageMasked && storageConfig != null) {
-                requireValidStorageConfig(storageConfig);
-            }
+            requireValidStorageConfigAfterUpdate(stored, storageConfig);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), stored,
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
                     subProto.getPushConfig().getAttributesMap(), PushWrapper.fromProto(subProto.getPushConfig()));
@@ -1077,9 +1075,7 @@ public class PubSubService {
                             SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic,
                                     maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
             requireValidDeadLetterPolicy(deadLetterPolicy);
-            if (storageMasked && storageConfig != null) {
-                requireValidStorageConfig(storageConfig);
-            }
+            requireValidStorageConfigAfterUpdate(stored, storageConfig);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, stored,
                     "".equals(pushEndpoint) ? null : pushEndpoint, pushOidcToken, pushAttributes, pushWrapper);
 
@@ -1149,6 +1145,8 @@ public class PubSubService {
             }
             if (stored.getCloudStorageConfig() != null) {
                 requireNoOtherDestination(blankToNull(pushEndpoint) != null, false);
+                requireValidStorageConfigAfterUpdate(stored,
+                        CloudStorageExport.fromStored(stored.getCloudStorageConfig()));
             }
             String version = PushAttributes.version(attributes);
             PushEndpoint.requireValid(pushEndpoint);
@@ -1224,10 +1222,33 @@ public class PubSubService {
         }
     }
 
-    private void requireValidStorageConfig(CloudStorageConfig config) {
+    // Pub/Sub repeats these checks on every update, also when the mask does not name the config.
+    private void requireValidStorageConfigAfterUpdate(StoredSubscription stored, CloudStorageConfig config) {
+        if (config == null) {
+            return;
+        }
+        Map<String, Object> before = stored.getCloudStorageConfig();
+        StoredTopic topic = topicStore.get(stored.getTopic())
+                .filter(found -> isOn(found, stored.getTopic(), stored.getTopicCreationId())).orElse(null);
+        requireValidStorageConfig(stored.getName(), config, topic,
+                before != null && config.getBucket().equals(before.get("bucket")));
+    }
+
+    private void requireValidStorageConfig(String subscriptionName, CloudStorageConfig config, StoredTopic topic,
+            boolean sameBucket) {
         CloudStorageExport.requireAccountAndBucket(config);
-        cloudStorageWriter.get().requireBucket(config.getBucket());
+        boolean bucketExists = cloudStorageWriter.get().hasBucket(config.getBucket());
+        if (!bucketExists && !sameBucket) {
+            throw CloudStorageExport.bucketClosedToCaller(config.getBucket());
+        }
         CloudStorageExport.requireValidFiles(config);
+        if (!bucketExists) {
+            throw CloudStorageExport.bucketClosedToPubSub(config.getBucket(),
+                    GcpResourceNames.parseProject(subscriptionName));
+        }
+        if (config.getAvroConfig().getUseTopicSchema() && topic != null && topic.getSchemaSettings() != null) {
+            schemaService.requireUsableInFiles(topic.getSchemaSettings(), config.getAvroConfig().getWriteMetadata());
+        }
     }
 
     private static void setCloudStorageConfig(StoredSubscription subscription, CloudStorageConfig config) {

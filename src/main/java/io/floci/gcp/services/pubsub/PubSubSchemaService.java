@@ -38,6 +38,8 @@ public class PubSubSchemaService {
     private static final String INVALID_ARGUMENT = "Request contains an invalid argument.";
     private static final String SCHEMA_DOCS =
             " Refer to https://cloud.google.com/pubsub/docs/schemas for more information.";
+    private static final List<String> METADATA_FIELDS =
+            List.of("subscription_name", "message_id", "publish_time", "attributes");
     private static final String DELETED_SCHEMA = "_deleted-schema_";
     private static final String DELETED_REVISION = "_deleted-schema-revision_";
 
@@ -320,6 +322,31 @@ public class PubSubSchemaService {
             revisionIds.add(fitting);
         }
         return revisionIds;
+    }
+
+    /**
+     * Refuses the schema of a topic when a Cloud Storage subscription can use no revision of it in its Avro files. With
+     * metadata the schema gets the metadata as more fields, so it must be a record without fields of these names.
+     */
+    public void requireUsableInFiles(StoredSchemaSettings settings, boolean withMetadata) {
+        if (AvroMessages.Encoding.valueOf(settings.getEncoding()) == AvroMessages.Encoding.JSON) {
+            throw GcpException.invalidArgument("Cloud Storage subscriptions with Avro output format and"
+                    + " use_topic_schema enabled cannot have JSON topic message encoding. The message encoding must"
+                    + " be BINARY.");
+        }
+        boolean usable = boundSchema(settings).stream()
+                .flatMap(schema -> schema.getRevisions().stream())
+                .filter(revision -> inRange(settings, revision))
+                .anyMatch(revision -> !withMetadata
+                        || hasRoomForMetadata(AvroDefinition.parse(revision.getDefinition())));
+        if (!usable) {
+            throw GcpException.invalidArgument(INVALID_ARGUMENT);
+        }
+    }
+
+    private static boolean hasRoomForMetadata(Schema schema) {
+        return schema.getType() == Schema.Type.RECORD
+                && METADATA_FIELDS.stream().allMatch(name -> schema.getField(name) == null);
     }
 
     // The schema a topic is bound to. Empty once it is deleted, also when another schema has its name now.

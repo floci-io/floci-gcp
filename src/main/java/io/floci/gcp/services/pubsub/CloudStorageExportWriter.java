@@ -11,7 +11,8 @@ interface CloudStorageExportWriter {
     /** Accepts every bucket, for a service that has no Cloud Storage. */
     CloudStorageExportWriter NONE = new CloudStorageExportWriter() {
         @Override
-        public void requireBucket(String bucket) {
+        public boolean hasBucket(String bucket) {
+            return true;
         }
 
         @Override
@@ -21,10 +22,10 @@ interface CloudStorageExportWriter {
     };
 
     /**
-     * Refuses a bucket that does not exist. On an update it runs inside the subscription's lock, so it may read stores
-     * and must take no Pub/Sub lock.
+     * Whether the bucket exists. Always true without Cloud Storage. An update calls this inside the subscription's
+     * lock, so it may read stores and must take no Pub/Sub lock.
      */
-    void requireBucket(String bucket);
+    boolean hasBucket(String bucket);
 
     /** The state of every Cloud Storage subscription: ACTIVE, or PERMISSION_DENIED without Cloud Storage. */
     CloudStorageConfig.State state();

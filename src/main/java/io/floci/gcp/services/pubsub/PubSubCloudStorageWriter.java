@@ -21,16 +21,16 @@ public class PubSubCloudStorageWriter implements CloudStorageExportWriter {
     }
 
     @Override
-    public void requireBucket(String bucket) {
+    public boolean hasBucket(String bucket) {
         if (!config.services().gcs().enabled()) {
-            return;
+            return true;
         }
         try {
             storage.getBucket(bucket);
+            return true;
         } catch (GcpException e) {
             if ("NOT_FOUND".equals(e.getGcpStatus())) {
-                throw GcpException.permissionDenied("Caller does not have permission storage.objects.create on Cloud"
-                        + " Storage bucket " + bucket + ", or the bucket does not exist.");
+                return false;
             }
             throw e;
         }

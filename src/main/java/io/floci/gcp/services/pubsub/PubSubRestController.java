@@ -67,7 +67,7 @@ public class PubSubRestController {
     // because their error texts print the name as sent.
     private static final Set<String> READ_AS_SENT = Set.of(
             "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Topic.schema_settings",
-            "google.pubsub.v1.Subscription.expiration_policy");
+            "google.pubsub.v1.Subscription.expiration_policy", "google.pubsub.v1.Subscription.retry_policy");
 
     private final PubSubService service;
     private final IamService iamService;
@@ -165,11 +165,12 @@ public class PubSubRestController {
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
+        Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(body, "");
         service.requireNamesOfNewSubscription(name, topic);
         ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
         String messageRetention = messageRetention(body, "message_retention_duration");
-        // Before the retry policy is read, which Pub/Sub checks after these.
+        // Before the range of the retry policy, which Pub/Sub checks after these.
         SubscriptionExpiration.requireValid(expirationPolicy, messageRetention);
         StoredSubscription subscription = service.createSubscription(
                 name,
@@ -185,7 +186,7 @@ public class PubSubRestController {
                 pushWrapper(body, "push_config"),
                 bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
-                retryPolicy(body),
+                SubscriptionRetryPolicy.toStored(retryPolicy),
                 canonical(deadLetterTopic(body)),
                 maxDeliveryAttempts(body, "dead_letter_policy"),
                 booleanValue(body, "enableMessageOrdering"),
@@ -224,10 +225,12 @@ public class PubSubRestController {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
+        Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(subscriptionBody, "subscription");
         service.requireSubscriptionName(subscriptionName(project, subscriptionId));
         ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
+        SubscriptionRetryPolicy.requireValid(retryPolicy);
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
@@ -241,8 +244,7 @@ public class PubSubRestController {
                 pushWrapper(subscriptionBody, "subscription.push_config"),
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
-                value(subscriptionBody, "retryPolicy") instanceof Map<?, ?> retryPolicy
-                        ? SubscriptionRetryPolicy.sent(retryPolicy) : null,
+                retryPolicy,
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
@@ -758,11 +760,6 @@ public class PubSubRestController {
             BigQueryExportConfig.requireRestTypes(config, configPath);
         }
         return config;
-    }
-
-    private static Map<String, Object> retryPolicy(Map<String, Object> body) {
-        return value(body, "retryPolicy") instanceof Map<?, ?> policy
-                ? SubscriptionRetryPolicy.toStored(policy) : null;
     }
 
     private static int maxDeliveryAttempts(Map<String, Object> body, String policyPath) {

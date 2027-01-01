@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.RetryPolicy;
+import io.floci.core.json.CoreJackson;
 import io.floci.gcp.core.common.GcpException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,7 +15,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -26,7 +26,7 @@ class SubscriptionRetryPolicyTest {
         rest.put("minimum_backoff", "15s");
         rest.put("maximum_backoff", "100s");
 
-        Map<String, Object> stored = SubscriptionRetryPolicy.toStored(rest);
+        Map<String, Object> stored = SubscriptionRetryPolicy.fromRest(Map.of("retry_policy", rest), "");
 
         assertEquals(Map.of("minimumBackoff", "15s", "maximumBackoff", "100s"), stored);
         assertEquals(RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromSeconds(15))
@@ -40,8 +40,9 @@ class SubscriptionRetryPolicyTest {
         rest.put("minimum_backoff", "15s");
         rest.put("minimumBackoff", "20s");
 
-        assertEquals(Map.of("minimumBackoff", "20s", "maximumBackoff", "600s"),
-                SubscriptionRetryPolicy.toStored(rest));
+        assertEquals(Map.of("minimumBackoff", "20s"), fromRest(rest));
+        rest.put("minimumBackoff", null);
+        assertEquals(Map.of("minimumBackoff", "15s"), fromRest(rest));
     }
 
     @Test
@@ -94,15 +95,63 @@ class SubscriptionRetryPolicyTest {
                 order.getMessage());
     }
 
-    @Test
-    void restPolicyWithAnUnknownNameIsRefused() {
-        Map<String, Object> rest = new LinkedHashMap<>();
-        rest.put("minimumBackoff", "15s");
-        rest.put("bogus", "1");
+    // What real Pub/Sub answers.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"abc\"                      | Invalid value at 'PATH' (type.googleapis.com/google.pubsub.v1.RetryPolicy), \"abc\"",
+            "5                          | Invalid value at 'PATH' (type.googleapis.com/google.pubsub.v1.RetryPolicy), 5",
+            "{\"bogus\": 1}             | Invalid JSON payload received. Unknown name \"bogus\" at 'PATH': Cannot find field.",
+            "{\"minimumBackoff\": []}   | Invalid JSON payload received. Unknown name \"minimumBackoff\" at 'PATH': Proto field"
+                    + " is not repeating, cannot start list.",
+            "{\"minimumBackoff\": \"abc\"} | Invalid value at 'PATH.minimum_backoff' (type.googleapis.com/google.protobuf"
+                    + ".Duration), Field 'minimumBackoff', Illegal duration format; duration must end with 's'",
+            "{\"maximum_backoff\": \"5\"} | Invalid value at 'PATH.maximum_backoff' (type.googleapis.com/google.protobuf"
+                    + ".Duration), Field 'maximum_backoff', Illegal duration format; duration must end with 's'",
+            "{\"maximumBackoff\": true} | Invalid value at 'PATH.maximum_backoff' (type.googleapis.com/google.protobuf"
+                    + ".Duration), Field 'maximumBackoff', Invalid data type for duration, value is true"})
+    void malformedRestPolicyIsRefusedWithTheTextOfPubSub(String policy, String message) {
+        Map<?, ?> subscription = CoreJackson.jsonMapper().readValue("{\"retryPolicy\": " + policy + "}", Map.class);
 
-        GcpException unknown = assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.toStored(rest));
-        assertEquals("Invalid JSON payload received. Unknown name \"bogus\" at 'retry_policy': Cannot find field.",
-                unknown.getMessage());
+        for (String parent : List.of("", "subscription")) {
+            String path = parent.isEmpty() ? "retry_policy" : parent + ".retry_policy";
+            assertEquals(message.replace("PATH", path), assertThrows(GcpException.class,
+                    () -> SubscriptionRetryPolicy.fromRest(subscription, parent)).getMessage());
+        }
+    }
+
+    @Test
+    void listAsARestPolicyIsRefusedUnderTheNameOfTheBody() {
+        String list = ": Proto field is not repeating, cannot start list.";
+
+        assertEquals("Invalid JSON payload received. Unknown name \"retryPolicy\"" + list,
+                assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.fromRest(
+                        Map.of("retryPolicy", List.of()), "")).getMessage());
+        assertEquals("Invalid JSON payload received. Unknown name \"retry_policy\" at 'subscription'" + list,
+                assertThrows(GcpException.class, () -> SubscriptionRetryPolicy.fromRest(
+                        Map.of("retry_policy", List.of()), "subscription")).getMessage());
+    }
+
+    @Test
+    void restBackoffIsStoredAsProtobufPrintsIt() {
+        assertEquals(Map.of("minimumBackoff", "15.500s", "maximumBackoff", "20s"),
+                fromRest(Map.of("minimumBackoff", "+15.5s", "maximumBackoff", "020s")));
+    }
+
+    @Test
+    void restSubscriptionWithoutAPolicyHasNone() {
+        Map<String, Object> nullPolicy = new LinkedHashMap<>();
+        nullPolicy.put("retryPolicy", null);
+
+        assertNull(SubscriptionRetryPolicy.fromRest(nullPolicy, ""));
+        assertNull(SubscriptionRetryPolicy.fromRest(null, ""));
+        assertNull(SubscriptionRetryPolicy.toStored(null));
+        SubscriptionRetryPolicy.requireValid((Map<String, Object>) null);
+        assertEquals(Map.of("minimumBackoff", "10s", "maximumBackoff", "600s"),
+                SubscriptionRetryPolicy.toStored(fromRest(Map.of())));
+    }
+
+    private static Map<String, Object> fromRest(Map<String, Object> policy) {
+        return SubscriptionRetryPolicy.fromRest(Map.of("retryPolicy", policy), "");
     }
 
     @Test
@@ -111,18 +160,22 @@ class SubscriptionRetryPolicyTest {
         rest.put("minimumBackoff", null);
         rest.put("maximumBackoff", "30s");
 
-        assertEquals(Map.of("minimumBackoff", "10s", "maximumBackoff", "30s"), SubscriptionRetryPolicy.toStored(rest));
+        assertEquals(Map.of("minimumBackoff", "10s", "maximumBackoff", "30s"),
+                SubscriptionRetryPolicy.toStored(fromRest(rest)));
     }
 
-    @Test
-    void restBackoffThatIsNotADurationIsStoredAsSent() {
-        for (Object value : new Object[] {"abc", "abcs", "1.5.5s", 10}) {
-            Map<String, Object> stored = SubscriptionRetryPolicy.toStored(Map.of("minimumBackoff", value));
+    @ParameterizedTest
+    @CsvSource({"abc 600s, 10s 600s", "abcs 600s, 10s 600s", "1.5.5s 600s, 10s 600s", "10 5s, 5s 5s",
+            "20s abc, 20s 600s", "abc abc, 10s 600s"})
+    void backoffThatAnEarlierReleaseStoredAsTextIsServedAsTheDefault(String stored, String served) {
+        Map<String, Object> policy = SubscriptionRetryPolicy.served(backoffs(stored));
 
-            assertEquals(value, stored.get("minimumBackoff"), String.valueOf(value));
-            assertEquals("600s", stored.get("maximumBackoff"), String.valueOf(value));
-            assertFalse(SubscriptionRetryPolicy.toProto(stored).hasMinimumBackoff(), String.valueOf(value));
-        }
+        assertEquals(backoffs(served), policy);
+        assertEquals(policy, SubscriptionRetryPolicy.sent(SubscriptionRetryPolicy.toProto(backoffs(stored))));
+        // A client can send back what it read.
+        Map<String, Object> sentBack = fromRest(policy);
+        SubscriptionRetryPolicy.requireValid(sentBack);
+        assertEquals(policy, sentBack);
     }
 
     @Test
@@ -144,8 +197,7 @@ class SubscriptionRetryPolicyTest {
         for (Map<String, Object> kept : List.<Map<String, Object>>of(
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "600s"),
                 Map.of("minimumBackoff", "10s", "maximumBackoff", "10s"),
-                Map.of("minimumBackoff", "7s", "maximumBackoff", "5s"),
-                Map.of("minimumBackoff", "10s"))) {
+                Map.of("minimumBackoff", "7s", "maximumBackoff", "5s"))) {
             assertEquals(kept, SubscriptionRetryPolicy.served(kept));
         }
         assertNull(SubscriptionRetryPolicy.served(null));

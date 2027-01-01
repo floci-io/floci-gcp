@@ -338,6 +338,76 @@ class KmsTest {
         assertThat(verifier.verify(signed.getSignature().toByteArray())).isTrue();
     }
 
+    @Test
+    @Order(13)
+    void p384SignsDigestsAndDataForThePublicKey() throws Exception {
+        CryptoKey key = client.createCryptoKey(keyRing(), TestFixtures.uniqueName("p384"),
+                CryptoKey.newBuilder()
+                        .setPurpose(CryptoKey.CryptoKeyPurpose.ASYMMETRIC_SIGN)
+                        .setVersionTemplate(CryptoKeyVersionTemplate.newBuilder()
+                                .setAlgorithm(CryptoKeyVersion.CryptoKeyVersionAlgorithm.EC_SIGN_P384_SHA384)
+                                .build())
+                        .build());
+        CryptoKeyVersionName versionName = CryptoKeyVersionName.parse(key.getName() + "/cryptoKeyVersions/1");
+        PublicKey publicKey = parsePem(client.getPublicKey(versionName).getPem(), "EC");
+
+        byte[] data = "ecdsa-p384-message".getBytes();
+        byte[] digest = MessageDigest.getInstance("SHA-384").digest(data);
+        AsymmetricSignResponse digestSigned = client.asymmetricSign(versionName,
+                Digest.newBuilder().setSha384(ByteString.copyFrom(digest)).build());
+        AsymmetricSignResponse dataSigned = client.asymmetricSign(AsymmetricSignRequest.newBuilder()
+                .setName(versionName.toString())
+                .setData(ByteString.copyFrom(data))
+                .build());
+
+        for (AsymmetricSignResponse signed : List.of(digestSigned, dataSigned)) {
+            Signature verifier = Signature.getInstance("SHA384withECDSA");
+            verifier.initVerify(publicKey);
+            verifier.update(data);
+            assertThat(verifier.verify(signed.getSignature().toByteArray())).isTrue();
+        }
+    }
+
+    @Test
+    @Order(14)
+    void importedP384KeySignsForOriginalPublicKey() throws Exception {
+        ImportJob job = client.createImportJob(keyRing(), TestFixtures.uniqueName("job"),
+                ImportJob.newBuilder()
+                        .setImportMethod(ImportJob.ImportMethod.RSA_OAEP_3072_SHA256_AES_256)
+                        .setProtectionLevel(ProtectionLevel.SOFTWARE)
+                        .build());
+        CryptoKey key = client.createCryptoKey(CreateCryptoKeyRequest.newBuilder()
+                .setParent(keyRing().toString())
+                .setCryptoKeyId(TestFixtures.uniqueName("imported-p384"))
+                .setCryptoKey(CryptoKey.newBuilder()
+                        .setPurpose(CryptoKey.CryptoKeyPurpose.ASYMMETRIC_SIGN)
+                        .setImportOnly(true)
+                        .setVersionTemplate(CryptoKeyVersionTemplate.newBuilder()
+                                .setAlgorithm(CryptoKeyVersion.CryptoKeyVersionAlgorithm.EC_SIGN_P384_SHA384)))
+                .setSkipInitialVersionCreation(true)
+                .build());
+
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
+        gen.initialize(new ECGenParameterSpec("secp384r1"));
+        KeyPair pair = gen.generateKeyPair();
+        CryptoKeyVersion version = client.importCryptoKeyVersion(ImportCryptoKeyVersionRequest.newBuilder()
+                .setParent(key.getName())
+                .setAlgorithm(CryptoKeyVersion.CryptoKeyVersionAlgorithm.EC_SIGN_P384_SHA384)
+                .setImportJob(job.getName())
+                .setWrappedKey(ByteString.copyFrom(rsaAesWrap(job, pair.getPrivate().getEncoded())))
+                .build());
+        assertThat(version.getState()).isEqualTo(CryptoKeyVersion.CryptoKeyVersionState.ENABLED);
+
+        byte[] data = "signed-by-imported-key".getBytes();
+        byte[] digest = MessageDigest.getInstance("SHA-384").digest(data);
+        AsymmetricSignResponse signed = client.asymmetricSign(CryptoKeyVersionName.parse(version.getName()),
+                Digest.newBuilder().setSha384(ByteString.copyFrom(digest)).build());
+        Signature verifier = Signature.getInstance("SHA384withECDSA");
+        verifier.initVerify(pair.getPublic());
+        verifier.update(data);
+        assertThat(verifier.verify(signed.getSignature().toByteArray())).isTrue();
+    }
+
     /** Client-side wrapping for the {@code *_AES_256} import methods, as the GCP import docs describe it. */
     private static byte[] rsaAesWrap(ImportJob job, byte[] targetKey) throws Exception {
         boolean sha1 = job.getImportMethod().name().contains("_SHA1_");

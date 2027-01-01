@@ -71,6 +71,23 @@ describe('Cloud KMS', () => {
     expect(verified).toBe(true);
   });
 
+  it('P-384 signs SHA-384 digests and data for the returned public key', async () => {
+    const key = await createKey(uniqueName('p384'), 'ASYMMETRIC_SIGN', 'EC_SIGN_P384_SHA384');
+    const versionName = `${key.name}/cryptoKeyVersions/1`;
+    const [publicKey] = await client.getPublicKey({ name: versionName });
+
+    const data = Buffer.from('ecdsa-p384-message');
+    const digest = crypto.createHash('sha384').update(data).digest();
+    const [digestSigned] = await client.asymmetricSign({ name: versionName, digest: { sha384: digest } });
+    const [dataSigned] = await client.asymmetricSign({ name: versionName, data });
+
+    for (const signed of [digestSigned, dataSigned]) {
+      const verified = crypto.verify(
+        'sha384', data, publicKey.pem as string, Buffer.from(signed.signature as Uint8Array));
+      expect(verified).toBe(true);
+    }
+  });
+
   it('generates random bytes', async () => {
     const [response] = await client.generateRandomBytes({
       location: `projects/${PROJECT_ID}/locations/${LOCATION}`,

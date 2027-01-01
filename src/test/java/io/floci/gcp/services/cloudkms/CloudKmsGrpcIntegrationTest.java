@@ -22,6 +22,7 @@ import com.google.cloud.kms.v1.MacSignResponse;
 import com.google.cloud.kms.v1.MacVerifyRequest;
 import com.google.cloud.kms.v1.MacVerifyResponse;
 import com.google.cloud.kms.v1.ProtectionLevel;
+import com.google.cloud.kms.v1.PublicKey;
 import com.google.cloud.kms.v1.UpdateCryptoKeyRequest;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.FieldMask;
@@ -190,6 +191,40 @@ class CloudKmsGrpcIntegrationTest {
                 Base64.getMimeDecoder().decode(pem.replaceAll("-----[A-Z ]+-----", "")))));
         verifier.update(data);
         assertTrue(verifier.verify(signature.toByteArray()), "the signature covers the SHA-512 digest");
+
+        ByteString sha256 = ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(data));
+        assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
+                () -> kms.asymmetricSign(AsymmetricSignRequest.newBuilder().setName(version)
+                        .setDigest(Digest.newBuilder().setSha256(sha256)).build())).getStatus().getCode());
+    }
+
+    @Test
+    void asymmetricSignTakesASha384DigestOrDataForAP384Key() throws Exception {
+        kms.createKeyRing(CreateKeyRingRequest.newBuilder().setParent(LOCATION).setKeyRingId("sign-p384-ring").build());
+        String key = kms.createCryptoKey(CreateCryptoKeyRequest.newBuilder()
+                .setParent(LOCATION + "/keyRings/sign-p384-ring").setCryptoKeyId("p384")
+                .setCryptoKey(CryptoKey.newBuilder().setPurpose(CryptoKey.CryptoKeyPurpose.ASYMMETRIC_SIGN)
+                        .setVersionTemplate(CryptoKeyVersionTemplate.newBuilder()
+                                .setAlgorithm(CryptoKeyVersion.CryptoKeyVersionAlgorithm.EC_SIGN_P384_SHA384)))
+                .build()).getName();
+        String version = key + "/cryptoKeyVersions/1";
+        byte[] data = "payload".getBytes(StandardCharsets.UTF_8);
+        ByteString sha384 = ByteString.copyFrom(MessageDigest.getInstance("SHA-384").digest(data));
+
+        PublicKey publicKey = kms.getPublicKey(GetPublicKeyRequest.newBuilder().setName(version).build());
+        assertEquals(CryptoKeyVersion.CryptoKeyVersionAlgorithm.EC_SIGN_P384_SHA384, publicKey.getAlgorithm());
+        for (AsymmetricSignRequest sign : List.of(
+                AsymmetricSignRequest.newBuilder().setName(version)
+                        .setDigest(Digest.newBuilder().setSha384(sha384)).build(),
+                AsymmetricSignRequest.newBuilder().setName(version)
+                        .setData(ByteString.copyFrom(data)).build())) {
+            Signature verifier = Signature.getInstance("SHA384withECDSA");
+            verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
+                    Base64.getMimeDecoder().decode(publicKey.getPem().replaceAll("-----[A-Z ]+-----", "")))));
+            verifier.update(data);
+            assertTrue(verifier.verify(kms.asymmetricSign(sign).getSignature().toByteArray()),
+                    "the signature covers the SHA-384 digest");
+        }
 
         ByteString sha256 = ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(data));
         assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,

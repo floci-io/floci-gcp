@@ -303,6 +303,36 @@ class CloudKmsRestIntegrationTest {
     }
 
     @Test
+    void asymmetricSignTakesASha384DigestOrDataForAP384Key() throws Exception {
+        String version = createKey("sign-p384", "ASYMMETRIC_SIGN", "EC_SIGN_P384_SHA384") + "/cryptoKeyVersions/1";
+        byte[] data = "payload".getBytes(StandardCharsets.UTF_8);
+        byte[] sha384 = MessageDigest.getInstance("SHA-384").digest(data);
+
+        String pem = given().when().get(version + "/publicKey")
+                .then().statusCode(200)
+                .body("algorithm", equalTo("EC_SIGN_P384_SHA384"))
+                .extract().path("pem");
+        for (String body : List.of(
+                "{\"digest\": {\"sha384\": \"" + b64(sha384) + "\"}}", "{\"data\": \"" + b64(data) + "\"}")) {
+            String signature = json().body(body)
+                    .when().post(version + ":asymmetricSign")
+                    .then().statusCode(200)
+                    .extract().path("signature");
+            Signature verifier = Signature.getInstance("SHA384withECDSA");
+            verifier.initVerify(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
+                    Base64.getMimeDecoder().decode(pem.replaceAll("-----[A-Z ]+-----", "")))));
+            verifier.update(data);
+            assertTrue(verifier.verify(Base64.getDecoder().decode(signature)), "the signature covers the SHA-384 digest");
+        }
+
+        byte[] sha256 = MessageDigest.getInstance("SHA-256").digest(data);
+        json().body("{\"digest\": {\"sha256\": \"" + b64(sha256) + "\"}}")
+                .when().post(version + ":asymmetricSign")
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    @Test
     void asymmetricSignRejectsDigestAndDataTogether() throws Exception {
         String key = createKey("sign-both", "ASYMMETRIC_SIGN", "EC_SIGN_P256_SHA256");
         byte[] data = "payload".getBytes(StandardCharsets.UTF_8);

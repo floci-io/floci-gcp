@@ -10,8 +10,10 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
@@ -317,6 +319,43 @@ class CloudKmsServiceTest {
         verifier.initVerify(publicKey);
         verifier.update(data);
         assertTrue(verifier.verify(signature));
+    }
+
+    @Test
+    void p384KeySignsDigestsAndDataForThePublicKeyOfEachVersion() throws Exception {
+        service.createKeyRing(LOCATION, "kr");
+        StoredCryptoKey key = service.createCryptoKey(
+                LOCATION + "/keyRings/kr", "p384", "ASYMMETRIC_SIGN", "EC_SIGN_P384_SHA384", false);
+        service.createCryptoKeyVersion(key.getName());
+        byte[] data = "message-to-sign".getBytes(StandardCharsets.UTF_8);
+        byte[] digest = MessageDigest.getInstance("SHA-384").digest(data);
+
+        for (String versionName : List.of(key.getName() + "/cryptoKeyVersions/1", key.getName() + "/cryptoKeyVersions/2")) {
+            PublicKey publicKey = publicKeyFrom(service.getPublicKeyVersion(versionName), "EC");
+            assertEquals(384, ((ECPublicKey) publicKey).getParams().getCurve().getField().getFieldSize());
+            for (byte[] signature : List.of(
+                    service.asymmetricSign(versionName, "SHA-384", digest, new byte[0]),
+                    service.asymmetricSign(versionName, null, new byte[0], data))) {
+                Signature verifier = Signature.getInstance("SHA384withECDSA");
+                verifier.initVerify(publicKey);
+                verifier.update(data);
+                assertTrue(verifier.verify(signature));
+            }
+        }
+    }
+
+    @Test
+    void p384KeyRejectsADigestInAnotherHashOrOfTheWrongLength() {
+        service.createKeyRing(LOCATION, "kr");
+        String versionName = service.createCryptoKey(LOCATION + "/keyRings/kr", "p384", "ASYMMETRIC_SIGN",
+                "EC_SIGN_P384_SHA384", false).getName() + "/cryptoKeyVersions/1";
+
+        assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class,
+                () -> service.asymmetricSign(versionName, "SHA-256", new byte[32], new byte[0])).getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class,
+                () -> service.asymmetricSign(versionName, "SHA-512", new byte[64], new byte[0])).getGcpStatus());
+        assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class,
+                () -> service.asymmetricSign(versionName, "SHA-384", new byte[32], new byte[0])).getGcpStatus());
     }
 
     @Test

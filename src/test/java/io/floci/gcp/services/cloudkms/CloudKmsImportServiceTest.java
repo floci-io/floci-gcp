@@ -11,6 +11,8 @@ import org.bouncycastle.asn1.sec.ECPrivateKey;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -19,6 +21,7 @@ import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
@@ -153,21 +156,34 @@ class CloudKmsImportServiceTest {
         assertTrue(verifies("SHA256withRSA", pair.getPublic(), version.getName()));
     }
 
-    @Test
-    void importedEcSigningKeyDerivesItsPublicKeyAndVerifies() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"EC_SIGN_P256_SHA256, secp256r1, SHA256withECDSA", "EC_SIGN_P384_SHA384, secp384r1, SHA384withECDSA"})
+    void importedEcSigningKeyDerivesItsPublicKeyAndVerifies(String algorithm, String curve, String jcaAlgorithm)
+            throws Exception {
         StoredImportJob job = service.createImportJob(KEY_RING, "job", "RSA_OAEP_3072_SHA256_AES_256", "SOFTWARE");
-        KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
-        gen.initialize(new ECGenParameterSpec("secp256r1"));
-        KeyPair pair = gen.generateKeyPair();
-        StoredCryptoKey key = importOnlyKey("ec", "ASYMMETRIC_SIGN", "EC_SIGN_P256_SHA256");
+        KeyPair pair = ecKeyPair(curve);
+        StoredCryptoKey key = importOnlyKey("ec", "ASYMMETRIC_SIGN", algorithm);
 
-        StoredCryptoKeyVersion version = service.importCryptoKeyVersion(key.getName(), "EC_SIGN_P256_SHA256",
+        StoredCryptoKeyVersion version = service.importCryptoKeyVersion(key.getName(), algorithm,
                 job.getName(), wrap(job, pair.getPrivate().getEncoded()));
 
         assertEquals("ENABLED", version.getState());
         assertArrayEquals(pair.getPublic().getEncoded(), Base64.getDecoder().decode(
                 service.getPublicKeyVersion(version.getName()).getPublicKeyBase64()));
-        assertTrue(verifies("SHA256withECDSA", pair.getPublic(), version.getName()));
+        assertTrue(verifies(jcaAlgorithm, pair.getPublic(), version.getName()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EC_SIGN_P256_SHA256, secp384r1, P-256", "EC_SIGN_P384_SHA384, secp256r1, P-384"})
+    void ecImportRejectsAKeyOnAnotherCurve(String algorithm, String otherCurve, String expectedCurve) throws Exception {
+        StoredImportJob job = service.createImportJob(KEY_RING, "job", "RSA_OAEP_3072_SHA256_AES_256", "SOFTWARE");
+        StoredCryptoKey key = importOnlyKey("ec", "ASYMMETRIC_SIGN", algorithm);
+
+        StoredCryptoKeyVersion version = service.importCryptoKeyVersion(key.getName(), algorithm,
+                job.getName(), wrap(job, ecKeyPair(otherCurve).getPrivate().getEncoded()));
+
+        assertEquals("IMPORT_FAILED", version.getState());
+        assertEquals("expected a PKCS#8 EC private key on curve " + expectedCurve, version.getImportFailureReason());
     }
 
     @Test
@@ -295,22 +311,24 @@ class CloudKmsImportServiceTest {
         assertEquals(kwpReason, importFailure(key, job, new byte[8]));
     }
 
-    @Test
-    void ecImportRejectsAnEmbeddedPublicKeyThatDoesNotMatch() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"EC_SIGN_P256_SHA256, secp256r1, SHA256withECDSA", "EC_SIGN_P384_SHA384, secp384r1, SHA384withECDSA"})
+    void ecImportRejectsAnEmbeddedPublicKeyThatDoesNotMatch(String algorithm, String curve, String jcaAlgorithm)
+            throws Exception {
         StoredImportJob job = service.createImportJob(KEY_RING, "job", "RSA_OAEP_3072_SHA256_AES_256", "SOFTWARE");
-        StoredCryptoKey key = importOnlyKey("ec", "ASYMMETRIC_SIGN", "EC_SIGN_P256_SHA256");
-        KeyPair pair = ecKeyPair();
-        KeyPair stranger = ecKeyPair();
+        StoredCryptoKey key = importOnlyKey("ec", "ASYMMETRIC_SIGN", algorithm);
+        KeyPair pair = ecKeyPair(curve);
+        KeyPair stranger = ecKeyPair(curve);
 
-        StoredCryptoKeyVersion mismatched = service.importCryptoKeyVersion(key.getName(), "EC_SIGN_P256_SHA256",
+        StoredCryptoKeyVersion mismatched = service.importCryptoKeyVersion(key.getName(), algorithm,
                 job.getName(), wrap(job, pkcs8WithPublicKey(pair, stranger)));
-        StoredCryptoKeyVersion matching = service.importCryptoKeyVersion(key.getName(), "EC_SIGN_P256_SHA256",
+        StoredCryptoKeyVersion matching = service.importCryptoKeyVersion(key.getName(), algorithm,
                 job.getName(), wrap(job, pkcs8WithPublicKey(pair, pair)));
 
         assertEquals("IMPORT_FAILED", mismatched.getState());
         assertTrue(mismatched.getImportFailureReason().contains("embedded public key"));
         assertEquals("ENABLED", matching.getState());
-        assertTrue(verifies("SHA256withECDSA", pair.getPublic(), matching.getName()));
+        assertTrue(verifies(jcaAlgorithm, pair.getPublic(), matching.getName()));
     }
 
     private String importFailure(StoredCryptoKey key, StoredImportJob job, byte[] wrappedKey) {
@@ -320,9 +338,9 @@ class CloudKmsImportServiceTest {
         return version.getImportFailureReason();
     }
 
-    private static KeyPair ecKeyPair() throws Exception {
+    private static KeyPair ecKeyPair(String curve) throws Exception {
         KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
-        gen.initialize(new ECGenParameterSpec("secp256r1"));
+        gen.initialize(new ECGenParameterSpec(curve));
         return gen.generateKeyPair();
     }
 
@@ -332,8 +350,9 @@ class CloudKmsImportServiceTest {
         ECPrivateKey ecKey = ECPrivateKey.getInstance(info.parsePrivateKey());
         byte[] publicPoint = SubjectPublicKeyInfo.getInstance(embedded.getPublic().getEncoded())
                 .getPublicKeyData().getOctets();
+        int orderBits = ((ECPublicKey) pair.getPublic()).getParams().getOrder().bitLength();
         return new PrivateKeyInfo(info.getPrivateKeyAlgorithm(),
-                new ECPrivateKey(256, ecKey.getKey(), new DERBitString(publicPoint), null)).getEncoded();
+                new ECPrivateKey(orderBits, ecKey.getKey(), new DERBitString(publicPoint), null)).getEncoded();
     }
 
     private static byte[] concat(byte[] a, byte[] b) {

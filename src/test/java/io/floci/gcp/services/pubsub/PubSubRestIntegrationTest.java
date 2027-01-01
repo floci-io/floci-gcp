@@ -1840,6 +1840,55 @@ class PubSubRestIntegrationTest {
                 .body("error.message", equalTo(message));
     }
 
+    // Clients that write proto JSON leave out a flag that is false.
+    @Test
+    void maskedFlagThatTheBodyLeavesOutBecomesFalse() {
+        String project = "pubsub-rest-masked-flags";
+        String base = "/v1/projects/" + project;
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        int created = 0;
+        for (String left : List.of("{}", "{\"retainAckedMessages\": null, \"enableExactlyOnceDelivery\": null}")) {
+            String worker = base + "/subscriptions/worker" + created++;
+            given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\","
+                            + " \"retainAckedMessages\": true, \"enableExactlyOnceDelivery\": true}")
+                    .when().put(worker).then().statusCode(200);
+
+            patchedFlags(worker, left, "labels", true, true);
+            patchedFlags(worker, left, "retainAckedMessages", false, true);
+            patchedFlags(worker, left, "enableExactlyOnceDelivery", false, false);
+        }
+    }
+
+    @Test
+    void pushEndpointIsAllowedByAnUpdateThatLeavesOutItsExactlyOnceFlag() {
+        String project = "pubsub-rest-masked-flag-push";
+        String base = "/v1/projects/" + project;
+        given().contentType("application/json").body("{}").when().put(base + "/topics/events")
+                .then().statusCode(200);
+        given().contentType("application/json").body("{\"topic\": \"projects/" + project + "/topics/events\","
+                        + " \"enableExactlyOnceDelivery\": true}")
+                .when().put(base + "/subscriptions/worker").then().statusCode(200);
+
+        String push = "{\"subscription\": {\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}},"
+                + " \"updateMask\": \"pushConfig%s\"}";
+        given().contentType("application/json").body(push.formatted(""))
+                .when().patch(base + "/subscriptions/worker").then().statusCode(400);
+        given().contentType("application/json").body(push.formatted(",enableExactlyOnceDelivery"))
+                .when().patch(base + "/subscriptions/worker").then().statusCode(200)
+                .body("enableExactlyOnceDelivery", equalTo(false))
+                .body("pushConfig.pushEndpoint", equalTo("http://127.0.0.1:1/hook"));
+    }
+
+    private static void patchedFlags(String path, String body, String mask, boolean retainAcked, boolean exactlyOnce) {
+        given().contentType("application/json")
+                .body("{\"subscription\": " + body + ", \"updateMask\": \"" + mask + "\"}")
+                .when().patch(path).then().statusCode(200);
+        given().when().get(path).then().statusCode(200)
+                .body("retainAckedMessages", equalTo(retainAcked))
+                .body("enableExactlyOnceDelivery", equalTo(exactlyOnce));
+    }
+
     private static String badAckDeadline(int seconds) {
         return "Invalid ack deadline given (ack_deadline=" + seconds + "). The ack deadline must be between 10 and"
                 + " 600 seconds.";

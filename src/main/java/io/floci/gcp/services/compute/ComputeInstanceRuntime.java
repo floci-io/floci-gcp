@@ -4,7 +4,9 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.exception.NotModifiedException;
+import com.github.dockerjava.api.model.BindOptions;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
@@ -12,6 +14,7 @@ import com.github.dockerjava.api.model.MountType;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.LocationCatalog;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.core.common.docker.ContainerSpec;
@@ -53,6 +56,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Runs Compute instances as Docker containers when {@code floci-gcp.services.compute.mock} is false. Where the Docker
@@ -76,6 +80,13 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     static final List<String> IDLE_ENTRYPOINT = List.of("/bin/sh", "-c",
             "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
     private static final int STOP_TIMEOUT_SECONDS = 10;
+    /** The volume of a Container-Optimized OS instance's Docker, after its container's name. */
+    private static final String DOCKER_VOLUME_SUFFIX = "-docker";
+    /** The host names of Artifact Registry's Docker repositories. */
+    private static final String ARTIFACT_REGISTRIES = Stream.concat(Stream.of("us", "europe", "asia"),
+                    LocationCatalog.lenient().regions().stream())
+            .map(location -> location + "-docker.pkg.dev")
+            .collect(Collectors.joining(" "));
     private static final long CONSOLE_SETTLE_MILLIS = 1000;
     /** Where Compute Engine serves its metadata server. */
     private static final String METADATA_ADDRESS = "169.254.169.254";
@@ -95,11 +106,18 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
      * One Docker step for one instance. {@code image}, {@code cpus} and {@code memoryMb} matter for LAUNCH and START.
      * {@code metadata} is the guest's effective metadata when the step was recorded: project keys overridden by
      * instance keys. It supplies the startup scripts of a boot and the shutdown scripts of a stop or delete.
-     * {@code ports} are the container TCP ports a new container publishes on Docker-assigned host ports. SSH keys are
+     * {@code ports} are the container TCP ports a new container publishes on Docker-assigned host ports, and
+     * {@code docker} says that the boot image ships Docker. SSH keys are
      * not carried here: each account update reads the instance's current keys when it runs.
      */
     public record Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
-                         Map<String, String> metadata, List<Integer> ports) {
+                         Map<String, String> metadata, List<Integer> ports, boolean docker) {
+
+        /** A boot image without Docker. */
+        public Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
+                      Map<String, String> metadata, List<Integer> ports) {
+            this(kind, project, zone, name, image, cpus, memoryMb, metadata, ports, false);
+        }
 
         /** Publishes no ports, as a boot after an emulator restart does (its container keeps the ones it has). */
         public Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
@@ -319,6 +337,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     lifecycleManager.forceRemove(container.getId(), null);
                 });
                 removeWorkload(intent.project(), intent.zone(), intent.name());
+                removeDockerVolume(name);
                 close(consoles.remove(instanceKey(intent.project(), intent.zone(), intent.name())), intent.name());
                 boots.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
                 accountRequests.remove(instanceKey(intent.project(), intent.zone(), intent.name()));
@@ -348,7 +367,8 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     private String launch(String operationKey, Intent intent, String name) {
         try {
             imageCache.ensureImageExists(intent.image());
-            String guest = closed ? null : guestImage(operationKey, intent);
+            boolean docker = intent.docker() && config.services().compute().allowPrivilegedContainers();
+            String guest = closed ? null : guestImage(operationKey, intent, docker);
             if (closed) { return null; }
             if (expired(operationKey)) {
                 LOG.warnf("Compute instance %s/%s/%s: the image arrived after its operation finished; not creating a container",
@@ -362,8 +382,20 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 removeWorkload(intent.project(), intent.zone(), intent.name());
                 lifecycleManager.forceRemove(existing.get().getId(), null);
             }
+            if (guest != null && intent.docker() && !docker) {
+                serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
+                        "floci-gcp", "Docker is not installed: set "
+                                + "FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS=true"));
+            }
+            if (intent.kind() == Kind.LAUNCH) {
+                // A new instance gets a new disk, not one that an earlier instance of its name left behind
+                removeDockerVolume(name);
+            }
+            if (guest != null && docker) {
+                lifecycleManager.ensureVolume(name + DOCKER_VOLUME_SUFFIX);
+            }
             AtomicReference<String> started = new AtomicReference<>();
-            bringUp(() -> started.set(createAndStart(intent, name, guest)));
+            bringUp(() -> started.set(createAndStart(intent, name, guest, docker)));
             return started.get();
         } catch (RuntimeException e) {
             LOG.warnf("Compute instance %s/%s/%s runs without a container: %s",
@@ -373,19 +405,62 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     }
 
     /** Runs the image itself when Docker refuses the systemd guest, as on a daemon that cannot run one. */
-    private String createAndStart(Intent intent, String name, String guestImage) {
+    private String createAndStart(Intent intent, String name, String guestImage, boolean docker) {
         if (guestImage != null) {
             try {
-                String containerId = lifecycleManager.createAndStart(spec(intent, name, guestImage)).containerId();
+                String containerId = createGuest(intent, name, guestImage, docker);
                 LOG.infof("Started Compute instance container=%s image=%s", name, guestImage);
                 return containerId;
             } catch (RuntimeException e) {
                 withoutSystemd(intent, e.getMessage());
             }
         }
-        String containerId = lifecycleManager.createAndStart(spec(intent, name, null)).containerId();
+        String containerId = lifecycleManager.createAndStart(spec(intent, name, null, null)).containerId();
         LOG.infof("Started Compute instance container=%s image=%s", name, intent.image());
         return containerId;
+    }
+
+    private String createGuest(Intent intent, String name, String guestImage, boolean docker) {
+        try {
+            return lifecycleManager.createAndStart(spec(intent, name, guestImage, docker ? "rootlesskit" : null))
+                    .containerId();
+        } catch (RuntimeException e) {
+            if (!docker) {
+                throw e;
+            }
+            // Only Ubuntu has the rootlesskit profile; elsewhere an unconfined container may make user namespaces
+            LOG.debugv("Starting {0} with an unconfined AppArmor profile instead: {1}", name, e.getMessage());
+            return lifecycleManager.createAndStart(spec(intent, name, guestImage, "unconfined")).containerId();
+        }
+    }
+
+    /**
+     * What Docker in the guest needs, short of {@code --privileged}: to make user namespaces, an unmasked /proc for
+     * the ones it makes, a tunnel device for their network, a writable /sys for its own privileged containers, and a
+     * volume, as overlayfs cannot write on top of the instance's own.
+     */
+    private void addDockerOptions(ContainerBuilder.Builder builder, String name, String appArmor) {
+        BindOptions sys = new BindOptions();
+        // Without what is mounted under /sys, such as the host's cgroups
+        DockerObjectAccessor.overrideRawValue(sys, "NonRecursive", true);
+        builder.withSecurityOpts(List.of("seccomp=unconfined", "apparmor=" + appArmor))
+                .withUnmaskedSystemPaths()
+                .withDevice("/dev/net/tun")
+                .withMount(new Mount().withType(MountType.BIND).withSource("/sys").withTarget("/mnt/sys")
+                        .withBindOptions(sys))
+                .withMount(new Mount().withType(MountType.VOLUME).withSource(name + DOCKER_VOLUME_SUFFIX)
+                        .withTarget("/var/lib/docker"));
+        // A registry that floci-gcp does not serve would answer with errors that fail pulls from Google too
+        if (config.services().artifactregistry().enabled() && !config.services().artifactregistry().mock()) {
+            builder.withEnv("FLOCI_REGISTRIES", ARTIFACT_REGISTRIES);
+        }
+    }
+
+    private void removeDockerVolume(String containerName) {
+        String volume = containerName + DOCKER_VOLUME_SUFFIX;
+        if (lifecycleManager.volumeExists(volume)) {
+            lifecycleManager.removeVolume(volume);
+        }
     }
 
     private void withoutSystemd(Intent intent, String reason) {
@@ -396,7 +471,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     }
 
     /** The systemd image to boot for the intent's image, or null to run that image itself with an idle process. */
-    private String guestImage(String operationKey, Intent intent) {
+    private String guestImage(String operationKey, Intent intent, boolean docker) {
         Optional<String> network = config.services().compute().dockerNetwork().or(() -> config.docker().network());
         if (network.filter("host"::equals).isPresent()) {
             // A guest has NET_ADMIN and adds NAT rules for the metadata server: on this network, to the host's own.
@@ -405,7 +480,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         }
         try {
             // A first build takes minutes, longer than an operation waits for its container.
-            return guestImages.imageFor(intent.image(), () -> operations.computeIfPresent(operationKey, (key, tracked) ->
+            return guestImages.imageFor(intent.image(), docker, () -> operations.computeIfPresent(operationKey, (key, tracked) ->
                     new Tracked(tracked.phase(), tracked.deadline() + ComputeGuestImages.BUILD_TIMEOUT.toMillis())));
         } catch (RuntimeException e) {
             withoutSystemd(intent, e.getMessage());
@@ -930,7 +1005,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     }
 
     /** The instance container: {@code guestImage} booting systemd, or else the catalog image idling. */
-    ContainerSpec spec(Intent intent, String name, String guestImage) {
+    ContainerSpec spec(Intent intent, String name, String guestImage, String dockerAppArmor) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 SERVICE, intent.name(), intent.project(), intent.zone()));
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
@@ -956,6 +1031,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                     // With the host's namespace, which a daemon may default to, the guest could write its cgroups.
                     .withCgroupnsMode("private")
                     .withCapAdd("NET_ADMIN");
+        }
+        if (dockerAppArmor != null) {
+            addDockerOptions(builder, name, dockerAppArmor);
         }
         if (config.services().compute().metadataServer().enabled()) {
             String host = dockerHost.resolve() + ":" + config.port();
@@ -1034,6 +1112,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         if (current == null) {
             LOG.infof("Removing container of deleted Compute instance container=%s", container.getId());
             lifecycleManager.forceRemove(container.getId(), null);
+            removeDockerVolume(containerName(project, zone, name));
         } else if (current.equals("TERMINATED") && "running".equals(container.getState())) {
             LOG.infof("Stopping container of stopped Compute instance %s/%s/%s", project, zone, name);
             stop(container.getId());

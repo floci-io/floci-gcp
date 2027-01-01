@@ -110,7 +110,8 @@ class ContainerLifecycleManagerResourceLimitsTest {
 
         manager().create(new ContainerSpec("busybox:stable", null, List.of(), null, null, null, Map.of(), List.of(),
                 null, List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null, List.of(),
-                List.of(), null, List.of(), "on-failure", true, true, List.of("NET_ADMIN"), "vm", false));
+                List.of(), null, List.of(), "on-failure", true, true, List.of("NET_ADMIN"), "vm", false,
+                List.of("/dev/net/tun"), true));
 
         assertEquals("on-failure", capturedHostConfig(createCmd).getRestartPolicy().getName());
         assertEquals(Boolean.FALSE, capturedHostConfig(createCmd).getInit());
@@ -118,6 +119,9 @@ class ContainerLifecycleManagerResourceLimitsTest {
         verify(createCmd).withStdinOpen(true);
         assertArrayEquals(new Capability[] {Capability.NET_ADMIN}, capturedHostConfig(createCmd).getCapAdd());
         verify(createCmd).withHostName("vm");
+        assertEquals("/dev/net/tun", capturedHostConfig(createCmd).getDevices()[0].getPathOnHost());
+        assertEquals(List.of(), capturedHostConfig(createCmd).getRawValues().get("MaskedPaths"));
+        assertEquals(List.of(), capturedHostConfig(createCmd).getRawValues().get("ReadonlyPaths"));
     }
 
     @Test

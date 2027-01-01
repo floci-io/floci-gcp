@@ -50,8 +50,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -557,7 +559,7 @@ class ComputeInstanceRuntimeTest {
     void aSystemdImageBootsUnidledWithWhatSystemdAndTheMetadataAddressNeed() {
         when(config.services().compute().metadataServer().enabled()).thenReturn(true);
 
-        runtime.spec(intent(Kind.LAUNCH), CONTAINER, "guest:1");
+        runtime.spec(intent(Kind.LAUNCH), CONTAINER, "guest:1", null);
 
         verify(containerBuilder).newContainer("guest:1");
         verify(builder, never()).withEntrypoint(any(List.class));
@@ -576,7 +578,7 @@ class ComputeInstanceRuntimeTest {
 
     @Test
     void anImageThatCannotBootSystemdIdlesAndSaysWhyOnTheSerialPort() {
-        when(guestImages.imageFor(eq("debian:12"), any())).thenThrow(new IllegalStateException("cgroup v1"));
+        when(guestImages.imageFor(eq("debian:12"), eq(false), any())).thenThrow(new IllegalStateException("cgroup v1"));
 
         runtime.submit("op", List.of(intent(Kind.LAUNCH)));
 
@@ -587,7 +589,7 @@ class ComputeInstanceRuntimeTest {
 
     @Test
     void aGuestDockerRefusesToStartIdlesTheImageInstead() {
-        when(guestImages.imageFor(eq("debian:12"), any())).thenReturn("guest:1");
+        when(guestImages.imageFor(eq("debian:12"), eq(false), any())).thenReturn("guest:1");
         ContainerLifecycleManager.ContainerInfo started = lifecycleManager.createAndStart(mock(ContainerSpec.class));
         when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("refused")).thenReturn(started);
 
@@ -606,8 +608,67 @@ class ComputeInstanceRuntimeTest {
 
         runtime.submit("op", List.of(intent(Kind.LAUNCH)));
 
-        verify(guestImages, never()).imageFor(anyString(), any());
+        verify(guestImages, never()).imageFor(anyString(), anyBoolean(), any());
         verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
+    }
+
+    @Test
+    void anInstanceWhoseImageShipsDockerGetsItWithAVolumeThatGoesWithTheInstance() {
+        when(config.services().compute().allowPrivilegedContainers()).thenReturn(true);
+        when(config.services().artifactregistry().enabled()).thenReturn(true);
+        when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenReturn("guest:docker");
+        String volume = CONTAINER + "-docker";
+        when(lifecycleManager.volumeExists(volume)).thenReturn(true);
+        InOrder order = inOrder(lifecycleManager);
+
+        runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
+
+        // what an earlier instance of this name left behind goes first
+        order.verify(lifecycleManager).removeVolume(volume);
+        order.verify(lifecycleManager).ensureVolume(volume);
+        order.verify(lifecycleManager).createAndStart(any());
+        verify(builder).withSecurityOpts(List.of("seccomp=unconfined", "apparmor=rootlesskit"));
+        verify(builder).withUnmaskedSystemPaths();
+        verify(builder).withDevice("/dev/net/tun");
+        verify(builder).withEnv(eq("FLOCI_REGISTRIES"), contains("us-central1-docker.pkg.dev"));
+
+        Container vm = container("c-1", "running", Map.of());
+        when(lifecycleManager.findByName(CONTAINER)).thenReturn(Optional.of(vm));
+        runtime.submit("delete", List.of(cos(Kind.REMOVE)));
+
+        order.verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
+        order.verify(lifecycleManager).removeVolume(volume);
+    }
+
+    @Test
+    void aHostWithoutTheRootlesskitProfileRunsDockerInstancesUnconfined() {
+        when(config.services().compute().allowPrivilegedContainers()).thenReturn(true);
+        when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenReturn("guest:docker");
+        ContainerLifecycleManager.ContainerInfo started = lifecycleManager.createAndStart(mock(ContainerSpec.class));
+        when(lifecycleManager.createAndStart(any()))
+                .thenThrow(new IllegalStateException("no such profile")).thenReturn(started);
+
+        runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
+
+        verify(builder).withSecurityOpts(List.of("seccomp=unconfined", "apparmor=unconfined"));
+        verify(builder, never()).withEntrypoint(any(List.class));
+    }
+
+    @Test
+    void dockerNeedsPrivilegedContainersToBeAllowed() {
+        when(guestImages.imageFor(eq("debian:13"), eq(false), any())).thenReturn("guest:1");
+
+        runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
+
+        verify(builder, never()).withDevice(anyString());
+        verify(builder, never()).withUnmaskedSystemPaths();
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Docker is not installed: set FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS=true"));
+    }
+
+    private static Intent cos(Kind kind) {
+        return new Intent(kind, "p", "us-central1-a", "vm", "debian:13", 2, 8192, METADATA, List.of(), true);
     }
 
     @Test

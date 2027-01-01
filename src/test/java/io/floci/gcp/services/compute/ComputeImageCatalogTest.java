@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -54,6 +55,8 @@ class ComputeImageCatalogTest {
 
         assertEquals(ComputeImageCatalog.CloudInit.PER_INSTANCE, catalog.cloudInit("ubuntu-2204-jammy-v20261001", null));
         assertEquals(ComputeImageCatalog.CloudInit.EVERY_BOOT, catalog.cloudInit("cos-stable-117", "cos-stable"));
+        assertTrue(catalog.docker("cos-stable-117", "cos-stable"));
+        assertFalse(catalog.docker("debian-12-bookworm", "debian-12"));
         assertEquals(ComputeImageCatalog.CloudInit.NONE, catalog.cloudInit("debian-12-bookworm", "debian-12"));
         assertEquals(ComputeImageCatalog.CloudInit.NONE, catalog.cloudInit("windows-2022", null));
     }

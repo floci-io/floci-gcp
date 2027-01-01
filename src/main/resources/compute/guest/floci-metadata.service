@@ -6,7 +6,7 @@ Before=network.target network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-PassEnvironment=FLOCI_METADATA
+PassEnvironment=FLOCI_METADATA FLOCI_REGISTRIES
 ExecStart=/bin/sh /usr/local/sbin/floci-metadata.sh
 
 [Install]

@@ -31,6 +31,9 @@ import java.util.Map;
  * @param hostName Container hostname (null = Docker's default)
  * @param capAdd Linux capabilities added to the container
  * @param init Whether Docker runs its own init as PID 1 (null = the daemon's default)
+ * @param devices Host devices the container gets (Docker {@code --device})
+ * @param unmaskedSystemPaths Whether nothing under /proc and /sys is masked or read-only
+ *                            (Docker {@code --security-opt systempaths=unconfined})
  * @param privileged Whether to run the container in privileged mode (required for k3s)
  * @param cgroupnsMode Docker cgroup namespace mode (for example, "host")
  * @param dnsServers DNS server IPs to inject into the container (e.g. floci-gcp's embedded DNS)
@@ -74,7 +77,9 @@ public record ContainerSpec(
         boolean stdinOpen,
         List<String> capAdd,
         String hostName,
-        Boolean init
+        Boolean init,
+        List<String> devices,
+        boolean unmaskedSystemPaths
 ) {
     public ContainerSpec(String image) {
         this(image, null, List.of(), null, null, null, Map.of(), List.of(), null, List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null, List.of());
@@ -100,7 +105,7 @@ public record ContainerSpec(
                          List<Integer> loopbackPorts, Long nanoCpus, List<String> securityOpts) {
         this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, exposedPorts, networkMode, mounts, binds,
                 extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd,
-                loopbackPorts, nanoCpus, securityOpts, null, false, false, List.of(), null, null);
+                loopbackPorts, nanoCpus, securityOpts, null, false, false, List.of(), null, null, List.of(), false);
     }
 
     public boolean hasPortBindings() {

@@ -163,8 +163,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean instanceResourceLimits();
         /**
-         * Honours {@code securityContext.privileged} in a {@code gce-container-declaration}. Off by default: the
-         * container would be privileged on the Docker host, not only inside the emulated VM.
+         * Honours {@code securityContext.privileged} in a {@code gce-container-declaration}, and installs Docker in
+         * instances whose boot image ships it, as Container-Optimized OS does. Off by default: root in either can
+         * change the Docker host, not only the emulated VM.
          * Env: FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS
          */
         @WithDefault("false")

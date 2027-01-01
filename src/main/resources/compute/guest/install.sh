@@ -32,6 +32,10 @@ ln -sf /etc/machine-id /var/lib/dbus/machine-id
 # every instance generates its own SSH host keys, on its first boot
 rm -f /etc/ssh/ssh_host_*
 
+if [ -n "${FLOCI_DOCKER:-}" ]; then
+    sh /floci-guest/docker.sh
+fi
+
 cd /floci-guest
 cp floci-metadata.service floci-ssh-host-keys.service /etc/systemd/system/
 cp floci-metadata.sh /usr/local/sbin/

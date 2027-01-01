@@ -323,6 +323,9 @@ JSON file in the same format as `compute/image-catalog.json`:
 {"images": [{"family": "golden", "prefixes": ["golden-"], "dockerImage": "registry.local/golden:1"}]}
 ```
 
+An entry with `"docker": true` gets [Docker in the instance](#docker-on-container-optimized-os),
+as the bundled `cos-cloud` entry does. Its image has to be a Debian or Ubuntu one.
+
 **Failures.** If Docker is unreachable, the pull fails, or the container is not
 up within `FLOCI_GCP_SERVICES_COMPUTE_LAUNCH_TIMEOUT` (5 minutes, not counting the
 first build of a guest image), the instance
@@ -556,9 +559,50 @@ would refuse (not exactly one container, an unknown restart policy, a volume
 mount without its volume) is reported on serial port 1 and starts nothing; the
 instance still runs.
 
+Google is [shutting down the container startup agent](https://docs.cloud.google.com/compute/docs/containers/prepare-for-container-agent-shutdown);
+its replacement is [Docker on Container-Optimized OS](#docker-on-container-optimized-os).
+
 **Limitations.** `hostPath` and `gcePersistentDisk` volumes are not mounted (the
 serial port says so), and private registry credentials are not fetched from the
 instance's service account; the image is pulled as any other floci-gcp image is.
+
+### Docker on Container-Optimized OS
+
+With `FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS=true`, an instance
+booted from a `cos-cloud` image is a [systemd guest](#systemd-guests) with
+Docker, so the [replacement for the container startup agent](https://docs.cloud.google.com/compute/docs/containers/migrate-containers)
+works: a startup script or a cloud-init unit that runs `docker run`.
+
+```bash
+#!/bin/bash
+docker-credential-gcr configure-docker --registries us-central1-docker.pkg.dev
+docker run --name=web --restart=always --detach -p 80:80 \
+  us-central1-docker.pkg.dev/my-project/my-repo/web:1
+```
+
+- `LOCATION-docker.pkg.dev` images come from floci-gcp's
+  [Artifact Registry](artifact-registry.md), and from Google when it does not have
+  them. This needs the [metadata server](#metadata-server) on.
+  `docker-credential-gcr` does nothing, and pulls are anonymous.
+- `--restart=always`, `--privileged` and `--network=host` work. Published ports
+  reach the instance, and the Docker host when a [firewall rule allows
+  them](#ssh-and-published-ports). Container IP addresses do not answer from the
+  instance itself.
+- Containers reach the metadata server on `169.254.169.254`. The name
+  `metadata.google.internal` resolves only with `--network=host`.
+- The `gcplogs` log driver is not supported.
+- Images and containers stay on a volume named after the instance container with
+  `-docker` appended, until the instance is deleted.
+
+Docker runs in a user namespace inside the instance, with
+[pasta](https://passt.top/passt/about/) for its network, so the instance is not
+`--privileged`. It still needs unconfined seccomp, the `rootlesskit` AppArmor
+profile (or none, where the host lacks it), unmasked `/proc` and `/sys`,
+`/dev/net/tun` and the host's `/sys` on `/mnt/sys`. **Root in such an instance can
+change the Docker host**, for example its kernel settings in `/proc/sys`, which is
+why the setting is off by default. The instance's systemd also raises the host's
+`fs.nr_open`. Without the setting, these instances have no Docker and serial
+port 1 says so.
 
 ### Serial port output
 

@@ -38,7 +38,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The images Compute instances boot: the catalog's distribution image plus systemd, sshd and the units in
- * {@code compute/guest}. Each is built on first use and then reused, under a tag that changes with the recipe.
+ * {@code compute/guest}, and Docker for the ones that ship it. Each is built on first use and then reused, under a
+ * tag that changes with the recipe.
  *
  * <p>Shared code: floci (AWS) builds images from classpath recipes too. Move the build to floci-core, see
  * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
@@ -52,7 +53,7 @@ public class ComputeGuestImages {
     private static final int MINIMUM_DOCKER_MAJOR = 28;
     private static final List<String> RECIPE = List.of("Dockerfile", "install.sh", "floci-metadata.service",
             "floci-metadata.sh", "floci-power.sh", "floci-power.conf",
-            "floci-ssh-host-keys.service");
+            "floci-ssh-host-keys.service", "docker.sh", "floci-docker.service");
 
     private final EmulatorConfig config;
     private final ContainerBuilder containerBuilder;
@@ -79,7 +80,7 @@ public class ComputeGuestImages {
      * Throws {@link IllegalStateException} with the
      * reason when this Docker daemon cannot run systemd guests or the build fails.
      */
-    public String imageFor(String base, Runnable beforeBuild) {
+    public String imageFor(String base, boolean docker, Runnable beforeBuild) {
         if (!config.services().compute().systemd()) {
             return null;
         }
@@ -89,7 +90,7 @@ public class ComputeGuestImages {
         }
         Map<String, byte[]> recipe = recipe();
         // Under the configured image registry base, as every image floci-gcp creates a container from is.
-        String tag = resolve(tag(base, recipe));
+        String tag = resolve(tag(base, docker, recipe));
         if (exists(tag)) {
             return tag;
         }
@@ -103,7 +104,7 @@ public class ComputeGuestImages {
                 throw new IllegalStateException(earlier);
             }
             try {
-                build(resolve(base), tag, recipe);
+                build(resolve(base), tag, docker, recipe);
             } catch (RuntimeException e) {
                 String reason = "Could not build the systemd image for " + base + ": " + e.getMessage();
                 failed.put(tag, reason);
@@ -157,7 +158,7 @@ public class ComputeGuestImages {
         }
     }
 
-    private void build(String base, String tag, Map<String, byte[]> recipe) {
+    private void build(String base, String tag, boolean withDocker, Map<String, byte[]> recipe) {
         imageCache.ensureImageExists(base);
         LOG.infof("Building Compute guest image %s from %s; this happens once and takes a few minutes", tag, base);
         DockerClient docker = lifecycleManager.getStreamingDockerClient();
@@ -180,6 +181,7 @@ public class ComputeGuestImages {
             docker.buildImageCmd(new ByteArrayInputStream(tar(recipe)))
                     .withTags(Set.of(tag))
                     .withBuildArg("BASE", base)
+                    .withBuildArg("FLOCI_DOCKER", withDocker ? "true" : "")
                     // Without the namespace label: containers inherit an image's labels, and every namespace shares it.
                     .withLabels(FlociLabels.defaultLabels(ContainerStorageHelper.CLOUD, null))
                     // So that removing the image fetches current packages.
@@ -198,7 +200,7 @@ public class ComputeGuestImages {
         LOG.infof("Built Compute guest image %s", tag);
     }
 
-    static String tag(String base, Map<String, byte[]> recipe) {
+    static String tag(String base, boolean docker, Map<String, byte[]> recipe) {
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -208,7 +210,7 @@ public class ComputeGuestImages {
         digest.update(base.getBytes(StandardCharsets.UTF_8));
         recipe.values().forEach(digest::update);
         // The base stays readable in the tag, which allows a narrower set of characters than an image reference.
-        String slug = base.replaceAll("[^A-Za-z0-9_.-]", "-");
+        String slug = (docker ? base + "-docker" : base).replaceAll("[^A-Za-z0-9_.-]", "-");
         String hash = HexFormat.of().formatHex(digest.digest()).substring(0, 12);
         return REPOSITORY + ":" + slug.substring(Math.max(0, slug.length() - 100)).replaceFirst("^[.-]+", "") + "-" + hash;
     }

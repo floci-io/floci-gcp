@@ -20,3 +20,19 @@ table ip floci {
     }
 }
 RULES
+
+# In an instance with Docker, Artifact Registry images pulled by their Google names come from floci-gcp, and the
+# ones it does not have from Google.
+for registry in ${FLOCI_REGISTRIES:-}; do
+    mkdir -p "/etc/docker/certs.d/$registry"
+    # Google is asked for images only: the daemon also asks for an image's referrers, such as its signatures, and
+    # Google's 403 to an anonymous caller would fail the pull
+    cat >"/etc/docker/certs.d/$registry/hosts.toml" <<TOML
+server = "https://$registry"
+capabilities = ["pull", "resolve"]
+
+[host."http://$address:${FLOCI_METADATA##*:}/v2/$registry"]
+  capabilities = ["pull", "resolve", "referrers"]
+  override_path = true
+TOML
+done

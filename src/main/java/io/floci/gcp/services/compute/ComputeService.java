@@ -861,11 +861,16 @@ public class ComputeService {
         public void runtime(ComputeInstanceRuntime.Kind kind, ObjectNode instance) {
             if (!runtime.enabled()) { return; }
             String image = null;
+            boolean docker = false;
             int cpus = 0, memoryMb = 0;
             List<Integer> ports = List.of();
             if (kind == ComputeInstanceRuntime.Kind.LAUNCH || kind == ComputeInstanceRuntime.Kind.START) {
                 ports = ComputeFirewallPorts.forInstance(state, instance);
-                image = bootDockerImage(instance);
+                ObjectNode boot = bootImage(state, project, instance);
+                String bootName = boot == null ? null : JsonNodes.text(boot.path("name"), null);
+                String bootFamily = boot == null ? null : JsonNodes.text(boot.path("family"), null);
+                image = images.dockerImage(bootName, bootFamily);
+                docker = images.docker(bootName, bootFamily);
                 String machine = JsonNodes.text(instance.path("machineType"));
                 Optional<ComputeCatalog.MachineShape> shape = ComputeCatalog.machineShape(machine.substring(machine.lastIndexOf('/') + 1));
                 if (shape.isPresent()) {
@@ -876,12 +881,7 @@ public class ComputeService {
             String zone = JsonNodes.text(instance.path("zone"), scope);
             zone = zone.substring(zone.lastIndexOf('/') + 1);
             intents.add(new ComputeInstanceRuntime.Intent(kind, project, zone, JsonNodes.text(instance.path("name")), image,
-                    cpus, memoryMb, guestMetadata(state, instance), ports));
-        }
-        private String bootDockerImage(ObjectNode instance) {
-            ObjectNode image = bootImage(state, project, instance);
-            return image == null ? images.dockerImage(null, null)
-                    : images.dockerImage(JsonNodes.text(image.path("name"), null), JsonNodes.text(image.path("family"), null));
+                    cpus, memoryMb, guestMetadata(state, instance), ports, docker));
         }
         public void transition(ObjectNode resource, String initial, String terminal) {
             resource.put("status", initial);

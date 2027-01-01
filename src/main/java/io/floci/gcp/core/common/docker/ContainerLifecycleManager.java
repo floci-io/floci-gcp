@@ -10,6 +10,8 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Device;
+import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
@@ -503,6 +505,14 @@ public class ContainerLifecycleManager {
 
         if (spec.init() != null) {
             hostConfig.withInit(spec.init());
+        }
+        if (spec.devices() != null && !spec.devices().isEmpty()) {
+            hostConfig.withDevices(spec.devices().stream().map(Device::parse).toArray(Device[]::new));
+        }
+        if (spec.unmaskedSystemPaths()) {
+            // docker run turns systempaths=unconfined into these; the daemon does not know that option
+            DockerObjectAccessor.overrideRawValue(hostConfig, "MaskedPaths", List.of());
+            DockerObjectAccessor.overrideRawValue(hostConfig, "ReadonlyPaths", List.of());
         }
         if (spec.capAdd() != null && !spec.capAdd().isEmpty()) {
             hostConfig.withCapAdd(spec.capAdd().stream().map(Capability::valueOf).toArray(Capability[]::new));

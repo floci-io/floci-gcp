@@ -122,6 +122,8 @@ public class ContainerBuilder {
         private final List<String> capAdd = new ArrayList<>();
         private String hostName;
         private Boolean init;
+        private final List<String> devices = new ArrayList<>();
+        private boolean unmaskedSystemPaths;
         private final List<String> dnsServers = new ArrayList<>();
         private String restartPolicy;
         private boolean tty;
@@ -353,6 +355,18 @@ public class ContainerBuilder {
             return this;
         }
 
+        /** Gives the container a host device (Docker {@code --device}). */
+        public Builder withDevice(String device) {
+            this.devices.add(device);
+            return this;
+        }
+
+        /** Docker {@code --security-opt systempaths=unconfined}. */
+        public Builder withUnmaskedSystemPaths() {
+            this.unmaskedSystemPaths = true;
+            return this;
+        }
+
         /** Sets the container's host name (Docker {@code --hostname}). */
         public Builder withHostName(String hostName) {
             this.hostName = hostName;
@@ -449,7 +463,9 @@ public class ContainerBuilder {
                     stdinOpen,
                     List.copyOf(capAdd),
                     hostName,
-                    init
+                    init,
+                    List.copyOf(devices),
+                    unmaskedSystemPaths
             );
         }
     }

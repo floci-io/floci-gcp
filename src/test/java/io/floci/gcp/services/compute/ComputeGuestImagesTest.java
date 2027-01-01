@@ -52,16 +52,17 @@ class ComputeGuestImagesTest {
     @Test
     void theTagNamesTheBaseAndChangesWithIt() {
         Pattern dockerTag = Pattern.compile("floci-gcp-compute-guest:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
-        String tag = ComputeGuestImages.tag("quay.io/centos/centos:stream9", ComputeGuestImages.recipe());
-        String longTag = ComputeGuestImages.tag("registry.example.com/" + "a".repeat(200), ComputeGuestImages.recipe());
+        String tag = ComputeGuestImages.tag("quay.io/centos/centos:stream9", false, ComputeGuestImages.recipe());
+        String longTag = ComputeGuestImages.tag("registry.example.com/" + "a".repeat(200), false, ComputeGuestImages.recipe());
 
         assertTrue(dockerTag.matcher(tag).matches(), tag);
         assertTrue(tag.startsWith("floci-gcp-compute-guest:quay.io-centos-centos-stream9-"), tag);
         assertTrue(dockerTag.matcher(longTag).matches(), longTag);
-        assertNotEquals(tag, ComputeGuestImages.tag("debian:12", ComputeGuestImages.recipe()));
+        assertNotEquals(tag, ComputeGuestImages.tag("debian:12", false, ComputeGuestImages.recipe()));
         Map<String, byte[]> changed = new LinkedHashMap<>(ComputeGuestImages.recipe());
         changed.put("install.sh", new byte[0]);
-        assertNotEquals(tag, ComputeGuestImages.tag("quay.io/centos/centos:stream9", changed));
+        assertNotEquals(tag, ComputeGuestImages.tag("quay.io/centos/centos:stream9", true, ComputeGuestImages.recipe()));
+        assertNotEquals(tag, ComputeGuestImages.tag("quay.io/centos/centos:stream9", false, changed));
     }
 
     @Test
@@ -90,8 +91,8 @@ class ComputeGuestImagesTest {
 
         ExecutorService callers = Executors.newFixedThreadPool(2);
         try {
-            Future<String> first = callers.submit(() -> images.imageFor("debian:12", waiting::countDown));
-            Future<String> second = callers.submit(() -> images.imageFor("debian:12", waiting::countDown));
+            Future<String> first = callers.submit(() -> images.imageFor("debian:12", false, waiting::countDown));
+            Future<String> second = callers.submit(() -> images.imageFor("debian:12", false, waiting::countDown));
             for (Future<String> caller : List.of(first, second)) {
                 ExecutionException failed = assertThrows(ExecutionException.class, () -> caller.get(10, TimeUnit.SECONDS));
                 assertTrue(failed.getCause().getMessage().endsWith("no network"), failed.getCause().getMessage());
@@ -110,7 +111,7 @@ class ComputeGuestImagesTest {
         ComputeGuestImages images = new ComputeGuestImages(config, mock(ContainerBuilder.class), lifecycleManager,
                 mock(ImageCacheService.class));
 
-        assertNull(images.imageFor("debian:12", () -> {}));
+        assertNull(images.imageFor("debian:12", false, () -> {}));
         verifyNoInteractions(lifecycleManager);
     }
 }

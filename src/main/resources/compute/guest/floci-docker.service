@@ -1,0 +1,25 @@
+[Unit]
+Description=Docker Application Container Engine
+After=floci-metadata.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+# A user namespace, where Docker has every capability but none over the instance, and a network namespace that
+# pasta connects to the instance's, forwarding the ports that Docker publishes
+ExecStart=/usr/bin/unshare --user --map-users=0:0:65536 --map-groups=0:0:65536 --setgroups=allow --mount \
+    /bin/sh -euc 'touch /run/docker-netns; unshare --net=/run/docker-netns true; \
+    pasta --config-net --netns-only --runas 0 --no-map-gw --tcp-ports auto --udp-ports auto --tcp-ns none \
+    --udp-ns none --netns /run/docker-netns; exec nsenter --net=/run/docker-netns dockerd'
+Restart=always
+RestartSec=2
+# as in the unit that Docker ships
+TimeoutStartSec=0
+TasksMax=infinity
+Delegate=yes
+# also stops pasta and the containers, whose network is gone
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

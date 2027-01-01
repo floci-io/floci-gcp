@@ -324,7 +324,7 @@ JSON file in the same format as `compute/image-catalog.json`:
 ```
 
 An entry with `"docker": true` gets [Docker in the instance](#docker-on-container-optimized-os),
-as the bundled `cos-cloud` entry does. Its image has to be a Debian or Ubuntu one.
+as the bundled `cos-cloud` entry does. Its image has to be Debian 13 or later.
 
 **Failures.** If Docker is unreachable, the pull fails, or the container is not
 up within `FLOCI_GCP_SERVICES_COMPUTE_LAUNCH_TIMEOUT` (5 minutes, not counting the
@@ -583,13 +583,19 @@ docker run --name=web --restart=always --detach -p 80:80 \
 - `LOCATION-docker.pkg.dev` images come from floci-gcp's
   [Artifact Registry](artifact-registry.md), and from Google when it does not have
   them. This needs the [metadata server](#metadata-server) on.
-  `docker-credential-gcr` does nothing, and pulls are anonymous.
+  `docker-credential-gcr` does nothing, and pulls are anonymous. An image that
+  floci-gcp lacks therefore comes from a public repository in the real Google
+  project of that ID, whoever owns it, so push your images before you run them.
+  `docker push` goes to floci-gcp.
 - `--restart=always`, `--privileged` and `--network=host` work. Published ports
   reach the instance, and the Docker host when a [firewall rule allows
   them](#ssh-and-published-ports). Container IP addresses do not answer from the
-  instance itself.
+  instance itself. A `--network=host` container does not reach what listens on
+  the instance's `localhost`.
 - Containers reach the metadata server on `169.254.169.254`. The name
-  `metadata.google.internal` resolves only with `--network=host`.
+  `metadata.google.internal` resolves only with `--network=host`. Client
+  libraries look for default credentials under that name, so give other
+  containers `--add-host metadata.google.internal:169.254.169.254`.
 - `--log-driver=gcplogs` fails: the driver only talks to Google's Cloud Logging.
 - Attached disks are not devices in the instance, so a startup script cannot
   format or mount one.
@@ -606,13 +612,13 @@ profile (or none, where the host lacks it), unmasked `/proc` and `/sys`,
 `--privileged` container: it can write the host's kernel settings in `/proc/sys`,
 `kernel.core_pattern` among them, which makes the host run a program. Only allow it
 where whoever can create instances, set their metadata or SSH into them is trusted
-with the Docker host. The user namespace keeps mistakes inside the instance, and is
-not a security boundary. The instance's systemd also raises the host's
-`fs.nr_open` and `fs.file-max`.
+with the Docker host. The user namespace holds Docker only: `sysctl` run by a
+script or a user in the instance changes the Docker host's kernel. The instance's
+systemd also raises the host's `fs.nr_open` and `fs.file-max`.
 
 Without the setting, new instances have no Docker and serial port 1 says so. An
-existing instance keeps what it was created with: delete it and insert it again
-after changing the setting.
+existing instance keeps what its container was created with: after changing the
+setting, delete and insert it again, or stop it and call `setMachineType`.
 
 ### Serial port output
 

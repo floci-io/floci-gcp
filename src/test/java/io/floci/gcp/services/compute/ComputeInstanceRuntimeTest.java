@@ -217,7 +217,7 @@ class ComputeInstanceRuntimeTest {
 
         runtime.submit("op", List.of(intent(Kind.STOP), intent(Kind.RESTART), intent(Kind.REMOVE)));
 
-        verify(docker.stopContainerCmd("c-1").withTimeout(30)).exec();
+        verify(docker.stopContainerCmd("c-1").withTimeout(20)).exec();
         verify(docker.restartContainerCmd("c-1").withTimeout(0)).exec();
         verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
     }
@@ -310,7 +310,7 @@ class ComputeInstanceRuntimeTest {
         verify(docker.startContainerCmd("running-stopped")).exec();
         verify(docker, never()).startContainerCmd("terminated");
         verify(docker, never()).stopContainerCmd("terminated");
-        verify(docker.stopContainerCmd("terminated-running").withTimeout(30)).exec();
+        verify(docker.stopContainerCmd("terminated-running").withTimeout(20)).exec();
         verify(lifecycleManager).forceRemove(eq("deleted"), isNull());
         verify(docker).removeVolumeCmd(contains("vm-gone-docker"));
         verify(lifecycleManager, never()).forceRemove(eq("foreign"), any());
@@ -400,7 +400,7 @@ class ComputeInstanceRuntimeTest {
         release.countDown();
         teardown.join(15_000);
 
-        verify(docker.stopContainerCmd("new").withTimeout(30), timeout(5_000).atLeastOnce()).exec();
+        verify(docker.stopContainerCmd("new").withTimeout(20), timeout(5_000).atLeastOnce()).exec();
     }
 
     @Test
@@ -466,7 +466,7 @@ class ComputeInstanceRuntimeTest {
 
         runtime.stopManagedContainers();
 
-        verify(docker.stopContainerCmd("mine").withTimeout(30)).exec();
+        verify(docker.stopContainerCmd("mine").withTimeout(20)).exec();
         verify(docker, never()).stopContainerCmd("mine-stopped");
         verify(docker, never()).stopContainerCmd("foreign");
     }
@@ -643,6 +643,38 @@ class ComputeInstanceRuntimeTest {
 
         order.verify(lifecycleManager).forceRemove(eq("c-1"), isNull());
         order.verify(docker).removeVolumeCmd(volume);
+    }
+
+    @Test
+    void aGuestThatDockerCannotBeAddedToStillBootsSystemd() {
+        when(config.services().compute().allowPrivilegedContainers()).thenReturn(true);
+        when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenThrow(new IllegalStateException("no apt"));
+        when(guestImages.imageFor(eq("debian:13"), eq(false), any())).thenReturn("guest:plain");
+
+        runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
+
+        verify(containerBuilder).newContainer("guest:plain");
+        verify(builder, never()).withUnmaskedSystemPaths();
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Docker is not installed: no apt"));
+    }
+
+    @Test
+    void aDockerGuestThatCannotStartBootsSystemdWithoutDocker() {
+        when(config.services().compute().allowPrivilegedContainers()).thenReturn(true);
+        when(guestImages.imageFor(eq("debian:13"), eq(true), any())).thenReturn("guest:docker");
+        when(guestImages.imageFor(eq("debian:13"), eq(false), any())).thenReturn("guest:plain");
+        ContainerLifecycleManager.ContainerInfo started = lifecycleManager.createAndStart(mock(ContainerSpec.class));
+        // with each AppArmor profile
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("no tun"))
+                .thenThrow(new IllegalStateException("no tun")).thenReturn(started);
+
+        runtime.submit("launch", List.of(cos(Kind.LAUNCH)));
+
+        verify(containerBuilder).newContainer("guest:plain");
+        verify(containerBuilder, never()).newContainer("debian:13");
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Docker is not installed: no tun"));
     }
 
     @Test

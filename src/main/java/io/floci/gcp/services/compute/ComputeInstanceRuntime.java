@@ -80,8 +80,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
     /** Keeps PID 1 alive and lets {@code docker stop} end it at once instead of after the kill timeout. */
     static final List<String> IDLE_ENTRYPOINT = List.of("/bin/sh", "-c",
             "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
-    // a guest running Docker gives its own containers 10 seconds before it can stop
-    private static final int STOP_TIMEOUT_SECONDS = 30;
+    // A guest running Docker gives its own containers 10 seconds first. Below the Docker API timeout, or a guest that
+    // uses all of it fails the call.
+    private static final int STOP_TIMEOUT_SECONDS = 20;
     /** The volume of a Container-Optimized OS instance's Docker, after its container's name. */
     private static final String DOCKER_VOLUME_SUFFIX = "-docker";
     /** The host names of Artifact Registry's Docker repositories. */
@@ -119,6 +120,10 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
         public Intent(Kind kind, String project, String zone, String name, String image, int cpus, int memoryMb,
                       Map<String, String> metadata) {
             this(kind, project, zone, name, image, cpus, memoryMb, metadata, List.of(), false);
+        }
+
+        Intent withoutDocker() {
+            return new Intent(kind, project, zone, name, image, cpus, memoryMb, metadata, ports, false);
         }
     }
 
@@ -364,9 +369,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
 
     /** Creates and starts the instance container; returns its id, or null when the instance runs without one. */
     private String launch(String operationKey, Intent intent, String name) {
+        boolean docker = intent.docker() && config.services().compute().allowPrivilegedContainers();
         try {
             imageCache.ensureImageExists(intent.image());
-            boolean docker = intent.docker() && config.services().compute().allowPrivilegedContainers();
             String guest = closed ? null : guestImage(operationKey, intent, docker);
             if (closed) { return null; }
             if (expired(operationKey)) {
@@ -398,6 +403,11 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             bringUp(() -> started.set(createAndStart(intent, name, guest, docker)));
             return started.get();
         } catch (RuntimeException e) {
+            if (docker) {
+                serialPort(intent.project(), intent.zone(), intent.name()).write(ComputeGuestScripts.line(intent.name(),
+                        "floci-gcp", "Docker is not installed: " + e.getMessage()));
+                return launch(operationKey, intent.withoutDocker(), name);
+            }
             LOG.warnf("Compute instance %s/%s/%s runs without a container: %s",
                     intent.project(), intent.zone(), intent.name(), e.getMessage());
             return null;
@@ -412,6 +422,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 LOG.infof("Started Compute instance container=%s image=%s", name, guestImage);
                 return containerId;
             } catch (RuntimeException e) {
+                if (docker) {
+                    throw e;
+                }
                 withoutSystemd(intent, e.getMessage());
             }
         }
@@ -429,7 +442,7 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
                 throw e;
             }
             // Only Ubuntu has the rootlesskit profile; elsewhere an unconfined container may make user namespaces
-            LOG.debugv("Starting {0} with an unconfined AppArmor profile instead: {1}", name, e.getMessage());
+            LOG.infof("Starting %s with an unconfined AppArmor profile instead: %s", name, e.getMessage());
             return lifecycleManager.createAndStart(spec(intent, name, guestImage, "unconfined")).containerId();
         }
     }
@@ -490,6 +503,9 @@ public class ComputeInstanceRuntime implements ContainerTeardown {
             return guestImages.imageFor(intent.image(), docker, () -> operations.computeIfPresent(operationKey, (key, tracked) ->
                     new Tracked(tracked.phase(), tracked.deadline() + ComputeGuestImages.BUILD_TIMEOUT.toMillis())));
         } catch (RuntimeException e) {
+            if (docker) {
+                throw e;
+            }
             withoutSystemd(intent, e.getMessage());
             return null;
         }

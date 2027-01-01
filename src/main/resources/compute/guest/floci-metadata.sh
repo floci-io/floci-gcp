@@ -32,7 +32,7 @@ server = "https://$registry"
 capabilities = ["pull", "resolve"]
 
 [host."http://$address:${FLOCI_METADATA##*:}/v2/$registry"]
-  capabilities = ["pull", "resolve", "referrers"]
+  capabilities = ["pull", "resolve", "referrers", "push"]
   override_path = true
 TOML
 done

@@ -344,6 +344,11 @@ class PubSubCloudStorageConfigIntegrationTest {
         given().when().delete("/v1/" + topic).then().statusCode(200);
         assertEquals(Map.of("a", "1"),
                 update(Subscription.newBuilder().putLabels("a", "1"), "labels").getLabelsMap());
+
+        given().contentType("application/json").body("{}").when().put("/v1/" + topic).then().statusCode(200);
+        encode("JSON");
+        assertEquals(Map.of("a", "2"),
+                update(Subscription.newBuilder().putLabels("a", "2"), "labels").getLabelsMap());
     }
 
     @ParameterizedTest

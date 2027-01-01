@@ -502,6 +502,8 @@ These differences from Pub/Sub remain:
 - Pub/Sub can spread messages over several files that are open at the same time. floci-gcp has one open file for each
   format.
 - A message whose schema revision was deleted before its file is written cannot be written. Pub/Sub still writes it.
+- Pub/Sub counts `max_duration` from the time when a message reaches its file, and that time is in the object name.
+  floci-gcp uses the publish time. So after a seek it writes old messages again at once.
 
 ## Resource Names
 

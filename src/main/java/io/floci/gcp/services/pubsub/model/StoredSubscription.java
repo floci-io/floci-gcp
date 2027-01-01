@@ -27,6 +27,7 @@ public class StoredSubscription {
     private boolean retainAckedMessages;
     private String messageRetentionDuration;
     private Map<String, Object> bigQueryConfig;
+    private Map<String, Object> cloudStorageConfig;
     private Map<String, Object> expirationPolicy;
     private Map<String, Object> retryPolicy;
     private String deadLetterTopic;
@@ -67,6 +68,7 @@ public class StoredSubscription {
         copy.retainAckedMessages = retainAckedMessages;
         copy.messageRetentionDuration = messageRetentionDuration;
         copy.bigQueryConfig = bigQueryConfig;
+        copy.cloudStorageConfig = cloudStorageConfig;
         copy.expirationPolicy = expirationPolicy;
         copy.retryPolicy = retryPolicy;
         copy.deadLetterTopic = deadLetterTopic;
@@ -123,6 +125,11 @@ public class StoredSubscription {
 
     public Map<String, Object> getBigQueryConfig() { return bigQueryConfig; }
     public void setBigQueryConfig(Map<String, Object> bigQueryConfig) { this.bigQueryConfig = bigQueryConfig; }
+
+    public Map<String, Object> getCloudStorageConfig() { return cloudStorageConfig; }
+    public void setCloudStorageConfig(Map<String, Object> cloudStorageConfig) {
+        this.cloudStorageConfig = cloudStorageConfig;
+    }
 
     public Map<String, Object> getExpirationPolicy() { return expirationPolicy; }
     public void setExpirationPolicy(Map<String, Object> expirationPolicy) { this.expirationPolicy = expirationPolicy; }

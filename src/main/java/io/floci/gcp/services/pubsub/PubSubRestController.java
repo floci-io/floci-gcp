@@ -6,6 +6,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CloudStorageConfig;
 import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
@@ -170,6 +171,7 @@ public class PubSubRestController {
         Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
         Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(body, "");
         PubSubService.PushOidcToken pushOidcToken = pushOidcToken(body, "push_config");
+        CloudStorageConfig cloudStorageConfig = CloudStorageExport.fromRest(body, "");
         service.requireNamesOfNewSubscription(name, topic);
         ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
@@ -184,11 +186,12 @@ public class PubSubRestController {
                 booleanValue(body, "retainAckedMessages"),
                 messageRetention,
                 stringValue(body, "filter"),
-                pushEndpoint(body),
+                cloudStorageConfig == null ? pushEndpoint(body) : pushEndpointNextToExport(body),
                 pushOidcToken,
                 pushAttributes(body, "push_config"),
                 pushWrapper(body, "push_config"),
                 bigQueryConfig(body, "bigquery_config"),
+                cloudStorageConfig,
                 expirationPolicy,
                 SubscriptionRetryPolicy.toStored(retryPolicy),
                 canonical(deadLetterTopic(body)),
@@ -232,6 +235,7 @@ public class PubSubRestController {
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
         Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(subscriptionBody, "subscription");
         PubSubService.PushOidcToken pushOidcToken = pushOidcToken(subscriptionBody, "subscription.push_config");
+        CloudStorageConfig cloudStorageConfig = CloudStorageExport.fromRest(subscriptionBody, "subscription");
         service.requireSubscriptionName(subscriptionName(project, subscriptionId));
         ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
@@ -249,6 +253,7 @@ public class PubSubRestController {
                 pushAttributes,
                 pushWrapper(subscriptionBody, "subscription.push_config"),
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
+                cloudStorageConfig,
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
                 retryPolicy,
                 canonical(deadLetterTopic(subscriptionBody)),
@@ -630,6 +635,15 @@ public class PubSubRestController {
                 subscriptionState = "RESOURCE_ERROR";
             }
         }
+        if (subscription.getCloudStorageConfig() != null) {
+            CloudStorageConfig.State state = service.cloudStorageState();
+            Map<String, Object> cloudStorageConfig = new LinkedHashMap<>(subscription.getCloudStorageConfig());
+            cloudStorageConfig.put("state", state.name());
+            response.put("cloudStorageConfig", cloudStorageConfig);
+            if (state != CloudStorageConfig.State.ACTIVE) {
+                subscriptionState = "RESOURCE_ERROR";
+            }
+        }
         response.put("expirationPolicy", SubscriptionExpiration.served(subscription.getExpirationPolicy()));
         if (subscription.getRetryPolicy() != null) {
             response.put("retryPolicy", SubscriptionRetryPolicy.served(subscription.getRetryPolicy()));
@@ -743,6 +757,12 @@ public class PubSubRestController {
         return pushConfig == null ? null : stringValue(pushConfig, "pushEndpoint");
     }
 
+    // Pub/Sub refuses any push config next to a Cloud Storage config, so one without an endpoint is not null here.
+    private static String pushEndpointNextToExport(Map<String, Object> body) {
+        String endpoint = pushEndpoint(body);
+        return endpoint == null && value(body, "pushConfig") != null ? "" : endpoint;
+    }
+
     private static Map<String, String> pushAttributes(Map<String, Object> body, String pushConfigPath) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
         return pushConfig == null ? null : PushAttributes.fromJson(pushConfig.get("attributes"), pushConfigPath);
@@ -786,9 +806,10 @@ public class PubSubRestController {
     // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.
     private static Map<String, Object> bigQueryConfig(Map<String, Object> body, String configPath) {
         Map<String, Object> config = objectMap(body, "bigqueryConfig");
-        if (config != null) {
-            BigQueryExportConfig.requireRestTypes(config, configPath);
+        if (config == null) {
+            return value(body, "bigqueryConfig") instanceof Map<?, ?> ? Map.of() : null;
         }
+        BigQueryExportConfig.requireRestTypes(config, configPath);
         return config;
     }
 

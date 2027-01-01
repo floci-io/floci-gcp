@@ -2,6 +2,7 @@ package io.floci.gcp.services.pubsub;
 
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamServices;
 import io.floci.gcp.services.pubsub.PubSubSchemaService.Revision;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
@@ -56,7 +57,7 @@ class PubSubSchemaServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new PubSubSchemaService(new InMemoryStorage<>(), clock, this::nextId);
+        service = new PubSubSchemaService(new InMemoryStorage<>(), clock, IamServices.inMemory(), this::nextId);
     }
 
     private String nextId() {
@@ -81,10 +82,59 @@ class PubSubSchemaServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ab", "1states", "googstates", "states/x", "", "states x", "states@x"})
+    @ValueSource(strings = {"ab", "1states", "googstates", "GOOGstates", "Googstates", "states/x", "",
+            "states x", "states@x"})
     void createRefusesAnIdThatIsNotAResourceId(String id) {
         assertRefused("INVALID_ARGUMENT", "Invalid resource name given (name=" + PARENT + "/schemas/" + id + ")."
                 + NAME_HELP, () -> service.create(PARENT, id, AVRO, V1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ab", "googstates", "GOOGstates", "Googstates"})
+    void everyMethodRefusesAnIdThatIsNotAResourceId(String id) {
+        String name = PARENT + "/schemas/" + id;
+        String pinned = name + "@00000001";
+
+        assertInvalidName(name, () -> service.get(name));
+        assertInvalidName(pinned, () -> service.get(pinned));
+        assertInvalidName(name, () -> service.listRevisions(name));
+        assertInvalidName(name, () -> service.commit(name, name, AVRO, V1));
+        assertInvalidName(name, () -> service.rollback(name, "00000001"));
+        assertInvalidName(pinned, () -> service.deleteRevision(pinned));
+        assertInvalidName(name, () -> service.delete(name));
+        assertInvalidName(name, () -> service.requireForPolicy(name));
+        assertInvalidName(name, () -> service.validateMessage(PARENT, name, null, null, AvroMessages.Encoding.JSON,
+                "{}".getBytes(StandardCharsets.UTF_8)));
+        assertInvalidName(name, () -> service.bind("projects/p1/topics/topic1", null,
+                new TopicSchemaSettings.Values(name, "JSON", "", ""), TopicSchemaSettings.Named.ALL));
+    }
+
+    @Test
+    void aSchemaSavedUnderGoogInAnotherCaseStaysUsableUntilItIsDeleted() {
+        InMemoryStorage<String, StoredSchema> store = new InMemoryStorage<>();
+        String name = PARENT + "/schemas/GOOGstates";
+        StoredSchema saved = new StoredSchema(name, AVRO);
+        saved.setRevisions(List.of(new StoredSchemaRevision("aaaaaaaa", V1, "2026-01-01T00:00:00Z")));
+        store.put(name, saved);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
+
+        assertEquals("aaaaaaaa", service.get(name).revisionId());
+        assertEquals("aaaaaaaa", service.get(name + "@aaaaaaaa").revisionId());
+        String second = service.commit(name, name, AVRO, V2).revisionId();
+        String third = service.rollback(name, "aaaaaaaa").revisionId();
+        service.deleteRevision(name + "@" + second);
+        assertEquals(List.of(third, "aaaaaaaa"),
+                service.listRevisions(name).stream().map(Revision::revisionId).toList());
+        service.requireForPolicy(name);
+        service.validateMessage(PARENT, name, null, null, AvroMessages.Encoding.JSON,
+                "{\"name\": \"Alaska\"}".getBytes(StandardCharsets.UTF_8));
+        assertEquals(name, service.bind("projects/p1/topics/topic1", null,
+                new TopicSchemaSettings.Values(name, "JSON", "", ""), TopicSchemaSettings.Named.ALL).getSchema());
+
+        service.delete(name);
+
+        assertInvalidName(name, () -> service.get(name));
+        assertInvalidName(name, () -> service.create(PARENT, "GOOGstates", AVRO, V1));
     }
 
     @Test
@@ -493,7 +543,7 @@ class PubSubSchemaServiceTest {
         stored.setRevisions(List.of(new StoredSchemaRevision("aaaaaaaa", V1, "2026-01-01T00:00:00Z"),
                 new StoredSchemaRevision("bbbbbbbb", V2, "2026-01-01T00:00:01Z")));
         store.put(NAME, stored);
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         StoredSchemaSettings last = service.bind("projects/p1/topics/topic1", null,
                 new TopicSchemaSettings.Values(NAME, "JSON", "", "bbbbbbbb"), TopicSchemaSettings.Named.ALL);
         assertRefused("INVALID_ARGUMENT", "You have passed an invalid argument to the service (argument=Last "
@@ -523,11 +573,11 @@ class PubSubSchemaServiceTest {
     @Test
     void aRevisionMadeAfterARestartSortsAfterTheStoredOnesWhileTheClockStandsStill() {
         InMemoryStorage<String, StoredSchema> store = new InMemoryStorage<>();
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         service.create(PARENT, "states", AVRO, V1);
         service.commit(NAME, NAME, AVRO, V2);
 
-        service = new PubSubSchemaService(store, clock, this::nextId);
+        service = new PubSubSchemaService(store, clock, IamServices.inMemory(), this::nextId);
         service.commit(NAME, NAME, AVRO, V2);
         service.create(PARENT, "others", AVRO, V1);
 
@@ -536,6 +586,10 @@ class PubSubSchemaServiceTest {
                 .flatMap(schema -> schema.getRevisions().stream()).map(StoredSchemaRevision::getOrder).toList();
         assertEquals(4, orders.size());
         assertEquals(orders.stream().sorted().distinct().toList(), orders);
+    }
+
+    private static void assertInvalidName(String name, Runnable call) {
+        assertRefused("INVALID_ARGUMENT", "Invalid resource name given (name=" + name + ")." + NAME_HELP, call);
     }
 
     private static void assertRefused(String status, String message, Runnable call) {

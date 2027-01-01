@@ -1,5 +1,6 @@
 package io.floci.gcp.services.kafka;
 
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
@@ -549,6 +550,20 @@ class KafkaConnectServiceTest {
         tested.deleteConnectCluster(PROJECT, LOCATION, "cc");
 
         assertEquals(List.of("stop " + CC + " erase=true"), dataPlane.calls);
+    }
+
+    @Test
+    void theShutdownPhaseStopsTheWorkersAndKeepsTheirState() {
+        KafkaConnectService tested = new KafkaConnectService(new InMemoryStorage<String, StoredConnectCluster>(),
+                new InMemoryStorage<String, StoredConnector>(),
+                name -> kafkaClusters.contains(name) ? Optional.of(new StoredCluster(name)) : Optional.empty(),
+                dataPlane, true);
+        tested.createConnectCluster(PROJECT, LOCATION, "cc", validBody());
+        dataPlane.calls.clear();
+
+        assertInstanceOf(ContainerTeardown.class, tested).stopManagedContainers();
+
+        assertEquals(List.of("stop " + CC + " erase=false"), dataPlane.calls);
     }
 
     @Test

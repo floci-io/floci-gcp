@@ -4,6 +4,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -617,6 +619,12 @@ class PubSubRestIntegrationTest {
                 refusedAck(base + "/subscriptions/missing" + method, body, 400, "INVALID_ARGUMENT",
                         "You have not specified an ack ID in the request.");
             }
+            for (String subscription : List.of("worker", "missing")) {
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": {}}", 400,
+                        "INVALID_ARGUMENT", "Invalid value (ack_ids), Starting an object on a scalar field");
+                refusedAck(base + "/subscriptions/" + subscription + method, "{\"ackIds\": [\"x\", 1]}", 400,
+                        "INVALID_ARGUMENT", "Invalid value at 'ack_ids[0]' (TYPE_STRING), 1");
+            }
             for (String ackIds : List.of("[\"x\"]", "\"x\"", "[\"" + own + "\", \"x\"]")) {
                 refusedAck(base + "/subscriptions/worker" + method, "{\"ackIds\": " + ackIds + "}", 400,
                         "INVALID_ARGUMENT", "You have passed an invalid ack ID to the service (ack_id=x).");
@@ -625,7 +633,7 @@ class PubSubRestIntegrationTest {
                     "INVALID_ARGUMENT", "You have passed a subscription that does not belong to the given ack ID"
                             + " (resource=" + worker + ").");
             refusedAck(base + "/subscriptions/missing" + method, "{\"ackIds\": [\"x\"]}", 404, "NOT_FOUND",
-                    "Subscription not found: projects/pubsub-rest-ack-ids/subscriptions/missing");
+                    "Resource not found (resource=missing).");
         }
 
         given().urlEncodingEnabled(false).contentType("application/json").body("{\"ackIds\": \"" + own + "\"}")
@@ -1209,7 +1217,7 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
-    void testIamPermissionsEchoesForExistingTopicAndFailsOpenEmptyForMissing() {
+    void testIamPermissionsEchoesForAnExistingTopicAndReportsAMissingOne() {
         String project = "pubsub-rest-iam-perm-it";
         String base = "/v1/projects/" + project;
 
@@ -1225,15 +1233,14 @@ class PubSubRestIntegrationTest {
                 .body("permissions[0]", equalTo("pubsub.topics.publish"))
                 .body("permissions[1]", equalTo("pubsub.topics.get"));
 
-        // Missing resource fails open: empty permission set, not NOT_FOUND.
         given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
                 .body("{\"permissions\": [\"pubsub.topics.publish\"]}")
                 .when().post(base + "/topics/never-created:testIamPermissions")
                 .then()
-                .statusCode(200)
-                .body("permissions", empty());
+                .statusCode(404)
+                .body("error.status", equalTo("NOT_FOUND"));
     }
 
     @Test
@@ -1988,6 +1995,23 @@ class PubSubRestIntegrationTest {
                 .when().patch(topic).then().statusCode(400)
                 .body("error.message", startsWith("The value for message retention duration is out of bounds."));
         given().when().get(topic).then().statusCode(200).body("$", not(hasKey("labels")));
+
+        String snapshot = base + "/snapshots/kept";
+        String expireTime = given().contentType("application/json")
+                .body("{\"subscription\": \"projects/" + project + "/subscriptions/worker\"}")
+                .when().put(snapshot).then().statusCode(200).extract().path("expireTime");
+        String later = "{\"snapshot\": {\"labels\": {\"team\": \"a\"}, \"expireTime\": \"2099-01-01T00:00:00Z\"}";
+        given().contentType("application/json").body(later + "}").when().patch(snapshot).then().statusCode(400)
+                .body("error.message", equalTo(required.formatted("Snapshot")));
+        given().contentType("application/json").body(later + ", \"updateMask\": \"labels,expireTime\"}")
+                .when().patch(snapshot).then().statusCode(400)
+                .body("error.message", equalTo(invalid.formatted("Snapshot")
+                        + "the 'expire_time' field in the Snapshot is not mutable."));
+        given().contentType("application/json")
+                .body("{\"snapshot\": {\"labels\": {}, \"expireTime\": \"soon\"}, \"updateMask\": \"labels\"}")
+                .when().patch(snapshot).then().statusCode(400);
+        given().when().get(snapshot).then().statusCode(200).body("$", not(hasKey("labels")))
+                .body("expireTime", equalTo(expireTime));
     }
 
     @Test
@@ -2160,7 +2184,7 @@ class PubSubRestIntegrationTest {
                         + deadLetterPolicy(none, 5) + "}")
                 .when().put(refused).then().statusCode(404)
                 .body("error.status", equalTo("NOT_FOUND"))
-                .body("error.message", equalTo("Topic not found: " + none));
+                .body("error.message", equalTo("Resource not found (resource=none)."));
         given().when().get(refused).then().statusCode(404);
 
         // A null policy is none.
@@ -2194,7 +2218,7 @@ class PubSubRestIntegrationTest {
                 .body("{\"subscription\": {" + deadLetterPolicy(none, 5) + "}, \"updateMask\": \"deadLetterPolicy\"}")
                 .when().patch(plain).then().statusCode(404)
                 .body("error.status", equalTo("NOT_FOUND"))
-                .body("error.message", equalTo("Topic not found: " + none));
+                .body("error.message", equalTo("Resource not found (resource=none)."));
         given().contentType("application/json")
                 .body("{\"subscription\": {" + deadLetterPolicy(dead, 3) + "}, \"updateMask\": \"deadLetterPolicy\"}")
                 .when().patch(base + "/subscriptions/none").then().statusCode(404)
@@ -2750,6 +2774,31 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void pushEndpointThatIsNotAUrlIsRefusedOverRest() {
+        String topic = "projects/pubsub-rest-push-endpoint/topics/events";
+        String sub = "/v1/projects/pubsub-rest-push-endpoint/subscriptions/reader";
+        given().when().put("/v1/" + topic).then().statusCode(200);
+
+        for (String endpoint : List.of("abc", " ")) {
+            String pushConfig = "\"pushConfig\": {\"pushEndpoint\": \"" + endpoint + "\"}";
+            String refused = "Invalid push endpoint given (endpoint=" + endpoint + "). Refer to"
+                    + " https://cloud.google.com/pubsub/subscriber#create for more information.";
+            given().contentType("application/json").body("{\"topic\": \"" + topic + "\", " + pushConfig + "}")
+                    .when().put(sub).then().statusCode(400).body("error.message", equalTo(refused));
+            given().when().get(sub).then().statusCode(404);
+            given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                    .when().put(sub).then().statusCode(200);
+            patchSubscription(sub, "{" + pushConfig + "}", "pushConfig", 400, "error.message", refused);
+            patchSubscription(sub, "{" + pushConfig + "}", "pushConfig.pushEndpoint", 400, "error.message", refused);
+            given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                    .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                    .body("error.message", equalTo(refused));
+            given().when().get(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+            given().when().delete(sub).then().statusCode(200);
+        }
+    }
+
+    @Test
     void modifyPushConfigOverRestSetsAndClearsThePushEndpoint() {
         String project = "pubsub-rest-modify-push";
         String base = "/v1/projects/" + project;
@@ -2813,6 +2862,20 @@ class PubSubRestIntegrationTest {
                 .body("retryPolicy.minimumBackoff", equalTo("20s"))
                 .body("retryPolicy.maximumBackoff", equalTo("30s"));
         given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"25s\","
+                        + " \"maximumBackoff\": \"100s\"}}, \"updateMask\": \"retryPolicy.maximumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "20s", "maximumBackoff", "100s")));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"maximumBackoff\": \"5s\"}},"
+                        + " \"updateMask\": \"retryPolicy.minimumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(200)
+                .body("retryPolicy", equalTo(Map.of("minimumBackoff", "10s", "maximumBackoff", "100s")));
+        given().contentType("application/json")
+                .body("{\"subscription\": {\"retryPolicy\": {\"minimumBackoff\": \"601s\"}},"
+                        + " \"updateMask\": \"retryPolicy.maximumBackoff\"}")
+                .when().patch(base + "/subscriptions/absent").then().statusCode(400);
+        given().contentType("application/json")
                 .body("{\"subscription\": {\"retryPolicy\": {}}, \"updateMask\": \"retryPolicy\"}")
                 .when().patch(base + "/subscriptions/absent").then().statusCode(200)
                 .body("retryPolicy.minimumBackoff", equalTo("10s"))
@@ -2851,6 +2914,14 @@ class PubSubRestIntegrationTest {
                 .body("error.status", equalTo("INVALID_ARGUMENT"))
                 .body("error.message", equalTo("Invalid JSON payload received. Unknown name \"bogus\""
                         + " at 'retry_policy': Cannot find field."));
+        // The JSON is read before anything is checked, the labels too.
+        given().contentType("application/json")
+                .body("{\"topic\": \"" + topic + "\", \"labels\": {\"BAD\": \"x\"},"
+                        + " \"retryPolicy\": {\"minimum_backoff\": \"abc\"}}")
+                .when().put(base + "/subscriptions/reader").then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'retry_policy.minimum_backoff'"
+                        + " (type.googleapis.com/google.protobuf.Duration), Field 'minimum_backoff',"
+                        + " Illegal duration format; duration must end with 's'"));
         given().when().get(base + "/subscriptions/reader").then().statusCode(404);
 
         given().contentType("application/json")
@@ -2868,6 +2939,15 @@ class PubSubRestIntegrationTest {
                         + " \"updateMask\": \"retryPolicy\"}")
                 .when().patch(base + "/subscriptions/missing").then().statusCode(400)
                 .body("error.message", equalTo(outOfBounds));
+        // The policy is read even when the mask does not name it.
+        patchSubscription(base + "/subscriptions/reader",
+                "{\"labels\": {\"BAD\": \"x\"}, \"retryPolicy\": \"abc\"}", "labels",
+                400, "error.message", "Invalid value at 'subscription.retry_policy'"
+                        + " (type.googleapis.com/google.pubsub.v1.RetryPolicy), \"abc\"");
+        patchSubscription(base + "/subscriptions/reader", "{\"retryPolicy\": {\"maximumBackoff\": 5}}", "retryPolicy",
+                400, "error.message", "Invalid value at 'subscription.retry_policy.maximum_backoff'"
+                        + " (type.googleapis.com/google.protobuf.Duration), Field 'maximumBackoff',"
+                        + " Invalid data type for duration, value is 5");
         given().when().get(base + "/subscriptions/reader").then().statusCode(200)
                 .body("retryPolicy.minimumBackoff", equalTo("5s"))
                 .body("retryPolicy.maximumBackoff", equalTo("5s"));
@@ -3175,6 +3255,56 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void pushWrapperRoundTripsAndNeedsAPushEndpointInAnUpdateOverRest() {
+        String project = "pubsub-push-wrapper";
+        String sub = "/v1/projects/" + project + "/subscriptions/sub";
+        String topic = "\"topic\": \"projects/" + project + "/topics/topic\"";
+        String noEndpoint = "Cannot set push wrapper without an existing push endpoint or setting a push endpoint.";
+        Map<String, Object> withMetadata = Map.of("noWrapper", Map.of("writeMetadata", true));
+        given().contentType("application/json").body("{}")
+                .when().put("/v1/projects/" + project + "/topics/topic").then().statusCode(200);
+        given().contentType("application/json")
+                .body("{" + topic + ", \"pushConfig\": {\"noWrapper\": {}, \"pubsubWrapper\": {}}}")
+                .when().put(sub).then().statusCode(400)
+                .body("error.message", equalTo("Invalid value at 'push_config' (oneof), oneof field 'wrapper' is"
+                        + " already set. Cannot set 'pubsubWrapper'"));
+
+        // Pub/Sub keeps the wrapper of a new pull subscription, but an update may not set one.
+        given().contentType("application/json")
+                .body("{" + topic + ", \"push_config\": {\"no_wrapper\": {\"write_metadata\": true}}}")
+                .when().put(sub).then().statusCode(200).body("pushConfig", equalTo(withMetadata));
+        given().when().get(sub).then().statusCode(200).body("pushConfig", equalTo(withMetadata));
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}}}", "pushConfig",
+                400, "error.message", noEndpoint);
+        // The version is checked before the wrapper, and the wrapper before the token.
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}, \"attributes\": {\"x-goog-version\": \"v9\"}}}",
+                "pushConfig", 400, "error.message",
+                "Invalid push endpoint version given in push config (version=v9).");
+        patchSubscription(sub, "{\"pushConfig\": {\"pubsubWrapper\": {}, \"oidcToken\": {\"audience\": \"a\"}}}",
+                "pushConfig", 400, "error.message", noEndpoint);
+        patchSubscription(sub, "{\"pushConfig\": {\"noWrapper\": {\"writeMetadata\": 1}}}", "pushConfig",
+                400, "error.message", "Invalid value at 'subscription.push_config.no_wrapper.write_metadata'"
+                        + " (TYPE_BOOL), 1");
+
+        patchSubscription(sub, "{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\"}}",
+                "pushConfig.pushEndpoint", 200, "pushConfig", Map.of("pushEndpoint", "http://127.0.0.1:1/hook",
+                        "noWrapper", Map.of("writeMetadata", true), "attributes", Map.of("x-goog-version", "v1")));
+        patchSubscription(sub, "{}", "pushConfig.noWrapper.writeMetadata", 200, "pushConfig.noWrapper", Map.of());
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"noWrapper\": {}, \"oidcToken\": {\"audience\": \"a\"}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                .body("error.message", equalTo(noEndpoint));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"pushConfig\": {\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"pubsubWrapper\": {}}}")
+                .when().post(sub + ":modifyPushConfig").then().statusCode(200);
+        given().when().get(sub).then().statusCode(200).body("pushConfig",
+                equalTo(Map.of("pushEndpoint", "http://127.0.0.1:1/hook", "pubsubWrapper", Map.of())));
+        patchSubscription(sub, "{}", "pushConfig", 200, "pushConfig",
+                Map.of("attributes", Map.of("x-goog-version", "v1")));
+        given().when().get(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+    }
+
+    @Test
     void pushAttributesThatAreNoMapOfStringsAreRefusedAndChangeNothing() {
         String project = "pubsub-push-malformed";
         String sub = "/v1/projects/" + project + "/subscriptions/sub";
@@ -3391,8 +3521,7 @@ class PubSubRestIntegrationTest {
         given().contentType("application/json").body("{}")
                 .when().put("/v1/projects/pubsub-rest-oidc-create/topics/topic").then().statusCode(200);
 
-        for (String token : List.of("{\"audience\": \"https://aud.test\"}",
-                "{\"serviceAccountEmail\": \"\"}", "{\"serviceAccountEmail\": \"  \"}")) {
+        for (String token : List.of("{\"audience\": \"https://aud.test\"}", "{\"serviceAccountEmail\": \"  \"}")) {
             given().contentType("application/json")
                     .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/topic\", \"pushConfig\": "
                             + "{\"pushEndpoint\": \"http://127.0.0.1:1/hook\", \"oidcToken\": " + token + "}}")
@@ -3400,6 +3529,43 @@ class PubSubRestIntegrationTest {
                     .then().statusCode(400);
         }
         given().when().get("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub").then().statusCode(404);
+
+        given().contentType("application/json")
+                .body("{\"topic\": \"projects/pubsub-rest-oidc-create/topics/topic\", \"pushConfig\": "
+                        + "{\"pushEndpoint\": \"http://127.0.0.1:1/hook\","
+                        + " \"oidcToken\": {\"serviceAccountEmail\": \"\"}}}")
+                .when().put("/v1/projects/pubsub-rest-oidc-create/subscriptions/sub")
+                .then().statusCode(200).body("pushConfig", not(hasKey("oidcToken")));
+    }
+
+    // What real Pub/Sub answers.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"abc\"                      | Invalid value at 'PATH.oidc_token' (type.googleapis.com/google.pubsub.v1"
+                    + ".PushConfig.OidcToken), \"abc\"",
+            "[]                         | Invalid JSON payload received. Unknown name \"oidcToken\" at 'PATH': Proto field"
+                    + " is not repeating, cannot start list.",
+            "{\"bogus\": 1}             | Invalid JSON payload received. Unknown name \"bogus\" at 'PATH.oidc_token':"
+                    + " Cannot find field.",
+            "{\"serviceAccountEmail\": 5} | Invalid value at 'PATH.oidc_token.service_account_email' (TYPE_STRING), 5",
+            "{\"audience\": true}       | Invalid value at 'PATH.oidc_token.audience' (TYPE_STRING), true"})
+    void malformedOidcTokenIsRefusedBeforeTheOtherChecksOverRest(String token, String message) {
+        String base = "/v1/projects/pubsub-rest-oidc-malformed";
+        String topic = "projects/pubsub-rest-oidc-malformed/topics/topic";
+        given().when().put("/v1/" + topic);
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                .when().put(base + "/subscriptions/pull");
+        String pushConfig = "\"pushConfig\": {\"oidcToken\": " + token + "}";
+        String rest = "\"labels\": {\"BAD\": \"x\"}, " + pushConfig;
+
+        given().contentType("application/json").body("{\"topic\": \"" + topic + "\", " + rest + "}")
+                .when().put(base + "/subscriptions/refused").then().statusCode(400)
+                .body("error.message", equalTo(message.replace("PATH", "push_config")));
+        patchSubscription(base + "/subscriptions/pull", "{" + rest + "}", "labels",
+                400, "error.message", message.replace("PATH", "subscription.push_config"));
+        given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                .when().post(base + "/subscriptions/pull:modifyPushConfig").then().statusCode(400)
+                .body("error.message", equalTo(message.replace("PATH", "push_config")));
     }
 
     @Test
@@ -3408,13 +3574,14 @@ class PubSubRestIntegrationTest {
 
         patchOidcSubscription("{\"pushEndpoint\": \"http://127.0.0.1:1/other\", "
                 + "\"oidcToken\": {\"audience\": \"https://new.test\"}}", "pushConfig", 400);
-        patchOidcSubscription("{\"oidcToken\": {\"serviceAccountEmail\": \"\"}}",
+        patchOidcSubscription("{\"oidcToken\": {\"audience\": \"https://new.test\"}}",
                 "pushConfig.oidcToken", 400);
         patchOidcSubscription("{\"oidcToken\": {\"serviceAccountEmail\": \"\"}}",
                 "pushConfig.oidcToken.serviceAccountEmail", 400);
 
         assertOidcSubscriptionIntact();
     }
+
     @Test
     void malformedIntegerInARequestBodyIsRefusedWithItsProtoPath() {
         String project = "pubsub-bad-integers";
@@ -3519,7 +3686,7 @@ class PubSubRestIntegrationTest {
                 400, "The request contains an attribute key that is not valid (key=goog). Attribute keys must be"
                         + " non-empty and must not begin with 'goog' (case-insensitive).");
         publish(base + "/topics/missing", "{\"messages\": [{}]}", 404,
-                "Topic not found: projects/" + project + "/topics/missing");
+                "Resource not found (resource=missing).");
 
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body("{\"messages\": [{\"attributes\": {\"k\": null, \"googclient_traceparent\": \"t\"}}]}")

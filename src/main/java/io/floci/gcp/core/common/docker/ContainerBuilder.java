@@ -363,8 +363,12 @@ public class ContainerBuilder {
             return this;
         }
 
+        /**
+         * Uses the embedded DNS server, unless it is not on a network of the container: every lookup would
+         * then wait for its timeout. Call it after the network and the ports are set.
+         */
         public Builder withEmbeddedDns() {
-            embeddedDnsServer.getServerIp().ifPresent(flociIp -> {
+            embeddedDnsServer.getServerIp().filter(this::isOnAContainerNetwork).ifPresent(flociIp -> {
                 dnsServers.add(flociIp);
                 if (config.dns().containerFallbackEnabled()) {
                     for (String fallback : config.dns().containerFallbackServers()) {
@@ -375,6 +379,23 @@ public class ContainerBuilder {
                 }
             });
             return this;
+        }
+
+        private boolean isOnAContainerNetwork(String flociIp) {
+            if (currentContainerNetworkResolver == null) {
+                return true;
+            }
+            List<String> networks = new ArrayList<>();
+            if (networkMode != null && !networkMode.isBlank()) {
+                networks.add(networkMode);
+            }
+            // A container with published ports is created on the default bridge and joins its network from there.
+            if (networks.isEmpty() || !portBindings.isEmpty()) {
+                networks.add("bridge");
+            }
+            return networks.stream()
+                    .flatMap(network -> currentContainerNetworkResolver.resolveContainerIpOn(network).stream())
+                    .anyMatch(flociIp::equals);
         }
 
         public ContainerSpec build() {

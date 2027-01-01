@@ -92,6 +92,22 @@ class CloudKmsCryptoKeyRestIntegrationTest {
     }
 
     @Test
+    void createRejectsADestroyScheduledDurationOutsideItsRange() {
+        createRejected("destroy-now", "{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"0s\"}");
+        createRejected("destroy-too-soon",
+                "{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"86399s\"}");
+        createRejected("destroy-too-late",
+                "{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"10368001s\"}");
+    }
+
+    @Test
+    void createAcceptsTheDestroyScheduledDurationBounds() {
+        createKey("destroy-one-day", "{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"86400s\"}");
+        createKey("destroy-120-days",
+                "{\"purpose\": \"ENCRYPT_DECRYPT\", \"destroyScheduledDuration\": \"10368000s\"}");
+    }
+
+    @Test
     void createAcceptsTheRotationPeriodBounds() {
         createKey("one-day", "{\"purpose\": \"ENCRYPT_DECRYPT\", \"rotationPeriod\": \"86400s\","
                 + " \"nextRotationTime\": \"2027-01-01T00:00:00Z\"}");

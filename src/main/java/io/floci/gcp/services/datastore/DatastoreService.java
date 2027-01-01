@@ -89,22 +89,59 @@ public class DatastoreService {
         } else {
             idPart = "i:" + last.getId();
         }
-        return projectId + "/" + ns + "/" + last.getKind() + "/" + idPart;
+        return projectId + "/" + ns + "/" + last.getKind() + "/" + ancestorPart(key) + idPart;
+    }
+
+    /**
+     * Empty for a root key, so entities stored before ancestors were kept still resolve. Kinds and
+     * names are length-prefixed: they may hold any character, so a separator would be ambiguous.
+     */
+    private static String ancestorPart(Key key) {
+        if (key.getPathCount() < 2) {
+            return "";
+        }
+        StringBuilder part = new StringBuilder("p:");
+        for (Key.PathElement el : key.getPathList().subList(0, key.getPathCount() - 1)) {
+            part.append(el.getKind().length()).append(':').append(el.getKind());
+            if (el.getIdTypeCase() == Key.PathElement.IdTypeCase.NAME) {
+                part.append('n').append(el.getName().length()).append(':').append(el.getName());
+            } else {
+                part.append('i').append(el.getId()).append(';');
+            }
+        }
+        return part.append('/').toString();
     }
 
     static Key rebuildKey(StoredEntity entity) {
-        Key.PathElement.Builder pathEl = Key.PathElement.newBuilder().setKind(entity.getKind());
-        if (entity.getKeyName() != null) {
-            pathEl.setName(entity.getKeyName());
-        } else if (entity.getKeyId() != null) {
-            pathEl.setId(entity.getKeyId());
-        }
-        return Key.newBuilder()
+        Key.Builder key = Key.newBuilder()
                 .setPartitionId(PartitionId.newBuilder()
                         .setProjectId(entity.getProjectId())
-                        .setNamespaceId(entity.getNamespaceId() != null ? entity.getNamespaceId() : ""))
-                .addPath(pathEl)
-                .build();
+                        .setNamespaceId(entity.getNamespaceId() != null ? entity.getNamespaceId() : ""));
+        if (entity.getAncestors() != null) {
+            entity.getAncestors().forEach(a -> key.addPath(pathElement(a.kind(), a.name(), a.id())));
+        }
+        return key.addPath(pathElement(entity.getKind(), entity.getKeyName(), entity.getKeyId())).build();
+    }
+
+    private static Key.PathElement pathElement(String kind, String name, Long id) {
+        Key.PathElement.Builder pathEl = Key.PathElement.newBuilder().setKind(kind);
+        if (name != null) {
+            pathEl.setName(name);
+        } else if (id != null) {
+            pathEl.setId(id);
+        }
+        return pathEl.build();
+    }
+
+    private static List<StoredEntity.Ancestor> ancestorsOf(Key key) {
+        if (key.getPathCount() < 2) {
+            return null;
+        }
+        return key.getPathList().subList(0, key.getPathCount() - 1).stream()
+                .map(el -> new StoredEntity.Ancestor(el.getKind(),
+                        el.getIdTypeCase() == Key.PathElement.IdTypeCase.NAME ? el.getName() : null,
+                        el.getIdTypeCase() == Key.PathElement.IdTypeCase.ID ? el.getId() : null))
+                .toList();
     }
 
     Entity toProto(StoredEntity stored) {
@@ -172,6 +209,7 @@ public class DatastoreService {
                     last.getIdTypeCase() == Key.PathElement.IdTypeCase.ID ? last.getId() : null,
                     version, createTime, now,
                     convertProperties(entity.getPropertiesMap()));
+            stored.setAncestors(ancestorsOf(key));
             entityStore.put(storageKey, stored);
 
             MutationResult.Builder mr = MutationResult.newBuilder()

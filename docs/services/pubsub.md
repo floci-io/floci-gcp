@@ -21,7 +21,7 @@ GCP Pub/Sub SDK clients use this variable to route requests to floci-gcp instead
 ## IAM enforcement
 
 With `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`, Floci-issued
-service-account credentials are checked against topic, subscription, snapshot,
+service-account credentials are checked against topic, subscription, snapshot, schema,
 and inherited project policies. Anonymous and external credentials retain the
 emulator's setup bypass. The default `disabled` mode leaves operations permissive.
 
@@ -48,12 +48,21 @@ streams again before delivering newly available messages and closes a stream
 if its grant has been revoked. This stream-closing behavior is an emulator
 choice, not a verified behavior of Google Cloud Pub/Sub.
 
-Schema methods are not checked.
+Both transports check the schema methods. `CreateSchema` checks `pubsub.schemas.create`,
+`ListSchemas` checks `pubsub.schemas.list`, and `ValidateSchema` and `ValidateMessage` check
+`pubsub.schemas.validate`, each on the containing project. On the schema itself, `GetSchema`
+checks `pubsub.schemas.get`, `ListSchemaRevisions` checks `pubsub.schemas.listRevisions`,
+`CommitSchema` checks `pubsub.schemas.commit`, `RollbackSchema` checks `pubsub.schemas.rollback`,
+and `DeleteSchema` and `DeleteSchemaRevision` check `pubsub.schemas.delete`. A name with a
+revision is checked on its schema. When the body of `CommitSchema` names another schema than the
+request, that schema gets the revision, and the permission is checked on both. Creating or updating
+a topic with schema settings does not check `pubsub.schemas.attach`.
 
 Supported predefined roles are `roles/pubsub.admin`, `roles/pubsub.editor`,
 `roles/pubsub.viewer`, `roles/pubsub.publisher`, and `roles/pubsub.subscriber`.
 Admin grants the implemented Pub/Sub permissions. Editor excludes IAM policy
-read and write; viewer grants implemented metadata reads and lists; publisher
+read and write, except that it reads the policy of a schema; viewer grants implemented
+metadata reads and lists, and schema validation; publisher
 grants topic publish; subscriber grants subscription consume, topic attachment,
 and snapshot seek. Project basic roles contribute corresponding supported
 Pub/Sub permissions.
@@ -62,10 +71,11 @@ Version 3 policy conditions can use the shared restricted profile: `resource.nam
 `resource.type`, `resource.service`, and `request.time`, with supported string,
 logical, and time comparisons. Pub/Sub resource names are
 `projects/{project}/topics/{topic}`, `projects/{project}/subscriptions/{subscription}`,
-and `projects/{project}/snapshots/{snapshot}`. Types are
-`pubsub.googleapis.com/Topic`, `pubsub.googleapis.com/Subscription`, and
-`pubsub.googleapis.com/Snapshot`. A list call evaluates its project resource,
-so a condition limited to one child name does not grant listing.
+`projects/{project}/snapshots/{snapshot}`, and `projects/{project}/schemas/{schema}`. Types are
+`pubsub.googleapis.com/Topic`, `pubsub.googleapis.com/Subscription`,
+`pubsub.googleapis.com/Snapshot`, and `pubsub.googleapis.com/Schema`. A list call evaluates its
+project resource, so a condition limited to one child name does not grant listing. Schema
+creation and validation evaluate the project resource too.
 
 Permission names and multi-resource checks follow Google's
 [Pub/Sub access-control reference](https://cloud.google.com/pubsub/docs/access-control).
@@ -137,6 +147,9 @@ The schema methods are served too, see [Schemas](#schemas):
 - `DELETE /v1/projects/{project}/schemas/{schema}`
 - `POST /v1/projects/{project}/schemas:validate`
 - `POST /v1/projects/{project}/schemas:validateMessage`
+- `GET /v1/projects/{project}/schemas/{schema}:getIamPolicy`
+- `POST /v1/projects/{project}/schemas/{schema}:setIamPolicy`
+- `POST /v1/projects/{project}/schemas/{schema}:testIamPermissions`
 
 ## Quick Start
 
@@ -331,6 +344,10 @@ subscriptionAdminClient.createSubscription(
     0);
 ```
 
+The endpoint must be an `http` or `https` URL. Anything else is `INVALID_ARGUMENT`. Pub/Sub itself takes `https` only.
+The host may contain an underscore, as a Docker Compose service name can. The `Host` header of such a push has the
+address of the host instead of its name.
+
 Messages are delivered as HTTP POST requests to the configured endpoint. Any response other than
 102, 200, 201, 202 or 204, and a request not answered within the subscription's ack deadline
 (`ackDeadlineSeconds`, 10 seconds by default), is a failed attempt.
@@ -348,10 +365,18 @@ is an RS256 JWT with `iss` `https://accounts.google.com`, `aud` from `oidc_token
 endpoint when unset), `email` set to `oidc_token.service_account_email` with `email_verified` true, and
 `sub` and `azp` set to the account's numeric unique ID; it expires after one hour. For an account floci IAM
 does not know, the ID is derived from the email, so it is the same on every token. The service account does not have to exist in floci
-IAM, and IAM enforcement does not apply. The token is signed with a key of floci's own; floci does not
+IAM, and IAM enforcement does not apply. A token with an audience but without an account, and a token on a
+subscription without a push endpoint, are `INVALID_ARGUMENT`. The token is signed with a key of floci's own; floci does not
 publish its public key, so a receiver has to skip signature verification locally.
 floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
 rejects restricted callers configuring OIDC targets in enforce mode.
+
+With `PushConfig.no_wrapper` set, the request body is the message data alone, without the JSON envelope and
+without a `Content-Type`. With `write_metadata` as well, the message attributes are sent as headers of the same
+name, so a `Content-Type` attribute sets the media type, together with `x-goog-pubsub-subscription-name`,
+`x-goog-pubsub-message-id`, `x-goog-pubsub-publish-time` and, for a message that has one,
+`x-goog-pubsub-ordering-key`. An attribute that cannot be an HTTP header is left out. As in Pub/Sub, an update
+cannot set a wrapper on a subscription without a push endpoint.
 
 `PushConfig.attributes` can name the endpoint version as `x-goog-version`: `v1`, `v1beta1` or `v1beta2`. Any
 other value is `INVALID_ARGUMENT` on `CreateSubscription`, on `ModifyPushConfig` and on an `UpdateSubscription`
@@ -425,9 +450,9 @@ not settle (the check order, the message of a schema mismatch, a push endpoint n
 
 ## Resource Names
 
-The ID of a topic, a subscription and a snapshot has 3 to 255 characters, starts with a letter and does not start with
-`goog` in any case. It contains only letters, digits and `-_.~+%`. Another name is `INVALID_ARGUMENT` in every method,
-also in a lookup, over gRPC and REST. The rules are those of
+The ID of a topic, a subscription, a snapshot and a schema has 3 to 255 characters, starts with a letter and does not
+start with `goog` in any case. It contains only letters, digits and `-_.~+%`. Another name is `INVALID_ARGUMENT` in
+every method, also in a lookup, over gRPC and REST. The rules are those of
 [Pub/Sub](https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names).
 
 A resource that an older release stored under another name stays usable. Once it is deleted, it cannot be created again
@@ -527,6 +552,9 @@ A snapshot expires 7 days after the oldest unacknowledged message it captured (7
 when there was none), and `CreateSnapshot` fails with `FAILED_PRECONDITION` when that is less than an
 hour away. Seeking to an expired snapshot returns `NOT_FOUND`, and to a snapshot of another topic
 `FAILED_PRECONDITION`.
+
+`UpdateSnapshot` changes the labels. A mask that is empty, or that names an unknown field, `name`, `topic` or
+`expire_time`, is `INVALID_ARGUMENT`.
 
 `CreateSnapshot` over gRPC without a name creates the snapshot in the project of its subscription and
 names it `{subscription ID}-{16 hex digits}`.
@@ -629,8 +657,7 @@ Not covered:
 - The delay of Pub/Sub. New schema settings and a deleted schema or revision apply to the next request.
   Pub/Sub can take more than a minute, and for a while shows either the name or the marker of a deleted
   schema or revision.
-- IAM. Schema methods are not checked in `enforce` mode, a topic may use any schema, and schemas have no
-  policy methods.
+- `pubsub.schemas.attach`. A topic may use any schema in `enforce` mode.
 
 ## Publish Request Checks
 
@@ -686,7 +713,7 @@ it either, but was seen to acknowledge the same message in the subscription of t
 
 ## IAM Policies
 
-IAM policies on topics, subscriptions, and snapshots are stored and returned.
+IAM policies on topics, subscriptions, snapshots, and schemas are stored and returned.
 In `enforce` mode, supported Pub/Sub methods evaluate them for Floci-issued
 service-account credentials, including supported version 3 conditions.
 
@@ -703,8 +730,9 @@ Policy semantics:
 - Deleting a resource deletes its policy; recreating the same name starts empty.
 - `testIamPermissions` returns the caller's granted permissions in `enforce`
   mode. In `disabled` mode and for bypass callers, it echoes the requested
-  permissions. A missing resource returns an empty permission set.
-- Schema IAM paths are not served.
+  permissions. A missing resource is `NOT_FOUND`. A permission that Pub/Sub does not take for that kind of resource,
+  such as `pubsub.topics.create` on a topic, is `INVALID_ARGUMENT`.
+- A schema name with a revision is no policy resource and fails with `INVALID_ARGUMENT`.
 
 Over gRPC these methods are served by the standalone `google.iam.v1.IAMPolicy`
 service (Pub/Sub declares IAM as a service-config mixin), which the Pub/Sub
@@ -775,4 +803,4 @@ Policy updated = topicAdminClient.setIamPolicy(SetIamPolicyRequest.newBuilder()
 
 - `GetIamPolicy`
 - `SetIamPolicy`
-- `TestIamPermissions` (filters granted permissions in `enforce` mode; empty set for missing resources)
+- `TestIamPermissions`

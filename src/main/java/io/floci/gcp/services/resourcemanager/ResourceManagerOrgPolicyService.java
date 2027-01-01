@@ -12,6 +12,7 @@ import tools.jackson.core.type.TypeReference;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -37,6 +38,13 @@ public class ResourceManagerOrgPolicyService {
     private static final Logger LOG = Logger.getLogger(ResourceManagerOrgPolicyService.class);
 
     private static final String INVALID_ARGUMENT = "Request contains an invalid argument.";
+
+    // The live service answers this etag for every constraint that has no policy on the project
+    // (getOrgPolicy on several projects and constraints, 2026-12-15).
+    private static final String UNSET_ETAG = "BwVUSr8Q7Ng=";
+    // Measured on the live service (getOrgPolicy, 2026-12-15): constraints/A.B and constraints/custom.myRule
+    // are accepted; a missing prefix or part, a second dot or slash, '_' and a trailing space are refused.
+    private static final Pattern CONSTRAINT_NAME = Pattern.compile("constraints/[A-Za-z0-9]+\\.[A-Za-z0-9]+");
 
     private static final Set<String> POLICY_TYPES = Set.of("booleanPolicy", "listPolicy", "restoreDefault");
     private static final Set<String> POLICY_FIELDS = Set.of("version", "constraint", "etag", "updateTime");
@@ -72,7 +80,7 @@ public class ResourceManagerOrgPolicyService {
         }
         String constraint = constraintOf((Map<String, Object>) policy);
         Map<String, Object> stored = requirePolicyShape(policy);
-        requireCurrentEtag(key(projectId, constraint), policy.get("etag"));
+        requireCurrentEtag(key(projectId, constraint), policy.get("etag"), "policy.etag");
         stored.put("etag", newEtag());
         stored.put("updateTime", Instant.now().toString());
         policies.put(key(projectId, constraint), stored);
@@ -80,7 +88,7 @@ public class ResourceManagerOrgPolicyService {
         return new LinkedHashMap<>(stored);
     }
 
-    /** The stored policy, or a policy naming only the constraint when none is set. */
+    /** The stored policy, or only the constraint and {@link #UNSET_ETAG} when none is set. */
     public Map<String, Object> getOrgPolicy(String project, Map<String, Object> body) {
         String projectId = projectIdOf(project);
         String constraint = constraintOf(body);
@@ -90,6 +98,7 @@ public class ResourceManagerOrgPolicyService {
         }
         Map<String, Object> unset = new LinkedHashMap<>();
         unset.put("constraint", constraint);
+        unset.put("etag", UNSET_ETAG);
         return unset;
     }
 
@@ -111,23 +120,41 @@ public class ResourceManagerOrgPolicyService {
     /**
      * Removes the policy for the constraint. A supplied {@code etag} must match the stored policy's; without
      * one the policy is cleared whatever its version, and clearing a constraint with no policy succeeds.
+     * Version 0.17.0 stored policies under malformed names, so a name that is stored can always be cleared.
      */
     public synchronized void clearOrgPolicy(String project, Map<String, Object> body) {
         String projectId = projectIdOf(project);
-        String constraint = constraintOf(body);
-        requireCurrentEtag(key(projectId, constraint), body.get("etag"));
+        boolean stored = body != null && body.get("constraint") instanceof String name
+                && policies.get(key(projectId, name)).isPresent();
+        String constraint = stored ? (String) body.get("constraint") : constraintOf(body);
+        requireCurrentEtag(key(projectId, constraint), body.get("etag"), "etag");
         policies.delete(key(projectId, constraint));
         LOG.infof("clear org policy project=%s constraint=%s", projectId, constraint);
     }
 
-    private void requireCurrentEtag(String key, Object supplied) {
+    /** An etag is a bytes field: it matches by its bytes, and {@link #UNSET_ETAG} matches when no policy is set. */
+    private void requireCurrentEtag(String key, Object supplied, String field) {
         if (supplied == null || "".equals(supplied)) {
             return;
         }
-        Object current = policies.get(key).map(policy -> policy.get("etag")).orElse(null);
-        if (!supplied.equals(current)) {
+        byte[] expected = decodeEtag(supplied, field);
+        Object current = policies.get(key).map(policy -> policy.get("etag")).orElse(UNSET_ETAG);
+        if (!Arrays.equals(expected, decodeEtag(current, field))) {
             throw GcpException.aborted("There were concurrent policy changes. Please retry the whole "
                     + "read-modify-write with exponential backoff.");
+        }
+    }
+
+    /** Proto JSON reads a bytes field in the standard or the URL-safe base64 alphabet, with or without padding. */
+    private static byte[] decodeEtag(Object value, String field) {
+        if (!(value instanceof String etag)) {
+            throw GcpException.invalidArgument("Invalid value at '" + field + "' (TYPE_BYTES), " + value);
+        }
+        try {
+            return Base64.getDecoder().decode(etag.replace('-', '+').replace('_', '/'));
+        } catch (IllegalArgumentException e) {
+            throw GcpException.invalidArgument("Invalid value at '" + field
+                    + "' (TYPE_BYTES), Base64 decoding failed for \"" + etag + "\"");
         }
     }
 
@@ -140,8 +167,11 @@ public class ResourceManagerOrgPolicyService {
 
     private static String constraintOf(Map<String, Object> source) {
         Object constraint = source != null ? source.get("constraint") : null;
-        if (!(constraint instanceof String name) || name.isBlank()) {
-            throw GcpException.invalidArgument(INVALID_ARGUMENT);
+        String name = constraint instanceof String text ? text : "";
+        if (!CONSTRAINT_NAME.matcher(name).matches()) {
+            throw GcpException.invalidArgument(name + " constraint must be of the form: "
+                            + "constraints/[service].[constraint name], e.g. constraints/serviceuser.services")
+                    .withErrorInfo("INVALID_CONSTRAINT_NAME", "orgpolicy.googleapis.com", Map.of());
         }
         return name;
     }

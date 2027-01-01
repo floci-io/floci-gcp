@@ -557,6 +557,12 @@ setup() {
     assert_success
 }
 
+@test "OpenTofu: Pub/Sub schema IAM policy holds the viewer grant" {
+    result=$(gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/schemas/floci-compat-schema-tofu:getIamPolicy")
+    [[ "$result" == *'roles/pubsub.viewer'* ]]
+    [[ "$result" == *'floci-compat-sa'* ]]
+}
+
 @test "OpenTofu: Pub/Sub topic keeps its schema settings" {
     run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/topics/floci-compat-schema-topic-tofu"
     assert_success

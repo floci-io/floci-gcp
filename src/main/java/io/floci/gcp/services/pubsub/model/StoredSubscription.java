@@ -23,6 +23,7 @@ public class StoredSubscription {
     private String pushOidcServiceAccountEmail;
     private String pushOidcAudience;
     private String pushEndpointVersion;
+    private Map<String, Object> pushWrapper;
     private boolean retainAckedMessages;
     private String messageRetentionDuration;
     private Map<String, Object> bigQueryConfig;
@@ -43,6 +44,37 @@ public class StoredSubscription {
         this.name = name;
         this.topic = topic;
         this.ackDeadlineSeconds = ackDeadlineSeconds;
+    }
+
+    /**
+     * Returns a copy for an update to change and store. A stored subscription never changes, so reading it needs no
+     * lock. The copy shares its maps with this subscription, so an update replaces them and never edits them.
+     */
+    public StoredSubscription copy() {
+        StoredSubscription copy = new StoredSubscription();
+        copy.name = name;
+        copy.creationId = creationId;
+        copy.topic = topic;
+        copy.topicCreationId = topicCreationId;
+        copy.ackDeadlineSeconds = ackDeadlineSeconds;
+        copy.labels = labels;
+        copy.filter = filter;
+        copy.pushEndpoint = pushEndpoint;
+        copy.pushOidcServiceAccountEmail = pushOidcServiceAccountEmail;
+        copy.pushOidcAudience = pushOidcAudience;
+        copy.pushEndpointVersion = pushEndpointVersion;
+        copy.pushWrapper = pushWrapper;
+        copy.retainAckedMessages = retainAckedMessages;
+        copy.messageRetentionDuration = messageRetentionDuration;
+        copy.bigQueryConfig = bigQueryConfig;
+        copy.expirationPolicy = expirationPolicy;
+        copy.retryPolicy = retryPolicy;
+        copy.deadLetterTopic = deadLetterTopic;
+        copy.maxDeliveryAttempts = maxDeliveryAttempts;
+        copy.enableMessageOrdering = enableMessageOrdering;
+        copy.enableExactlyOnceDelivery = enableExactlyOnceDelivery;
+        copy.detached = detached;
+        return copy;
     }
 
     public String getCreationId() { return creationId; }
@@ -79,6 +111,9 @@ public class StoredSubscription {
 
     public String getPushEndpointVersion() { return pushEndpointVersion; }
     public void setPushEndpointVersion(String version) { this.pushEndpointVersion = version; }
+
+    public Map<String, Object> getPushWrapper() { return pushWrapper; }
+    public void setPushWrapper(Map<String, Object> pushWrapper) { this.pushWrapper = pushWrapper; }
 
     public boolean isRetainAckedMessages() { return retainAckedMessages; }
     public void setRetainAckedMessages(boolean retainAckedMessages) { this.retainAckedMessages = retainAckedMessages; }

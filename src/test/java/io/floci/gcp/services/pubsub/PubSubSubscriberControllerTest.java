@@ -31,6 +31,7 @@ import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
+import com.google.pubsub.v1.UpdateSnapshotRequest;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.core.common.GcpException;
@@ -2020,6 +2021,59 @@ class PubSubSubscriberControllerTest {
         assertNull(stored.getLabels());
     }
 
+    // The order of the checks is that of real Pub/Sub, which reads the version first on an update only.
+    @Test
+    void pushEndpointThatIsNotAUrlIsRefusedAndChangesNothing() {
+        String refused = "Invalid push endpoint given (endpoint=abc). Refer to"
+                + " https://cloud.google.com/pubsub/subscriber#create for more information.";
+        String refusedVersion = "Invalid push endpoint version given in push config (version=v9).";
+        PushConfig abc = PushConfig.newBuilder().setPushEndpoint("abc").build();
+        PushConfig abcWithVersion = abc.toBuilder().putAttributes(VERSION, "v9").build();
+        Subscription create = Subscription.newBuilder().setName(ATTRIBUTES_SUB)
+                .setTopic("projects/p1/topics/topic1").setPushConfig(abcWithVersion).setAckDeadlineSeconds(700).build();
+        RecordingObserver<Subscription> missingTopic = new RecordingObserver<>();
+        controller.createSubscription(create, missingTopic);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missingTopic.error.get()).getCode());
+        service.createTopic("projects/p1/topics/topic1");
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(create, created);
+        assertRefused(created, refused);
+        assertThrows(GcpException.class, () -> service.getSubscription(ATTRIBUTES_SUB));
+
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        for (String path : List.of("push_config", "push_config.push_endpoint")) {
+            assertRefused(updateAttributesSub(Subscription.newBuilder().setPushConfig(abc).putLabels("a", "x"),
+                    "labels", path), refused);
+        }
+        assertRefused(updateAttributesSub(Subscription.newBuilder().setPushConfig(abcWithVersion), "push_config"),
+                refusedVersion);
+        assertRefused(modifyAttributesSub(abc), refused);
+        assertRefused(modifyAttributesSub(abcWithVersion), refusedVersion);
+        StoredSubscription stored = service.getSubscription(ATTRIBUTES_SUB);
+        assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
+        assertNull(stored.getLabels());
+    }
+
+    @Test
+    void pushEndpointThatTheMaskDoesNotNameIsNotChecked() {
+        service.createTopic("projects/p1/topics/topic1");
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        // An earlier release stored any text.
+        service.getSubscription(ATTRIBUTES_SUB).setPushEndpoint("abc");
+
+        updatedPushAttributes(withPushAttribute(VERSION, "v1beta1"), "push_config.attributes");
+
+        assertEquals("v1beta1", service.getSubscription(ATTRIBUTES_SUB).getPushEndpointVersion());
+        assertEquals("abc", service.getSubscription(ATTRIBUTES_SUB).getPushEndpoint());
+    }
+
+    private RecordingObserver<Empty> modifyAttributesSub(PushConfig pushConfig) {
+        RecordingObserver<Empty> observer = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription(ATTRIBUTES_SUB).setPushConfig(pushConfig).build(), observer);
+        return observer;
+    }
+
     @Test
     void pushSubscriptionStoredWithoutAnEndpointVersionIsServedWithV1() {
         service.createTopic("projects/p1/topics/topic1");
@@ -2117,6 +2171,54 @@ class PubSubSubscriberControllerTest {
         assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
     }
 
+    @Test
+    void pushWrapperIsStoredReturnedAndChangedByItsMasksOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        PushConfig unwrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                .setNoWrapper(PushConfig.NoWrapper.newBuilder().setWriteMetadata(true)).build();
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").setPushConfig(unwrapped).build(), created);
+        assertNull(created.error.get());
+        assertEquals(unwrapped.getNoWrapper(), created.values.get(0).getPushConfig().getNoWrapper());
+        assertEquals(unwrapped, servedPushConfig());
+
+        assertNull(updatePushConfig(controller, PushConfig.newBuilder(), "push_config.no_wrapper.write_metadata")
+                .error.get());
+        assertEquals(unwrapped.toBuilder().setNoWrapper(PushConfig.NoWrapper.getDefaultInstance()).build(),
+                servedPushConfig());
+
+        assertInvalidArgument("Cannot set push wrapper without an existing push endpoint or setting a push endpoint.",
+                updatePushConfig(controller, PushConfig.newBuilder(), "push_config.push_endpoint"));
+        assertEquals("http://127.0.0.1:1/hook", servedPushConfig().getPushEndpoint());
+
+        assertNull(updatePushConfig(controller, PushConfig.newBuilder()
+                .setPubsubWrapper(PushConfig.PubsubWrapper.getDefaultInstance()), "push_config.pubsub_wrapper")
+                .error.get());
+        assertTrue(servedPushConfig().hasPubsubWrapper());
+
+        RecordingObserver<Empty> refused = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(unwrapped.toBuilder().clearPushEndpoint()).build(), refused);
+        assertInvalidArgument("Cannot set push wrapper without an existing push endpoint or setting a push endpoint.",
+                refused);
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").setPushConfig(unwrapped).build(),
+                new RecordingObserver<>());
+        assertEquals(unwrapped, servedPushConfig());
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").build(), new RecordingObserver<>());
+        assertEquals(PushConfig.WrapperCase.WRAPPER_NOT_SET, servedPushConfig().getWrapperCase());
+    }
+
+    private PushConfig servedPushConfig() {
+        RecordingObserver<Subscription> got = new RecordingObserver<>();
+        controller.getSubscription(GetSubscriptionRequest.newBuilder()
+                .setSubscription("projects/p1/subscriptions/sub1").build(), got);
+        return got.values.get(0).getPushConfig();
+    }
+
     private static void assertInvalidArgument(String description, RecordingObserver<?> observer) {
         assertInvalidArgument(observer);
         assertEquals(description, Status.fromThrowable(observer.error.get()).getDescription());
@@ -2127,17 +2229,114 @@ class PubSubSubscriberControllerTest {
                 ((StatusRuntimeException) observer.error.get()).getStatus().getCode());
     }
 
-    @Test
-    void createSubscriptionOverGrpcRejectsAnOidcTokenWithoutAServiceAccountEmail() {
-        PubSubSubscriberController oidc = controllerWithOidcPush();
+    private static final String NO_ENDPOINT_FOR_TOKEN =
+            "You have passed an invalid argument to the service (argument=PushConfig::push_endpoint).";
+    private static final String NO_ACCOUNT_FOR_TOKEN = "Request contains an invalid argument.";
 
-        for (String email : List.of("", "  ")) {
+    @Test
+    void createSubscriptionOverGrpcRejectsAnOidcTokenWithoutAServiceAccountOrAnEndpoint() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        PushConfig.OidcToken.Builder audienceOnly = PushConfig.OidcToken.newBuilder().setAudience("https://aud.test");
+        Map<Subscription, String> refused = Map.of(
+                oidcSubscription(audienceOnly), NO_ACCOUNT_FOR_TOKEN,
+                // Checked before the ack deadline and the endpoint version, as in real Pub/Sub.
+                oidcSubscription(audienceOnly).toBuilder().setAckDeadlineSeconds(700).build(), NO_ACCOUNT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                        .setOidcToken(audienceOnly).putAttributes(VERSION, "v9")), NO_ACCOUNT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setPushEndpoint("abc").setOidcToken(audienceOnly)),
+                "Invalid push endpoint given (endpoint=abc). Refer to"
+                        + " https://cloud.google.com/pubsub/subscriber#create for more information.",
+                oidcSubscription(PushConfig.OidcToken.newBuilder().setServiceAccountEmail("  ")),
+                "You have passed an invalid argument to the service"
+                        + " (argument=PushConfig::oidc_token::service_account_email).",
+                withPushConfig(PushConfig.newBuilder().setOidcToken(audienceOnly)), NO_ENDPOINT_FOR_TOKEN,
+                withPushConfig(PushConfig.newBuilder().setOidcToken(PushConfig.OidcToken.newBuilder()
+                        .setServiceAccountEmail("sa@p.iam.gserviceaccount.com"))), NO_ENDPOINT_FOR_TOKEN);
+
+        refused.forEach((subscription, message) -> {
             RecordingObserver<Subscription> created = new RecordingObserver<>();
-            oidc.createSubscription(oidcSubscription(PushConfig.OidcToken.newBuilder()
-                    .setServiceAccountEmail(email).setAudience("https://aud.test")), created);
-            assertInvalidArgument(created);
-        }
+            oidc.createSubscription(subscription, created);
+            assertRefused(created, message);
+        });
         assertThrows(GcpException.class, () -> service.getSubscription("projects/p1/subscriptions/sub1"));
+    }
+
+    private static Subscription withPushConfig(PushConfig.Builder pushConfig) {
+        return Subscription.newBuilder().setName("projects/p1/subscriptions/sub1")
+                .setTopic("projects/p1/topics/topic1").setPushConfig(pushConfig).build();
+    }
+
+    @Test
+    void emptyOidcTokenCountsAsNoToken() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        PushConfig.OidcToken empty = PushConfig.OidcToken.getDefaultInstance();
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        oidc.createSubscription(oidcSubscription(empty.toBuilder()), created);
+        assertFalse(created.values.get(0).getPushConfig().hasOidcToken());
+
+        for (String path : List.of("push_config.oidc_token", "push_config.oidc_token.service_account_email",
+                "push_config.oidc_token.audience")) {
+            assertNull(updatePushConfig(oidc, PushConfig.newBuilder().setOidcToken(empty), path).error.get(), path);
+        }
+        // Without an endpoint too.
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(PushConfig.newBuilder().setOidcToken(empty)).build(), modified);
+        assertNull(modified.error.get());
+        assertFalse(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+    }
+
+    @Test
+    void oidcTokenIsRefusedWhenAnUpdateLeavesItWithoutAnEndpointOrAnAccount() {
+        PubSubSubscriberController oidc = controllerWithOidcPush();
+        oidc.createSubscription(withPushConfig(PushConfig.newBuilder()), new RecordingObserver<>());
+        PushConfig.OidcToken token = PushConfig.OidcToken.newBuilder()
+                .setServiceAccountEmail("sa@p.iam.gserviceaccount.com").build();
+        for (String path : List.of("push_config", "push_config.oidc_token",
+                "push_config.oidc_token.service_account_email")) {
+            assertRefused(updatePushConfig(oidc, PushConfig.newBuilder().setOidcToken(token), path),
+                    NO_ENDPOINT_FOR_TOKEN);
+        }
+        RecordingObserver<Empty> modified = new RecordingObserver<>();
+        oidc.modifyPushConfig(ModifyPushConfigRequest.newBuilder().setSubscription("projects/p1/subscriptions/sub1")
+                .setPushConfig(PushConfig.newBuilder().setOidcToken(token)).build(), modified);
+        assertRefused(modified, NO_ENDPOINT_FOR_TOKEN);
+
+        PushConfig.Builder push = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook");
+        assertNull(updatePushConfig(oidc, push, "push_config").error.get());
+        push.setOidcToken(PushConfig.OidcToken.newBuilder().setAudience("https://aud.test"));
+        for (String path : List.of("push_config", "push_config.oidc_token", "push_config.oidc_token.audience")) {
+            assertRefused(updatePushConfig(oidc, push, path), NO_ACCOUNT_FOR_TOKEN);
+        }
+        // The version comes first on an update.
+        assertRefused(updatePushConfig(oidc, push.putAttributes(VERSION, "v9"), "push_config"),
+                "Invalid push endpoint version given in push config (version=v9).");
+        assertNull(service.getSubscription("projects/p1/subscriptions/sub1").getPushOidcAudience());
+    }
+
+    @Test
+    void removingOnlyThePushEndpointIsRefusedWhileAnOidcTokenIsLeft() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+
+        assertRefused(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint"),
+                NO_ENDPOINT_FOR_TOKEN);
+        assertTrue(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+
+        assertNull(updatePushConfig(oidc, PushConfig.newBuilder(), "push_config.push_endpoint",
+                "push_config.oidc_token").error.get());
+        assertFalse(service.getSubscription("projects/p1/subscriptions/sub1").hasPushEndpoint());
+    }
+
+    @Test
+    void storedOidcTokenWithoutAnEndpointDoesNotBlockAnUpdateThatDoesNotNameIt() {
+        PubSubSubscriberController oidc = controllerWithOidcSubscription();
+        // An earlier release stored a token without an endpoint.
+        service.getSubscription("projects/p1/subscriptions/sub1").setPushEndpoint(null);
+
+        for (String path : List.of("push_config.attributes", "push_config.push_endpoint")) {
+            assertNull(updatePushConfig(oidc, PushConfig.newBuilder().putAttributes(VERSION, "v1beta1"), path)
+                    .error.get(), path);
+        }
     }
 
     @Test
@@ -2588,7 +2787,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(createOnce(ackDeadline(5).setDeadLetterPolicy(deadLetterPolicy(DEAD_LETTER_TOPIC, 3))),
                 tooFewAttempts(3));
         assertNotFound(createOnce(ackDeadline(700).setTopic("projects/p1/topics/none")),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // After the retry policy and the check of exactly-once delivery.
         assertRefused(createOnce(ackDeadline(5).setRetryPolicy(backoffOfSevenHundredSeconds())),
                 BACKOFF_OUT_OF_BOUNDS);
@@ -2726,6 +2925,30 @@ class PubSubSubscriberControllerTest {
     }
 
     @Test
+    void maskOfOneBackoffKeepsTheOtherOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        createOnce(Subscription.newBuilder().setRetryPolicy(retryPolicy(20, 100)));
+        Subscription.Builder change = Subscription.newBuilder().setRetryPolicy(retryPolicy(30, 200));
+
+        assertNull(updateOnce(change, "retry_policy.minimum_backoff").error.get());
+        assertEquals(retryPolicy(30, 100), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(Subscription.newBuilder(), "retry_policy.maximum_backoff").error.get());
+        assertEquals(retryPolicy(30, 600), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(change, "retry_policy").error.get());
+        assertEquals(retryPolicy(30, 200), served(ONCE_SUB).getRetryPolicy());
+
+        assertNull(updateOnce(Subscription.newBuilder(), "retry_policy").error.get());
+        assertFalse(served(ONCE_SUB).hasRetryPolicy());
+    }
+
+    private static RetryPolicy retryPolicy(int minimumSeconds, int maximumSeconds) {
+        return RetryPolicy.newBuilder().setMinimumBackoff(Durations.fromSeconds(minimumSeconds))
+                .setMaximumBackoff(Durations.fromSeconds(maximumSeconds)).build();
+    }
+
+    @Test
     void updateMaskIsReadAsProtoFieldPathsAndCheckedBeforeTheValuesOverGrpc() {
         service.createTopic("projects/p1/topics/topic1");
         createOnce(Subscription.newBuilder());
@@ -2741,6 +2964,38 @@ class PubSubSubscriberControllerTest {
                 + " non-empty paths list.", updateOnce(change));
         assertEquals(10, served(ONCE_SUB).getAckDeadlineSeconds());
         assertEquals(0, served(ONCE_SUB).getLabelsCount());
+    }
+
+    @Test
+    void snapshotUpdateChangesOnlyTheLabelsOverGrpc() {
+        service.createTopic("projects/p1/topics/topic1");
+        createOnce(Subscription.newBuilder());
+        String name = "projects/p1/snapshots/kept";
+        String expireTime = service.createSnapshot(name, ONCE_SUB, null).getExpireTime();
+        String invalid = "Invalid update_mask provided in the UpdateSnapshotRequest: ";
+
+        assertInvalidArgument("The update_mask in the UpdateSnapshotRequest must be set, and must contain a non-empty"
+                + " paths list.", updateSnapshot(name));
+        assertInvalidArgument(invalid + "the 'expire_time' field in the Snapshot is not mutable.",
+                updateSnapshot(name, "labels", "expire_time"));
+        assertInvalidArgument(invalid + "'expireTime' is not a known Snapshot field. Note that field paths must be of"
+                + " the form 'push_config' rather than 'pushConfig'.", updateSnapshot(name, "labels", "expireTime"));
+        // Pub/Sub accepts a path below the field and stores nothing for it.
+        assertNull(updateSnapshot(name, "expire_time.seconds").error.get());
+        assertNull(service.getSnapshot(name).getLabels());
+
+        assertNull(updateSnapshot(name, "labels").error.get());
+        assertEquals(Map.of("team", "a"), service.getSnapshot(name).getLabels());
+        assertEquals(expireTime, service.getSnapshot(name).getExpireTime());
+    }
+
+    private RecordingObserver<Snapshot> updateSnapshot(String name, String... paths) {
+        RecordingObserver<Snapshot> updated = new RecordingObserver<>();
+        controller.updateSnapshot(UpdateSnapshotRequest.newBuilder()
+                .setSnapshot(Snapshot.newBuilder().setName(name).putLabels("team", "a")
+                        .setExpireTime(Timestamp.newBuilder().setSeconds(4_000_000_000L)))
+                .setUpdateMask(FieldMask.newBuilder().addAllPaths(List.of(paths))).build(), updated);
+        return updated;
     }
 
     @Test
@@ -2792,7 +3047,7 @@ class PubSubSubscriberControllerTest {
         RecordingObserver<Snapshot> missing = new RecordingObserver<>();
         controller.createSnapshot(CreateSnapshotRequest.newBuilder()
                 .setSubscription("projects/p1/subscriptions/none").build(), missing);
-        assertNotFound(missing, "Subscription not found: projects/p1/subscriptions/none");
+        assertNotFound(missing, "Resource not found (resource=none).");
     }
 
     @Test
@@ -2919,13 +3174,13 @@ class PubSubSubscriberControllerTest {
         assertRefused(createOnce(deadLettering("bad", 3)), badDeadLetterTopic("bad"));
         assertRefused(createOnce(deadLettering("projects/p1/topics/none", 3)), tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // Before the filter, the OIDC account and the lookup of the topic.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setTopic("projects/p1/topics/none")
                 .setFilter("bogus ::").setPushConfig(pushed().setOidcToken(PushConfig.OidcToken.getDefaultInstance()))),
                 tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5).setTopic("projects/p1/topics/gone")),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // After the retry policy and the check of exactly-once delivery.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3).setRetryPolicy(backoffOfSevenHundredSeconds())),
                 BACKOFF_OUT_OF_BOUNDS);
@@ -2938,7 +3193,7 @@ class PubSubSubscriberControllerTest {
         // Before the lookup of the name.
         assertRefused(createOnce(deadLettering(DEAD_LETTER_TOPIC, 3)), tooFewAttempts(3));
         assertNotFound(createOnce(deadLettering("projects/p1/topics/none", 5)),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
     }
 
     @Test
@@ -2966,7 +3221,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(updateOnce(deadLettering("projects/p1/topics/none", 3), "dead_letter_policy"),
                 tooFewAttempts(3));
         assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 5), "dead_letter_policy"),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         // The attempts alone leave a policy without a topic.
         assertRefused(updateOnce(deadLettering("", 7), ATTEMPTS_PATH), badDeadLetterTopic(""));
         assertRefused(updateOnce(deadLettering(DEAD_LETTER_TOPIC, 7), "dead_letter_policy.bogus"),
@@ -3024,7 +3279,7 @@ class PubSubSubscriberControllerTest {
         assertRefused(updateOnce(Subscription.newBuilder(), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic(""));
         assertRefused(updateOnce(deadLettering("bad", 50), DEAD_LETTER_TOPIC_PATH), badDeadLetterTopic("bad"));
         assertNotFound(updateOnce(deadLettering("projects/p1/topics/none", 50), DEAD_LETTER_TOPIC_PATH),
-                "Topic not found: projects/p1/topics/none");
+                "Resource not found (resource=none).");
         updated = updateOnce(deadLettering("projects/p1/topics/other", 50), DEAD_LETTER_TOPIC_PATH).values.get(0);
         assertEquals(deadLetterPolicy("projects/p1/topics/other", 9).build(), updated.getDeadLetterPolicy());
 

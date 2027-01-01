@@ -72,6 +72,20 @@ class GcsXmlMultipartIntegrationTest {
         assertNull(metadata.get("md5Hash"));
     }
 
+    @Test void repeatedMetadataHeadersAreJoined() {
+        String bucket = bucket();
+        String path = "/" + bucket + "/metadata";
+        String id = given().header("x-goog-meta-color", "red", "blue").post(path + "?uploads").then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String etag = given().body("x").put(path + "?uploadId=" + id + "&partNumber=1").header("ETag");
+        given().contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag + "</ETag></Part></CompleteMultipartUpload>")
+                .post(path + "?uploadId=" + id).then().statusCode(200);
+        assertEquals("red,blue", given().get(path).then().statusCode(200).extract().header("x-goog-meta-color"));
+        given().header("x-goog-meta-color", "red", "blue").body("x").put(path).then().statusCode(200);
+        assertEquals("red,blue", given().get(path).then().statusCode(200).extract().header("x-goog-meta-color"));
+    }
+
     @Test void completionAnswersWithTheGcsHeadersAndLocation() {
         String bucket = bucket(), path = "/" + bucket + "/sp%20ace%2Bplus.bin";
         String id = given().urlEncodingEnabled(false).post(path + "?uploads").then().statusCode(200)

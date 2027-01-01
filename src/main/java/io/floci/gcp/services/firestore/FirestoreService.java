@@ -163,7 +163,7 @@ public class FirestoreService {
     public WriteCommitResult applyWrite(Write request, Instant commitTime) {
         Write write = canonical(request);
         synchronized (writeLock) {
-            validateFieldPaths(write);
+            validateWrite(write);
             checkPrecondition(write);
             WriteCommitResult result = applyWriteUnchecked(write, commitTime);
             publishToListeners(List.of(write));
@@ -180,7 +180,7 @@ public class FirestoreService {
         synchronized (writeLock) {
             validateTransaction(transactionId);
             for (Write write : writes) {
-                validateFieldPaths(write);
+                validateWrite(write);
                 checkPrecondition(write);
             }
             List<WriteCommitResult> results = new ArrayList<>(writes.size());
@@ -219,10 +219,26 @@ public class FirestoreService {
         return builder.build();
     }
 
-    private static void validateFieldPaths(Write write) {
+    private static void validateWrite(Write write) {
         write.getUpdateMask().getFieldPathsList().forEach(FirestoreService::splitFieldPath);
-        write.getUpdateTransformsList().forEach(t -> splitFieldPath(t.getFieldPath()));
-        write.getTransform().getFieldTransformsList().forEach(t -> splitFieldPath(t.getFieldPath()));
+        write.getUpdateTransformsList().forEach(FirestoreService::validateTransform);
+        write.getTransform().getFieldTransformsList().forEach(FirestoreService::validateTransform);
+    }
+
+    private static void validateTransform(DocumentTransform.FieldTransform transform) {
+        splitFieldPath(transform.getFieldPath());
+        switch (transform.getTransformTypeCase()) {
+            case INCREMENT -> requireNumber("increment", transform.getIncrement());
+            case MAXIMUM -> requireNumber("maximum", transform.getMaximum());
+            case MINIMUM -> requireNumber("minimum", transform.getMinimum());
+            default -> {}
+        }
+    }
+
+    private static void requireNumber(String transform, Value operand) {
+        if (!operand.hasIntegerValue() && !operand.hasDoubleValue()) {
+            throw GcpException.invalidArgument("The " + transform + " transform requires an integer or a double value");
+        }
     }
 
     private void checkPrecondition(Write write) {
@@ -368,23 +384,14 @@ public class FirestoreService {
             ts.setStringValue(StoredValue.toInstant(now).toString());
             putAtPath(fields, path, ts);
         } else if (transform.hasIncrement()) {
-            Value inc = transform.getIncrement();
-            StoredValue current = getAtPath(fields, path);
-            if (inc.getValueTypeCase() == Value.ValueTypeCase.INTEGER_VALUE) {
-                long base = (current != null && "integer".equals(current.getType()) && current.getIntegerValue() != null)
-                        ? current.getIntegerValue() : 0L;
-                StoredValue result = new StoredValue();
-                result.setType("integer");
-                result.setIntegerValue(base + inc.getIntegerValue());
-                putAtPath(fields, path, result);
-            } else if (inc.getValueTypeCase() == Value.ValueTypeCase.DOUBLE_VALUE) {
-                double base = (current != null && current.getDoubleValue() != null)
-                        ? current.getDoubleValue() : 0.0;
-                StoredValue result = new StoredValue();
-                result.setType("double");
-                result.setDoubleValue(base + inc.getDoubleValue());
-                putAtPath(fields, path, result);
-            }
+            StoredValue operand = StoredValue.fromProto(transform.getIncrement());
+            putAtPath(fields, path, increment(getAtPath(fields, path), operand));
+        } else if (transform.hasMaximum()) {
+            StoredValue operand = StoredValue.fromProto(transform.getMaximum());
+            putAtPath(fields, path, maximumOrMinimum(getAtPath(fields, path), operand, 1));
+        } else if (transform.hasMinimum()) {
+            StoredValue operand = StoredValue.fromProto(transform.getMinimum());
+            putAtPath(fields, path, maximumOrMinimum(getAtPath(fields, path), operand, -1));
         } else if (transform.hasAppendMissingElements()) {
             StoredValue arr = getAtPath(fields, path);
             List<StoredValue> existing = (arr != null && "array".equals(arr.getType()) && arr.getArrayValue() != null)
@@ -413,6 +420,63 @@ public class FirestoreService {
                 putAtPath(fields, path, result);
             }
         }
+    }
+
+    /**
+     * Adds as {@code FieldTransform.increment} in google/firestore/v1/write.proto describes: a field
+     * that is not a number takes the operand, one double makes the sum a double, and an integer
+     * overflow stops at the largest or smallest integer.
+     */
+    private static StoredValue increment(StoredValue current, StoredValue operand) {
+        if (!isNumber(current)) {
+            return operand;
+        }
+        StoredValue result = new StoredValue();
+        if (isInteger(current) && isInteger(operand)) {
+            result.setType("integer");
+            result.setIntegerValue(saturatedSum(current.getIntegerValue(), operand.getIntegerValue()));
+        } else {
+            result.setType("double");
+            result.setDoubleValue(toDouble(current) + toDouble(operand));
+        }
+        return result;
+    }
+
+    /**
+     * The larger ({@code sign} 1) or smaller ({@code sign} -1) of the two numbers with its own type,
+     * as {@code FieldTransform.maximum} and {@code minimum} in google/firestore/v1/write.proto
+     * describe: equal numbers keep the stored value, and NaN wins over every number both ways.
+     */
+    private static StoredValue maximumOrMinimum(StoredValue current, StoredValue operand, int sign) {
+        if (!isNumber(current) || FirestoreValueOrder.isNaN(operand)) {
+            return operand;
+        }
+        if (FirestoreValueOrder.isNaN(current)) {
+            return current;
+        }
+        return FirestoreValueOrder.compare(operand, current) * sign > 0 ? operand : current;
+    }
+
+    private static long saturatedSum(long left, long right) {
+        try {
+            return Math.addExact(left, right);
+        } catch (ArithmeticException e) {
+            return left > 0 ? Long.MAX_VALUE : Long.MIN_VALUE;
+        }
+    }
+
+    private static boolean isInteger(StoredValue value) {
+        return value != null && "integer".equals(value.getType()) && value.getIntegerValue() != null;
+    }
+
+    /** Only integers and doubles are numbers to a transform or an aggregation; null is not. */
+    private static boolean isNumber(StoredValue value) {
+        return isInteger(value)
+                || value != null && "double".equals(value.getType()) && value.getDoubleValue() != null;
+    }
+
+    private static double toDouble(StoredValue number) {
+        return isInteger(number) ? number.getIntegerValue() : number.getDoubleValue();
     }
 
     // ── Reads ──────────────────────────────────────────────────────────────────
@@ -787,8 +851,7 @@ public class FirestoreService {
     private List<StoredValue> numericValues(List<StoredDocument> docs, String path) {
         return docs.stream()
                 .map(doc -> resolveFieldPath(doc, path))
-                .filter(v -> v != null && ("integer".equals(v.getType()) && v.getIntegerValue() != null
-                        || "double".equals(v.getType()) && v.getDoubleValue() != null))
+                .filter(FirestoreService::isNumber)
                 .toList();
     }
 
@@ -1035,7 +1098,7 @@ public class FirestoreService {
 
         return switch (ff.getOp()) {
             case EQUAL -> stored != null && stored.matchesEqual(filterValue);
-            case NOT_EQUAL -> stored == null || !stored.matchesEqual(filterValue);
+            case NOT_EQUAL -> hasValue(stored) && !stored.matchesEqual(filterValue);
             case LESS_THAN -> filterComparison.isPresent() && filterComparison.getAsInt() < 0;
             case LESS_THAN_OR_EQUAL -> filterComparison.isPresent() && filterComparison.getAsInt() <= 0;
             case GREATER_THAN -> filterComparison.isPresent() && filterComparison.getAsInt() > 0;
@@ -1046,9 +1109,9 @@ public class FirestoreService {
             case IN -> filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
                         .anyMatch(v -> stored != null && stored.matchesEqual(v));
-            case NOT_IN -> stored == null || (filterValue.hasArrayValue()
+            case NOT_IN -> hasValue(stored) && filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
-                        .noneMatch(v -> stored.matchesEqual(v)));
+                        .noneMatch(v -> v.hasNullValue() || stored.matchesEqual(v));
             case ARRAY_CONTAINS_ANY -> stored != null && "array".equals(stored.getType())
                     && stored.getArrayValue() != null && filterValue.hasArrayValue()
                     && filterValue.getArrayValue().getValuesList().stream()
@@ -1106,16 +1169,24 @@ public class FirestoreService {
         }
     }
 
+    /**
+     * Whether the field exists and is not null. A field that fails this matches none of {@code !=},
+     * {@code not-in}, {@code IS_NOT_NULL} and {@code IS_NOT_NAN}, see
+     * <a href="https://firebase.google.com/docs/firestore/query-data/queries">Firestore queries</a>.
+     */
+    private static boolean hasValue(StoredValue stored) {
+        return stored != null && !FirestoreValueOrder.isNull(stored);
+    }
+
     private boolean matchesUnaryFilter(StoredDocument doc, StructuredQuery.UnaryFilter uf) {
         String path = uf.getField().getFieldPath();
         StoredValue stored = resolveFieldPath(doc, path);
         return switch (uf.getOp()) {
             case IS_NULL -> stored != null && "null".equals(stored.getType());
-            case IS_NOT_NULL -> stored != null && !"null".equals(stored.getType());
+            case IS_NOT_NULL -> hasValue(stored);
             case IS_NAN -> stored != null && "double".equals(stored.getType())
                     && stored.getDoubleValue() != null && Double.isNaN(stored.getDoubleValue());
-            case IS_NOT_NAN -> stored == null || !"double".equals(stored.getType())
-                    || stored.getDoubleValue() == null || !Double.isNaN(stored.getDoubleValue());
+            case IS_NOT_NAN -> hasValue(stored) && !FirestoreValueOrder.isNaN(stored);
             default -> true;
         };
     }

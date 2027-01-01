@@ -137,30 +137,35 @@ public class ContainerLifecycleManager {
     }
 
     public ContainerInfo startCreated(String containerId, ContainerSpec spec) {
+        // Before the start, so the entrypoint can already reach the network and its DNS server.
+        if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
+            connectToNetwork(containerId, spec.networkMode());
+        }
+
         dockerApi("start container " + containerId, () -> {
             dockerClient().startContainerCmd(containerId).exec();
             return null;
         });
         LOG.infov("Started container {0}", containerId);
 
-        if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
-            try {
-                dockerApi("connect container " + containerId + " to network " + spec.networkMode(), () -> {
-                    dockerClient().connectToNetworkCmd()
-                            .withContainerId(containerId)
-                            .withNetworkId(spec.networkMode())
-                            .exec();
-                    return null;
-                });
-                LOG.debugv("Connected container {0} to network {1}", containerId, spec.networkMode());
-            } catch (Exception e) {
-                LOG.warnv("Could not connect container {0} to network {1}: {2}",
-                        containerId, spec.networkMode(), e.getMessage());
-            }
-        }
-
         Map<Integer, EndpointInfo> endpoints = resolveEndpoints(containerId, spec);
         return new ContainerInfo(containerId, endpoints);
+    }
+
+    /** Attaches a container to one more network. A failure is logged, and the container keeps those it has. */
+    public void connectToNetwork(String containerId, String network) {
+        try {
+            dockerApi("connect container " + containerId + " to network " + network, () -> {
+                dockerClient().connectToNetworkCmd()
+                        .withContainerId(containerId)
+                        .withNetworkId(network)
+                        .exec();
+                return null;
+            });
+            LOG.debugv("Connected container {0} to network {1}", containerId, network);
+        } catch (Exception e) {
+            LOG.warnv("Could not connect container {0} to network {1}: {2}", containerId, network, e.getMessage());
+        }
     }
 
     public void stopAndRemove(String containerId, Closeable logStream) {
@@ -208,6 +213,24 @@ public class ContainerLifecycleManager {
             LOG.debugv("Container {0} not found (already removed)", containerId);
         } catch (Exception e) {
             LOG.warnv("Error force-removing container {0}: {1}", containerId, e.getMessage());
+        }
+    }
+
+    /**
+     * Kills and removes the container, by ID or name, with the anonymous volumes its image declares, which
+     * {@link #forceRemove} leaves behind. A missing container is not an error.
+     */
+    public void removeWithVolumes(String containerIdOrName) {
+        try {
+            dockerApi("remove container " + containerIdOrName, () -> {
+                dockerClient().removeContainerCmd(containerIdOrName).withForce(true).withRemoveVolumes(true).exec();
+                return null;
+            });
+            LOG.debugv("Removed container {0} and its anonymous volumes", containerIdOrName);
+        } catch (NotFoundException e) {
+            LOG.debugv("Container {0} not found (already removed)", containerIdOrName);
+        } catch (Exception e) {
+            LOG.warnv("Error removing container {0}: {1}", containerIdOrName, e.getMessage());
         }
     }
 

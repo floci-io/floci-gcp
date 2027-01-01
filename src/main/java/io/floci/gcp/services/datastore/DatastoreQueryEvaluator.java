@@ -110,8 +110,12 @@ final class DatastoreQueryEvaluator {
                         ? value -> options.stream().anyMatch(value::matchesEqual)
                         : value -> options.stream().noneMatch(value::matchesEqual);
             }
-            // shortcut: matches every entity, upgrade once entities are stored with the parents of their key
-            case HAS_ANCESTOR -> value -> true;
+            case HAS_ANCESTOR -> {
+                if (!expected.hasKeyValue()) {
+                    throw GcpException.invalidArgument("HAS_ANCESTOR requires a key value");
+                }
+                yield value -> hasAncestor(value.toProto().getKeyValue(), expected.getKeyValue());
+            }
             case OPERATOR_UNSPECIFIED, UNRECOGNIZED ->
                     throw GcpException.invalidArgument("Unknown property filter operator");
         };
@@ -119,6 +123,12 @@ final class DatastoreQueryEvaluator {
 
     private static int compare(StoredProperty value, Value expected) {
         return DatastoreValueOrder.compare(value.toProto(), expected);
+    }
+
+    /** As in the Datastore API, a key counts as its own ancestor. */
+    private static boolean hasAncestor(Key key, Key ancestor) {
+        List<Key.PathElement> prefix = ancestor.getPathList();
+        return prefix.size() <= key.getPathCount() && prefix.equals(key.getPathList().subList(0, prefix.size()));
     }
 
     private static boolean isInequality(PropertyFilter filter) {

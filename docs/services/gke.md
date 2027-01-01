@@ -2,8 +2,9 @@
 
 floci-gcp emulates the Google Kubernetes Engine control plane (`container.googleapis.com`,
 ClusterManager v1) over REST JSON. Cluster lifecycle is backed by real
-[k3s](https://k3s.io/) containers (`rancher/k3s`) started through the host Docker daemon,
-or a lightweight mock mode.
+[k3s](https://k3s.io/) containers (`rancher/k3s`) started through the host Docker daemon:
+one server container per cluster, plus one agent container per node pool node when
+[node agents](#node-pools) are on, or a lightweight mock mode.
 
 ## Configuration
 
@@ -12,10 +13,11 @@ or a lightweight mock mode.
 | `FLOCI_GCP_SERVICES_GKE_ENABLED` | `true` | Enable/disable GKE |
 | `FLOCI_GCP_SERVICES_GKE_MOCK` | `false` | Mock mode: clusters return `RUNNING` immediately without starting a k3s container |
 | `FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE` | `rancher/k3s:v1.37.2-k3s1` | Image used for real clusters |
+| `FLOCI_GCP_SERVICES_GKE_NODE_AGENTS` | `false` | Run every node of a node pool as its own k3s agent container (see [Node Pools](#node-pools)) |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_BASE_PORT` | `6550` | Start of the host port range for k3s API servers |
 | `FLOCI_GCP_SERVICES_GKE_API_SERVER_MAX_PORT` | `6599` | End of the host port range |
 | `FLOCI_GCP_SERVICES_GKE_ENDPOINT_MODE` | `host` | How the cluster endpoint is advertised to `kubectl` (`host` for a reachable `host:port`) |
-| `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave spawned k3s containers running after floci-gcp shuts down |
+| `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave spawned k3s containers running after floci-gcp shuts down. With a storage mode other than `memory` they always keep running |
 | `FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK` | _(none)_ | Overrides `FLOCI_GCP_DOCKER_NETWORK` for GKE/k3s sidecars only |
 
 ## Routing: how clients reach GKE
@@ -115,6 +117,9 @@ gcloud container clusters get-credentials my-cluster --region=us-central1
 kubectl get nodes
 ```
 
+`kubectl get nodes` lists the k3s server, plus one node per node pool node when
+[node agents](#node-pools) are on.
+
 `get-credentials` writes a kubeconfig that authenticates with the GCP access token produced by
 the `gke-gcloud-auth-plugin`. k3s forwards any bearer token it does not recognise to floci-gcp's
 token-authentication webhook. Because floci-gcp does not validate credentials, the webhook accepts any
@@ -186,8 +191,8 @@ service account impersonation they
 ["always use the standard format"](https://docs.cloud.google.com/kubernetes-engine/security/about-agent-identity#limitations);
 only Agent Identity, which floci-gcp does not emulate, has a full format.
 
-The k3s node hides the addresses of its pods from floci-gcp, so floci-gcp reads the pod that opened a
-connection from the node's connection tracking table. A pod therefore cannot ask for the token of
+Each k3s node hides the addresses of its pods from floci-gcp, so floci-gcp reads the pod that opened
+a connection from that node's connection tracking table. A pod therefore cannot ask for the token of
 another one. The pod is looked up once per connection and its service account for every request, so a
 changed annotation counts from the next request on.
 
@@ -197,8 +202,9 @@ Limits:
   clusters, or directly on a Linux host. Behind Docker Desktop's proxy, requests get 404.
 - The pool is read when the cluster is created. Clusters that get one by an update have no metadata
   server, and `workloadMetadataConfig.mode` of the node pools is not read.
-- The redirect is set once, when the cluster becomes ready. If floci-gcp then gets another address, or the
-  k3s container is restarted, create the cluster again.
+- The redirect is set once per node, when the node starts (on the server, when the cluster becomes
+  ready). If floci-gcp then gets another address, or the k3s server container is restarted, create the
+  cluster again.
 - Pods on the host network (`hostNetwork: true`) are not served. On GKE they reach the Compute
   metadata server and get the node's service account.
 - The metadata name is added to the cluster's DNS through k3s's `coredns-custom` ConfigMap. A
@@ -223,11 +229,41 @@ and replaced with separately-managed pools — the standard
 `remove_default_node_pool = true` + standalone `google_container_node_pool` pattern used by
 Terraform, OpenTofu, and Pulumi all work end to end.
 
+In real (non-mock) mode a cluster is by default a single k3s container, so it has one node whatever
+its node pools ask for. Set `FLOCI_GCP_SERVICES_GKE_NODE_AGENTS=true` to run every node of a node
+pool as a k3s **agent container** joined to the cluster's server. A required `podAntiAffinity` on
+`kubernetes.io/hostname`, for example, then spreads pods across nodes as on GKE. The server is a
+node too, and runs pods.
+
+With node agents on:
+
+- A pool's `initialNodeCount` (default 3) is its number of nodes, whatever the cluster's location:
+  unlike GKE, a regional cluster does not multiply it by zones. `SetNodePoolSize` adds or removes
+  nodes.
+- Nodes are reconciled after every change and every 30 seconds, so one that fails to start or stops
+  is replaced. The cluster and pool report `RUNNING`, and their operations `DONE`, without waiting
+  for the nodes, which join some seconds later.
+- Nodes are named `gke-<cluster>-<pool>-<index>`, cut to 63 characters with a hash suffix. They have
+  the [`cloud.google.com/gke-nodepool` label](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-pools#deploy)
+  that workloads select a pool by, and the pool's `nodeConfig.labels` and `nodeConfig.taints`.
+- Agents run the server's image, so a cluster kept across an upgrade of floci-gcp stays on one
+  Kubernetes release.
+- Each node is a privileged container that runs a kubelet, so size pools to the Docker host. If
+  nodes fail with `too many open files`, raise the inotify limits
+  [as kind documents](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files).
+
+Turning the setting off again removes the agents and their nodes from clusters that are still
+running.
+
+Deleting a cluster, or resetting floci-gcp's state, removes its containers. Stopping floci-gcp
+removes them with `memory` storage, unless `FLOCI_GCP_SERVICES_GKE_KEEP_RUNNING_ON_SHUTDOWN=true`.
+With the other storage modes they keep running, as the clusters are still there after a restart.
+
 `config`, `autoscaling`, `management`, `upgradeSettings` and `placementPolicy` are stored
 verbatim from the create/update request and echoed back unchanged on every read — floci-gcp does
-not run real node VMs or enforce autoscaling/repair/upgrade behavior, so there is nothing to act
-on semantically. This keeps every field a real client sends round-tripping consistently for
-Terraform's plan/refresh diff, without hand-modeling the full `NodeConfig` proto surface.
+not enforce autoscaling/repair/upgrade behavior, so there is nothing to act on semantically.
+This keeps every field a real client sends round-tripping consistently for Terraform's
+plan/refresh diff, without hand-modeling the full `NodeConfig` proto surface.
 
 !!! warning "`node_count` drifts on every `terraform plan` unless you set `ignore_node_count_changes`"
     Real GKE's Terraform provider computes the live `node_count` value by querying **Compute
@@ -314,8 +350,8 @@ fingerprint/etag) rather than performing a real dual-certificate rotation window
 live client traffic to migrate off an old certificate in this emulator.
 `CompleteNodePoolUpgrade`/`RollbackNodePoolUpgrade` validate the node pool exists, then return
 `{}` and an Operation respectively; there is no real node-version upgrade in flight to complete or
-roll back, since node pools don't run real node VMs. `GetServerConfig` reports this emulator's
-single supported master/node version across all three release channels
+roll back, since every node runs the server's image. `GetServerConfig` reports
+this emulator's single supported master/node version across all three release channels
 (`RAPID`/`REGULAR`/`STABLE`) — there is no real multi-version fleet behind it.
 
 ## Limitations
@@ -323,8 +359,9 @@ single supported master/node version across all three release channels
 - Operations resolve synchronously (no real long-running operation lifecycle, no `CancelOperation`).
 - Node IAM is not modeled.
 - Real Autopilot node management and Compute Engine-backed node scaling (`node_count` read-back —
-  see the warning above) are out of scope; floci-gcp does not run real node VMs, so Autopilot mode
-  and Fleet registration round-trip as config but are not semantically enforced.
+  see the warning above) are out of scope; node pools run no Compute Engine VMs (with node
+  agents on they run k3s agent containers), so Autopilot mode and Fleet registration round-trip as config but are not
+  semantically enforced.
 - Cluster-level config blocks the emulator doesn't act on semantically (network policy
   enforcement, binary authorization, private cluster networking, etc.) are stored and echoed back
   verbatim rather than enforced — see the `config`/`autoscaling`/`management` note under Node

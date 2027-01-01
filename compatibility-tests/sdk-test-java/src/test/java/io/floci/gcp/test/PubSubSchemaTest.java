@@ -1,5 +1,6 @@
 package io.floci.gcp.test;
 
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.gax.core.NoCredentialsProvider;
@@ -12,6 +13,11 @@ import com.google.api.gax.rpc.NotFoundException;
 import com.google.api.services.pubsub.Pubsub;
 import com.google.cloud.pubsub.v1.SchemaServiceClient;
 import com.google.cloud.pubsub.v1.SchemaServiceSettings;
+import com.google.iam.v1.Binding;
+import com.google.iam.v1.GetIamPolicyRequest;
+import com.google.iam.v1.Policy;
+import com.google.iam.v1.SetIamPolicyRequest;
+import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.ByteString;
 import com.google.pubsub.v1.CommitSchemaRequest;
 import com.google.pubsub.v1.DeleteSchemaRevisionRequest;
@@ -189,6 +195,24 @@ class PubSubSchemaTest {
     }
 
     @Test
+    void schemaIdThatPubSubDoesNotAllowIsRefused() {
+        SchemaName bad = SchemaName.of(PROJECT_ID, TestFixtures.uniqueName("Google-schema"));
+        try {
+            assertThatThrownBy(() -> schemas.createSchema(ProjectName.of(PROJECT_ID), avro(STATE).build(),
+                    bad.getSchema()))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+            assertThatThrownBy(() -> schemas.getSchema(bad))
+                    .isInstanceOf(InvalidArgumentException.class).hasMessageContaining("Invalid resource name given");
+        } finally {
+            try {
+                schemas.deleteSchema(bad);
+            } catch (InvalidArgumentException expected) {
+                // Only there when the create was not refused.
+            }
+        }
+    }
+
+    @Test
     void schemaWrittenOverGrpcReadsBackOverRestAndTheOtherWay() throws IOException {
         Pubsub rest = new Pubsub.Builder(new NetHttpTransport(), GsonFactory.getDefaultInstance(), null)
                 .setRootUrl(TestFixtures.endpoint() + "/").setApplicationName("pubsub-schema-rest").build();
@@ -223,6 +247,53 @@ class PubSubSchemaTest {
         rest.projects().schemas().delete(name.toString()).execute();
 
         assertThatThrownBy(() -> schemas.getSchema(name)).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    void policyOfASchemaIsSetAndReadOverGrpcAndRest() throws IOException {
+        Pubsub rest = new Pubsub.Builder(new NetHttpTransport(), GsonFactory.getDefaultInstance(), null)
+                .setRootUrl(TestFixtures.endpoint() + "/").setApplicationName("pubsub-schema-policy").build();
+        SchemaName name = uniqueSchema("schema-policy");
+        String member = "serviceAccount:schema-reader@" + PROJECT_ID + ".iam.gserviceaccount.com";
+        GetIamPolicyRequest read = GetIamPolicyRequest.newBuilder().setResource(name.toString()).build();
+        schemas.createSchema(ProjectName.of(PROJECT_ID), avro(STATE).build(), name.getSchema());
+
+        Policy fresh = schemas.getIamPolicy(read);
+        assertThat(fresh.getBindingsList()).isEmpty();
+
+        Policy written = schemas.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource(name.toString())
+                .setPolicy(fresh.toBuilder().addBindings(Binding.newBuilder()
+                        .setRole("roles/pubsub.viewer").addMembers(member))).build());
+        assertThat(written.getBindings(0).getRole()).isEqualTo("roles/pubsub.viewer");
+
+        // The REST model types are qualified: they share their names with the imported gRPC ones.
+        com.google.api.services.pubsub.model.Policy overRest =
+                rest.projects().schemas().getIamPolicy(name.toString()).execute();
+        assertThat(overRest.getBindings()).singleElement().satisfies(binding -> {
+            assertThat(binding.getRole()).isEqualTo("roles/pubsub.viewer");
+            assertThat(binding.getMembers()).containsExactly(member);
+        });
+        overRest.getBindings().getFirst().setRole("roles/pubsub.editor");
+        rest.projects().schemas().setIamPolicy(name.toString(),
+                new com.google.api.services.pubsub.model.SetIamPolicyRequest().setPolicy(overRest)).execute();
+        assertThat(schemas.getIamPolicy(read).getBindings(0).getRole()).isEqualTo("roles/pubsub.editor");
+
+        // The etag the REST client sent is no longer the current one.
+        assertThatThrownBy(() -> rest.projects().schemas().setIamPolicy(name.toString(),
+                new com.google.api.services.pubsub.model.SetIamPolicyRequest().setPolicy(overRest)).execute())
+                .isInstanceOfSatisfying(GoogleJsonResponseException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(409));
+
+        List<String> asked = List.of("pubsub.schemas.get", "pubsub.schemas.commit");
+        assertThat(schemas.testIamPermissions(TestIamPermissionsRequest.newBuilder().setResource(name.toString())
+                .addAllPermissions(asked).build()).getPermissionsList()).containsExactlyElementsOf(asked);
+        assertThat(rest.projects().schemas().testIamPermissions(name.toString(),
+                new com.google.api.services.pubsub.model.TestIamPermissionsRequest().setPermissions(asked))
+                .execute().getPermissions()).containsExactlyElementsOf(asked);
+
+        schemas.deleteSchema(name);
+
+        assertThatThrownBy(() -> schemas.getIamPolicy(read)).isInstanceOf(NotFoundException.class);
     }
 
     private SchemaName uniqueSchema(String prefix) {

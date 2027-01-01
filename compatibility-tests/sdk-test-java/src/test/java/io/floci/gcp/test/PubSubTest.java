@@ -668,6 +668,10 @@ class PubSubTest {
                             .addPermissions("pubsub.topics.publish")
                             .build());
             assertThat(perms.getPermissionsList()).containsExactly("pubsub.topics.publish");
+            assertThatThrownBy(() -> topicAdminClient.testIamPermissions(TestIamPermissionsRequest.newBuilder()
+                    .setResource(topicName.toString()).addPermissions("pubsub.subscriptions.consume").build()))
+                    .isInstanceOf(InvalidArgumentException.class)
+                    .hasMessageContaining("Permission pubsub.subscriptions.consume is not valid for this resource.");
         } finally {
             try { subscriptionAdminClient.deleteSubscription(subName); } catch (Exception ignored) {}
             try { topicAdminClient.deleteTopic(topicName); } catch (Exception ignored) {}
@@ -682,12 +686,9 @@ class PubSubTest {
                 .setResource(missing.toString()).build()))
                 .isInstanceOf(NotFoundException.class);
 
-        TestIamPermissionsResponse perms = topicAdminClient.testIamPermissions(
-                TestIamPermissionsRequest.newBuilder()
-                        .setResource(missing.toString())
-                        .addPermissions("pubsub.topics.publish")
-                        .build());
-        assertThat(perms.getPermissionsList()).isEmpty();
+        assertThatThrownBy(() -> topicAdminClient.testIamPermissions(TestIamPermissionsRequest.newBuilder()
+                .setResource(missing.toString()).addPermissions("pubsub.topics.publish").build()))
+                .isInstanceOf(NotFoundException.class);
     }
 
     @Test
@@ -998,6 +999,25 @@ class PubSubTest {
             topicAdminClient.deleteTopic(topicName);
         } catch (Exception ignored) {
             // Same as above.
+        }
+    }
+
+    @Test
+    void pushConfigWithoutAWrapperRoundTripsAndIsCleared() {
+        ProjectTopicName topic = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("no-wrapper-topic"));
+        ProjectSubscriptionName sub = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("no-wrapper-sub"));
+        PushConfig unwrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook")
+                .setNoWrapper(PushConfig.NoWrapper.newBuilder().setWriteMetadata(true)).build();
+        try {
+            topicAdminClient.createTopic(topic);
+            subscriptionAdminClient.createSubscription(sub, topic, unwrapped, 10);
+            assertThat(subscriptionAdminClient.getSubscription(sub).getPushConfig()).isEqualTo(unwrapped);
+
+            PushConfig wrapped = PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook").build();
+            subscriptionAdminClient.modifyPushConfig(sub, wrapped);
+            assertThat(subscriptionAdminClient.getSubscription(sub).getPushConfig()).isEqualTo(wrapped);
+        } finally {
+            deleteQuietly(sub, topic);
         }
     }
 

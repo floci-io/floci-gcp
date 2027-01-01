@@ -6,7 +6,13 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.StreamObserver;
+import io.quarkus.arc.Arc;
+import io.quarkus.arc.ArcContainer;
+import io.quarkus.arc.InjectableContext;
+import io.quarkus.arc.ManagedContext;
+import io.smallrye.common.vertx.VertxContext;
 import io.vertx.core.Context;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import org.jboss.logging.Logger;
 
@@ -73,8 +79,8 @@ public abstract class GcpGrpcController {
         // The gRPC context carries what interceptors attached to the call, such as the caller's credential.
         // io.grpc.Context is qualified: io.vertx.core.Context is imported.
         Callable<T> work = io.grpc.Context.current().wrap(call);
-        Context context = Vertx.currentContext();
-        if (context == null) {
+        Worker worker = Worker.ofCurrentCall();
+        if (worker == null) {
             T response;
             try {
                 response = work.call();
@@ -86,14 +92,14 @@ public abstract class GcpGrpcController {
             observer.onCompleted();
             return;
         }
-        context.executeBlocking(work, false).onComplete(result -> {
+        worker.execute(work).onComplete(result -> worker.context().runOnContext(ignored -> {
             if (result.succeeded()) {
                 observer.onNext(result.result());
                 observer.onCompleted();
             } else {
                 grpcError(observer, result.cause());
             }
-        });
+        }));
     }
 
     /**
@@ -104,7 +110,43 @@ public abstract class GcpGrpcController {
      * thread runs the queue, still one task at a time: a task submitted from a running task runs after it.
      */
     public static Executor orderedBlocking() {
-        return new SerialBlocking(Vertx.currentContext(), io.grpc.Context.current());
+        return new SerialBlocking(Worker.ofCurrentCall(), io.grpc.Context.current());
+    }
+
+    /**
+     * Runs the blocking work of a call on worker threads, each time on a Vert.x context of its own. Quarkus keeps one
+     * gRPC context per Vert.x context, so on the call's own context the interceptors that still return on the event
+     * loop would replace the one the work sees. The request context of the call, which holds its project, goes along.
+     *
+     * @param context the Vert.x context of the call
+     * @param request the request context of the call; null when there is none
+     */
+    private record Worker(Context context, InjectableContext.ContextState request) {
+
+        /** Returns null off a Vert.x context. */
+        static Worker ofCurrentCall() {
+            Context context = Vertx.currentContext();
+            if (context == null) {
+                return null;
+            }
+            ArcContainer container = Arc.container();
+            return new Worker(context, container == null ? null : container.requestContext().getStateIfActive());
+        }
+
+        <T> Future<T> execute(Callable<T> work) {
+            return VertxContext.createNewDuplicatedContext(context).executeBlocking(() -> {
+                if (request == null) {
+                    return work.call();
+                }
+                ManagedContext requests = Arc.container().requestContext();
+                requests.activate(request);
+                try {
+                    return work.call();
+                } finally {
+                    requests.deactivate();
+                }
+            }, false);
+        }
     }
 
     /**
@@ -112,16 +154,16 @@ public abstract class GcpGrpcController {
      * there is none. The context's ordered queue would serialize every call served by the same event loop.
      */
     private static final class SerialBlocking implements Executor {
-        private final Context context;
+        private final Worker worker;
         private final io.grpc.Context call;
         private final Deque<Runnable> tasks = new ArrayDeque<>();
         private boolean draining;
         private long dispatched;
         private long started;
 
-        /** @param context the Vert.x context whose worker threads run the queue; null to run it inline */
-        SerialBlocking(Context context, io.grpc.Context call) {
-            this.context = context;
+        /** @param worker runs the queue; null to run it inline */
+        SerialBlocking(Worker worker, io.grpc.Context call) {
+            this.worker = worker;
             this.call = call;
         }
 
@@ -140,12 +182,12 @@ public abstract class GcpGrpcController {
         }
 
         private void dispatch(long run) {
-            if (context == null) {
+            if (worker == null) {
                 drain(run);
                 return;
             }
             try {
-                context.executeBlocking(() -> drain(run), false).onFailure(t -> failed(run, t));
+                worker.execute(() -> drain(run)).onFailure(t -> failed(run, t));
             } catch (RuntimeException e) {
                 failed(run, e);
             }

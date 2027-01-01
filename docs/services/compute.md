@@ -333,6 +333,11 @@ startup it starts the containers of `RUNNING` instances again, keeps those of
 touches containers that carry its own `io.floci.owner` label, so several
 emulators can share one Docker daemon.
 
+**DNS.** When floci-gcp runs in Docker, on a network of the instance container,
+the container uses its embedded DNS server. The address is set when the container
+is created. If floci-gcp gets another address after a restart, every lookup takes
+about 4 seconds until the instance is created again.
+
 ### Startup and shutdown scripts
 
 On every boot (insert, start and reset), the instance runs `startup-script` and

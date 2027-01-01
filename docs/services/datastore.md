@@ -166,6 +166,11 @@ Supported GQL syntax:
 
 ## Deviations from real Datastore
 
+- With persistence enabled, an entity with a parent key that was written by an
+  earlier version was stored without the parents. It still loads as a root entity,
+  so a lookup or `HAS_ANCESTOR` query with the full key does not find it. Writing it
+  again under the full key creates a new entry; the old root entry stays until it
+  is deleted.
 - With persistence enabled, a key property written by floci-gcp 0.11.0 or earlier
   was stored only as a flattened path, which cannot be rebuilt into a key. It reads
   back as `NULL` until the entity is written again, although equality filters still
@@ -173,9 +178,6 @@ Supported GQL syntax:
   that key was not stored.
 - `RunAggregationQuery` does not reject duplicate aliases, zero aggregations, or
   more than five.
-- Entities are stored without the parents of their key. A `HAS_ANCESTOR` filter
-  matches every entity of the kind, and `__key__` filters and orders give wrong
-  results for keys with parents.
 - Projections, `distinct_on` and cursors are ignored.
 - `Value.exclude_from_indexes` is stored and read back, but it does not change
   queries: a filter or sort on an excluded property still matches the entity,

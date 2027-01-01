@@ -2,6 +2,7 @@ package io.floci.gcp.test;
 
 import com.google.cloud.Timestamp;
 import com.google.cloud.firestore.Blob;
+import com.google.cloud.firestore.CollectionReference;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.FieldValue;
@@ -20,6 +21,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -315,6 +318,33 @@ class FirestoreTest {
     }
 
     @Test
+    @Order(16)
+    void negativeFiltersLeaveOutNullAndMissingFields() throws ExecutionException, InterruptedException {
+        CollectionReference docs = firestore.collection(TestFixtures.uniqueName("negative-filters"));
+        try {
+            docs.document("missing").set(Map.of("other", 0L)).get();
+            docs.document("null").set(Collections.singletonMap("n", null)).get();
+            docs.document("nan").set(Map.of("n", Double.NaN)).get();
+            docs.document("one").set(Map.of("n", 1L)).get();
+            docs.document("text").set(Map.of("n", "1")).get();
+
+            assertThat(ids(docs.whereNotEqualTo("n", 1L))).containsExactly("nan", "text");
+            assertThat(ids(docs.whereNotEqualTo("n", Double.NaN))).containsExactly("one", "text");
+            assertThat(ids(docs.whereNotEqualTo("n", null))).containsExactly("nan", "one", "text");
+            assertThat(ids(docs.whereNotIn("n", List.of(1L)))).containsExactly("nan", "text");
+            assertThat(ids(docs.whereNotIn("n", Arrays.asList(1L, null)))).isEmpty();
+        } finally {
+            for (QueryDocumentSnapshot doc : docs.get().get().getDocuments()) {
+                doc.getReference().delete().get();
+            }
+        }
+    }
+
+    private static List<String> ids(Query query) throws ExecutionException, InterruptedException {
+        return query.get().get().getDocuments().stream().map(DocumentSnapshot::getId).toList();
+    }
+
+    @Test
     @Order(13)
     void orderByMixedTypesFollowsFirestoreTypeOrder() throws ExecutionException, InterruptedException {
         String collection = TestFixtures.uniqueName("mixed-order");
@@ -398,6 +428,24 @@ class FirestoreTest {
             query.remove();
             document.remove();
             firestore.collection(collection).document("a").delete().get();
+        }
+    }
+
+    @Test
+    @Order(15)
+    void numericTransformsFollowTheStoredNumber() throws ExecutionException, InterruptedException {
+        DocumentReference docRef = firestore.collection(COLLECTION).document(TestFixtures.uniqueName("numeric"));
+        docRef.set(Map.of("total", 10L, "high", 5L, "low", 5L)).get();
+
+        try {
+            docRef.update(Map.of(
+                    "total", FieldValue.increment(0.5),
+                    "high", FieldValue.maximum(8),
+                    "low", FieldValue.minimum(2.5))).get();
+            DocumentSnapshot updated = docRef.get().get();
+            assertThat(updated.getData()).isEqualTo(Map.of("total", 10.5, "high", 8L, "low", 2.5));
+        } finally {
+            docRef.delete().get();
         }
     }
 }

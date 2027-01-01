@@ -97,6 +97,7 @@ public class IamService {
     private final ProjectRegistry projects;
     private final CredentialTokenService tokens;
     private final Map<String, Consumer<String>> policyResolvers = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> testablePermissions = new ConcurrentHashMap<>();
 
     @Inject
     public IamService(ServiceRegistry serviceRegistry, EmulatorConfig config, StorageFactory storageFactory,
@@ -366,6 +367,14 @@ public class IamService {
         policyResolvers.put(pattern, requireExists);
     }
 
+    /**
+     * Names the permissions that testIamPermissions takes for resources of a pattern. It then refuses any other
+     * one, and reports a missing resource instead of returning an empty set.
+     */
+    public void registerTestablePermissions(String pattern, Set<String> permissions) {
+        testablePermissions.put(pattern, permissions);
+    }
+
     public StoredPolicy getPolicy(String resource) {
         resource = canonicalProjectName(resource);
         String key = policyKey(resource);
@@ -440,7 +449,31 @@ public class IamService {
                 .sorted()
                 .map(index -> POLICY_LOCKS[index])
                 .toList();
-        return withPolicyLocks(locks, 0, action);
+        if (AFTER_POLICY_LOCKS.get() != null) {
+            return withPolicyLocks(locks, 0, action);
+        }
+        List<Runnable> waiting = new ArrayList<>();
+        AFTER_POLICY_LOCKS.set(waiting);
+        try {
+            return withPolicyLocks(locks, 0, action);
+        } finally {
+            AFTER_POLICY_LOCKS.remove();
+            waiting.forEach(Runnable::run);
+        }
+    }
+
+    /**
+     * Runs {@code action} now, or as soon as the calling thread has left its outermost {@link #withPolicyLocks}. For
+     * work that takes policy locks of its own: inside others it would break their canonical order, and two threads
+     * could block each other forever.
+     */
+    public void afterPolicyLocks(Runnable action) {
+        List<Runnable> waiting = AFTER_POLICY_LOCKS.get();
+        if (waiting == null) {
+            action.run();
+        } else {
+            waiting.add(action);
+        }
     }
 
     private static <T> T withPolicyLocks(List<Object> locks, int index, Supplier<T> action) {
@@ -576,8 +609,12 @@ public class IamService {
         }
     }
 
-    /** Evaluates supported resources in enforce mode; missing resources always return an empty set. */
+    /**
+     * Evaluates supported resources in enforce mode. A missing resource returns an empty set, unless its testable
+     * permissions are registered.
+     */
     public List<String> testPermissions(String resource, List<String> permissions) {
+        Optional<Set<String>> testable = testablePermissionsOf(resource);
         try {
             if (resource.matches("projects/[^/:]+/serviceAccounts/[^/:]+")) {
                 String[] parts = resource.split("/", 4);
@@ -586,11 +623,12 @@ public class IamService {
             resource = canonicalProjectName(resource);
             requireResourceExists(resource);
         } catch (GcpException e) {
-            if (e.getHttpStatus() == 404) {
+            if (e.getHttpStatus() == 404 && testable.isEmpty()) {
                 return List.of();
             }
             throw e;
         }
+        testable.ifPresent(allowed -> TestablePermissions.require(allowed, permissions));
         return authorization == null ? permissions : authorization.get().testPermissions(resource, permissions);
     }
 
@@ -632,6 +670,13 @@ public class IamService {
         return resources;
     }
 
+    private Optional<Set<String>> testablePermissionsOf(String resource) {
+        return testablePermissions.entrySet().stream()
+                .filter(entry -> matchesPattern(entry.getKey(), resource))
+                .map(Map.Entry::getValue)
+                .findFirst();
+    }
+
     private void requireResourceExists(String resource) {
         for (Map.Entry<String, Consumer<String>> entry : policyResolvers.entrySet()) {
             if (matchesPattern(entry.getKey(), resource)) {
@@ -657,6 +702,8 @@ public class IamService {
 
     private static final int POLICY_LOCK_COUNT = 64;
     private static final Object[] POLICY_LOCKS = createPolicyLocks();
+    // What the thread runs when it leaves its outermost withPolicyLocks, null outside of one.
+    private static final ThreadLocal<List<Runnable>> AFTER_POLICY_LOCKS = new ThreadLocal<>();
 
     private static Object[] createPolicyLocks() {
         Object[] locks = new Object[POLICY_LOCK_COUNT];

@@ -47,6 +47,8 @@ public class CloudKmsService {
     private static final Duration IMPORT_JOB_LIFETIME = Duration.ofDays(3);
 
     private static final Duration DEFAULT_DESTROY_SCHEDULED_DURATION = Duration.ofDays(30);
+    private static final Duration MIN_DESTROY_SCHEDULED_DURATION = Duration.ofHours(24);
+    private static final Duration MAX_DESTROY_SCHEDULED_DURATION = Duration.ofDays(120);
     private static final Duration MIN_ROTATION_PERIOD = Duration.ofHours(24);
     private static final Duration MAX_ROTATION_PERIOD = Duration.ofHours(876_000);
 
@@ -164,6 +166,7 @@ public class CloudKmsService {
         LOG.infof("createCryptoKey name=%s purpose=%s", name, purpose);
         String effectiveAlgorithm = resolveAlgorithm(purpose, algorithm);
         validateRotationSchedule(purpose, fields.rotationPeriod(), fields.nextRotationTime());
+        validateDestroyScheduledDuration(fields.destroyScheduledDuration(), importOnly);
         StoredCryptoKey key = new StoredCryptoKey(name, purpose, effectiveAlgorithm, Instant.now().toString());
         key.setImportOnly(importOnly);
         key.setRotationPeriod(formatDuration(fields.rotationPeriod()));
@@ -277,6 +280,17 @@ public class CloudKmsService {
         }
         if (rotationPeriod.compareTo(MIN_ROTATION_PERIOD) < 0 || rotationPeriod.compareTo(MAX_ROTATION_PERIOD) > 0) {
             throw GcpException.invalidArgument("rotation_period must be at least 24 hours and at most 876000 hours");
+        }
+    }
+
+    private static void validateDestroyScheduledDuration(Duration scheduled, boolean importOnly) {
+        if (scheduled == null) {
+            return;
+        }
+        Duration min = importOnly ? Duration.ZERO : MIN_DESTROY_SCHEDULED_DURATION;
+        if (scheduled.compareTo(min) < 0 || scheduled.compareTo(MAX_DESTROY_SCHEDULED_DURATION) > 0) {
+            throw GcpException.invalidArgument("destroy_scheduled_duration must be at least "
+                    + min.toHours() + " hours and at most 120 days");
         }
     }
 

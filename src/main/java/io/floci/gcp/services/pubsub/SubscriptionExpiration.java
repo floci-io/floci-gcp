@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.ExpirationPolicy;
+import com.google.pubsub.v1.Subscription;
 import io.floci.gcp.core.common.GcpException;
 
 import java.text.ParseException;
@@ -160,22 +161,13 @@ final class SubscriptionExpiration {
     }
 
     private static Map<String, Object> policyFromRest(String name, Object raw, String subscriptionPath) {
-        String path = subscriptionPath.isEmpty() ? PROTO_NAME : subscriptionPath + "." + PROTO_NAME;
-        if (raw instanceof List<?>) {
-            throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + name + "\""
-                    + (subscriptionPath.isEmpty() ? "" : " at '" + subscriptionPath + "'")
-                    + ": Proto field is not repeating, cannot start list.");
-        }
-        if (!(raw instanceof Map<?, ?> policy)) {
-            throw GcpException.invalidArgument("Invalid value at '" + path
-                    + "' (type.googleapis.com/google.pubsub.v1.ExpirationPolicy), "
-                    + (raw instanceof String ? "\"" + raw + "\"" : String.valueOf(raw)));
-        }
+        String path = RestMessage.path(subscriptionPath, PROTO_NAME);
+        Map<?, ?> policy = RestMessage.fields(raw, name, subscriptionPath,
+                Subscription.getDescriptor().findFieldByName(PROTO_NAME));
         Map<String, Object> stored = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : policy.entrySet()) {
             if (!TTL.equals(entry.getKey())) {
-                throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \""
-                        + entry.getKey() + "\" at '" + path + "': Cannot find field.");
+                throw RestMessage.unknownName(entry.getKey(), path);
             }
             String ttl = RestDuration.read(entry.getValue(), path + "." + TTL, TTL);
             if (ttl != null) {

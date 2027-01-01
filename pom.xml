@@ -6,7 +6,7 @@
 
     <groupId>io.floci</groupId>
     <artifactId>floci-gcp</artifactId>
-    <version>0.16.0</version>
+    <version>0.18.0</version>
     <packaging>jar</packaging>
 
     <name>floci-gcp</name>
@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.6.0</floci-core.version>
+        <floci-core.version>0.6.1</floci-core.version>
     </properties>
 
     <dependencyManagement>
@@ -248,7 +248,7 @@
         <dependency>
             <groupId>org.apache.arrow</groupId>
             <artifactId>arrow-format</artifactId>
-            <version>19.0.0</version>
+            <version>20.0.0</version>
         </dependency>
 
         <!-- Cloud Tasks gRPC stubs (CloudTasksGrpc ImplBase) -->

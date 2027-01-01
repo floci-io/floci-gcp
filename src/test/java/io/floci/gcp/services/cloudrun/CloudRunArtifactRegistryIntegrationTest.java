@@ -39,14 +39,15 @@ class CloudRunArtifactRegistryIntegrationTest {
     private static final String SERVICE = LOCATION + "/services/web";
     private static final String INSTANCE = LOCATION + "/instances/web-instance";
     private static final String IMAGE = "us-central1-docker.pkg.dev/ar-run/app/web";
-    /** Quarkus serves its tests on this port, and Docker has to reach it. */
-    private static final String PORT = "8081";
+    /** Fixed, because the names of the pushed images contain it. */
+    private static final String PORT = "18593";
     private static final String LOCAL_IMAGE = "localhost:" + PORT + "/" + IMAGE;
 
     public static class RegistryProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of(
+                    "quarkus.http.test-port", PORT,
                     "floci-gcp.port", PORT,
                     "floci-gcp.services.artifactregistry.mock", "false",
                     "floci-gcp.services.cloudrun.mock", "false",

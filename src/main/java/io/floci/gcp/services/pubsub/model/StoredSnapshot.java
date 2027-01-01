@@ -24,6 +24,17 @@ public class StoredSnapshot {
         this.expireTime = expireTime;
     }
 
+    /**
+     * Returns a copy for an update to change and store. A stored snapshot never changes, so reading it needs no lock.
+     * The copy shares its labels with this snapshot, so an update replaces them and never edits them.
+     */
+    public StoredSnapshot copy() {
+        StoredSnapshot copy = new StoredSnapshot(name, topic, expireTime);
+        copy.topicCreationId = topicCreationId;
+        copy.labels = labels;
+        return copy;
+    }
+
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
 

@@ -23,6 +23,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -383,6 +384,22 @@ class CloudKmsImportServiceTest {
                 () -> service.createCryptoKeyVersion(key.getName())).getGcpStatus());
         assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class,
                 () -> service.createCryptoKey(KEY_RING, "k2", "ENCRYPT_DECRYPT", null, false, CloudKmsService.CryptoKeyFields.NONE, true)).getGcpStatus());
+    }
+
+    @Test
+    void importOnlyKeyAllowsAnyDestroyScheduledDurationUpTo120Days() {
+        assertEquals("0s", importOnlyKeyDestroyedAfter("now", Duration.ZERO).getDestroyScheduledDuration());
+        assertEquals("10368000s",
+                importOnlyKeyDestroyedAfter("latest", Duration.ofDays(120)).getDestroyScheduledDuration());
+        for (Duration scheduled : List.of(Duration.ofSeconds(-1), Duration.ofDays(120).plusSeconds(1))) {
+            assertEquals("INVALID_ARGUMENT", assertThrows(GcpException.class,
+                    () -> importOnlyKeyDestroyedAfter("rejected", scheduled)).getGcpStatus());
+        }
+    }
+
+    private StoredCryptoKey importOnlyKeyDestroyedAfter(String id, Duration scheduled) {
+        return service.createCryptoKey(KEY_RING, id, "ENCRYPT_DECRYPT", null, true,
+                new CloudKmsService.CryptoKeyFields(null, null, scheduled, null), true);
     }
 
     private StoredCryptoKey importOnlyKey(String id, String purpose) {

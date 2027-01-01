@@ -69,6 +69,7 @@ floci-gcp:
       enabled: true
       upload-session-idle-timeout-seconds: 604800   # real GCS resumable session window
       upload-session-sweep-interval-seconds: 3600   # 0 disables the sweeper
+      verify-signed-urls: false                     # check V4 signed URL signatures
     pubsub:
       enabled: true
       stream-delivery-delay: 10ms                   # StreamingPull gets a message this long after Publish
@@ -175,8 +176,8 @@ floci-gcp:
 
   dns:
     extra-suffixes:
-    # Public resolvers appended after floci-gcp's embedded DNS in every spawned container.
-    # Lets Cloud Run/GKE/sidecar containers resolve public hostnames even if the embedded
+    # Public resolvers appended after floci-gcp's embedded DNS in Cloud Run and Compute Engine
+    # containers. Lets them resolve public hostnames even if the embedded
     # forwarder cannot answer. Disable in offline/locked-down networks where these
     # resolvers are blocked.
     container-fallback-enabled: true              # FLOCI_GCP_DNS_CONTAINER_FALLBACK_ENABLED

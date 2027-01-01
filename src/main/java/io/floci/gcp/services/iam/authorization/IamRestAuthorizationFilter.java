@@ -11,6 +11,8 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.ext.Provider;
+import org.jboss.resteasy.reactive.server.injection.ResteasyReactiveInjectionContext;
+import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -59,7 +61,16 @@ public class IamRestAuthorizationFilter implements ContainerRequestFilter {
         }
         Map<String, String> path = new LinkedHashMap<>();
         context.getUriInfo().getPathParameters().forEach((key, values) -> path.put(key, values.getFirst()));
+        for (String name : adapter.get().encodedPathParameters()) {
+            path.computeIfPresent(name, (key, decoded) -> encoded(context, key));
+        }
         authorization.authorize(identity.authorization(), adapter.get(), adapter.get().restOperation(
                 resourceInfo.getResourceMethod().getName(), path, body));
+    }
+
+    // UriInfo of RESTEasy Reactive refuses to return a parameter as sent.
+    private static String encoded(ContainerRequestContext context, String name) {
+        return ((ResteasyReactiveInjectionContext) ((ResteasyReactiveContainerRequestContext) context)
+                .getServerRequestContext()).getPathParameter(name, true);
     }
 }

@@ -3,6 +3,7 @@ package io.floci.gcp.services.pubsub;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.pubsub.model.StoredSchema;
 import io.floci.gcp.services.pubsub.model.StoredSchemaRevision;
 import io.floci.gcp.services.pubsub.model.StoredSchemaSettings;
@@ -42,6 +43,7 @@ public class PubSubSchemaService {
 
     private final StorageBackend<String, StoredSchema> store;
     private final Clock clock;
+    private final IamService iamService;
     private final Supplier<String> revisionIds;
     // Held for every read, change and write of a schema record, so two changes never start from the same record.
     // Nothing else is locked while it is held. A change writes a new record and leaves the stored one as it was,
@@ -54,24 +56,27 @@ public class PubSubSchemaService {
     public record Revision(String name, String type, String revisionId, String definition, String createTime) {}
 
     @Inject
-    public PubSubSchemaService(StorageFactory storageFactory) {
+    public PubSubSchemaService(StorageFactory storageFactory, IamService iamService) {
         this(storageFactory.createGlobal("pubsub-schemas", "pubsub-schemas.json",
-                new TypeReference<Map<String, StoredSchema>>() {}), Clock.systemUTC(),
+                new TypeReference<Map<String, StoredSchema>>() {}), Clock.systemUTC(), iamService,
                 PubSubSchemaService::randomRevisionId);
     }
 
-    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock) {
-        this(store, clock, PubSubSchemaService::randomRevisionId);
+    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, IamService iamService) {
+        this(store, clock, iamService, PubSubSchemaService::randomRevisionId);
     }
 
-    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, Supplier<String> revisionIds) {
+    PubSubSchemaService(StorageBackend<String, StoredSchema> store, Clock clock, IamService iamService,
+            Supplier<String> revisionIds) {
         this.store = store;
         this.clock = clock;
+        this.iamService = iamService;
         this.revisionIds = revisionIds;
     }
 
     public Revision create(String parent, String schemaId, String type, String definition) {
         SchemaName name = SchemaName.parseWithoutRevision(parent + "/schemas/" + schemaId);
+        PubSubResourceName.SCHEMA.requireValid(name.schema());
         LOG.infof("createSchema name=%s", name.schema());
         parsed(type, definition);
         synchronized (changes) {
@@ -89,7 +94,7 @@ public class PubSubSchemaService {
 
     /** Returns the newest revision, or the one the name ends with. */
     public Revision get(String name) {
-        SchemaName parsed = SchemaName.parse(name);
+        SchemaName parsed = requireName(SchemaName.parse(name));
         StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
         if (!parsed.pinned()) {
             return view(schema, newest(schema), parsed.schema());
@@ -108,7 +113,7 @@ public class PubSubSchemaService {
 
     /** Returns every revision, newest first. */
     public List<Revision> listRevisions(String name) {
-        SchemaName parsed = SchemaName.parse(name);
+        SchemaName parsed = requireName(SchemaName.parse(name));
         StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
         return schema.getRevisions().reversed().stream()
                 .map(revision -> view(schema, revision, parsed.at(revision.getRevisionId())))
@@ -120,7 +125,7 @@ public class PubSubSchemaService {
      * request and uses the name of the request only to report a schema that does not exist.
      */
     public Revision commit(String requestName, String schemaName, String type, String definition) {
-        SchemaName target = SchemaName.parse(schemaName);
+        SchemaName target = requireName(SchemaName.parse(schemaName));
         LOG.infof("commitSchema name=%s", target.schema());
         Schema next = parsed(type, definition);
         synchronized (changes) {
@@ -146,7 +151,7 @@ public class PubSubSchemaService {
         if (revisionId == null || revisionId.isEmpty()) {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
-        SchemaName parsed = SchemaName.parse(name);
+        SchemaName parsed = requireName(SchemaName.parse(name));
         LOG.infof("rollbackSchema name=%s", parsed.schema());
         synchronized (changes) {
             StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
@@ -166,7 +171,7 @@ public class PubSubSchemaService {
         if (!SchemaName.namesRevision(name)) {
             throw GcpException.invalidArgument(INVALID_ARGUMENT);
         }
-        SchemaName parsed = SchemaName.parse(name);
+        SchemaName parsed = requireName(SchemaName.parse(name));
         LOG.infof("deleteSchemaRevision name=%s", parsed.schema());
         synchronized (changes) {
             StoredSchema schema = find(parsed.schema()).orElseThrow(() -> notFound(name));
@@ -183,13 +188,21 @@ public class PubSubSchemaService {
     }
 
     public void delete(String name) {
-        SchemaName parsed = SchemaName.parseWithoutRevision(name);
+        SchemaName parsed = requireName(SchemaName.parseWithoutRevision(name));
         LOG.infof("deleteSchema name=%s", parsed.schema());
         synchronized (changes) {
             if (store.get(parsed.schema()).isEmpty()) {
                 throw notFound(name);
             }
-            store.delete(parsed.schema());
+            iamService.deleteResourceAndPolicy(parsed.schema(), () -> store.delete(parsed.schema()));
+        }
+    }
+
+    /** Refuses a name that is not one of a schema that exists. A name with a revision has no policy. */
+    public void requireForPolicy(String name) {
+        SchemaName parsed = requireName(SchemaName.parseWithoutRevision(name));
+        if (find(parsed.schema()).isEmpty()) {
+            throw notFound(name);
         }
     }
 
@@ -236,7 +249,7 @@ public class PubSubSchemaService {
         bound.setEncoding(wanted.encoding());
         StoredSchema schema;
         if (named.schema()) {
-            SchemaName name = SchemaName.parse(wanted.schema());
+            SchemaName name = requireName(SchemaName.parse(wanted.schema()));
             if (name.pinned()) {
                 throw GcpException.invalidArgument(INVALID_ARGUMENT);
             }
@@ -397,6 +410,14 @@ public class PubSubSchemaService {
         copy.setUid(schema.getUid());
         copy.setRevisions(revisions);
         return copy;
+    }
+
+    // Release 0.17.0 refused goog only in lower case. A schema saved under another spelling stays usable.
+    private SchemaName requireName(SchemaName name) {
+        if (!PubSubResourceName.SCHEMA.matches(name.schema()) && find(name.schema()).isEmpty()) {
+            throw SchemaName.invalid(name.given());
+        }
+        return name;
     }
 
     private Optional<StoredSchema> find(String name) {

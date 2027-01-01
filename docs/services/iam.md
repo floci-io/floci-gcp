@@ -24,7 +24,7 @@ which mode is active and the supported service list.
 | Cloud Run v2 services and revisions | REST JSON service and revision operations; service-policy methods also use the shared IAM gRPC API. See [Cloud Run IAM enforcement](cloud-run.md#iam-enforcement-for-services) |
 | GCS buckets | Supported REST bucket metadata, IAM-policy, retention-lock, storage-layout, and notification operations; bucket `testIamPermissions` filters its response |
 | GCS objects | Supported REST JSON and XML reads, writes, updates, deletes, listing, compose, copy, rewrite, move, restore, resumable uploads, and XML multipart uploads |
-| Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, and policy methods; `testIamPermissions` filters its response |
+| Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, schema, and policy methods; `testIamPermissions` filters its response |
 | Cloud Scheduler | REST JSON and gRPC job create/get/list/update/delete/pause/resume/run; project policy inheritance. See [Scheduler IAM enforcement](scheduler.md#iam-enforcement) |
 | Cloud Bigtable | gRPC table and authorized view admin and data operations, and table and authorized view policy methods on `BigtableTableAdmin`; table and project policy inheritance. See [Bigtable IAM enforcement](bigtable.md#iam-enforcement) |
 | Cloud Logging sinks | REST JSON and gRPC create/get/list/update/delete for project and organization sinks. Folder and billing-account parents fail closed for evaluated callers; sink IAM policy methods fail closed in enforce mode. See [Sink management IAM](logging.md#sink-management-iam) |
@@ -68,8 +68,10 @@ stored bucket metadata. Pub/Sub resources, Cloud Run services, and Secret Manage
 secrets inherit their project policy. Project bindings do not authorize or restrict
 other services without a registered adapter.
 `testIamPermissions` evaluates each requested permission for the same caller and
-resource; missing resources keep the existing empty-result behavior. Disabled
-mode and bypass callers retain the existing permission echo.
+resource; missing resources keep the existing empty-result behavior, except for Pub/Sub
+resources, which are reported as `NOT_FOUND`. Disabled mode and bypass callers retain the
+existing permission echo. Pub/Sub refuses a permission that does not apply to the kind of
+resource in every mode.
 
 `buckets.restore` requires `storage.buckets.restore`, and `buckets.get` with `softDeleted=true`
 requires `storage.buckets.get`, on the owning project's policy: a soft-deleted bucket's own policy
@@ -136,7 +138,7 @@ Uncatalogued roles grant no permissions and do not block known
 bindings, including when they apply to the caller. Missing resource/operation
 mappings on an enforcing adapter produce a named `FAILED_PRECONDITION`. The shared
 `google.iam.v1.IAMPolicy` gRPC mixin enforces project, service-account, Cloud Run
-service, Secret Manager secret, and Pub/Sub topic, subscription, and snapshot policy resources. It rejects resource kinds without
+service, Secret Manager secret, and Pub/Sub topic, subscription, snapshot, and schema policy resources. It rejects resource kinds without
 a registered mapping for recognized callers in enforce mode.
 Those policy APIs support anonymous setup calls. Unsupported CEL expressions produce
 `INVALID_ARGUMENT`; they are not silently treated as a policy denial.
@@ -364,7 +366,7 @@ checks. Defining a role does not implement an operation.
 #### Policy writes
 
 In enforce mode, `setIamPolicy` on a resource with an enforcing adapter (projects,
-Pub/Sub topics, subscriptions and snapshots, Secret Manager secrets, Cloud Run services,
+Pub/Sub topics, subscriptions, snapshots and schemas, Secret Manager secrets, Cloud Run services,
 and service accounts, over REST and the shared IAM gRPC API, and Bigtable tables and authorized views over
 `BigtableTableAdmin`) checks each role-member
 grant that is not already in the stored policy and rejects it with `400 INVALID_ARGUMENT`
@@ -487,9 +489,9 @@ at build or test time.
 - Object-list conditions authorize the bucket-level `storage.objects.list`
   permission but do not filter returned objects.
 - GCS gRPC and ACL operations are not restricted by IAM allow policies. Signed-URL
-  identity is also outside the evaluator: because the emulator does not
-  cryptographically verify V4 signatures, signed URLs are treated as anonymous and
-  can access only resources granted to `allUsers` in enforce mode.
+  identity is evaluated only when the [signature is verified](gcs.md#signature-verification);
+  otherwise signed URLs are treated as anonymous and can access only resources
+  granted to `allUsers` in enforce mode.
 - Conditional GCS bindings require UBLA. A bucket update cannot disable, remove, or
   partially clear UBLA while conditional bindings remain configured. The full UBLA
   lifecycle is not implemented.
@@ -672,7 +674,7 @@ URL signedUrl = storage.signUrl(
 
 `SignBlob` (`{"bytesToSign": "<base64>"}`) returns `{"keyId", "signature"}`: an RSASSA-PKCS1-v1_5 SHA-256 signature made with the service account's Google-managed RSA-2048 key. Each account gets one such key the first time it signs, kept until the account is deleted, and the same key signs for the [IAM Credentials](iam-credentials.md) `signBlob`, `signJwt` and `generateIdToken` methods.
 
-The signing key is not returned by `ListServiceAccountKeys` (real IAM lists it as a `SYSTEM_MANAGED` key), so its public half cannot be read back and signatures cannot be verified against it locally. Nothing in floci-gcp verifies them: GCS checks a signed URL's expiry, not its signature.
+The signing key is not returned by `ListServiceAccountKeys` (real IAM lists it as a `SYSTEM_MANAGED` key), so its public half cannot be read back and signatures cannot be verified against it outside floci-gcp. GCS verifies signed URLs against it only when `FLOCI_GCP_SERVICES_GCS_VERIFY_SIGNED_URLS` is on; see [Signature verification](gcs.md#signature-verification).
 
 ## Supported Operations
 

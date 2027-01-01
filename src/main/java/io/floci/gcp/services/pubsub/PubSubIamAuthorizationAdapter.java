@@ -2,14 +2,21 @@ package io.floci.gcp.services.pubsub;
 
 import com.google.protobuf.Message;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.CommitSchemaRequest;
+import com.google.pubsub.v1.CreateSchemaRequest;
 import com.google.pubsub.v1.CreateSnapshotRequest;
+import com.google.pubsub.v1.DeleteSchemaRequest;
+import com.google.pubsub.v1.DeleteSchemaRevisionRequest;
 import com.google.pubsub.v1.DeleteSnapshotRequest;
 import com.google.pubsub.v1.DeleteSubscriptionRequest;
 import com.google.pubsub.v1.DeleteTopicRequest;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
+import com.google.pubsub.v1.GetSchemaRequest;
 import com.google.pubsub.v1.GetSnapshotRequest;
 import com.google.pubsub.v1.GetSubscriptionRequest;
 import com.google.pubsub.v1.GetTopicRequest;
+import com.google.pubsub.v1.ListSchemaRevisionsRequest;
+import com.google.pubsub.v1.ListSchemasRequest;
 import com.google.pubsub.v1.ListSnapshotsRequest;
 import com.google.pubsub.v1.ListSubscriptionsRequest;
 import com.google.pubsub.v1.ListTopicSnapshotsRequest;
@@ -19,6 +26,7 @@ import com.google.pubsub.v1.ModifyAckDeadlineRequest;
 import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PullRequest;
+import com.google.pubsub.v1.RollbackSchemaRequest;
 import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.Subscription;
@@ -26,9 +34,12 @@ import com.google.pubsub.v1.Topic;
 import com.google.pubsub.v1.UpdateSnapshotRequest;
 import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import com.google.pubsub.v1.UpdateTopicRequest;
+import com.google.pubsub.v1.ValidateMessageRequest;
+import com.google.pubsub.v1.ValidateSchemaRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.GcpResourceNames;
 import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -43,6 +54,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
@@ -61,23 +73,35 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             "pubsub.snapshots.create", "pubsub.snapshots.get", "pubsub.snapshots.list",
             "pubsub.snapshots.update", "pubsub.snapshots.delete", "pubsub.snapshots.seek",
             "pubsub.snapshots.getIamPolicy", "pubsub.snapshots.setIamPolicy");
+    private static final Set<String> SCHEMA_PERMISSIONS = Set.of(
+            "pubsub.schemas.attach", "pubsub.schemas.commit", "pubsub.schemas.create",
+            "pubsub.schemas.delete", "pubsub.schemas.get", "pubsub.schemas.list",
+            "pubsub.schemas.listRevisions", "pubsub.schemas.rollback", "pubsub.schemas.validate",
+            "pubsub.schemas.getIamPolicy", "pubsub.schemas.setIamPolicy");
     private static final Set<String> ADMIN_PERMISSIONS = union(TOPIC_PERMISSIONS,
-            SUBSCRIPTION_PERMISSIONS, SNAPSHOT_PERMISSIONS);
+            SUBSCRIPTION_PERMISSIONS, SNAPSHOT_PERMISSIONS, SCHEMA_PERMISSIONS);
+    // The editor roles read the policy of a schema, and of no other Pub/Sub resource.
     private static final Set<String> EDITOR_PERMISSIONS = ADMIN_PERMISSIONS.stream()
-            .filter(permission -> !permission.endsWith("IamPolicy"))
+            .filter(permission -> !permission.endsWith("IamPolicy")
+                    || permission.equals("pubsub.schemas.getIamPolicy"))
             .collect(Collectors.toUnmodifiableSet());
     private static final Set<String> VIEWER_PERMISSIONS = Set.of(
             "pubsub.topics.get", "pubsub.topics.list",
             "pubsub.subscriptions.get", "pubsub.subscriptions.list",
-            "pubsub.snapshots.get", "pubsub.snapshots.list");
-    private static final Set<String> BASIC_VIEWER_PERMISSIONS = withPermission(
-            VIEWER_PERMISSIONS, "pubsub.snapshots.seek");
+            "pubsub.snapshots.get", "pubsub.snapshots.list",
+            "pubsub.schemas.get", "pubsub.schemas.list", "pubsub.schemas.listRevisions",
+            "pubsub.schemas.validate");
+    private static final Set<String> BASIC_VIEWER_PERMISSIONS = withPermissions(
+            VIEWER_PERMISSIONS, "pubsub.snapshots.seek", "pubsub.schemas.attach",
+            "pubsub.schemas.getIamPolicy");
 
     private final PubSubService service;
+    private final ProjectRegistry projects;
 
     @Inject
-    public PubSubIamAuthorizationAdapter(PubSubService service) {
+    public PubSubIamAuthorizationAdapter(PubSubService service, ProjectRegistry projects) {
         this.service = service;
+        this.projects = projects;
     }
 
     @Override
@@ -87,12 +111,13 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
 
     @Override
     public Set<Class<?>> restControllers() {
-        return Set.of(PubSubRestController.class);
+        return Set.of(PubSubRestController.class, PubSubSchemaRestController.class);
     }
 
     @Override
     public Set<String> grpcServices() {
-        return Set.of("google.pubsub.v1.Publisher", "google.pubsub.v1.Subscriber");
+        return Set.of("google.pubsub.v1.Publisher", "google.pubsub.v1.Subscriber",
+                "google.pubsub.v1.SchemaService");
     }
 
     @Override
@@ -114,6 +139,11 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             }
             return previous;
         });
+    }
+
+    @Override
+    public Set<String> encodedPathParameters() {
+        return Set.of("schema");
     }
 
     @Override
@@ -143,6 +173,16 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
                     "getSnapshotIamPolicy", "setSnapshotIamPolicy", "testSnapshotIamPermissions" ->
                     new IamOperation(method, snapshot);
             case "listSnapshots" -> new IamOperation(method, project);
+            case "createSchema", "listSchemas", "validateSchema", "validateMessage" ->
+                    new IamOperation(method, project);
+            case "getSchema", "listSchemaRevisions", "rollbackSchema", "deleteSchemaRevision", "deleteSchema" ->
+                    new IamOperation(method,
+                            schema(project + "/schemas/" + required(path.get("schema"), "schema")));
+            case "commitSchema" -> new IamOperation(method,
+                    schema(project + "/schemas/" + required(path.get("schema"), "schema")),
+                    canonical(JsonNodes.text(body.path("schema").path("name"))));
+            case "getSchemaIamPolicy", "setSchemaIamPolicy", "testSchemaIamPermissions" ->
+                    new IamOperation(method, project + "/schemas/" + required(path.get("schema"), "schema"));
             default -> throw unsupported("REST operation " + method);
         };
     }
@@ -183,6 +223,18 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "DeleteSnapshot" -> named("deleteSnapshot", request, "snapshot");
             case "Seek" -> new IamOperation("seek", required(JsonNodes.text(request.path("subscription")),
                     "subscription"), JsonNodes.text(request.path("snapshot")));
+            case "CreateSchema" -> named("createSchema", request, "parent");
+            case "ListSchemas" -> named("listSchemas", request, "parent");
+            case "ValidateSchema" -> named("validateSchema", request, "parent");
+            case "ValidateMessage" -> named("validateMessage", request, "parent");
+            case "GetSchema" -> schemaNamed("getSchema", request);
+            case "ListSchemaRevisions" -> schemaNamed("listSchemaRevisions", request);
+            case "CommitSchema" -> new IamOperation("commitSchema",
+                    schema(required(JsonNodes.text(request.path("name")), "name")),
+                    canonical(JsonNodes.text(request.path("schema").path("name"))));
+            case "RollbackSchema" -> schemaNamed("rollbackSchema", request);
+            case "DeleteSchemaRevision" -> schemaNamed("deleteSchemaRevision", request);
+            case "DeleteSchema" -> schemaNamed("deleteSchema", request);
             default -> throw unsupported("gRPC operation " + method);
         };
     }
@@ -219,6 +271,16 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "UpdateSnapshot" -> new IamOperation("updateSnapshot", required(((UpdateSnapshotRequest) request).getSnapshot().getName(), "snapshot.name"));
             case "DeleteSnapshot" -> new IamOperation("deleteSnapshot", required(((DeleteSnapshotRequest) request).getSnapshot(), "snapshot"));
             case "Seek" -> new IamOperation("seek", required(((SeekRequest) request).getSubscription(), "subscription"), ((SeekRequest) request).getSnapshot());
+            case "CreateSchema" -> new IamOperation("createSchema", required(((CreateSchemaRequest) request).getParent(), "parent"));
+            case "ListSchemas" -> new IamOperation("listSchemas", required(((ListSchemasRequest) request).getParent(), "parent"));
+            case "ValidateSchema" -> new IamOperation("validateSchema", required(((ValidateSchemaRequest) request).getParent(), "parent"));
+            case "ValidateMessage" -> new IamOperation("validateMessage", required(((ValidateMessageRequest) request).getParent(), "parent"));
+            case "GetSchema" -> new IamOperation("getSchema", schema(required(((GetSchemaRequest) request).getName(), "name")));
+            case "ListSchemaRevisions" -> new IamOperation("listSchemaRevisions", schema(required(((ListSchemaRevisionsRequest) request).getName(), "name")));
+            case "CommitSchema" -> new IamOperation("commitSchema", schema(required(((CommitSchemaRequest) request).getName(), "name")), canonical(((CommitSchemaRequest) request).getSchema().getName()));
+            case "RollbackSchema" -> new IamOperation("rollbackSchema", schema(required(((RollbackSchemaRequest) request).getName(), "name")));
+            case "DeleteSchemaRevision" -> new IamOperation("deleteSchemaRevision", schema(required(((DeleteSchemaRevisionRequest) request).getName(), "name")));
+            case "DeleteSchema" -> new IamOperation("deleteSchema", schema(required(((DeleteSchemaRequest) request).getName(), "name")));
             default -> throw unsupported("gRPC operation " + method);
         };
     }
@@ -252,12 +314,22 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "updateSnapshot" -> "pubsub.snapshots.update";
             case "deleteSnapshot" -> "pubsub.snapshots.delete";
             case "seek" -> "pubsub.subscriptions.consume";
+            case "createSchema" -> "pubsub.schemas.create";
+            case "listSchemas" -> "pubsub.schemas.list";
+            case "validateSchema", "validateMessage" -> "pubsub.schemas.validate";
+            case "getSchema" -> "pubsub.schemas.get";
+            case "listSchemaRevisions" -> "pubsub.schemas.listRevisions";
+            case "commitSchema" -> "pubsub.schemas.commit";
+            case "rollbackSchema" -> "pubsub.schemas.rollback";
+            case "deleteSchema", "deleteSchemaRevision" -> "pubsub.schemas.delete";
             case "getTopicIamPolicy", "GetIamPolicy" -> policyPermission(target, "getIamPolicy");
             case "setTopicIamPolicy", "SetIamPolicy" -> policyPermission(target, "setIamPolicy");
-            case "getSubscriptionIamPolicy", "getSnapshotIamPolicy" -> policyPermission(target, "getIamPolicy");
-            case "setSubscriptionIamPolicy", "setSnapshotIamPolicy" -> policyPermission(target, "setIamPolicy");
+            case "getSubscriptionIamPolicy", "getSnapshotIamPolicy", "getSchemaIamPolicy" ->
+                    policyPermission(target, "getIamPolicy");
+            case "setSubscriptionIamPolicy", "setSnapshotIamPolicy", "setSchemaIamPolicy" ->
+                    policyPermission(target, "setIamPolicy");
             case "testTopicIamPermissions", "testSubscriptionIamPermissions",
-                    "testSnapshotIamPermissions", "TestIamPermissions" -> null;
+                    "testSnapshotIamPermissions", "testSchemaIamPermissions", "TestIamPermissions" -> null;
             default -> throw unsupported("operation " + operation.name());
         };
         if (permission == null) {
@@ -277,6 +349,11 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             return List.of(primary, new IamPermissionCheck("pubsub.subscriptions.consume",
                     requireResource(operation.relatedResource())));
         }
+        if (operation.name().equals("commitSchema")) {
+            // The revision goes to the schema that the body names, which can be another one than the request names.
+            return Stream.concat(Stream.of(target), committed(operation.relatedResource()).stream()).distinct()
+                    .map(schema -> new IamPermissionCheck(permission, schema)).toList();
+        }
         if (operation.name().equals("seek") && !operation.relatedResource().isEmpty()) {
             return List.of(primary, new IamPermissionCheck("pubsub.snapshots.seek",
                     requireResource(operation.relatedResource())));
@@ -290,6 +367,10 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             return Optional.empty();
         }
         String[] parts = name.split("/", -1);
+        if (name.matches("projects/[^/]+/schemas/?")) {
+            // Pub/Sub refuses the collection and an empty ID as a schema name, whoever the caller is.
+            SchemaName.parseWithoutRevision(name);
+        }
         if (parts.length != 4 || !parts[0].equals("projects") || parts[1].isBlank()
                 || parts[3].isBlank()) {
             return Optional.empty();
@@ -298,6 +379,7 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case "topics" -> "Topic";
             case "subscriptions" -> "Subscription";
             case "snapshots" -> "Snapshot";
+            case "schemas" -> "Schema";
             default -> null;
         };
         if (type == null) {
@@ -349,6 +431,28 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
         return new IamOperation(method, required(JsonNodes.text(request.path(field)), field));
     }
 
+    private static IamOperation schemaNamed(String method, JsonNode request) {
+        return new IamOperation(method, schema(required(JsonNodes.text(request.path("name")), "name")));
+    }
+
+    /** The schema a request names, without the revision: permissions and policies belong to the schema. */
+    private static String schema(String name) {
+        return SchemaName.parse(name).schema();
+    }
+
+    private Optional<IamResource> committed(String name) {
+        try {
+            return Optional.of(requireResource(schema(name)));
+        } catch (GcpException e) {
+            // Nothing is committed under a name that cannot be read. The service refuses it with its own text.
+            return Optional.empty();
+        }
+    }
+
+    private String canonical(String name) {
+        return projects == null ? name : projects.canonicalResourceName(name);
+    }
+
     private static String required(String value, String field) {
         if (value == null || value.isBlank()) {
             throw GcpException.invalidArgument("Pub/Sub " + field + " is required");
@@ -361,21 +465,28 @@ public class PubSubIamAuthorizationAdapter implements IamAuthorizationAdapter {
             case SERVICE + "/Topic" -> "topics";
             case SERVICE + "/Subscription" -> "subscriptions";
             case SERVICE + "/Snapshot" -> "snapshots";
+            case SERVICE + "/Schema" -> {
+                // Pub/Sub refuses a schema name with a revision before it looks at the caller.
+                SchemaName.parseWithoutRevision(resource.name());
+                yield "schemas";
+            }
             default -> throw GcpException.invalidArgument("Unsupported Pub/Sub policy resource: " + resource.name());
         };
         return "pubsub." + kind + "." + action;
     }
 
-    private static Set<String> union(Set<String> first, Set<String> second, Set<String> third) {
-        HashSet<String> permissions = new HashSet<>(first);
-        permissions.addAll(second);
-        permissions.addAll(third);
+    @SafeVarargs
+    private static Set<String> union(Set<String>... sets) {
+        HashSet<String> permissions = new HashSet<>();
+        for (Set<String> set : sets) {
+            permissions.addAll(set);
+        }
         return Set.copyOf(permissions);
     }
 
-    private static Set<String> withPermission(Set<String> permissions, String extra) {
+    private static Set<String> withPermissions(Set<String> permissions, String... extra) {
         HashSet<String> result = new HashSet<>(permissions);
-        result.add(extra);
+        result.addAll(List.of(extra));
         return Set.copyOf(result);
     }
 }

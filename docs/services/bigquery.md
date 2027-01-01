@@ -616,7 +616,8 @@ limit.
 - **Sources**: `sourceUris` in floci's Cloud Storage (`gs://bucket/object`, with one `*`
   wildcard after the bucket), or a media upload to `/upload/bigquery/v2/projects/{project}/jobs`
   with `uploadType=multipart` or `uploadType=resumable` (what the SDKs' `load_table_from_file`,
-  `load_table_from_dataframe` and `bigquery.writer(...)` use).
+  `load_table_from_dataframe` and `bigquery.writer(...)` use). A `multipart/related` request
+  without `uploadType`, as the PHP client sends it, counts as `multipart`.
 - **Formats**: `CSV` (the default), `NEWLINE_DELIMITED_JSON` and `PARQUET`.
 - **Schema**: the job's `schema`, else the destination table's, else auto-detection
   (`autodetect: true`, CSV and JSON) or the Parquet file's own schema. Auto-detection infers

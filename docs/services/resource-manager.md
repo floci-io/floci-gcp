@@ -89,15 +89,18 @@ the emulator writes no Data Access audit logs.
 - `setOrgPolicy` takes `{"policy": {...}}`, needs `policy.constraint`, and returns the policy with a server-set
   `etag` and `updateTime`. A write replaces the earlier policy for that constraint. A supplied
   `policy.etag` must be the stored policy's, otherwise the call fails with `409 ABORTED`; without one the write is
-  unconditional. `clearOrgPolicy` compares its `etag` the same way.
-- `getOrgPolicy` takes `{"constraint": "..."}`. A constraint with no policy set returns `200` with a policy that
-  names only the constraint, which is how the
-  [method reference](https://docs.cloud.google.com/resource-manager/reference/rest/v1/projects/getOrgPolicy) describes
-  a policy of type `POLICY_TYPE_NOT_SET`.
+  unconditional. `clearOrgPolicy` compares its `etag` the same way. An `etag` that is not base64 returns
+  `400 INVALID_ARGUMENT`.
+- `getOrgPolicy` takes `{"constraint": "..."}`. A constraint with no policy set returns `200` with only the
+  constraint and the fixed `etag` `BwVUSr8Q7Ng=`, as GCP does. Sending that `etag` to `setOrgPolicy` writes the
+  policy only if none has been set in the meantime.
 - `listOrgPolicies` returns the project's policies ordered by constraint, and no `policies` field when there are none.
   `pageSize` and `pageToken` are ignored, as the API documents.
 - `clearOrgPolicy` takes `{"constraint": "..."}` and returns an empty object, also for a constraint with no policy.
-- A request without a constraint returns `400 INVALID_ARGUMENT`.
+- A constraint name must have the form `constraints/[service].[name]`, for example
+  `constraints/compute.disableSerialPortAccess` or `constraints/custom.myRule`. Any other name, or none, returns
+  `400 INVALID_ARGUMENT` with the reason `INVALID_CONSTRAINT_NAME`. Version 0.17.0 stored other names too, so
+  `clearOrgPolicy` still removes a policy that is already stored under one.
 - `setOrgPolicy` also returns `400 INVALID_ARGUMENT` for a policy that does not match the
   [`Policy`](https://docs.cloud.google.com/resource-manager/reference/rest/v1/Policy) shape: exactly one of
   `booleanPolicy`, `listPolicy` and `restoreDefault`, no undefined field, and no listed values beside an

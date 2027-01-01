@@ -33,15 +33,17 @@ public class GcsXmlMultipartHandler {
     private final GcsMultipartService service;
     private final GcsIamAuthorizationService authorizationService;
     private final EmulatorConfig config;
+    private final GcsSignedUrlBodyHash signedUrlBodyHash;
     @Inject
     public GcsXmlMultipartHandler(GcsMultipartService service,
-            GcsIamAuthorizationService authorizationService, EmulatorConfig config, GcsXmlAuthorization xmlAuthorization) {
+            GcsIamAuthorizationService authorizationService, EmulatorConfig config, GcsXmlAuthorization xmlAuthorization,
+            GcsSignedUrlBodyHash signedUrlBodyHash) {
+        this.signedUrlBodyHash = signedUrlBodyHash;
         this.xmlAuthorization = xmlAuthorization;
         this.service = service; this.authorizationService = authorizationService; this.config = config;
     }
     public static boolean matches(UriInfo uri) { return uri.getQueryParameters().containsKey("uploads") || uri.getQueryParameters().containsKey("uploadId"); }
     public Response handle(String method, String bucket, String object, UriInfo uri, HttpHeaders headers, byte[] bytes) {
-        GcsSignedUrl.checkNotExpired(uri);
         String authorization = headers.getHeaderString(HttpHeaders.AUTHORIZATION);
         MultivaluedMap<String, String> query = uri.getQueryParameters();
         String id = query.getFirst("uploadId");
@@ -58,7 +60,7 @@ public class GcsXmlMultipartHandler {
                 rejectUnsupportedHeaders(headers);
                 Map<String, String> metadata = new LinkedHashMap<String,String>();
                 headers.getRequestHeaders().forEach((key, values) -> {
-                    if (key.toLowerCase(Locale.ROOT).startsWith("x-goog-meta-")) { metadata.put(key.substring(12), values.getFirst()); }
+                    if (key.toLowerCase(Locale.ROOT).startsWith("x-goog-meta-")) { metadata.put(key.substring(12), String.join(",", values)); }
                 });
                 GcsMultipartUpload upload = service.initiate(
                         bucket, object, headers.getHeaderString("Content-Type"), metadata);
@@ -73,7 +75,11 @@ public class GcsXmlMultipartHandler {
                     authorization, bucket, object, () -> {
                 rejectUnsupportedHeaders(headers);
                 int number = number(query.getFirst("partNumber"), 1, 10000);
-                GcsMultipartUpload.Part part = service.putPart(bucket, object, id, number, bytes == null ? new byte[0] : bytes, headers.getHeaderString("Content-MD5"));
+                // Live GCS reports an unknown upload before a wrong body hash.
+                service.get(bucket, object, id);
+                byte[] data = bytes == null ? new byte[0] : bytes;
+                signedUrlBodyHash.check(headers.getHeaderString(GcsSignedUrlCanonicalRequest.CONTENT_SHA256_HEADER), data);
+                GcsMultipartUpload.Part part = service.putPart(bucket, object, id, number, data, headers.getHeaderString("Content-MD5"));
                 return Response.ok().header("ETag", part.etag())
                         .header("x-goog-hash", "crc32c=" + GcsService.computeCrc32c(part.data())
                                 + ",md5=" + GcsService.computeMd5(part.data())).build();

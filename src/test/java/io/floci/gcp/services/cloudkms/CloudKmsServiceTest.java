@@ -36,14 +36,16 @@ class CloudKmsServiceTest {
 
     private static final String LOCATION = "projects/p1/locations/us-central1";
 
+    private InMemoryStorage<String, StoredCryptoKeyVersion> versionStore;
     private CloudKmsService service;
 
     @BeforeEach
     void setUp() {
+        versionStore = new InMemoryStorage<>();
         service = new CloudKmsService(
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
+                versionStore,
                 new InMemoryStorage<>());
     }
 
@@ -178,10 +180,10 @@ class CloudKmsServiceTest {
 
     @Test
     void aDestroyedVersionCanBecomePrimaryButCannotEncrypt() {
-        service.createKeyRing(LOCATION, "kr");
-        String key = keyDestroyedAfter("rotated", Duration.ZERO).getName();
+        String key = symmetricKey("rotated").getName();
         String second = service.createCryptoKeyVersion(key).getName();
         service.destroyCryptoKeyVersion(second);
+        passDestroyTime(second);
 
         service.updateCryptoKeyPrimaryVersion(key, "2");
 
@@ -215,6 +217,43 @@ class CloudKmsServiceTest {
         assertEquals("DESTROY_SCHEDULED", service.getCryptoKeyVersion(version).getState());
     }
 
+    @Test
+    void aReadWaitsForARestoreThatStartedBeforeTheDestroyTime() throws Exception {
+        CountDownLatch restoreFoundItScheduled = new CountDownLatch(1);
+        CountDownLatch releaseRestore = new CountDownLatch(1);
+        String name = symmetricKey("restored").getName() + "/cryptoKeyVersions/1";
+        StoredCryptoKeyVersion scheduled = new StoredCryptoKeyVersion(name, 1, "GOOGLE_SYMMETRIC_ENCRYPTION",
+                Instant.now().toString()) {
+            @Override
+            public void setState(String state) {
+                if ("DISABLED".equals(state)) {
+                    restoreFoundItScheduled.countDown();
+                    awaitLatch(releaseRestore);
+                }
+                super.setState(state);
+            }
+        };
+        scheduled.setKeyMaterialBase64(versionStore.get(name).orElseThrow().getKeyMaterialBase64());
+        versionStore.put(name, scheduled);
+        service.destroyCryptoKeyVersion(name);
+
+        CompletableFuture<StoredCryptoKeyVersion> restore = CompletableFuture.supplyAsync(() ->
+                service.restoreCryptoKeyVersion(name));
+        assertTrue(restoreFoundItScheduled.await(10, TimeUnit.SECONDS));
+        passDestroyTime(name);
+        runWhileHeld(restore, releaseRestore, () -> service.getCryptoKeyVersion(name));
+
+        assertEquals("DISABLED", service.getCryptoKeyVersion(name).getState());
+    }
+
+    /** Moves the destroy time of a version scheduled for destruction to now, and returns it. */
+    private String passDestroyTime(String versionName) {
+        StoredCryptoKeyVersion version = versionStore.get(versionName).orElseThrow();
+        version.setDestroyTime(Instant.now().toString());
+        versionStore.put(versionName, version);
+        return version.getDestroyTime();
+    }
+
     private static void assertFailsPrecondition(Executable call) {
         assertEquals("FAILED_PRECONDITION", assertThrows(GcpException.class, call).getGcpStatus());
     }
@@ -242,11 +281,11 @@ class CloudKmsServiceTest {
 
     @Test
     void aVersionIsDestroyedForGoodOnceItsDestroyTimePasses() {
-        service.createKeyRing(LOCATION, "kr");
-        StoredCryptoKey key = keyDestroyedAfter("now", Duration.ZERO);
+        StoredCryptoKey key = symmetricKey("now");
         String versionName = key.getName() + "/cryptoKeyVersions/1";
         byte[] ciphertext = service.encrypt(key.getName(), new byte[] {1}, new byte[0]).ciphertext();
-        String destroyTime = service.destroyCryptoKeyVersion(versionName).getDestroyTime();
+        service.destroyCryptoKeyVersion(versionName);
+        String destroyTime = passDestroyTime(versionName);
 
         StoredCryptoKeyVersion listed = service.listCryptoKeyVersions(key.getName()).getFirst();
         assertEquals("DESTROYED", listed.getState());

@@ -49,6 +49,7 @@ class CloudRunRuntimeServiceTest {
     private EmulatorConfig config;
     private ContainerLifecycleManager lifecycleManager;
     private CloudRunRuntimeService runtimeService;
+    private EmbeddedDnsServer embeddedDnsServer;
 
     @BeforeEach
     void setUp() {
@@ -66,7 +67,7 @@ class CloudRunRuntimeServiceTest {
 
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
         when(dockerHostResolver.isLinuxHost()).thenReturn(false);
-        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        embeddedDnsServer = mock(EmbeddedDnsServer.class);
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         lifecycleManager = mock(ContainerLifecycleManager.class);
         runtimeService = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder,
@@ -112,6 +113,25 @@ class CloudRunRuntimeServiceTest {
                 "io.floci.location", "us-central1",
                 "io.floci.cloudrun.resource-name", revision.getName(),
                 ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)), spec.labels());
+    }
+
+    @Test
+    void buildSpecUsesTheEmbeddedDnsServer() {
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+        when(config.dns().containerFallbackEnabled()).thenReturn(true);
+        when(config.dns().containerFallbackServers()).thenReturn(List.of("8.8.8.8"));
+        Service service = Service.newBuilder()
+                .setName("projects/p1/locations/us-central1/services/svc")
+                .build();
+        Revision revision = Revision.newBuilder()
+                .setName(service.getName() + "/revisions/svc-00001")
+                .addContainers(Container.newBuilder().setImage("gcr.io/p1/svc:latest"))
+                .build();
+
+        ContainerSpec spec = runtimeService.buildSpec("p1", "us-central1", service, revision,
+                revision.getContainers(0), 8080, "container-name");
+
+        assertEquals(List.of("172.18.0.2", "8.8.8.8"), spec.dnsServers());
     }
 
     @Test

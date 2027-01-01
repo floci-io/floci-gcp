@@ -55,7 +55,7 @@ class KafkaOperationsRestIntegrationTest {
 
         String update = given()
                 .contentType("application/json")
-                .body("{\"capacityConfig\":{\"vcpuCount\":6}}")
+                .body("{\"capacityConfig\":{\"vcpuCount\":\"6\"}}")
                 .when().patch("/v1/" + cluster)
                 .then()
                 .statusCode(200)
@@ -79,6 +79,36 @@ class KafkaOperationsRestIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("operations.name", hasItems(create, update, delete));
+    }
+
+    /** Capacity nests under capacityConfig, and proto3 JSON writes its two int64 fields as strings. */
+    @Test
+    void clustersReturnTheirCapacityAsTheyTakeIt() {
+        String clusters = "/v1/" + parent("kafka-ops-capacity") + "/clusters";
+
+        given()
+                .contentType("application/json")
+                .queryParam("clusterId", "c1")
+                .body("{\"capacityConfig\":{\"vcpuCount\":6,\"memoryBytes\":6442450944}}")
+                .when().post(clusters)
+                .then()
+                .statusCode(200)
+                .body("response.capacityConfig.vcpuCount", equalTo("6"))
+                .body("response.capacityConfig.memoryBytes", equalTo("6442450944"));
+
+        given()
+                .when().get(clusters + "/c1")
+                .then()
+                .statusCode(200)
+                .body("capacityConfig.vcpuCount", equalTo("6"))
+                .body("capacityConfig.memoryBytes", equalTo("6442450944"));
+
+        given()
+                .when().get(clusters)
+                .then()
+                .statusCode(200)
+                .body("clusters[0].capacityConfig.vcpuCount", equalTo("6"))
+                .body("clusters[0].capacityConfig.memoryBytes", equalTo("6442450944"));
     }
 
     @Test

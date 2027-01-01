@@ -15,11 +15,11 @@ import java.net.InetAddress;
 import java.util.Optional;
 
 /**
- * Runs floci-core's embedded DNS server inside the floci-gcp container. It is injected into every
- * spawned sidecar container (Cloud Run, Cloud Functions, Cloud SQL) as their DNS resolver.
+ * Runs floci-core's embedded DNS server inside the floci-gcp container. The containers that run user
+ * code (Cloud Run workloads and Compute Engine instances) get it as their DNS resolver.
  *
  * Resolves *.localhost.floci.io (and any configured extra-suffixes) to the container's
- * own IP so virtual-hosted GCS URLs and Cloud Run service URLs work from inside sidecar
+ * own IP so virtual-hosted GCS URLs and Cloud Run service URLs work from inside those
  * containers without requiring wildcard Docker aliases.
  *
  * All other queries are forwarded to the upstream resolvers read from /etc/resolv.conf

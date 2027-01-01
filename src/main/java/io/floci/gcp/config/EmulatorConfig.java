@@ -392,6 +392,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("rancher/k3s:v1.37.2-k3s1")
         String defaultImage();
 
+        /**
+         * Runs a k3s agent container for every node of a node pool. Off, a cluster is its server container alone,
+         * whatever its pools ask for.
+         */
+        @WithDefault("false")
+        boolean nodeAgents();
+
         @WithDefault("6550")
         int apiServerBasePort();
 
@@ -429,6 +436,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("3600")
         long softDeleteSweepIntervalSeconds();
+
+        /**
+         * Verifies the signature of V4 signed URLs (GOOG4-RSA-SHA256) on the XML API against the keys
+         * floci holds for the signing service account. Off by default: only expiry is checked.
+         */
+        @WithDefault("false")
+        boolean verifySignedUrls();
     }
 
     interface PubSubServiceConfig {

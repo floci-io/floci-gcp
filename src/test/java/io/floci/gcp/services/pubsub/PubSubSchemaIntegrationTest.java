@@ -1,5 +1,11 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.iam.v1.Binding;
+import com.google.iam.v1.GetIamPolicyRequest;
+import com.google.iam.v1.IAMPolicyGrpc;
+import com.google.iam.v1.Policy;
+import com.google.iam.v1.SetIamPolicyRequest;
+import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.ByteString;
 import com.google.pubsub.v1.CommitSchemaRequest;
 import com.google.pubsub.v1.CreateSchemaRequest;
@@ -42,11 +48,14 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -429,6 +438,82 @@ class PubSubSchemaIntegrationTest {
         refusedOverRest(rest().when().get(base + "/states%40" + revision), 404,
                 "NOT_FOUND", "Resource not found (resource=projects/" + project + "/schemas/states%40" + revision
                         + ").");
+    }
+
+    @Test
+    void policyOfASchemaIsReadSetAndTestedOverGrpcAndRest() {
+        String project = "pubsub-schema-policy";
+        String name = "projects/" + project + "/schemas/states";
+        String member = "serviceAccount:reader@" + project + ".iam.gserviceaccount.com";
+        IAMPolicyGrpc.IAMPolicyBlockingStub iam = IAMPolicyGrpc.newBlockingStub(channel)
+                .withDeadlineAfter(30, TimeUnit.SECONDS);
+        String revision = schemas.createSchema(CreateSchemaRequest.newBuilder().setParent("projects/" + project)
+                .setSchemaId("states").setSchema(avro(V1)).build()).getRevisionId();
+
+        Policy fresh = iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(name).build());
+        assertEquals("ACAB", fresh.getEtag().toStringUtf8());
+        assertEquals(0, fresh.getBindingsCount());
+        rest().when().get("/v1/" + name + ":getIamPolicy").then().statusCode(200).body("etag", equalTo("ACAB"));
+
+        String etag = rest().contentType("application/json")
+                .body(Map.of("policy", Map.of("bindings", List.of(Map.of(
+                        "role", "roles/pubsub.viewer", "members", List.of(member))))))
+                .when().post("/v1/" + name + ":setIamPolicy").then().statusCode(200)
+                .body("bindings[0].role", equalTo("roles/pubsub.viewer"))
+                .body("bindings[0].members", contains(member))
+                .body("etag", not(equalTo("ACAB"))).extract().path("etag");
+        Policy stored = iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(name).build());
+        assertEquals(etag, stored.getEtag().toStringUtf8());
+        assertEquals(List.of(member), stored.getBindings(0).getMembersList());
+
+        Policy editor = Policy.newBuilder().setEtag(stored.getEtag()).addBindings(Binding.newBuilder()
+                .setRole("roles/pubsub.editor").addMembers(member)).build();
+        iam.setIamPolicy(SetIamPolicyRequest.newBuilder().setResource(name).setPolicy(editor).build());
+        StatusRuntimeException stale = assertThrows(StatusRuntimeException.class, () -> iam.setIamPolicy(
+                SetIamPolicyRequest.newBuilder().setResource(name).setPolicy(editor).build()));
+        assertEquals(Status.Code.ABORTED, stale.getStatus().getCode());
+        rest().when().get("/v1/" + name + ":getIamPolicy").then().statusCode(200)
+                .body("bindings[0].role", equalTo("roles/pubsub.editor"));
+
+        List<String> asked = List.of("pubsub.schemas.get", "pubsub.schemas.commit");
+        assertEquals(asked, iam.testIamPermissions(TestIamPermissionsRequest.newBuilder().setResource(name)
+                .addAllPermissions(asked).build()).getPermissionsList());
+        rest().contentType("application/json").body(Map.of("permissions", asked))
+                .when().post("/v1/" + name + ":testIamPermissions").then().statusCode(200)
+                .body("permissions", equalTo(asked));
+
+        String missing = "projects/" + project + "/schemas/missing";
+        String notFound = "Resource not found (resource=" + missing + ").";
+        assertRefused(Status.Code.NOT_FOUND, notFound,
+                () -> iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(missing).build()));
+        assertRefused(Status.Code.NOT_FOUND, notFound, () -> iam.setIamPolicy(
+                SetIamPolicyRequest.newBuilder().setResource(missing).setPolicy(editor).build()));
+        refusedOverRest(rest().when().get("/v1/" + missing + ":getIamPolicy"), 404, "NOT_FOUND", notFound);
+        refusedOverRest(rest().contentType("application/json").body(Map.of("policy", Map.of()))
+                .when().post("/v1/" + missing + ":setIamPolicy"), 404, "NOT_FOUND", notFound);
+
+        String pinned = name + "@" + revision;
+        String invalid = "Invalid resource name given (name=" + pinned + "). Refer to "
+                + "https://cloud.google.com/pubsub/docs/pubsub-basics#resource_names for more information.";
+        assertRefused(Status.Code.INVALID_ARGUMENT, invalid,
+                () -> iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(pinned).build()));
+        assertRefused(Status.Code.INVALID_ARGUMENT, invalid, () -> iam.setIamPolicy(
+                SetIamPolicyRequest.newBuilder().setResource(pinned).setPolicy(editor).build()));
+        assertRefused(Status.Code.INVALID_ARGUMENT, invalid, () -> iam.testIamPermissions(
+                TestIamPermissionsRequest.newBuilder().setResource(pinned).addAllPermissions(asked).build()));
+        refusedOverRest(rest().when().get("/v1/" + pinned + ":getIamPolicy"), 400, "INVALID_ARGUMENT", invalid);
+        refusedOverRest(rest().contentType("application/json").body(Map.of("policy", Map.of()))
+                .when().post("/v1/" + pinned + ":setIamPolicy"), 400, "INVALID_ARGUMENT", invalid);
+        refusedOverRest(rest().contentType("application/json").body(Map.of("permissions", asked))
+                .when().post("/v1/" + pinned + ":testIamPermissions"), 400, "INVALID_ARGUMENT", invalid);
+
+        schemas.deleteSchema(DeleteSchemaRequest.newBuilder().setName(name).build());
+        assertRefused(Status.Code.NOT_FOUND, "Resource not found (resource=" + name + ").",
+                () -> iam.getIamPolicy(GetIamPolicyRequest.newBuilder().setResource(name).build()));
+        schemas.createSchema(CreateSchemaRequest.newBuilder().setParent("projects/" + project)
+                .setSchemaId("states").setSchema(avro(V1)).build());
+        rest().when().get("/v1/" + name + ":getIamPolicy").then().statusCode(200)
+                .body("etag", equalTo("ACAB")).body("bindings", anyOf(nullValue(), hasSize(0)));
     }
 
     /** RestAssured would escape the colon of a custom verb and the at sign of a revision. */

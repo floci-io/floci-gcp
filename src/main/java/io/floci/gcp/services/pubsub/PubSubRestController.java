@@ -12,6 +12,7 @@ import com.google.pubsub.v1.ModifyPushConfigRequest;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PullRequest;
+import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
 import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
@@ -49,7 +50,6 @@ import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.text.ParseException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -68,7 +68,7 @@ public class PubSubRestController {
     // because their error texts print the name as sent.
     private static final Set<String> READ_AS_SENT = Set.of(
             "google.pubsub.v1.Topic.message_storage_policy", "google.pubsub.v1.Topic.schema_settings",
-            "google.pubsub.v1.Subscription.expiration_policy");
+            "google.pubsub.v1.Subscription.expiration_policy", "google.pubsub.v1.Subscription.retry_policy");
 
     private final PubSubService service;
     private final IamService iamService;
@@ -166,11 +166,13 @@ public class PubSubRestController {
         String topic = canonical(stringValue(body, "topic"));
         LOG.infof("REST create Pub/Sub subscription name=%s topic=%s", name, topic);
         Map<String, String> labels = labels(body, "", Subscription.getDescriptor());
+        Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(body, "");
+        PubSubService.PushOidcToken pushOidcToken = pushOidcToken(body, "push_config");
         service.requireNamesOfNewSubscription(name, topic);
         ResourceLabels.requireValid(labels);
         Map<String, Object> expirationPolicy = SubscriptionExpiration.fromRest(body, "");
         String messageRetention = messageRetention(body, "message_retention_duration");
-        // Before the retry policy is read, which Pub/Sub checks after these.
+        // Before the range of the retry policy, which Pub/Sub checks after these.
         SubscriptionExpiration.requireValid(expirationPolicy, messageRetention);
         StoredSubscription subscription = service.createSubscription(
                 name,
@@ -181,11 +183,12 @@ public class PubSubRestController {
                 messageRetention,
                 stringValue(body, "filter"),
                 pushEndpoint(body),
-                pushOidcToken(body),
+                pushOidcToken,
                 pushAttributes(body, "push_config"),
+                pushWrapper(body, "push_config"),
                 bigQueryConfig(body, "bigquery_config"),
                 expirationPolicy,
-                retryPolicy(body),
+                SubscriptionRetryPolicy.toStored(retryPolicy),
                 canonical(deadLetterTopic(body)),
                 maxDeliveryAttempts(body, "dead_letter_policy"),
                 booleanValue(body, "enableMessageOrdering"),
@@ -224,10 +227,13 @@ public class PubSubRestController {
         Map<String, Object> subscriptionBody = updateResource(body, "subscription");
         List<String> maskPaths = updateMaskPaths(updateMask(body, updateMask, protoUpdateMask));
         Map<String, String> labels = labels(subscriptionBody, "subscription", Subscription.getDescriptor());
+        Map<String, Object> retryPolicy = SubscriptionRetryPolicy.fromRest(subscriptionBody, "subscription");
+        PubSubService.PushOidcToken pushOidcToken = pushOidcToken(subscriptionBody, "subscription.push_config");
         service.requireSubscriptionName(subscriptionName(project, subscriptionId));
         ResourceLabels.requireValid(labels);
         Map<String, String> pushAttributes = pushAttributes(subscriptionBody, "subscription.push_config");
         int maxDeliveryAttempts = maxDeliveryAttempts(subscriptionBody, "subscription.dead_letter_policy");
+        SubscriptionRetryPolicy.requireValid(retryPolicy);
         StoredSubscription subscription = service.updateSubscription(
                 subscriptionName(project, subscriptionId),
                 int32Value(subscriptionBody, "ackDeadlineSeconds", "subscription.ack_deadline_seconds"),
@@ -236,11 +242,12 @@ public class PubSubRestController {
                 messageRetention(subscriptionBody, "subscription.message_retention_duration"),
                 stringValue(subscriptionBody, "filter"),
                 pushEndpoint(subscriptionBody),
-                pushOidcToken(subscriptionBody),
+                pushOidcToken,
                 pushAttributes,
+                pushWrapper(subscriptionBody, "subscription.push_config"),
                 bigQueryConfig(subscriptionBody, "subscription.bigquery_config"),
                 SubscriptionExpiration.fromRest(subscriptionBody, "subscription"),
-                retryPolicy(subscriptionBody),
+                retryPolicy,
                 canonical(deadLetterTopic(subscriptionBody)),
                 maxDeliveryAttempts == 0 ? null : maxDeliveryAttempts,
                 optionalBooleanValue(subscriptionBody, "enableExactlyOnceDelivery"),
@@ -279,7 +286,8 @@ public class PubSubRestController {
                                 @PathParam("subscription") String subscriptionId,
                                 Map<String, Object> body) {
         body = jsonNames(body, AcknowledgeRequest.getDescriptor());
-        service.acknowledge(subscriptionName(project, subscriptionId), ackIds(body));
+        service.acknowledge(subscriptionName(project, subscriptionId),
+                JsonStringList.read(value(body, "ackIds"), "ack_ids"));
         return Response.ok(Map.of()).build();
     }
 
@@ -290,7 +298,8 @@ public class PubSubRestController {
                                       Map<String, Object> body) {
         body = jsonNames(body, ModifyAckDeadlineRequest.getDescriptor());
         service.modifyAckDeadline(subscriptionName(project, subscriptionId),
-                ackIds(body), int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
+                JsonStringList.read(value(body, "ackIds"), "ack_ids"),
+                int32Value(body, "ackDeadlineSeconds", "ack_deadline_seconds"));
         return Response.ok(Map.of()).build();
     }
 
@@ -317,8 +326,9 @@ public class PubSubRestController {
         if (endpoint == null && value(body, "pushConfig") instanceof Map<?, ?>) {
             endpoint = "";
         }
-        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint, pushOidcToken(body),
-                pushAttributes(body, "push_config"));
+        service.modifyPushConfig(subscriptionName(project, subscriptionId), endpoint,
+                pushOidcToken(body, "push_config"), pushAttributes(body, "push_config"),
+                pushWrapper(body, "push_config"));
         return Response.ok(Map.of()).build();
     }
 
@@ -371,10 +381,13 @@ public class PubSubRestController {
         body = jsonNames(body, UpdateSnapshotRequest.getDescriptor());
         Map<String, Object> snapshotBody = updateResource(body, "snapshot");
         String expireTime = stringValue(snapshotBody, "expireTime");
+        if (expireTime != null) {
+            // It cannot change, but Pub/Sub still refuses a malformed one.
+            timestamp(expireTime, "expireTime");
+        }
         StoredSnapshot snapshot = service.updateSnapshot(snapshotName(project, snapshotId),
                 snapshotLabels(snapshotBody, "snapshot", Snapshot.getDescriptor()),
-                expireTime == null ? null : timestampInstant(expireTime, "expireTime"),
-                updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
+                PubSubService.protoMaskPaths(updateMaskPaths(updateMask(body, updateMask, protoUpdateMask))));
         return Response.ok(snapshotResponse(snapshot)).build();
     }
 
@@ -489,10 +502,9 @@ public class PubSubRestController {
         return Response.ok(iamService.setPolicy(resource, IamPolicyCodec.fromJsonMap(policyMap))).build();
     }
 
-    @SuppressWarnings("unchecked")
     private Response testIamPermissions(String resource, Map<String, Object> body) {
-        List<String> requested = body != null ? (List<String>) body.get("permissions") : List.of();
-        List<String> granted = iamService.testPermissions(resource, requested != null ? requested : List.of());
+        List<String> granted = iamService.testPermissions(resource,
+                JsonStringList.read(value(body, "permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
     }
 
@@ -527,11 +539,6 @@ public class PubSubRestController {
         } catch (ParseException e) {
             throw GcpException.invalidArgument("Invalid " + field + ": " + value);
         }
-    }
-
-    private static String timestampInstant(String value, String field) {
-        Timestamp parsed = timestamp(value, field);
-        return Instant.ofEpochSecond(parsed.getSeconds(), parsed.getNanos()).toString();
     }
 
     // Pub/Sub leaves an empty list out of the answer.
@@ -598,12 +605,12 @@ public class PubSubRestController {
                 }
                 pushConfig.put("oidcToken", oidcToken);
             }
-            if (pushAttributes != null) {
-                pushConfig.put("attributes", pushAttributes);
-            }
+            addAttributesAndWrapper(pushConfig, pushAttributes, subscription);
             response.put("pushConfig", pushConfig);
         } else if (subscription.getBigQueryConfig() == null) {
-            response.put("pushConfig", pushAttributes == null ? Map.of() : Map.of("attributes", pushAttributes));
+            Map<String, Object> pushConfig = new LinkedHashMap<>();
+            addAttributesAndWrapper(pushConfig, pushAttributes, subscription);
+            response.put("pushConfig", pushConfig);
         }
         String subscriptionState = "ACTIVE";
         if (subscription.getBigQueryConfig() != null) {
@@ -729,11 +736,39 @@ public class PubSubRestController {
         return pushConfig == null ? null : PushAttributes.fromJson(pushConfig.get("attributes"), pushConfigPath);
     }
 
-    private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body) {
+    private static Map<String, Object> pushWrapper(Map<String, Object> body, String pushConfigPath) {
+        return PushWrapper.fromRest(objectMap(body, "pushConfig"), pushConfigPath);
+    }
+
+    private static void addAttributesAndWrapper(Map<String, Object> pushConfig, Map<String, String> pushAttributes,
+            StoredSubscription subscription) {
+        if (pushAttributes != null) {
+            pushConfig.put("attributes", pushAttributes);
+        }
+        if (subscription.getPushWrapper() != null) {
+            pushConfig.putAll(subscription.getPushWrapper());
+        }
+    }
+
+    private static PubSubService.PushOidcToken pushOidcToken(Map<String, Object> body, String pushConfigPath) {
         Map<String, Object> pushConfig = objectMap(body, "pushConfig");
-        Map<String, Object> oidcToken = pushConfig == null ? null : objectMap(pushConfig, "oidcToken");
-        return oidcToken == null ? null : new PubSubService.PushOidcToken(
-                stringValue(oidcToken, "serviceAccountEmail"), stringValue(oidcToken, "audience"));
+        Object raw = pushConfig == null ? null : pushConfig.get("oidcToken");
+        if (raw == null) {
+            return null;
+        }
+        String path = pushConfigPath + ".oidc_token";
+        Map<?, ?> token = RestMessage.fields(raw, "oidcToken", pushConfigPath,
+                PushConfig.getDescriptor().findFieldByName("oidc_token"));
+        for (Map.Entry<?, ?> entry : token.entrySet()) {
+            switch (String.valueOf(entry.getKey())) {
+                case "serviceAccountEmail" -> BigQueryExportConfig.requireString(
+                        entry.getValue(), path, "serviceAccountEmail", "service_account_email");
+                case "audience" -> BigQueryExportConfig.requireString(entry.getValue(), path, "audience", "audience");
+                default -> throw RestMessage.unknownName(entry.getKey(), path);
+            }
+        }
+        return PubSubService.PushOidcToken.of(
+                (String) token.get("serviceAccountEmail"), (String) token.get("audience"));
     }
 
     // A request's config is read strictly, so a value of the wrong JSON type is refused instead of coerced.
@@ -743,11 +778,6 @@ public class PubSubRestController {
             BigQueryExportConfig.requireRestTypes(config, configPath);
         }
         return config;
-    }
-
-    private static Map<String, Object> retryPolicy(Map<String, Object> body) {
-        return value(body, "retryPolicy") instanceof Map<?, ?> policy
-                ? SubscriptionRetryPolicy.toStored(policy) : null;
     }
 
     private static int maxDeliveryAttempts(Map<String, Object> body, String policyPath) {
@@ -800,22 +830,6 @@ public class PubSubRestController {
             }
         }
         return out;
-    }
-
-    private static List<String> stringList(Map<String, Object> body, String key) {
-        Object raw = value(body, key);
-        if (!(raw instanceof List<?> list)) {
-            return List.of();
-        }
-        return list.stream()
-                .filter(item -> item != null)
-                .map(Object::toString)
-                .toList();
-    }
-
-    // Pub/Sub reads one string as a list of one.
-    private static List<String> ackIds(Map<String, Object> body) {
-        return value(body, "ackIds") instanceof String ackId ? List.of(ackId) : stringList(body, "ackIds");
     }
 
     private static String messageRetention(Map<?, ?> body, String path) {

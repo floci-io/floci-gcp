@@ -238,6 +238,48 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void topicKmsKeyNameIsReturnedAndChangedOnlyByItsMask() {
+        String base = "/v1/projects/pubsub-rest-topic-kms";
+        String key = "projects/pubsub-rest-topic-kms/locations/us-central1/keyRings/ring/cryptoKeys/key";
+        given().contentType("application/json").body("{\"kmsKeyName\": \"" + key + "\"}")
+                .when().put(base + "/topics/topic").then().statusCode(200).body("kmsKeyName", equalTo(key));
+        given().when().get(base + "/topics").then().statusCode(200).body("topics[0].kmsKeyName", equalTo(key));
+
+        given().contentType("application/json")
+                .body("{\"topic\": {\"kmsKeyName\": \"key\", \"labels\": {\"a\": \"b\"}}, \"updateMask\": \"labels\"}")
+                .when().patch(base + "/topics/topic").then().statusCode(200).body("kmsKeyName", equalTo(key));
+        given().contentType("application/json")
+                .body("{\"topic\": {\"kmsKeyName\": \"" + key + "2\"}, \"updateMask\": \"kmsKeyName\"}")
+                .when().patch(base + "/topics/topic").then().statusCode(200).body("kmsKeyName", equalTo(key + "2"));
+        given().contentType("application/json").body("{\"topic\": {}, \"updateMask\": \"kmsKeyName\"}")
+                .when().patch(base + "/topics/topic").then().statusCode(200).body("$", not(hasKey("kmsKeyName")));
+    }
+
+    // The texts of real Pub/Sub.
+    @Test
+    void topicKmsKeyNameOfAWrongTypeOrFormIsRefused() {
+        String base = "/v1/projects/pubsub-rest-topic-kms-bad";
+        given().contentType("application/json").body("{}").when().put(base + "/topics/topic").then().statusCode(200);
+        Map.of("5", "Invalid value at '%skms_key_name' (TYPE_STRING), 5",
+                "{}", "Invalid value%s (kms_key_name), Starting an object on a scalar field",
+                "[]", "Invalid JSON payload received. Unknown name \"kmsKeyName\"%s: Proto field is not repeating,"
+                        + " cannot start list.",
+                "\"key\"", "The provided resource name for a Cloud KMS CryptoKey was invalid. This is expected to be in"
+                        + " the form 'projects/[PROJECT_ID]/locations/[LOCATION]/keyRings/[KEY_RING]/cryptoKeys/[KEY]'."
+                        + " Refer to https://cloud.google.com/kms/docs/object-hierarchy#key for more information.")
+                .forEach((value, message) -> {
+                    boolean field = value.equals("5");
+                    given().contentType("application/json").body("{\"kmsKeyName\": " + value + "}")
+                            .when().put(base + "/topics/other").then().statusCode(400)
+                            .body("error.message", equalTo(message.replace("%s", "")));
+                    given().contentType("application/json")
+                            .body("{\"topic\": {\"kmsKeyName\": " + value + "}, \"updateMask\": \"kmsKeyName\"}")
+                            .when().patch(base + "/topics/topic").then().statusCode(400)
+                            .body("error.message", equalTo(message.replace("%s", field ? "topic." : " at 'topic'")));
+                });
+    }
+
+    @Test
     void topicMessageStoragePolicyIsReplacedAsAWholeEvenByAChildMask() {
         String base = "/v1/projects/pubsub-rest-storage-policy-mask";
         given().contentType("application/json")

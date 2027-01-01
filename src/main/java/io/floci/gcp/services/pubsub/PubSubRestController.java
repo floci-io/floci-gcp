@@ -97,7 +97,8 @@ public class PubSubRestController {
         LOG.infof("REST create Pub/Sub topic name=%s", name);
         StoredTopic topic = service.createTopic(name, labels(body, "", Topic.getDescriptor()),
                 messageRetention(body, "message_retention_duration"),
-                TopicMessageStoragePolicy.fromRest(body, ""), schemaSettings(body, ""));
+                TopicMessageStoragePolicy.fromRest(body, ""), schemaSettings(body, ""),
+                TopicKmsKey.fromRest(body, ""));
         return Response.ok(topicResponse(topic)).build();
     }
 
@@ -133,6 +134,7 @@ public class PubSubRestController {
                 messageRetention(topicBody, "topic.message_retention_duration"),
                 TopicMessageStoragePolicy.fromRest(topicBody, "topic"),
                 schemaSettings(topicBody, "topic"),
+                TopicKmsKey.fromRest(topicBody, "topic"),
                 updateMaskPaths(updateMask(body, updateMask, protoUpdateMask)));
         return Response.ok(topicResponse(topic)).build();
     }
@@ -568,6 +570,9 @@ public class PubSubRestController {
         TopicSchemaSettings.Values schemaSettings = service.shownSchemaSettings(topic);
         if (schemaSettings != null) {
             response.put("schemaSettings", TopicSchemaSettings.toRest(schemaSettings));
+        }
+        if (topic.getKmsKeyName() != null) {
+            response.put("kmsKeyName", topic.getKmsKeyName());
         }
         return response;
     }

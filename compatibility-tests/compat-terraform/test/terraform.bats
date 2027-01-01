@@ -478,6 +478,14 @@ setup() {
     assert_output --partial 'floci-compat-topic'
 }
 
+@test "Terraform: Pub/Sub topic with a KMS key plans no changes after apply" {
+    run terraform plan -detailed-exitcode \
+        -target=google_pubsub_topic.compat \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+}
+
 @test "Terraform: Pub/Sub subscription created" {
     run gcp_curl "${FLOCI_ENDPOINT}/v1/projects/${FLOCI_PROJECT}/subscriptions/floci-compat-sub"
     assert_success

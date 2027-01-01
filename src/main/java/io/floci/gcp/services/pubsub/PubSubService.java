@@ -2341,7 +2341,8 @@ public class PubSubService {
                 ? message.getAttributes() : Map.of();
         // The format of a topic schema is made once for a run, and not again for each message.
         String schema = attributes.get(PubSubSchemaService.NAME_ATTRIBUTE) + "@"
-                + attributes.get(PubSubSchemaService.REVISION_ATTRIBUTE);
+                + attributes.get(PubSubSchemaService.REVISION_ATTRIBUTE) + " "
+                + attributes.get(PubSubSchemaService.ENCODING_ATTRIBUTE);
         return ofSchemas.computeIfAbsent(schema, ignored -> schemaService.fileFormat(attributes, metadata));
     }
 

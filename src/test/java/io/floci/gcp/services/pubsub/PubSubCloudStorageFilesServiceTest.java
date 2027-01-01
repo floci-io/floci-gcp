@@ -301,6 +301,39 @@ class PubSubCloudStorageFilesServiceTest {
     }
 
     @Test
+    void messageWhoseSchemaDoesNotFitTheFileStaysInTheQueue() {
+        String fields = "{\"type\":\"record\",\"name\":\"R\",\"fields\":[{\"name\":\"a\",\"type\":\"string\"}%s]}";
+        schemas.create("projects/p1", "schema1", PubSubSchemaService.AVRO, fields.formatted(""));
+        schemas.commit("projects/p1/schemas/schema1", "projects/p1/schemas/schema1", PubSubSchemaService.AVRO,
+                fields.formatted(",{\"name\":\"message_id\",\"type\":\"string\",\"default\":\"\"}"));
+        bind(TOPIC, "schema1", Encoding.BINARY);
+        create(config().setAvroConfig(AvroConfig.newBuilder().setUseTopicSchema(true).setWriteMetadata(true)));
+        publish("\u0002c\u0002m", "\u0002d");
+        bind(TOPIC, "schema1", Encoding.JSON);
+        publish("{\"a\":\"e\"}");
+
+        clock.advance(MINUTE);
+        service.writeDueFiles();
+
+        assertEquals(1, bucket.files().size());
+        assertTrue(bucket.files().getFirst().contains("\u0002d") && !bucket.files().getFirst().contains("\u0002m"));
+        assertEquals(List.of("\u0002c\u0002m", "{\"a\":\"e\"}"), pullAfterTheFiles());
+    }
+
+    @Test
+    void messagesStayInTheQueueWhileCloudStorageIsDisabled() {
+        create(config());
+        publish("one");
+        bucket.state = CloudStorageConfig.State.PERMISSION_DENIED;
+        clock.advance(MINUTE);
+        service.writeDueFiles();
+        assertEquals(0, bucket.attempts);
+        assertEquals(CloudStorageConfig.State.PERMISSION_DENIED, state());
+
+        assertEquals(List.of("one"), pullAfterTheFiles());
+    }
+
+    @Test
     void messagePublishedWithoutASchemaGetsThePlainAvroFormat() {
         create(config().setAvroConfig(AvroConfig.newBuilder().setUseTopicSchema(true)));
         publish("one");
@@ -424,9 +457,13 @@ class PubSubCloudStorageFilesServiceTest {
     }
 
     private void bind(String topic, String schema) {
+        bind(topic, schema, Encoding.BINARY);
+    }
+
+    private void bind(String topic, String schema, Encoding encoding) {
         service.updateTopic(topic, Topic.newBuilder().setName(topic)
                 .setSchemaSettings(SchemaSettings.newBuilder()
-                        .setSchema("projects/p1/schemas/" + schema).setEncoding(Encoding.BINARY)).build(),
+                        .setSchema("projects/p1/schemas/" + schema).setEncoding(encoding)).build(),
                 FieldMask.newBuilder().addPaths("schema_settings").build());
     }
 
@@ -457,6 +494,7 @@ class PubSubCloudStorageFilesServiceTest {
         final List<String> names = new ArrayList<>();
         private final List<String> contents = new ArrayList<>();
         int attempts;
+        CloudStorageConfig.State state = CloudStorageConfig.State.ACTIVE;
         boolean missing;
         GcpException failure;
         private Runnable onWrite;
@@ -494,7 +532,7 @@ class PubSubCloudStorageFilesServiceTest {
 
         @Override
         public CloudStorageConfig.State state() {
-            return CloudStorageConfig.State.ACTIVE;
+            return state;
         }
     }
 }

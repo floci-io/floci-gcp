@@ -69,6 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -2156,11 +2157,12 @@ class PubSubServiceTest {
 
     private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
             AtomicReference<String> endpointUsed, PubsubMessage message) throws Exception {
-        return pushAndCapture(oidcToken, wrapper, endpointUsed, message, "%s");
+        return pushAndCapture(oidcToken, wrapper, endpointUsed, message, UnaryOperator.identity());
     }
 
     private PushedRequest pushAndCapture(PubSubService.PushOidcToken oidcToken, Map<String, Object> wrapper,
-            AtomicReference<String> endpointUsed, PubsubMessage message, String endpointFormat) throws Exception {
+            AtomicReference<String> endpointUsed, PubsubMessage message, UnaryOperator<String> pushEndpoint)
+            throws Exception {
         AtomicReference<PushedRequest> received = new AtomicReference<>();
         CountDownLatch delivered = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -2180,7 +2182,7 @@ class PubSubServiceTest {
             endpointUsed.set(endpoint);
             withCredentials.createTopic("projects/p/topics/topic");
             withCredentials.createSubscription("projects/p/subscriptions/sub", "projects/p/topics/topic", 10, null,
-                    false, null, null, endpointFormat.formatted(endpoint), oidcToken, null, wrapper, null, null, null, null, 0, false, false);
+                    false, null, null, pushEndpoint.apply(endpoint), oidcToken, null, wrapper, null, null, null, null, 0, false, false);
             withCredentials.publish("projects/p/topics/topic", List.of(message));
             assertTrue(delivered.await(5, TimeUnit.SECONDS), "Timed out waiting for push delivery");
         } finally {
@@ -2207,10 +2209,22 @@ class PubSubServiceTest {
 
         PushedRequest pushed = pushAndCapture(
                 new PubSubService.PushOidcToken("taltap@appspot.gserviceaccount.com", null), null, endpoint,
-                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(), " %s/<a>%%zz\n");
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(),
+                url -> " " + url + "/<a>%zz\n");
 
         assertEquals(endpoint.get() + "/<a>%zz",
                 bearerClaims(pushed.headers().getFirst("Authorization")).get("aud").asString());
+    }
+
+    // Java reads no host from 127.1, as from a Docker Compose name with an underscore, and resolves it without DNS.
+    @Test
+    void pushReachesAHostThatJavaReadsNoHostFrom() throws Exception {
+        PushedRequest pushed = pushAndCapture(null, null, new AtomicReference<>(),
+                PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8("body")).build(),
+                url -> url.replace("127.0.0.1", "127.1"));
+
+        assertEquals("body", new String(Base64.getDecoder().decode(CoreJackson.jsonMapper().readTree(pushed.body())
+                .path("message").path("data").asString()), StandardCharsets.UTF_8));
     }
 
     @Test

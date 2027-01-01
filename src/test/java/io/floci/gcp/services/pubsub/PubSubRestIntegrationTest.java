@@ -2772,6 +2772,31 @@ class PubSubRestIntegrationTest {
     }
 
     @Test
+    void pushEndpointThatIsNotAUrlIsRefusedOverRest() {
+        String topic = "projects/pubsub-rest-push-endpoint/topics/events";
+        String sub = "/v1/projects/pubsub-rest-push-endpoint/subscriptions/reader";
+        given().when().put("/v1/" + topic).then().statusCode(200);
+
+        for (String endpoint : List.of("abc", " ")) {
+            String pushConfig = "\"pushConfig\": {\"pushEndpoint\": \"" + endpoint + "\"}";
+            String refused = "Invalid push endpoint given (endpoint=" + endpoint + "). Refer to"
+                    + " https://cloud.google.com/pubsub/subscriber#create for more information.";
+            given().contentType("application/json").body("{\"topic\": \"" + topic + "\", " + pushConfig + "}")
+                    .when().put(sub).then().statusCode(400).body("error.message", equalTo(refused));
+            given().when().get(sub).then().statusCode(404);
+            given().contentType("application/json").body("{\"topic\": \"" + topic + "\"}")
+                    .when().put(sub).then().statusCode(200);
+            patchSubscription(sub, "{" + pushConfig + "}", "pushConfig", 400, "error.message", refused);
+            patchSubscription(sub, "{" + pushConfig + "}", "pushConfig.pushEndpoint", 400, "error.message", refused);
+            given().urlEncodingEnabled(false).contentType("application/json").body("{" + pushConfig + "}")
+                    .when().post(sub + ":modifyPushConfig").then().statusCode(400)
+                    .body("error.message", equalTo(refused));
+            given().when().get(sub).then().statusCode(200).body("pushConfig", anEmptyMap());
+            given().when().delete(sub).then().statusCode(200);
+        }
+    }
+
+    @Test
     void modifyPushConfigOverRestSetsAndClearsThePushEndpoint() {
         String project = "pubsub-rest-modify-push";
         String base = "/v1/projects/" + project;

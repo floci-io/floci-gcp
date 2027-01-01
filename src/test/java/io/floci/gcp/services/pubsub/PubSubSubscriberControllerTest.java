@@ -2021,6 +2021,59 @@ class PubSubSubscriberControllerTest {
         assertNull(stored.getLabels());
     }
 
+    // The order of the checks is that of real Pub/Sub, which reads the version first on an update only.
+    @Test
+    void pushEndpointThatIsNotAUrlIsRefusedAndChangesNothing() {
+        String refused = "Invalid push endpoint given (endpoint=abc). Refer to"
+                + " https://cloud.google.com/pubsub/subscriber#create for more information.";
+        String refusedVersion = "Invalid push endpoint version given in push config (version=v9).";
+        PushConfig abc = PushConfig.newBuilder().setPushEndpoint("abc").build();
+        PushConfig abcWithVersion = abc.toBuilder().putAttributes(VERSION, "v9").build();
+        Subscription create = Subscription.newBuilder().setName(ATTRIBUTES_SUB)
+                .setTopic("projects/p1/topics/topic1").setPushConfig(abcWithVersion).setAckDeadlineSeconds(700).build();
+        RecordingObserver<Subscription> missingTopic = new RecordingObserver<>();
+        controller.createSubscription(create, missingTopic);
+        assertEquals(Status.Code.NOT_FOUND, Status.fromThrowable(missingTopic.error.get()).getCode());
+        service.createTopic("projects/p1/topics/topic1");
+        RecordingObserver<Subscription> created = new RecordingObserver<>();
+        controller.createSubscription(create, created);
+        assertRefused(created, refused);
+        assertThrows(GcpException.class, () -> service.getSubscription(ATTRIBUTES_SUB));
+
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        for (String path : List.of("push_config", "push_config.push_endpoint")) {
+            assertRefused(updateAttributesSub(Subscription.newBuilder().setPushConfig(abc).putLabels("a", "x"),
+                    "labels", path), refused);
+        }
+        assertRefused(updateAttributesSub(Subscription.newBuilder().setPushConfig(abcWithVersion), "push_config"),
+                refusedVersion);
+        assertRefused(modifyAttributesSub(abc), refused);
+        assertRefused(modifyAttributesSub(abcWithVersion), refusedVersion);
+        StoredSubscription stored = service.getSubscription(ATTRIBUTES_SUB);
+        assertEquals("http://127.0.0.1:1/hook", stored.getPushEndpoint());
+        assertNull(stored.getLabels());
+    }
+
+    @Test
+    void pushEndpointThatTheMaskDoesNotNameIsNotChecked() {
+        service.createTopic("projects/p1/topics/topic1");
+        createAttributesSub(PushConfig.newBuilder().setPushEndpoint("http://127.0.0.1:1/hook"));
+        // An earlier release stored any text.
+        service.getSubscription(ATTRIBUTES_SUB).setPushEndpoint("abc");
+
+        updatedPushAttributes(withPushAttribute(VERSION, "v1beta1"), "push_config.attributes");
+
+        assertEquals("v1beta1", service.getSubscription(ATTRIBUTES_SUB).getPushEndpointVersion());
+        assertEquals("abc", service.getSubscription(ATTRIBUTES_SUB).getPushEndpoint());
+    }
+
+    private RecordingObserver<Empty> modifyAttributesSub(PushConfig pushConfig) {
+        RecordingObserver<Empty> observer = new RecordingObserver<>();
+        controller.modifyPushConfig(ModifyPushConfigRequest.newBuilder()
+                .setSubscription(ATTRIBUTES_SUB).setPushConfig(pushConfig).build(), observer);
+        return observer;
+    }
+
     @Test
     void pushSubscriptionStoredWithoutAnEndpointVersionIsServedWithV1() {
         service.createTopic("projects/p1/topics/topic1");

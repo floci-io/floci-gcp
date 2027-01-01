@@ -38,7 +38,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -637,6 +636,7 @@ public class PubSubService {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
             throw PubSubResourceName.notFound(topicName);
         }
+        PushEndpoint.requireValid(pushEndpoint);
         int deadline = subscriptionAckDeadline(ackDeadlineSeconds);
         BigQueryConfig.State exportState = exportConfig == null ? null
                 : checkExportConfig(name, exportConfig, pushEndpoint);
@@ -650,7 +650,7 @@ public class PubSubService {
         sub.setMessageRetentionDuration(
                 retention != null ? retention : MessageRetention.subscriptionDefault(expirationPolicy));
         sub.setFilter(blankToNull(filter));
-        sub.setPushEndpoint("".equals(pushEndpoint) ? "" : blankToNull(pushEndpoint));
+        sub.setPushEndpoint(pushEndpoint);
         setPushOidcToken(sub, pushOidcToken);
         setPushEndpointVersion(sub, pushEndpointVersion);
         sub.setPushWrapper(pushWrapper);
@@ -966,7 +966,7 @@ public class PubSubService {
                                     maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
             requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, stored,
-                    blankToNull(pushEndpoint), pushOidcToken, pushAttributes, pushWrapper);
+                    "".equals(pushEndpoint) ? null : pushEndpoint, pushOidcToken, pushAttributes, pushWrapper);
 
             stored.setAckDeadlineSeconds(ackDeadline);
             if (masked(updateMaskPaths, "labels")) {
@@ -1036,6 +1036,7 @@ public class PubSubService {
                 requireNoPushWithBigQuery(pushEndpoint);
             }
             String version = PushAttributes.version(attributes);
+            PushEndpoint.requireValid(pushEndpoint);
             PushWrapper.requireEndpoint(wrapper, pushEndpoint, stored);
             requireServiceAccountEmail(token);
             stored.setPushEndpoint(pushEndpoint);
@@ -1230,12 +1231,16 @@ public class PubSubService {
             }
             if (paths.contains(ROOT)) {
                 String version = PushAttributes.version(attributes);
+                PushEndpoint.requireValid(endpoint);
                 PushWrapper.requireEndpoint(wrapper, endpoint, stored);
                 requireServiceAccountEmail(token);
                 return new PushConfigChange(endpoint, token, version, wrapper);
             }
             String version = paths.contains(PushAttributes.MASK_PATH)
                     ? PushAttributes.version(attributes) : stored.getPushEndpointVersion();
+            if (paths.contains(ENDPOINT)) {
+                PushEndpoint.requireValid(endpoint);
+            }
             String newEndpoint = paths.contains(ENDPOINT) ? endpoint : stored.getPushEndpoint();
             Map<String, Object> newWrapper = PushWrapper.updated(paths, stored.getPushWrapper(), wrapper);
             PushWrapper.requireEndpoint(newWrapper, newEndpoint, stored);
@@ -1467,7 +1472,7 @@ public class PubSubService {
     private void deliverPushMessage(StoredSubscription subscription, StoredMessage message, int attempt) {
         try {
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(subscription.getPushEndpoint()))
+                    .uri(PushEndpoint.requestUri(subscription.getPushEndpoint()))
                     .timeout(pushRequestTimeout(subscription));
             if (PushWrapper.isUnwrapped(subscription.getPushWrapper())) {
                 addUnwrappedMessage(requestBuilder, subscription, message);
@@ -1477,7 +1482,7 @@ public class PubSubService {
             }
             if (subscription.getPushOidcServiceAccountEmail() != null) {
                 String audience = subscription.getPushOidcAudience() != null
-                        ? subscription.getPushOidcAudience() : subscription.getPushEndpoint();
+                        ? subscription.getPushOidcAudience() : subscription.getPushEndpoint().strip();
                 requestBuilder.setHeader("Authorization", "Bearer "
                         + iamCredentialsService.mintIdToken(subscription.getPushOidcServiceAccountEmail(), audience));
             }

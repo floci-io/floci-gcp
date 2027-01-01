@@ -1,5 +1,7 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.iam.v1.SetIamPolicyRequest;
+import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Timestamp;
@@ -14,6 +16,7 @@ import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PullRequest;
 import com.google.pubsub.v1.PushConfig;
 import com.google.pubsub.v1.ReceivedMessage;
+import com.google.pubsub.v1.SeekRequest;
 import com.google.pubsub.v1.Snapshot;
 import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
@@ -311,6 +314,7 @@ public class PubSubRestController {
     public Response seek(@PathParam("project") String project,
                          @PathParam("subscription") String subscriptionId,
                          Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, SeekRequest.getDescriptor(), "");
         String time = stringValue(body, "time");
         String snapshot = canonical(stringValue(body, "snapshot"));
         service.seek(subscriptionName(project, subscriptionId),
@@ -351,6 +355,7 @@ public class PubSubRestController {
     public Response createSnapshot(@PathParam("project") String project,
                                    @PathParam("snapshot") String snapshotId,
                                    Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, CreateSnapshotRequest.getDescriptor(), "");
         Map<String, String> labels = snapshotLabels(body, "", CreateSnapshotRequest.getDescriptor());
         String subscription = canonical(stringValue(body, "subscription"));
         return Response.ok(snapshotResponse(service.createSnapshot(snapshotName(project, snapshotId),
@@ -501,11 +506,13 @@ public class PubSubRestController {
     @SuppressWarnings("unchecked")
     private Response setIamPolicy(String resource, Map<String, Object> body) {
         LOG.infof("REST setIamPolicy resource=%s", resource);
+        RestFieldNames.requireKnown(body, SetIamPolicyRequest.getDescriptor(), "");
         Map<String, Object> policyMap = body != null ? (Map<String, Object>) body.get("policy") : null;
         return Response.ok(iamService.setPolicy(resource, IamPolicyCodec.fromJsonMap(policyMap))).build();
     }
 
     private Response testIamPermissions(String resource, Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, TestIamPermissionsRequest.getDescriptor(), "");
         List<String> granted = iamService.testPermissions(resource,
                 JsonStringList.read(value(body, "permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
@@ -729,7 +736,6 @@ public class PubSubRestController {
 
     /** The resource in the body of an update, empty without one. A field of the resource beside it is refused. */
     private static Map<String, Object> updateResource(Map<String, Object> body, Descriptor request, String name) {
-        RestMessage.requireKnownNames(body, request);
         Object sent = value(body, name);
         if (sent != null) {
             RestMessage.fields(sent, name, "", request.findFieldByName(name));
@@ -799,6 +805,7 @@ public class PubSubRestController {
     }
 
     private static Map<String, Object> jsonNames(Map<String, Object> body, Descriptor type) {
+        RestFieldNames.requireKnown(body, type, "");
         return RestFieldNames.toJsonNames(body, type, READ_AS_SENT);
     }
 

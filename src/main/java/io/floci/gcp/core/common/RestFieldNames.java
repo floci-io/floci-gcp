@@ -36,6 +36,47 @@ public final class RestFieldNames {
         return body == null ? null : new RestFieldNames(readAsSent).named(type, List.of(body));
     }
 
+    /**
+     * Refuses a body that names, at any depth, something that is not a field of its message. GCP lists all of these
+     * names. {@code path} is the field of the request that has the body, or empty for the request itself.
+     */
+    public static void requireKnown(Map<?, ?> body, Descriptor type, String path) {
+        if (body == null) {
+            return;
+        }
+        List<String> problems = new ArrayList<>();
+        addUnknown(body, type, path, problems);
+        if (!problems.isEmpty()) {
+            throw GcpException.invalidArgument(String.join("\n", problems));
+        }
+    }
+
+    private static void addUnknown(Map<?, ?> body, Descriptor type, String path, List<String> problems) {
+        for (Map.Entry<?, ?> entry : body.entrySet()) {
+            String sent = String.valueOf(entry.getKey());
+            FieldDescriptor field = field(type, sent);
+            if (field == null) {
+                problems.add("Invalid JSON payload received. Unknown name \"" + sent + "\""
+                        + (path.isEmpty() ? "" : " at '" + path + "'")
+                        + (sent.isEmpty() ? ": Proto fields must have a name." : ": Cannot find field."));
+                continue;
+            }
+            if (!isMessage(field)) {
+                continue;
+            }
+            String fieldPath = path.isEmpty() ? field.getName() : path + "." + field.getName();
+            if (entry.getValue() instanceof Map<?, ?> message) {
+                addUnknown(message, field.getMessageType(), fieldPath, problems);
+            } else if (field.isRepeated() && entry.getValue() instanceof List<?> items) {
+                for (int i = 0; i < items.size(); i++) {
+                    if (items.get(i) instanceof Map<?, ?> message) {
+                        addUnknown(message, field.getMessageType(), fieldPath + "[" + i + "]", problems);
+                    }
+                }
+            }
+        }
+    }
+
     // Later bodies are read after earlier ones, as if their fields followed in one body.
     private Map<String, Object> named(Descriptor type, List<Map<?, ?>> bodies) {
         Map<String, Object> named = new LinkedHashMap<>();

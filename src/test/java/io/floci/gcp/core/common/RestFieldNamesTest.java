@@ -1,6 +1,7 @@
 package io.floci.gcp.core.common;
 
 import com.google.firestore.v1.MapValue;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.PublishRequest;
 import com.google.pubsub.v1.Subscription;
@@ -18,6 +19,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RestFieldNamesTest {
 
@@ -163,6 +165,57 @@ class RestFieldNamesTest {
                         UpdateTopicRequest.getDescriptor(), readAsSent));
         assertEquals(map("messageStoragePolicy", map("allowedPersistenceRegions", List.of("us-central1"))),
                 RestFieldNames.toJsonNames(map("message_storage_policy", policy), Topic.getDescriptor()));
+    }
+
+    // The text of real Pub/Sub, and its order.
+    @Test
+    void everyUnknownNameIsListedInTheOrderOfTheBody() {
+        Map<String, Object> body = map(
+                "push_config", map("bogus", 1, "oidcToken", map("bogus", null)),
+                "bogus", 1,
+                "", 1,
+                "Topic", "t");
+
+        GcpException refused = assertThrows(GcpException.class,
+                () -> RestFieldNames.requireKnown(body, Subscription.getDescriptor(), ""));
+
+        assertEquals("INVALID_ARGUMENT", refused.getGcpStatus());
+        assertEquals("""
+                Invalid JSON payload received. Unknown name "bogus" at 'push_config': Cannot find field.
+                Invalid JSON payload received. Unknown name "bogus" at 'push_config.oidc_token': Cannot find field.
+                Invalid JSON payload received. Unknown name "bogus": Cannot find field.
+                Invalid JSON payload received. Unknown name "": Proto fields must have a name.
+                Invalid JSON payload received. Unknown name "Topic": Cannot find field.""", refused.getMessage());
+    }
+
+    @Test
+    void unknownNameInAListHasTheIndexOfItsItem() {
+        Map<String, Object> message = map("data", "YQ==");
+        assertUnknown("Unknown name \"x\" at 'messages[1]'",
+                map("messages", List.of(message, map("x", 1))), PublishRequest.getDescriptor(), "");
+        // A message where the field takes a list of them.
+        assertUnknown("Unknown name \"x\" at 'messages'",
+                map("messages", map("x", 1)), PublishRequest.getDescriptor(), "");
+    }
+
+    @Test
+    void unknownNameIsBelowThePathOfTheBody() {
+        assertUnknown("Unknown name \"x\" at 'topic.schema_settings'",
+                map("schemaSettings", map("x", 1)), Topic.getDescriptor(), "topic");
+    }
+
+    @Test
+    void keysOfAMapAndTypesWithAJsonFormOfTheirOwnAreNoFields() {
+        RestFieldNames.requireKnown(null, Topic.getDescriptor(), "");
+        RestFieldNames.requireKnown(map(
+                "labels", map("x", "y"),
+                "message_retention_duration", map("x", 1),
+                "messageStoragePolicy", "x"), Topic.getDescriptor(), "");
+    }
+
+    private static void assertUnknown(String problem, Map<String, Object> body, Descriptor type, String path) {
+        GcpException refused = assertThrows(GcpException.class, () -> RestFieldNames.requireKnown(body, type, path));
+        assertEquals("Invalid JSON payload received. " + problem + ": Cannot find field.", refused.getMessage());
     }
 
     private static Map<String, Object> map(Object... pairs) {

@@ -1040,6 +1040,41 @@ class PubSubRestIntegrationTest {
         }
     }
 
+    // The paths of real Pub/Sub.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "PUT   | /topics/t                          | {'bogus': null}                                  | ",
+            "PUT   | /topics/1                          | {'bogus': 1}                                     | ",
+            "PUT   | /topics/t                          | {'messageTransforms': [{}, {'bogus': 1}]}        | message_transforms[1]",
+            "PATCH | /topics/t?updateMask=labels        | {'topic': {'bogus': 1}}                          | topic",
+            "POST  | /topics/none:publish               | {'messages': [], 'bogus': 1}                     | ",
+            "POST  | /topics/t:publish                  | {'messages': [{'data': 'YQ=='}, {'bogus': 1}]}   | messages[1]",
+            "PUT   | /subscriptions/s                   | {'bogus': 1}                                     | ",
+            "PUT   | /subscriptions/s                   | {'pushConfig': {'bogus': 1}}                     | push_config",
+            "PUT   | /subscriptions/s                   | {'deadLetterPolicy': {'bogus': 1}}               | dead_letter_policy",
+            "PATCH | /subscriptions/s?updateMask=labels | {'subscription': {'push_config': {'bogus': 1}}}  | subscription.push_config",
+            "POST  | /subscriptions/s:pull              | {'maxMessages': 1, 'bogus': 1}                   | ",
+            "POST  | /subscriptions/s:acknowledge       | {'ackIds': ['x'], 'bogus': 1}                    | ",
+            "POST  | /subscriptions/s:modifyAckDeadline | {'ackIds': ['x'], 'bogus': 1}                    | ",
+            "POST  | /subscriptions/s:seek              | {'time': '2020-01-01T00:00:00Z', 'bogus': 1}     | ",
+            "POST  | /subscriptions/s:modifyPushConfig  | {'pushConfig': {'bogus': 1}}                     | push_config",
+            "PUT   | /snapshots/p                       | {'bogus': 1}                                     | ",
+            "PATCH | /snapshots/p?updateMask=labels     | {'snapshot': {'bogus': 1}}                       | snapshot",
+            "POST  | /topics/t:setIamPolicy             | {'policy': {'bindings': [{'bogus': 1}]}}         | policy.bindings[0]",
+            "POST  | /subscriptions/s:testIamPermissions | {'permissions': [], 'bogus': 1}                 | ",
+            "POST  | /schemas?schemaId=c                | {'bogus': 1}                                     | schema",
+            "POST  | /schemas/c:commit                  | {'schema': {'bogus': 1}}                         | schema",
+            "POST  | /schemas/c:rollback                | {'revisionId': 'x', 'bogus': 1}                  | ",
+            "POST  | /schemas:validate                  | {'bogus': 1}                                     | ",
+            "POST  | /schemas:validateMessage           | {'schema': {'bogus': 1}}                         | schema",
+            "POST  | /schemas/c:setIamPolicy            | {'policy': {'bogus': 1}}                         | policy",
+            "POST  | /schemas/c:testIamPermissions      | {'bogus': 1}                                     | "})
+    void fieldThatTheRequestDoesNotHaveIsRefused(String method, String path, String body, String at) {
+        refusedSubscription(method, "/v1/projects/pubsub-rest-unknown-fields" + path, body.replace('\'', '"'),
+                "Invalid JSON payload received. Unknown name \"bogus\"" + (at == null ? "" : " at '" + at + "'")
+                        + ": Cannot find field.");
+    }
+
     private static String noField(String name) {
         return "Invalid JSON payload received. Unknown name \"" + name + "\": Cannot find field.";
     }
@@ -1750,18 +1785,15 @@ class PubSubRestIntegrationTest {
         String base = "/v1/projects/" + project;
         createEventsTopic(project);
         createTable(project, "ds", "events", "{\"name\": \"data\", \"type\": \"BYTES\"}");
-        String config = "{\"table\": \"" + project + ".ds.events\", \"state\": \"SCHEMA_MISMATCH\","
-                + " \"unknownKey\": 1}";
+        String config = "{\"table\": \"" + project + ".ds.events\", \"state\": \"SCHEMA_MISMATCH\"}";
 
         given().contentType("application/json").body(bigQuerySubscription(project, config))
                 .when().put(base + "/subscriptions/exporting").then().statusCode(200)
                 .body("state", equalTo("ACTIVE"))
-                .body("bigqueryConfig.state", equalTo("ACTIVE"))
-                .body("bigqueryConfig", not(hasKey("unknownKey")));
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
         given().when().get(base + "/subscriptions/exporting").then().statusCode(200)
                 .body("state", equalTo("ACTIVE"))
-                .body("bigqueryConfig.state", equalTo("ACTIVE"))
-                .body("bigqueryConfig", not(hasKey("unknownKey")));
+                .body("bigqueryConfig.state", equalTo("ACTIVE"));
         given().when().get(base + "/subscriptions").then().statusCode(200)
                 .body("subscriptions[0].state", equalTo("ACTIVE"));
         // A subscription without BigQuery is ACTIVE.

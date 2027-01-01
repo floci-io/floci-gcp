@@ -480,8 +480,8 @@ an update whose mask does not name `labels`.
 change: `name` and `satisfies_pzs` of a topic, and `name`, `topic`, `filter`, `enable_message_ordering`, `detached`,
 `state` and `analytics_hub_subscription_info` of a subscription.
 
-The body of a REST update has its fields inside `topic`, `subscription` or `snapshot`. A field beside them is
-`INVALID_ARGUMENT`.
+A REST body with a field that the request does not have is `INVALID_ARGUMENT`, at any depth. A REST update has its
+fields inside `topic`, `subscription` or `snapshot`, so a field beside them is refused too.
 
 ## Subscription State And Topic Retention
 

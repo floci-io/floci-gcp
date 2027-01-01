@@ -1,6 +1,12 @@
 package io.floci.gcp.services.pubsub;
 
+import com.google.iam.v1.SetIamPolicyRequest;
+import com.google.iam.v1.TestIamPermissionsRequest;
+import com.google.pubsub.v1.CommitSchemaRequest;
 import com.google.pubsub.v1.RollbackSchemaRequest;
+import com.google.pubsub.v1.Schema;
+import com.google.pubsub.v1.ValidateMessageRequest;
+import com.google.pubsub.v1.ValidateSchemaRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.MediaTypes;
 import io.floci.gcp.core.common.PageToken;
@@ -44,8 +50,6 @@ public class PubSubSchemaRestController {
     private static final List<String> VIEWS = List.of("SCHEMA_VIEW_UNSPECIFIED", "BASIC", "FULL");
     private static final String BASIC = "BASIC";
     private static final String FULL = "FULL";
-    private static final Set<String> SCHEMA_FIELDS = Set.of("name", "type", "definition", "revisionId",
-            "revision_id", "revisionCreateTime", "revision_create_time");
     private static final List<String> SCHEMA_SPEC = List.of("name", "schema");
 
     private final PubSubSchemaService service;
@@ -70,6 +74,7 @@ public class PubSubSchemaRestController {
     public Response createSchema(@PathParam("project") String project,
                                  @QueryParam("schemaId") @DefaultValue("") String schemaId,
                                  Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, Schema.getDescriptor(), "schema");
         Revision created = service.create("projects/" + project, schemaId, type(body), definition(body));
         return Response.ok(schema(created, true)).build();
     }
@@ -107,6 +112,7 @@ public class PubSubSchemaRestController {
     public Response commitSchema(@PathParam("project") String project,
                                  @PathParam("schema") @Encoded String schema,
                                  Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, CommitSchemaRequest.getDescriptor(), "");
         Map<?, ?> committed = object(body, "schema");
         Revision revision = service.commit(name(project, schema),
                 projects.canonicalResourceName(text(committed, "name", "schema.name")),
@@ -119,6 +125,7 @@ public class PubSubSchemaRestController {
     public Response rollbackSchema(@PathParam("project") String project,
                                    @PathParam("schema") @Encoded String schema,
                                    Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, RollbackSchemaRequest.getDescriptor(), "");
         body = RestFieldNames.toJsonNames(body, RollbackSchemaRequest.getDescriptor());
         Revision revision = service.rollback(name(project, schema), text(body, "revisionId", "revision_id"));
         return Response.ok(schema(revision, true)).build();
@@ -144,6 +151,7 @@ public class PubSubSchemaRestController {
     @POST
     @Path("/schemas:validate")
     public Response validateSchema(@PathParam("project") String project, Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, ValidateSchemaRequest.getDescriptor(), "");
         Map<?, ?> schema = object(body, "schema");
         service.validateSchema("projects/" + project, type(schema), definition(schema));
         return Response.ok(Map.of()).build();
@@ -152,6 +160,7 @@ public class PubSubSchemaRestController {
     @POST
     @Path("/schemas:validateMessage")
     public Response validateMessage(@PathParam("project") String project, Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, ValidateMessageRequest.getDescriptor(), "");
         requireOneSchemaSpec(body);
         Map<?, ?> schema = object(body, "schema");
         String type = schema == null ? null
@@ -180,6 +189,7 @@ public class PubSubSchemaRestController {
     public Response setSchemaIamPolicy(@PathParam("project") String project,
                                        @PathParam("schema") @Encoded String schema,
                                        Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, SetIamPolicyRequest.getDescriptor(), "");
         Map<String, Object> policy = body != null ? (Map<String, Object>) body.get("policy") : null;
         return Response.ok(iamService.setPolicy(name(project, schema), IamPolicyCodec.fromJsonMap(policy))).build();
     }
@@ -189,6 +199,7 @@ public class PubSubSchemaRestController {
     public Response testSchemaIamPermissions(@PathParam("project") String project,
                                              @PathParam("schema") @Encoded String schema,
                                              Map<String, Object> body) {
+        RestFieldNames.requireKnown(body, TestIamPermissionsRequest.getDescriptor(), "");
         List<String> granted = iamService.testPermissions(name(project, schema),
                 JsonStringList.read(body == null ? null : body.get("permissions"), "permissions"));
         return Response.ok(Map.of("permissions", granted)).build();
@@ -223,14 +234,6 @@ public class PubSubSchemaRestController {
     }
 
     private static String type(Map<?, ?> schema) {
-        if (schema != null) {
-            for (Object key : schema.keySet()) {
-                if (!SCHEMA_FIELDS.contains(String.valueOf(key))) {
-                    throw GcpException.invalidArgument("Invalid JSON payload received. Unknown name \"" + key
-                            + "\" at 'schema': Cannot find field.");
-                }
-            }
-        }
         return PubSubRestJson.enumName(value(schema, "type"), TYPES, "schema.type", SCHEMA_TYPE);
     }
 

@@ -453,6 +453,12 @@ Queries are translated to DuckDB SQL and executed on the sidecar, so most of Goo
   queries. It retains BigQuery's default `EXCLUDE NULLS` behavior. Multi-column sets and aliases
   are not emulated.
 - Unaliased expressions in the select list are named `f0_`, `f1_`, ... like BigQuery names them.
+- A result column declared `BIGNUMERIC` is reported as `BIGNUMERIC`, not `NUMERIC`: a `CAST(x AS BIGNUMERIC)`, a
+  `BIGNUMERIC` literal, a typed constructor's field (`STRUCT<a BIGNUMERIC>`), and a table column the outermost
+  select list passes on, at any depth of a `STRUCT` or an array. floci keeps both within `DECIMAL(38,9)`, so the
+  schema name is what tells them apart. An expression over a `BIGNUMERIC`, such as `x + 1` or a value a CTE or a
+  star passes through, and a typed `ARRAY<BIGNUMERIC>[...]` literal in the select list are not followed, so they
+  stay `NUMERIC`, where BigQuery reports `BIGNUMERIC`.
 - Result schemas carry real types: `INTEGER`, `FLOAT`, `NUMERIC`, `BOOLEAN`, `STRING`, `BYTES`,
   `DATE`, `TIME`, `DATETIME`, `TIMESTAMP`, `JSON`, `RECORD` (with nested fields) and `REPEATED`
   arrays.

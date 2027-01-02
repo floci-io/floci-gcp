@@ -53,11 +53,19 @@ final class SqlDialectTranslator {
     record Translation(String sql, Set<TableRef> tables, Set<InformationSchema.Ref> informationSchema,
                        boolean needsUnicodeCaseFold, List<String> duplicateOutputNames,
                        List<MissingStructField> missingStructFields, OrderByFieldPaths orderByFieldPaths,
-                       OrderByTypes orderByTypes) {
+                       OrderByTypes orderByTypes, List<List<String>> bigNumericColumns) {
 
         Translation(String sql, Set<TableRef> tables, Set<InformationSchema.Ref> informationSchema,
                     boolean needsUnicodeCaseFold) {
             this(sql, tables, informationSchema, needsUnicodeCaseFold, List.of(), List.of(), null, null);
+        }
+
+        Translation(String sql, Set<TableRef> tables, Set<InformationSchema.Ref> informationSchema,
+                    boolean needsUnicodeCaseFold, List<String> duplicateOutputNames,
+                    List<MissingStructField> missingStructFields, OrderByFieldPaths orderByFieldPaths,
+                    OrderByTypes orderByTypes) {
+            this(sql, tables, informationSchema, needsUnicodeCaseFold, duplicateOutputNames, missingStructFields,
+                    orderByFieldPaths, orderByTypes, List.of());
         }
     }
 
@@ -118,7 +126,7 @@ final class SqlDialectTranslator {
                              Set<InformationSchema.Ref> informationSchema, boolean needsUnicodeCaseFold,
                              List<String> duplicateOutputNames, Statement finalStatement,
                              List<MissingStructField> missingStructFields, OrderByFieldPaths orderByFieldPaths,
-                             OrderByTypes orderByTypes) {}
+                             OrderByTypes orderByTypes, List<List<String>> bigNumericColumns) {}
 
     sealed interface ScriptItem permits SqlItem, IfBlock, BeginBlock, WhileBlock, LoopBlock, RepeatBlock,
             ForBlock, CaseBlock, LoopControl {}
@@ -647,7 +655,8 @@ final class SqlDialectTranslator {
             return new ScriptTranslation(query.sql(), setup.toString(), tablesWith(tables, query.tables()),
                     informationSchemaWith(informationSchema, query.informationSchema()),
                     needsUnicodeCaseFold || query.needsUnicodeCaseFold(), query.duplicateOutputNames(),
-                    finalStatement, query.missingStructFields(), query.orderByFieldPaths(), query.orderByTypes());
+                    finalStatement, query.missingStructFields(), query.orderByFieldPaths(), query.orderByTypes(),
+                    query.bigNumericColumns());
         }
         throw invalidQuery("A script must end with a query or DML statement.");
     }
@@ -4639,7 +4648,87 @@ final class SqlDialectTranslator {
         }
         return new Translation(rendered, tables, informationSchema, needsUnicodeCaseFold,
                 duplicateOutputNames, renderedMissingStructFields(), orderByFieldPaths(replacementStarExclusion),
-                orderByTypes(replacementStarExclusion));
+                orderByTypes(replacementStarExclusion), bigNumericColumns());
+    }
+
+    /**
+     * The paths, by lower-cased output field name, of the result's columns a query declares {@code BIGNUMERIC}: a
+     * {@code CAST(x AS BIGNUMERIC)} or {@code BIGNUMERIC} literal, a typed constructor's field, or a table column the
+     * outermost select list passes on. The engine reports these as {@code BIGNUMERIC}, which DuckDB, where both
+     * {@code NUMERIC} and {@code BIGNUMERIC} are {@code DECIMAL(38,9)}, cannot tell apart. An expression over one, such
+     * as {@code x + 1}, and a star's columns are not followed, so they stay {@code NUMERIC}.
+     */
+    private List<List<String>> bigNumericColumns() {
+        int select = firstTopLevelSelect();
+        if (select < 0) {
+            return List.of();
+        }
+        List<int[]> items = selectItems(select);
+        if (items == null) {
+            return List.of();
+        }
+        List<List<String>> paths = new ArrayList<>();
+        for (int[] item : items) {
+            if (expandsStar(item)) {
+                continue;
+            }
+            String name = outputNameText(item[0], item[1]);
+            if (name == null) {
+                continue;
+            }
+            int as = topLevelAs(item[0], item[1]);
+            int alias = as >= 0 ? nextSignificant(as + 1, item[1]) : implicitSelectAlias(item[0], item[1]);
+            int expressionEnd = as >= 0 ? as : alias >= 0 ? alias : item[1];
+            List<Token> value = significant(item[0], expressionEnd);
+            List<String> prefix = new ArrayList<>(List.of(name.toLowerCase(Locale.ROOT)));
+            VisibleType shown = visibleType(value);
+            if (shown != null) {
+                collectBigNumericColumns(shown, prefix, paths);
+                continue;
+            }
+            List<String> column = identifierPath(value);
+            if (column != null) {
+                TableFieldSchema field = sourceColumnField(select, column);
+                if (field != null) {
+                    collectBigNumericColumns(field, prefix, paths);
+                }
+            }
+        }
+        return List.copyOf(paths);
+    }
+
+    private static void collectBigNumericColumns(VisibleType type, List<String> path, List<List<String>> out) {
+        if (type.fields() != null) {
+            for (int i = 0; i < type.fields().size(); i++) {
+                String name = type.names().get(i);
+                if (name == null) {
+                    continue;
+                }
+                List<String> child = new ArrayList<>(path);
+                child.add(name.toLowerCase(Locale.ROOT));
+                collectBigNumericColumns(type.fields().get(i), child, out);
+            }
+        } else if ("BIGNUMERIC".equals(type.name())) {
+            out.add(List.copyOf(path));
+        }
+    }
+
+    private static void collectBigNumericColumns(TableFieldSchema field, List<String> path, List<List<String>> out) {
+        if ("RECORD".equalsIgnoreCase(field.getType()) || "STRUCT".equalsIgnoreCase(field.getType())) {
+            if (field.getFields() == null) {
+                return;
+            }
+            for (TableFieldSchema child : field.getFields()) {
+                if (child.getName() == null) {
+                    continue;
+                }
+                List<String> childPath = new ArrayList<>(path);
+                childPath.add(child.getName().toLowerCase(Locale.ROOT));
+                collectBigNumericColumns(child, childPath, out);
+            }
+        } else if ("BIGNUMERIC".equalsIgnoreCase(field.getType())) {
+            out.add(List.copyOf(path));
+        }
     }
 
     /**

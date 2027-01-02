@@ -42,7 +42,7 @@ final class PubSubServiceUsageAdapter implements ServiceUsageAdapter {
         return Optional.empty();
     }
 
-    // Create, update and seek. The others ignore these fields, and the body of a publish can be large.
+    // Create, update and seek. The others do not have these fields, and the body of a publish can be large.
     private static boolean readsNames(RestRequest request) {
         return CREATE_OR_UPDATE.contains(request.method()) || request.path().endsWith(":seek");
     }

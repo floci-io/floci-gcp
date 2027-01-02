@@ -781,14 +781,18 @@ class ServiceUsageEnforcementIntegrationTest {
         putJson(subscription, Map.of("topic", topic.substring(4))).then().statusCode(200);
         putJson(snapshot, Map.of("subscription", subscription.substring(4))).then().statusCode(200);
 
-        postJson(topic + ":publish", Map.of("messages", List.of(Map.of("data", "eA==")),
-                "schemaSettings", Map.of("schema", "projects/" + disabled + "/schemas/numbers")))
-                .then().statusCode(200);
-        postJson(subscription + ":pull", Map.of("maxMessages", 1, "topic", "projects/" + disabled + "/topics/events"))
-                .then().statusCode(200);
-        postJson(snapshot + ":setIamPolicy", Map.of("policy", Map.of(),
-                "subscription", "projects/" + disabled + "/subscriptions/events"))
-                .then().statusCode(200);
+        // These methods do not have the field, so the disabled project in it is not checked.
+        refusedField("schemaSettings", postJson(topic + ":publish", Map.of("messages", List.of(Map.of("data", "eA==")),
+                "schemaSettings", Map.of("schema", "projects/" + disabled + "/schemas/numbers"))));
+        refusedField("topic", postJson(subscription + ":pull",
+                Map.of("maxMessages", 1, "topic", "projects/" + disabled + "/topics/events")));
+        refusedField("subscription", postJson(snapshot + ":setIamPolicy", Map.of("policy", Map.of(),
+                "subscription", "projects/" + disabled + "/subscriptions/events")));
+    }
+
+    private static void refusedField(String name, Response response) {
+        response.then().statusCode(400).body("error.message",
+                equalTo("Invalid JSON payload received. Unknown name \"" + name + "\": Cannot find field."));
     }
 
     private static Response patchJson(String path, Map<String, Object> body) {

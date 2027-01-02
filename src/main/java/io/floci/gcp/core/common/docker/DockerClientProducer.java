@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.function.UnaryOperator;
 
 /**
  * Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
@@ -27,6 +28,7 @@ public class DockerClientProducer implements DockerClients {
     private final EmulatorConfig config;
     private final Object lock = new Object();
     private volatile DockerClient dockerClient;
+    private DockerClient streamingClient;
 
     @Inject
     public DockerClientProducer(EmulatorConfig config) {
@@ -80,9 +82,25 @@ public class DockerClientProducer implements DockerClients {
         }
         synchronized (lock) {
             if (dockerClient == null) {
-                dockerClient = createDockerClient();
+                // Each call here gets an answer within the API timeout, on a bounded pool.
+                dockerClient = createDockerClient(builder -> builder.maxConnections(100)
+                        .responseTimeout(config.docker().apiTimeout()));
             }
             return dockerClient;
+        }
+    }
+
+    /**
+     * The client for what stays quiet as long as a container or a build does, log follows and image builds: no
+     * response timeout, which would cut them off over TCP, and no cap on connections, as each follow holds one.
+     * {@link #reset} leaves it alone, so an API call that timed out does not cut every follow.
+     */
+    public DockerClient streamingClient() {
+        synchronized (lock) {
+            if (streamingClient == null) {
+                streamingClient = createDockerClient(UnaryOperator.identity());
+            }
+            return streamingClient;
         }
     }
 
@@ -118,9 +136,19 @@ public class DockerClientProducer implements DockerClients {
     @PreDestroy
     void close() {
         reset("floci-gcp shutdown", false);
+        synchronized (lock) {
+            if (streamingClient != null) {
+                try {
+                    streamingClient.close();
+                } catch (IOException e) {
+                    LOG.debugv("Error closing the streaming DockerClient: {0}", e.getMessage());
+                }
+                streamingClient = null;
+            }
+        }
     }
 
-    private DockerClient createDockerClient() {
+    private DockerClient createDockerClient(UnaryOperator<ApacheDockerHttpClient.Builder> limits) {
         String dockerHost = resolveEffectiveDockerHost(
                 config.docker().dockerHost(), System.getenv("DOCKER_HOST"));
         LOG.infov("Creating DockerClient for host: {0}", dockerHost);
@@ -133,11 +161,9 @@ public class DockerClientProducer implements DockerClients {
         });
         DefaultDockerClientConfig clientConfig = builder.build();
 
-        ApacheDockerHttpClient httpClient = new ApacheDockerHttpClient.Builder()
+        ApacheDockerHttpClient httpClient = limits.apply(new ApacheDockerHttpClient.Builder()
                 .dockerHost(clientConfig.getDockerHost())
-                .maxConnections(100)
-                .connectionTimeout(Duration.ofSeconds(30))
-                .responseTimeout(config.docker().apiTimeout())
+                .connectionTimeout(Duration.ofSeconds(30)))
                 .build();
 
         return DockerClientImpl.getInstance(clientConfig, httpClient);

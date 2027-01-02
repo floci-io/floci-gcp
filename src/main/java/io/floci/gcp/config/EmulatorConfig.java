@@ -146,6 +146,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("true")
         boolean mock();
+        /**
+         * Boot instance containers with systemd, as a VM does. Off, or on a Docker host that cannot, instances run
+         * the bare image with an idle process. Env: FLOCI_GCP_SERVICES_COMPUTE_SYSTEMD
+         */
+        @WithDefault("true")
+        boolean systemd();
         /** Docker image for boot images the catalog does not map. Env: FLOCI_GCP_SERVICES_COMPUTE_DEFAULT_IMAGE */
         @WithDefault("debian:12")
         String defaultImage();
@@ -157,8 +163,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean instanceResourceLimits();
         /**
-         * Honours {@code securityContext.privileged} in a {@code gce-container-declaration}. Off by default: the
-         * container would be privileged on the Docker host, not only inside the emulated VM.
+         * Honours {@code securityContext.privileged} in a {@code gce-container-declaration}, and installs Docker in
+         * instances whose boot image ships it, as Container-Optimized OS does. Off by default: root in either is
+         * effectively root on the Docker host, not only in the emulated VM.
          * Env: FLOCI_GCP_SERVICES_COMPUTE_ALLOW_PRIVILEGED_CONTAINERS
          */
         @WithDefault("false")

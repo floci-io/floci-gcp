@@ -21,7 +21,8 @@ import java.util.Optional;
  * Maps a Compute image to the Docker image an instance container runs. An entry matches an image whose
  * {@code family} equals its family, or whose name starts with one of its prefixes; an unmatched image runs
  * {@code floci-gcp.services.compute.default-image}. An entry's optional {@code cloudInit} ({@code per-instance} or
- * {@code every-boot}) marks images that run cloud-init with the instance's {@code user-data}.
+ * {@code every-boot}) marks images that run cloud-init with the instance's {@code user-data}, and its optional
+ * {@code docker} images that ship Docker, as Container-Optimized OS does.
  * {@code image-catalog-path} replaces the bundled catalog.
  */
 @ApplicationScoped
@@ -35,7 +36,7 @@ public class ComputeImageCatalog {
      */
     public enum CloudInit { NONE, PER_INSTANCE, EVERY_BOOT }
 
-    record Entry(String family, List<String> prefixes, String dockerImage, CloudInit cloudInit) {}
+    record Entry(String family, List<String> prefixes, String dockerImage, CloudInit cloudInit, boolean docker) {}
 
     private final EmulatorConfig config;
     private volatile List<Entry> entries;
@@ -57,6 +58,11 @@ public class ComputeImageCatalog {
     /** Whether an image with this name and family runs cloud-init; an unmapped image does not. */
     public CloudInit cloudInit(String imageName, String family) {
         return match(imageName, family).map(Entry::cloudInit).orElse(CloudInit.NONE);
+    }
+
+    /** Whether an image with this name and family ships Docker; an unmapped image does not. */
+    public boolean docker(String imageName, String family) {
+        return match(imageName, family).map(Entry::docker).orElse(false);
     }
 
     private Optional<Entry> match(String imageName, String family) {
@@ -119,7 +125,8 @@ public class ComputeImageCatalog {
                 default -> throw new IllegalArgumentException("Image catalog entry with cloudInit other than "
                         + "per-instance or every-boot: " + image);
             };
-            result.add(new Entry(family, List.copyOf(prefixes), dockerImage, mode));
+            result.add(new Entry(family, List.copyOf(prefixes), dockerImage, mode,
+                    image.path("docker").asBoolean(false)));
         }
         return List.copyOf(result);
     }

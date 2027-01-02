@@ -1,0 +1,22 @@
+[Unit]
+Description=Docker Application Container Engine
+After=floci-metadata.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+# A user namespace, where Docker has every capability but none over the instance
+ExecStart=/usr/bin/unshare --user --map-users=0:0:65536 --map-groups=0:0:65536 --setgroups=allow --mount \
+    /bin/sh /usr/local/sbin/floci-docker.sh
+Restart=always
+RestartSec=2
+# as in the unit that Docker ships
+TimeoutStartSec=0
+TasksMax=infinity
+Delegate=yes
+# also stops pasta and the containers, whose network is gone
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

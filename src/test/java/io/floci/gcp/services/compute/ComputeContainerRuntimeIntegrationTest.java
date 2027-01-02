@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -62,7 +63,23 @@ class ComputeContainerRuntimeIntegrationTest extends ComputeTestSupport {
         verify(runtime).submit(eq(key), intents.capture());
         String project = root.substring(root.lastIndexOf('/') + 1);
         assertEquals(List.of(new Intent(Kind.LAUNCH, project, "us-central1-a", "vm", "ubuntu:22.04", 2, 8192, Map.of(),
-                List.of(22))), intents.getValue());
+                List.of(22), false)), intents.getValue());
+    }
+
+    @Test void aGuestPoweringItselfOffStopsItsInstance() throws Exception {
+        String root = network();
+        done(root, post(root + ZONE + "/instances", vm("vm", null)));
+        String project = root.substring(root.lastIndexOf('/') + 1);
+        ComputeInstanceRuntime.InstanceRef instance =
+                new ComputeInstanceRuntime.InstanceRef(project, "us-central1-a", "vm");
+
+        assertTrue(compute.guestPoweroff(instance));
+
+        Thread.sleep(50);
+        assertEquals("TERMINATED", given().get(root + ZONE + "/instances/vm").jsonPath().getString("status"));
+        assertTrue(given().get(root + ZONE + "/operations").jsonPath().getList("items.operationType")
+                .contains("compute.instances.guestTerminate"));
+        assertTrue(compute.guestPoweroff(instance), "a stopped instance needs nothing more");
     }
 
     @Test void lifecycleMethodsRecordTheirContainerSteps() throws Exception {
@@ -78,7 +95,7 @@ class ComputeContainerRuntimeIntegrationTest extends ComputeTestSupport {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Intent>> intents = ArgumentCaptor.forClass(List.class);
         verify(runtime, times(6)).submit(anyString(), intents.capture());
-        assertEquals(List.of(Kind.LAUNCH, Kind.RESTART, Kind.STOP, Kind.REMOVE, Kind.START, Kind.REMOVE),
+        assertEquals(List.of(Kind.LAUNCH, Kind.RESTART, Kind.STOP, Kind.RESIZE, Kind.START, Kind.REMOVE),
                 intents.getAllValues().stream().map(list -> list.getFirst().kind()).toList());
         Intent start = intents.getAllValues().get(4).getFirst();
         assertEquals(4, start.cpus());
@@ -217,6 +234,11 @@ class ComputeContainerRuntimeIntegrationTest extends ComputeTestSupport {
                 given().get(root + ZONE + "/instances/ubuntu").jsonPath().getString("id"), "ubuntu",
                 "I2Nsb3VkLWNvbmZpZwo=", "base64", false), seed);
         assertTrue(compute.instanceCloudInit(project, "us-central1-a", "cos").everyBoot());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Intent>> submitted = ArgumentCaptor.forClass(List.class);
+        verify(runtime, atLeastOnce()).submit(any(), submitted.capture());
+        assertEquals(List.of("cos"), submitted.getAllValues().stream().flatMap(List::stream)
+                .filter(intent -> intent.project().equals(project) && intent.docker()).map(Intent::name).toList());
         assertNull(compute.instanceCloudInit(project, "us-central1-a", "debian"), "Debian images ship no cloud-init");
         assertNull(compute.instanceCloudInit(project, "us-central1-a", "project-only"), "project user-data is not read");
         assertNull(compute.instanceCloudInit(project, "us-central1-a", "missing"));

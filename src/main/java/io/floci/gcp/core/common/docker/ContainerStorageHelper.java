@@ -40,7 +40,7 @@ public final class ContainerStorageHelper {
 
     private static final Logger LOG = Logger.getLogger(ContainerStorageHelper.class);
 
-    static final String CLOUD = "gcp";
+    public static final String CLOUD = "gcp";
     static final String CONTAINER_PREFIX = "floci-" + CLOUD + "-";
     static final String LEGACY_PREFIX = "floci-";
 

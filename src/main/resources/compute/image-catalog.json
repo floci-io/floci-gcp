@@ -10,6 +10,6 @@
     { "family": "rocky-linux-9", "prefixes": ["rocky-linux-9"], "dockerImage": "rockylinux:9" },
     { "family": "rocky-linux-8", "prefixes": ["rocky-linux-8"], "dockerImage": "rockylinux:8" },
     { "family": "centos-stream-9", "prefixes": ["centos-stream-9"], "dockerImage": "quay.io/centos/centos:stream9" },
-    { "family": "cos-stable", "prefixes": ["cos-stable", "cos-1"], "dockerImage": "debian:12", "cloudInit": "every-boot" }
+    { "family": "cos-stable", "prefixes": ["cos-stable", "cos-1"], "dockerImage": "debian:13", "cloudInit": "every-boot", "docker": true }
   ]
 }

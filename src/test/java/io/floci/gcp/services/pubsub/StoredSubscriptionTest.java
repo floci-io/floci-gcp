@@ -32,6 +32,7 @@ class StoredSubscriptionTest {
         subscription.setRetainAckedMessages(true);
         subscription.setMessageRetentionDuration("600s");
         subscription.setBigQueryConfig(Map.of("table", "p1.d1.t1"));
+        subscription.setCloudStorageConfig(Map.of("bucket", "events"));
         subscription.setExpirationPolicy(Map.of("ttl", "86400s"));
         subscription.setRetryPolicy(Map.of("minimumBackoff", "10s"));
         subscription.setDeadLetterTopic("projects/p1/topics/dead");

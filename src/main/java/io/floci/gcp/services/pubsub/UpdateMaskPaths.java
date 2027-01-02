@@ -15,7 +15,7 @@ enum UpdateMaskPaths {
 
     SNAPSHOT(Snapshot.getDescriptor(), Set.of("name", "topic", "expire_time")),
     SUBSCRIPTION(Subscription.getDescriptor(), Set.of("name", "topic", "detached", "state", "filter",
-            "enable_message_ordering", "analytics_hub_subscription_info")),
+            "enable_message_ordering", "analytics_hub_subscription_info", "cloud_storage_config.state")),
     TOPIC(Topic.getDescriptor(), Set.of("name", "satisfies_pzs"));
 
     private final Descriptor resource;

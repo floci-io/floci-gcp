@@ -255,6 +255,25 @@ resource "google_pubsub_subscription" "bigquery" {
   }
 }
 
+resource "google_pubsub_subscription" "cloud_storage" {
+  name  = "floci-compat-gcs-sub"
+  topic = google_pubsub_topic.compat.id
+
+  cloud_storage_config {
+    bucket                   = google_storage_bucket.compat.name
+    filename_prefix          = "events/"
+    filename_suffix          = ".avro"
+    filename_datetime_format = "YYYY-MM-DD/hh_mm_ssZ"
+    max_bytes                = 5000
+    max_duration             = "60s"
+    max_messages             = 1000
+
+    avro_config {
+      write_metadata = true
+    }
+  }
+}
+
 # Two members on one topic exercise the getIamPolicy → merge → setIamPolicy
 # read-modify-write flow; both grants must survive.
 resource "google_pubsub_topic_iam_member" "publisher" {

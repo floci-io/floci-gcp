@@ -11,6 +11,7 @@ import com.google.api.gax.rpc.FailedPreconditionException;
 import com.google.api.gax.rpc.FixedTransportChannelProvider;
 import com.google.api.gax.rpc.InvalidArgumentException;
 import com.google.api.gax.rpc.NotFoundException;
+import com.google.api.gax.rpc.PermissionDeniedException;
 import com.google.api.gax.rpc.TransportChannelProvider;
 import com.google.api.services.pubsub.Pubsub;
 import com.google.cloud.pubsub.v1.MessageReceiver;
@@ -22,6 +23,8 @@ import com.google.cloud.pubsub.v1.TopicAdminClient;
 import com.google.cloud.pubsub.v1.TopicAdminSettings;
 import com.google.cloud.pubsub.v1.stub.GrpcSubscriberStub;
 import com.google.cloud.pubsub.v1.stub.SubscriberStubSettings;
+import com.google.cloud.storage.BucketInfo;
+import com.google.cloud.storage.Storage;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.Policy;
@@ -32,6 +35,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.AcknowledgeRequest;
+import com.google.pubsub.v1.CloudStorageConfig;
 import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DetachSubscriptionRequest;
@@ -1951,6 +1955,44 @@ class PubSubTest {
         assertThatStreamEndsAfter(subscription -> topicAdminClient.detachSubscription(
                 DetachSubscriptionRequest.newBuilder().setSubscription(subscription.toString()).build()),
                 FailedPreconditionException.class);
+    }
+
+    @Test
+    @Order(48)
+    void cloudStorageConfigIsCheckedAndUpdatedByField() throws Exception {
+        ProjectTopicName topicName = ProjectTopicName.of(PROJECT_ID, TestFixtures.uniqueName("export-topic"));
+        ProjectSubscriptionName subName = ProjectSubscriptionName.of(PROJECT_ID, TestFixtures.uniqueName("export-sub"));
+        String bucket = TestFixtures.uniqueName("export-bucket");
+        Subscription.Builder subscription = Subscription.newBuilder()
+                .setName(subName.toString()).setTopic(topicName.toString());
+        try (Storage storage = TestFixtures.storageClient()) {
+            try {
+                topicAdminClient.createTopic(topicName);
+                assertThatThrownBy(() -> subscriptionAdminClient.createSubscription(subscription.clone()
+                        .setCloudStorageConfig(CloudStorageConfig.newBuilder().setBucket(bucket)).build()))
+                        .isInstanceOf(PermissionDeniedException.class)
+                        .hasMessageContaining("or the bucket does not exist.");
+
+                storage.create(BucketInfo.of(bucket));
+                Subscription created = subscriptionAdminClient.createSubscription(subscription.clone()
+                        .setCloudStorageConfig(CloudStorageConfig.newBuilder()
+                                .setBucket(bucket).setMaxDuration(seconds(60))).build());
+                assertThat(created.getCloudStorageConfig().hasTextConfig()).isTrue();
+                assertThat(created.getCloudStorageConfig().getState()).isEqualTo(CloudStorageConfig.State.ACTIVE);
+                assertThat(created.getAckDeadlineSeconds()).isEqualTo(60);
+
+                Subscription updated = subscriptionAdminClient.updateSubscription(subscription.clone()
+                        .setCloudStorageConfig(CloudStorageConfig.newBuilder()
+                                .setAvroConfig(CloudStorageConfig.AvroConfig.newBuilder().setWriteMetadata(true)))
+                        .build(), FieldMask.newBuilder()
+                        .addPaths("cloud_storage_config.avro_config.write_metadata").build());
+                assertThat(updated.getCloudStorageConfig().getAvroConfig().getWriteMetadata()).isTrue();
+                assertThat(updated.getCloudStorageConfig().getMaxDuration()).isEqualTo(seconds(60));
+            } finally {
+                deleteQuietly(subName, topicName);
+                storage.delete(bucket);
+            }
+        }
     }
 
     private static void assertThatStreamEndsAfter(Consumer<ProjectSubscriptionName> change,

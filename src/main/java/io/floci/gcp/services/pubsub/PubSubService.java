@@ -5,6 +5,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CloudStorageConfig;
 import com.google.pubsub.v1.ExpirationPolicy;
 import com.google.pubsub.v1.PubsubMessage;
 import com.google.pubsub.v1.PushConfig;
@@ -139,7 +140,7 @@ public class PubSubService {
     private final ConcurrentHashMap<String, Object> topicLocks = new ConcurrentHashMap<>();
     // Striped by subscription name. Every write of a subscription holds its lock from the read or check it rests on
     // until its queue and leases are set up or dropped. So a change never brings a deleted subscription back or pairs
-    // exactly-once delivery with a push endpoint or a BigQuery config, and one of two creates of a name fails.
+    // exactly-once delivery with a push endpoint or an export config, and one of two creates of a name fails.
     // Only a delete locks something inside it, the IAM policy. It is never taken inside the topic or a lease lock.
     private final Object[] subscriptionLocks = lockStripes();
     // Striped by snapshot name. Every write of a snapshot holds its lock from the check it rests on until its backlog is
@@ -152,8 +153,9 @@ public class PubSubService {
     private final ConcurrentHashMap<String, ExportState> exportStates = new ConcurrentHashMap<>();
     private final AtomicLong messageIdCounter = new AtomicLong(0);
 
-    // Resolved on use: BigQuery depends on Cloud Storage, which depends on this service.
+    // Both resolved on use: BigQuery depends on Cloud Storage, which depends on this service.
     private final Supplier<BigQueryExportWriter> bigQueryWriter;
+    private final Supplier<CloudStorageExportWriter> cloudStorageWriter;
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final GrpcServerManager grpcServerManager;
@@ -182,8 +184,10 @@ public class PubSubService {
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
             IamCredentialsService iamCredentialsService, PubSubSchemaService schemaService,
-            Instance<PubSubBigQueryWriter> bigQueryWriters) {
+            Instance<PubSubBigQueryWriter> bigQueryWriters,
+            Instance<PubSubCloudStorageWriter> cloudStorageWriters) {
         this.bigQueryWriter = bigQueryWriters::get;
+        this.cloudStorageWriter = cloudStorageWriters::get;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
@@ -285,6 +289,7 @@ public class PubSubService {
             BigQueryExportWriter bigQueryWriter,
             PubSubSchemaService schemaService) {
         this.bigQueryWriter = () -> bigQueryWriter;
+        this.cloudStorageWriter = () -> CloudStorageExportWriter.NONE;
         this.topicStore = topicStore;
         this.subStore = subStore;
         this.snapshotStore = snapshotStore;
@@ -648,13 +653,39 @@ public class PubSubService {
             int maxDeliveryAttempts,
             boolean enableMessageOrdering,
             boolean enableExactlyOnceDelivery) {
+        return createSubscription(name, topicName, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, pushAttributes, pushWrapper,
+                bigQueryConfig, null, expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts,
+                enableMessageOrdering, enableExactlyOnceDelivery);
+    }
+
+    public StoredSubscription createSubscription(String name,
+            String topicName,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> pushWrapper,
+            Map<String, Object> bigQueryConfig,
+            CloudStorageConfig cloudStorageConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            int maxDeliveryAttempts,
+            boolean enableMessageOrdering,
+            boolean enableExactlyOnceDelivery) {
         LOG.infof("createSubscription name=%s topic=%s ackDeadline=%d", name, topicName, ackDeadlineSeconds);
         requireNamesOfNewSubscription(name, topicName);
         ResourceLabels.requireValid(labels);
         String retention = blankToNull(messageRetentionDuration);
         SubscriptionExpiration.requireValid(expirationPolicy, retention);
         BigQueryExportConfig exportConfig = exportConfigOf(bigQueryConfig);
-        requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint, exportConfig != null);
+        requirePullWithExactlyOnce(enableExactlyOnceDelivery, pushEndpoint, exportConfig != null,
+                cloudStorageConfig);
         SubscriptionDeadLetterPolicy deadLetterPolicy =
                 SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic, maxDeliveryAttempts);
         requireValidDeadLetterPolicy(deadLetterPolicy);
@@ -663,6 +694,13 @@ public class PubSubService {
         if (topic == null) {
             LOG.warnf("createSubscription failed: topic not found topic=%s", topicName);
             throw PubSubResourceName.notFound(topicName);
+        }
+        CloudStorageConfig storageConfig = null;
+        if (cloudStorageConfig != null) {
+            // In a create even an empty push or BigQuery config counts.
+            requireNoOtherDestination(pushEndpoint != null, bigQueryConfig != null);
+            storageConfig = CloudStorageExport.withDefaults(cloudStorageConfig);
+            requireValidStorageConfig(name, storageConfig, topic, false);
         }
         PushEndpoint.requireValid(pushEndpoint);
         PushOidcToken.requireValid(pushOidcToken, pushEndpoint);
@@ -683,6 +721,7 @@ public class PubSubService {
         setPushEndpointVersion(sub, pushEndpointVersion);
         sub.setPushWrapper(pushWrapper);
         sub.setBigQueryConfig(exportConfig == null ? null : exportConfig.toStored());
+        setCloudStorageConfig(sub, storageConfig);
         sub.setExpirationPolicy(copyOrNull(expirationPolicy));
         sub.setRetryPolicy(emptyObjectMapToNull(retryPolicy));
         setDeadLetterPolicy(sub, deadLetterPolicy);
@@ -807,13 +846,20 @@ public class PubSubService {
                     : null;
             boolean bigQueryAfter = bigQueryMasked ? exportConfig != null : hasBigQuery(stored);
             BigQueryConfig.State exportState = null;
-            if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
+            boolean storageMasked = CloudStorageExport.masked(updateMask.getPathsList());
+            CloudStorageConfig storageConfig = CloudStorageExport.updated(updateMask.getPathsList(),
+                    CloudStorageExport.fromStored(stored.getCloudStorageConfig()),
+                    subProto.hasCloudStorageConfig() ? subProto.getCloudStorageConfig() : null);
+            if (exactlyOnceMasked || bigQueryMasked || storageMasked || pushMasked) {
                 String endpointAfter = PushConfigChange.endpointAfter(
                         updateMask.getPathsList(), stored, requestedEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked
                                 ? subProto.getEnableExactlyOnceDelivery() : stored.isEnableExactlyOnceDelivery(),
-                        endpointAfter, bigQueryAfter);
+                        endpointAfter, bigQueryAfter, storageConfig);
+                if (storageConfig != null) {
+                    requireNoOtherDestination(blankToNull(endpointAfter) != null, bigQueryAfter);
+                }
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
             boolean deadLetterMasked = masked(updateMask.getPathsList(), SubscriptionDeadLetterPolicy.MASK_PATH);
@@ -824,6 +870,7 @@ public class PubSubService {
                                             ? subProto.getDeadLetterPolicy().getDeadLetterTopic() : null,
                                     subProto.getDeadLetterPolicy().getMaxDeliveryAttempts()));
             requireValidDeadLetterPolicy(deadLetterPolicy);
+            requireValidStorageConfigAfterUpdate(stored, storageConfig);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMask.getPathsList(), stored,
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
                     subProto.getPushConfig().getAttributesMap(), PushWrapper.fromProto(subProto.getPushConfig()));
@@ -870,6 +917,7 @@ public class PubSubService {
                     && !subProto.hasMessageRetentionDuration()) {
                 stored.setMessageRetentionDuration(MessageRetention.subscriptionDefault(stored.getExpirationPolicy()));
             }
+            setCloudStorageConfig(stored, storageConfig);
             subStore.put(subProto.getName(), stored);
             return stored;
         }
@@ -948,6 +996,30 @@ public class PubSubService {
             Integer maxDeliveryAttempts,
             Boolean enableExactlyOnceDelivery,
             List<String> updateMaskPaths) {
+        return updateSubscription(name, ackDeadlineSeconds, labels, retainAckedMessages,
+                messageRetentionDuration, filter, pushEndpoint, pushOidcToken, pushAttributes, pushWrapper,
+                bigQueryConfig, null, expirationPolicy, retryPolicy, deadLetterTopic, maxDeliveryAttempts,
+                enableExactlyOnceDelivery, updateMaskPaths);
+    }
+
+    public StoredSubscription updateSubscription(String name,
+            int ackDeadlineSeconds,
+            Map<String, String> labels,
+            Boolean retainAckedMessages,
+            String messageRetentionDuration,
+            String filter,
+            String pushEndpoint,
+            PushOidcToken pushOidcToken,
+            Map<String, String> pushAttributes,
+            Map<String, Object> pushWrapper,
+            Map<String, Object> bigQueryConfig,
+            CloudStorageConfig cloudStorageConfig,
+            Map<String, Object> expirationPolicy,
+            Map<String, Object> retryPolicy,
+            String deadLetterTopic,
+            Integer maxDeliveryAttempts,
+            Boolean enableExactlyOnceDelivery,
+            List<String> updateMaskPaths) {
         LOG.infof("updateSubscription name=%s", name);
         requireSubscriptionName(name);
         ResourceLabels.requireValid(labels);
@@ -982,13 +1054,19 @@ public class PubSubService {
                     : null;
             boolean bigQueryAfter = bigQueryMasked ? exportConfig != null : hasBigQuery(stored);
             BigQueryConfig.State exportState = null;
-            if (exactlyOnceMasked || bigQueryMasked || pushMasked) {
+            boolean storageMasked = CloudStorageExport.masked(protoMaskPaths);
+            CloudStorageConfig storageConfig = CloudStorageExport.updated(protoMaskPaths,
+                    CloudStorageExport.fromStored(stored.getCloudStorageConfig()), cloudStorageConfig);
+            if (exactlyOnceMasked || bigQueryMasked || storageMasked || pushMasked) {
                 String endpointAfter = PushConfigChange.endpointAfter(updateMaskPaths, stored, pushEndpoint);
                 requirePullWithExactlyOnce(
                         exactlyOnceMasked
                                 ? Boolean.TRUE.equals(enableExactlyOnceDelivery)
                                 : stored.isEnableExactlyOnceDelivery(),
-                        endpointAfter, bigQueryAfter);
+                        endpointAfter, bigQueryAfter, storageConfig);
+                if (storageConfig != null) {
+                    requireNoOtherDestination(blankToNull(endpointAfter) != null, bigQueryAfter);
+                }
                 exportState = checkExportUpdate(stored, exportConfig, bigQueryMasked, bigQueryAfter, endpointAfter);
             }
             boolean deadLetterMasked = masked(updateMaskPaths, SubscriptionDeadLetterPolicy.MASK_PATH);
@@ -997,6 +1075,7 @@ public class PubSubService {
                             SubscriptionDeadLetterPolicy.ofRequest(deadLetterTopic,
                                     maxDeliveryAttempts == null ? 0 : maxDeliveryAttempts));
             requireValidDeadLetterPolicy(deadLetterPolicy);
+            requireValidStorageConfigAfterUpdate(stored, storageConfig);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, stored,
                     "".equals(pushEndpoint) ? null : pushEndpoint, pushOidcToken, pushAttributes, pushWrapper);
 
@@ -1037,6 +1116,7 @@ public class PubSubService {
             if (exactlyOnceMasked) {
                 stored.setEnableExactlyOnceDelivery(Boolean.TRUE.equals(enableExactlyOnceDelivery));
             }
+            setCloudStorageConfig(stored, storageConfig);
 
             subStore.put(name, stored);
             return stored;
@@ -1059,9 +1139,14 @@ public class PubSubService {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         synchronized (subscriptionLock(subName)) {
             StoredSubscription stored = getSubscription(subName).copy();
-            requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
+            requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false, null);
             if (hasBigQuery(stored)) {
                 requireNoPushWithBigQuery(pushEndpoint);
+            }
+            if (stored.getCloudStorageConfig() != null) {
+                requireNoOtherDestination(blankToNull(pushEndpoint) != null, false);
+                requireValidStorageConfigAfterUpdate(stored,
+                        CloudStorageExport.fromStored(stored.getCloudStorageConfig()));
             }
             String version = PushAttributes.version(attributes);
             PushEndpoint.requireValid(pushEndpoint);
@@ -1108,7 +1193,8 @@ public class PubSubService {
     }
 
     // Pub/Sub delivers exactly once to pull subscribers only, and names the push config first.
-    private static void requirePullWithExactlyOnce(boolean exactlyOnce, String pushEndpoint, boolean bigQuery) {
+    private static void requirePullWithExactlyOnce(boolean exactlyOnce, String pushEndpoint, boolean bigQuery,
+            CloudStorageConfig cloudStorage) {
         if (!exactlyOnce) {
             return;
         }
@@ -1120,6 +1206,61 @@ public class PubSubService {
             throw GcpException.invalidArgument(
                     "A subscription cannot have bigquery config set with exactly once delivery configured.");
         }
+        // Without a bucket the config is refused later, for that.
+        if (cloudStorage != null && !cloudStorage.getBucket().isEmpty()) {
+            throw GcpException.invalidArgument(
+                    "A subscription cannot have cloud storage config set with exactly once delivery configured.");
+        }
+    }
+
+    // A subscription that exports to Cloud Storage has no other destination.
+    private static void requireNoOtherDestination(boolean push, boolean bigQuery) {
+        if (push || bigQuery) {
+            throw GcpException.invalidArgument("Cannot create a subscription with multiple configurations. Only at"
+                    + " most one of " + (push ? "PushConfig, " : "") + (bigQuery ? "BigQueryConfig, " : "")
+                    + "CloudStorageConfig can be specified.");
+        }
+    }
+
+    // Pub/Sub repeats these checks on every update, also when the mask does not name the config.
+    private void requireValidStorageConfigAfterUpdate(StoredSubscription stored, CloudStorageConfig config) {
+        if (config == null) {
+            return;
+        }
+        Map<String, Object> before = stored.getCloudStorageConfig();
+        StoredTopic topic = topicStore.get(stored.getTopic())
+                .filter(found -> isOn(found, stored.getTopic(), stored.getTopicCreationId())).orElse(null);
+        requireValidStorageConfig(stored.getName(), config, topic,
+                before != null && config.getBucket().equals(before.get("bucket")));
+    }
+
+    private void requireValidStorageConfig(String subscriptionName, CloudStorageConfig config, StoredTopic topic,
+            boolean sameBucket) {
+        CloudStorageExport.requireAccountAndBucket(config);
+        boolean bucketExists = cloudStorageWriter.get().hasBucket(config.getBucket());
+        if (!bucketExists && !sameBucket) {
+            throw CloudStorageExport.bucketClosedToCaller(config.getBucket());
+        }
+        CloudStorageExport.requireValidFiles(config);
+        if (!bucketExists) {
+            throw CloudStorageExport.bucketClosedToPubSub(config.getBucket(),
+                    GcpResourceNames.parseProject(subscriptionName));
+        }
+        if (config.getAvroConfig().getUseTopicSchema() && topic != null && topic.getSchemaSettings() != null) {
+            schemaService.requireUsableInFiles(topic.getSchemaSettings(), config.getAvroConfig().getWriteMetadata());
+        }
+    }
+
+    private static void setCloudStorageConfig(StoredSubscription subscription, CloudStorageConfig config) {
+        subscription.setCloudStorageConfig(config == null ? null : CloudStorageExport.toStored(config));
+        if (config != null) {
+            subscription.setAckDeadlineSeconds(CloudStorageExport.ackDeadlineSeconds(config));
+        }
+    }
+
+    /** The state of the config of a Cloud Storage subscription. */
+    CloudStorageConfig.State cloudStorageState() {
+        return cloudStorageWriter.get().state();
     }
 
     // A subscription delivers to a push endpoint or to BigQuery, not both.

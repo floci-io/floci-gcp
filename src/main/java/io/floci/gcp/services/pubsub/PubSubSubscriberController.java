@@ -6,6 +6,7 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.pubsub.v1.AcknowledgeRequest;
 import com.google.pubsub.v1.BigQueryConfig;
+import com.google.pubsub.v1.CloudStorageConfig;
 import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeadLetterPolicy;
 import com.google.pubsub.v1.DeleteSnapshotRequest;
@@ -95,7 +96,8 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                     PubSubService.PushOidcToken.of(request.getPushConfig()),
                     request.getPushConfig().getAttributesMap(),
                     PushWrapper.fromProto(request.getPushConfig()),
-                    storedBigQueryConfig(request), expirationPolicy,
+                    storedBigQueryConfig(request),
+                    request.hasCloudStorageConfig() ? request.getCloudStorageConfig() : null, expirationPolicy,
                     SubscriptionRetryPolicy.toStored(request.hasRetryPolicy(), request.getRetryPolicy()),
                     request.hasDeadLetterPolicy() ? deadLetterPolicy.getDeadLetterTopic() : null,
                     deadLetterPolicy.getMaxDeliveryAttempts(),
@@ -620,6 +622,13 @@ public class PubSubSubscriberController extends SubscriberGrpc.SubscriberImplBas
                 bigQuery.setServiceAccountEmail(stringValue(config, "serviceAccountEmail"));
             }
             builder.setBigqueryConfig(bigQuery.build());
+        }
+        if (stored.getCloudStorageConfig() != null) {
+            CloudStorageConfig.State state = service.cloudStorageState();
+            builder.setCloudStorageConfig(
+                    CloudStorageExport.fromStored(stored.getCloudStorageConfig()).toBuilder().setState(state));
+            builder.setState(state == CloudStorageConfig.State.ACTIVE
+                    ? Subscription.State.ACTIVE : Subscription.State.RESOURCE_ERROR);
         }
         ExpirationPolicy.Builder expirationPolicy = ExpirationPolicy.newBuilder();
         Object ttl = SubscriptionExpiration.served(stored.getExpirationPolicy()).get("ttl");

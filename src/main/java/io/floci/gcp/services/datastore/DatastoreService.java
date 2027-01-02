@@ -1,14 +1,11 @@
 package io.floci.gcp.services.datastore;
 
 import com.google.datastore.v1.AggregationQuery;
-import com.google.datastore.v1.CompositeFilter;
 import com.google.datastore.v1.Entity;
-import com.google.datastore.v1.Filter;
 import com.google.datastore.v1.Key;
 import com.google.datastore.v1.Mutation;
 import com.google.datastore.v1.MutationResult;
 import com.google.datastore.v1.PartitionId;
-import com.google.datastore.v1.PropertyFilter;
 import com.google.datastore.v1.Query;
 import com.google.datastore.v1.Value;
 import com.google.protobuf.NullValue;
@@ -115,7 +112,7 @@ public class DatastoreService {
         return part.append('/').toString();
     }
 
-    Key rebuildKey(StoredEntity entity) {
+    static Key rebuildKey(StoredEntity entity) {
         Key.Builder key = Key.newBuilder()
                 .setPartitionId(PartitionId.newBuilder()
                         .setProjectId(entity.getProjectId())
@@ -247,13 +244,8 @@ public class DatastoreService {
         String kind = query.getKindCount() > 0 ? query.getKind(0).getName() : "";
         String prefix = projectId + "/" + ns + "/" + kind + "/";
 
-        List<StoredEntity> candidates = entityStore.scan(k -> k.startsWith(prefix));
-
-        if (query.hasFilter()) {
-            candidates = candidates.stream()
-                    .filter(e -> matchesFilter(e, query.getFilter()))
-                    .toList();
-        }
+        List<StoredEntity> candidates = DatastoreQueryEvaluator.filterAndSort(
+                entityStore.scan(k -> k.startsWith(prefix)), query);
 
         int offset = query.getOffset();
         int limit = query.hasLimit() ? query.getLimit().getValue() : Integer.MAX_VALUE;
@@ -313,7 +305,7 @@ public class DatastoreService {
      * The property with this exact name, else the dot-delimited path walked through embedded
      * entities, as a {@code PropertyReference} name allows.
      */
-    private static StoredProperty resolveProperty(Map<String, StoredProperty> properties, String name) {
+    static StoredProperty resolveProperty(Map<String, StoredProperty> properties, String name) {
         if (properties == null) {
             return null;
         }
@@ -383,45 +375,6 @@ public class DatastoreService {
 
     public byte[] beginTransaction() {
         return UUID.randomUUID().toString().getBytes();
-    }
-
-    // ── Filter evaluation ──────────────────────────────────────────────────────
-
-    private boolean matchesFilter(StoredEntity entity, Filter filter) {
-        if (filter.hasPropertyFilter()) {
-            return matchesPropertyFilter(entity, filter.getPropertyFilter());
-        }
-        if (filter.hasCompositeFilter()) {
-            CompositeFilter cf = filter.getCompositeFilter();
-            if (cf.getOp() == CompositeFilter.Operator.AND) {
-                return cf.getFiltersList().stream().allMatch(f -> matchesFilter(entity, f));
-            }
-            return cf.getFiltersList().stream().anyMatch(f -> matchesFilter(entity, f));
-        }
-        return true;
-    }
-
-    private boolean matchesPropertyFilter(StoredEntity entity, PropertyFilter pf) {
-        String propName = pf.getProperty().getName();
-        StoredProperty stored = entity.getProperties() != null
-                ? entity.getProperties().get(propName) : null;
-        Value filterValue = pf.getValue();
-
-        return switch (pf.getOp()) {
-            case EQUAL -> stored != null && stored.matchesEqual(filterValue);
-            case NOT_EQUAL -> stored == null || !stored.matchesEqual(filterValue);
-            case HAS_ANCESTOR -> hasAncestor(rebuildKey(entity), filterValue);
-            default -> true;
-        };
-    }
-
-    /** As in the Datastore API, a key counts as its own ancestor. */
-    private static boolean hasAncestor(Key key, Value ancestor) {
-        if (!ancestor.hasKeyValue()) {
-            throw GcpException.invalidArgument("HAS_ANCESTOR requires a key value");
-        }
-        List<Key.PathElement> prefix = ancestor.getKeyValue().getPathList();
-        return prefix.size() <= key.getPathCount() && prefix.equals(key.getPathList().subList(0, prefix.size()));
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

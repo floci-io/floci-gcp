@@ -133,6 +133,34 @@ class DatastoreTest {
 
     @Test
     @Order(5)
+    void queryFiltersByRangeAndSorts() {
+        KeyFactory keyFactory = datastore.newKeyFactory().setKind(TestFixtures.uniqueName("Task"));
+        Key[] keys = new Key[4];
+        for (int priority = 0; priority < keys.length; priority++) {
+            keys[priority] = keyFactory.newKey("t" + priority);
+            datastore.put(Entity.newBuilder(keys[priority]).set("priority", priority).build());
+        }
+
+        try {
+            Query<Entity> query = Query.newEntityQueryBuilder()
+                    .setKind(keys[0].getKind())
+                    .setFilter(StructuredQuery.CompositeFilter.and(
+                            PropertyFilter.gt("priority", 0), PropertyFilter.le("priority", 3)))
+                    .setOrderBy(StructuredQuery.OrderBy.desc("priority"))
+                    .setLimit(2)
+                    .build();
+
+            List<Long> priorities = new ArrayList<>();
+            datastore.run(query).forEachRemaining(entity -> priorities.add(entity.getLong("priority")));
+
+            assertThat(priorities).containsExactly(3L, 2L);
+        } finally {
+            datastore.delete(keys);
+        }
+    }
+
+    @Test
+    @Order(6)
     void deleteEntity() {
         datastore.delete(entityKey);
 

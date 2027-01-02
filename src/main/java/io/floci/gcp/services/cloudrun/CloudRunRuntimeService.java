@@ -164,6 +164,35 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         }
 
         com.google.cloud.run.v2.Container container = revision.getContainers(0);
+        boolean hasSecrets = container.getEnvList().stream().anyMatch(EnvVar::hasValueSource);
+        try {
+            return startContainer(project, location, service, revision, container, hasSecrets);
+        } catch (RuntimeException e) {
+            if (!hasSecrets || e instanceof StartupFailure) {
+                throw e;
+            }
+            // Docker and cleanup exceptions can include the environment. The caller logs and persists this error.
+            throw GcpException.internal("Cloud Run container startup with secret environment variables failed");
+        }
+    }
+
+    /** Only failures from secret lookup and local lifecycle checks may cross the Docker redaction boundary. */
+    static final class StartupFailure extends GcpException {
+        private StartupFailure(GcpException error) {
+            super(error);
+        }
+    }
+
+    private void requireOpen(boolean hasSecrets) {
+        if (closed) {
+            GcpException failure = GcpException.unavailable("Cloud Run runtime not started: the emulator is shutting down");
+            throw hasSecrets ? new StartupFailure(failure) : failure;
+        }
+    }
+
+    private CloudRunRuntimeInstance startContainer(String project, String location,
+                                                    com.google.cloud.run.v2.Service service, Revision revision,
+                                                    Container container, boolean hasSecrets) {
         int containerPort = ingressPort(container);
         String containerName = containerName(service.getName(), revision);
         List<CloudRunRuntimeVolumeMount> gcsVolumeMounts = prepareGcsVolumeMounts(revision, container);
@@ -178,16 +207,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
             // The container and its record appear together for teardown; see stopManagedContainers.
             startLock.readLock().lock();
             try {
-                if (closed) {
-                    throw GcpException.unavailable("Cloud Run runtime not started: the emulator is shutting down");
-                }
+                requireOpen(hasSecrets);
                 ContainerLifecycleManager.ContainerInfo info = lifecycleManager.createAndStart(spec);
                 containerId = info.containerId();
-                if (closed) {
-                    // Teardown began while this container was being created and may have stopped waiting for
-                    // this start; the failure path below removes it.
-                    throw GcpException.unavailable("Cloud Run runtime not started: the emulator is shutting down");
-                }
+                // Teardown may have stopped waiting during creation. The failure path removes the container.
+                requireOpen(hasSecrets);
                 endpoint = info.getEndpoint(containerPort);
                 if (endpoint == null) {
                     throw GcpException.internal("Cloud Run runtime did not expose port " + containerPort);
@@ -199,7 +223,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
             } finally {
                 startLock.readLock().unlock();
             }
-            waitForReady(endpoint, config.services().cloudrun().execution().startupTimeout());
+            try {
+                waitForReady(endpoint, config.services().cloudrun().execution().startupTimeout());
+            } catch (GcpException failure) {
+                throw hasSecrets ? new StartupFailure(failure) : failure;
+            }
             CloudRunRuntimeInstance ready = starting.withStatus("READY", null);
             runtimeStore.put(revision.getName(), ready);
             LOG.infof("Cloud Run runtime ready service=%s revision=%s endpoint=%s",
@@ -212,10 +240,6 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                 }
             } finally {
                 deleteMaterializedGcsVolumes(gcsVolumeMounts);
-            }
-            if (container.getEnvList().stream().anyMatch(EnvVar::hasValueSource)) {
-                // The caller logs and persists the exception. Docker errors can include the environment.
-                throw GcpException.internal("Cloud Run container startup with secret environment variables failed");
             }
             throw e;
         }
@@ -391,7 +415,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         Map<String, String> injectedEnv = new LinkedHashMap<>();
         for (EnvVar env : container.getEnvList()) {
             if (env.hasValueSource()) {
-                injectedEnv.put(env.getName(), secrets.resolve(project, revision, env));
+                try {
+                    injectedEnv.put(env.getName(), secrets.resolve(project, revision, env));
+                } catch (GcpException failure) {
+                    throw new StartupFailure(failure);
+                }
             }
         }
         injectedEnv.put("PORT", Integer.toString(containerPort));

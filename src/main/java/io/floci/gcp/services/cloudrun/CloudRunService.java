@@ -564,7 +564,9 @@ public class CloudRunService {
             }
             String message = e.getMessage() == null ? e.toString() : e.getMessage();
             LOG.warnf(e, "Cloud Run runtime start failed service=%s revision=%s", service.getName(), revision.getName());
-            failRuntimeStart(guard, service, revision, message, Code.INTERNAL_VALUE);
+            int code = e instanceof CloudRunRuntimeService.StartupFailure failure
+                    ? failure.getGrpcCode().value() : Code.INTERNAL_VALUE;
+            failRuntimeStart(guard, service, revision, message, code);
         }
     }
 

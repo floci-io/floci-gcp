@@ -3,6 +3,7 @@ package io.floci.gcp.services.cloudrun;
 import com.google.cloud.run.v2.Revision;
 import com.google.cloud.run.v2.Service;
 import com.google.common.hash.Hashing;
+import com.google.rpc.Code;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProtoJson;
@@ -26,6 +27,7 @@ import static io.floci.gcp.services.cloudrun.CloudRunExecutionRestIntegrationTes
 import static io.floci.gcp.services.cloudrun.CloudRunExecutionRestIntegrationTest.deleteServiceIfPresent;
 import static io.floci.gcp.services.cloudrun.CloudRunExecutionRestIntegrationTest.waitOperation;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
@@ -86,8 +88,8 @@ class CloudRunSecretExecutionIntegrationTest {
                 .queryParam("validateOnly", true).queryParam("serviceId", "revoked")
                 .body(worker(account, "revoked", "1", "unused")).post(SERVICES).then().statusCode(200);
         policy(SECRETS + "/revoked", List.of());
-        GcpException failure = assertThrows(GcpException.class, () -> runtime.buildSpec("run-secrets", "us-central1",
-                Service.getDefaultInstance(), revision, revision.getContainers(0), 8080, "unused"));
+        GcpException failure = assertThrows(GcpException.class, () -> runtime.start("run-secrets", "us-central1",
+                Service.getDefaultInstance(), revision));
         assertEquals(403, failure.getHttpStatus());
     }
 
@@ -116,22 +118,23 @@ class CloudRunSecretExecutionIntegrationTest {
         for (String action : List.of("disable", "destroy")) {
             given().urlEncodingEnabled(false).contentType("application/json").body("{}")
                     .post(SECRETS + "/token/versions/2:" + action).then().statusCode(200);
-            assertFailedReplacement("token", "latest", second);
+            assertFailedReplacement("token", "latest", second, Code.FAILED_PRECONDITION,
+                    action.equals("disable") ? "DISABLED" : "DESTROYED");
         }
-        assertFailedReplacement("token", "9", second);
+        assertFailedReplacement("token", "9", second, Code.NOT_FOUND, "token/versions/9");
         given().delete(SECRETS + "/token").then().statusCode(200);
         assertEquals(403, replaceWorker("token", "1", first).statusCode());
         policy("/v1/projects/empty-vault", List.of(binding("roles/secretmanager.secretAccessor", account)));
-        assertFailedReplacement("projects/empty-vault/secrets/absent", "1", first);
+        assertFailedReplacement("projects/empty-vault/secrets/absent", "1", first, Code.NOT_FOUND, "absent");
         given().get(SERVICES + "/worker").then().body("latestReadyRevision", equalTo(latest));
     }
 
-    private void assertFailedReplacement(String secret, String version, String fixture) {
+    private void assertFailedReplacement(String secret, String version, String fixture, Code code, String detail) {
         Response operation = replaceWorker(secret, version, fixture);
         assertEquals(200, operation.statusCode());
         Response result = waitOperation(operation.path("name"));
         assertFalse(result.asString().contains(fixture));
-        result.then().body("error.code", notNullValue());
+        result.then().body("error.code", equalTo(code.getNumber())).body("error.message", containsString(detail));
         assertWorker("worker");
     }
 

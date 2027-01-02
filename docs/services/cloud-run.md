@@ -133,8 +133,11 @@ use the [reserved names](https://docs.cloud.google.com/run/docs/configuring/serv
 
 Local limits apply. Specify a positive decimal version or `latest` explicitly. The REST reference does
 not specify an omission default and the emulator does not implement custom aliases. Values must be
-UTF-8 without NUL. Startup failures with secret references use a generic error to keep Docker diagnostics
-out of operations and logs. Mock mode retains references without checking access or reading payloads.
+UTF-8 without NUL. Startup operations report secret lookup and decoding errors, readiness timeouts
+and shutdown interruptions with their status codes. For example, a missing version returns
+`NOT_FOUND` and a disabled or destroyed version returns `FAILED_PRECONDITION`. Docker failures
+with secret references use a generic `INTERNAL` error to keep environment values out of operations
+and logs. Mock mode retains references without checking access or reading payloads.
 Secret volumes, jobs, worker pools and standalone instances do not support secret injection.
 
 Run the Docker check from the repository root with Java 25 and a running Docker daemon.

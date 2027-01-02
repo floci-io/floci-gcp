@@ -121,7 +121,7 @@ class CloudRunRuntimeServiceTest {
         when(secrets.resolve(anyString(), any(), any())).thenReturn("synthetic-marker");
         ContainerLifecycleManager.ContainerInfo info = mock(ContainerLifecycleManager.ContainerInfo.class);
         when(info.containerId()).thenReturn("allocated");
-        when(info.getEndpoint(8080)).thenThrow(new IllegalStateException("TOKEN=synthetic-marker"));
+        when(info.getEndpoint(8080)).thenThrow(GcpException.internal("TOKEN=synthetic-marker"));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
         GcpException failure = assertThrows(GcpException.class,
@@ -131,6 +131,25 @@ class CloudRunRuntimeServiceTest {
         assertNull(failure.getCause());
         verify(lifecycleManager).forceRemove("allocated", null);
         assertTrue(runtime.serviceInstances(service().getName()).isEmpty());
+    }
+
+    @Test
+    void secretStartupReportsReadinessTimeoutWithoutExposingValues() {
+        CloudRunSecretEnvironment secrets = mock(CloudRunSecretEnvironment.class);
+        CloudRunRuntimeService runtime = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder(),
+                lifecycleManager, config, null, UnaryOperator.identity(), secrets);
+        when(secrets.resolve(anyString(), any(), any())).thenReturn("synthetic-marker");
+        when(config.services().cloudrun().execution().startupTimeout()).thenReturn(Duration.ZERO);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "allocated", Map.of(8080, new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 1))));
+
+        GcpException failure = assertThrows(GcpException.class,
+                () -> runtime.start("p1", "us-central1", service(), secretRevision("token", "1")));
+
+        assertEquals("UNAVAILABLE", failure.getGcpStatus());
+        assertTrue(failure.getMessage().contains("timeout"));
+        assertFalse(failure.getMessage().contains("synthetic-marker"));
+        verify(lifecycleManager).forceRemove("allocated", null);
     }
 
     private static Revision secretRevision(String secret, String version) {

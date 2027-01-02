@@ -11,10 +11,12 @@ import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.iam.IamPolicyCodec;
+import io.floci.gcp.services.iam.IamPrincipal;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import io.floci.gcp.services.iam.authorization.IamOperation;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.secretmanager.model.StoredSecret;
 import io.floci.gcp.services.secretmanager.model.StoredSecretVersion;
@@ -456,16 +458,39 @@ public class SecretManagerService {
         LOG.debugf("accessSecretVersion name=%s", versionedName);
         String secretName = secretNameForVersion(versionedName);
         synchronized (secretLock(secretName)) {
-            return authorized("AccessSecretVersion", versionedName, () -> {
-                requireSecretExists(secretName);
-                StoredSecretVersion version = resolveVersion(versionedName);
-                if ("DESTROYED".equals(version.getState()) || "DISABLED".equals(version.getState())) {
-                    throw GcpException.failedPrecondition(
-                            "Secret Version [" + version.getName() + "] is in " + version.getState() + " state.");
-                }
-                return version;
+            return authorized("AccessSecretVersion", versionedName, () -> accessibleVersion(versionedName));
+        }
+    }
+
+    public void checkVersionAccess(String versionedName, IamPrincipal principal) {
+        withVersionAccess(versionedName, principal, () -> null);
+    }
+
+    public byte[] accessSecretPayload(String versionedName, IamPrincipal principal) {
+        return withVersionAccess(versionedName, principal, () -> accessibleVersion(versionedName).getPayload().clone());
+    }
+
+    private <T> T withVersionAccess(String versionedName, IamPrincipal principal, Supplier<T> action) {
+        if (!config.services().secretmanager().enabled()) {
+            throw GcpException.unavailable("Secret Manager is disabled");
+        }
+        IamPermissionCheck check = iamAdapter.checks(new IamOperation("AccessSecretVersion", versionedName)).getFirst();
+        synchronized (secretLock(secretNameForVersion(versionedName))) {
+            return authorization.withPolicyLocks(check.resource(), () -> {
+                authorization.authorizeServicePrincipal(principal, check);
+                return action.get();
             });
         }
+    }
+
+    private StoredSecretVersion accessibleVersion(String versionedName) {
+        requireSecretExists(secretNameForVersion(versionedName));
+        StoredSecretVersion version = resolveVersion(versionedName);
+        if ("DESTROYED".equals(version.getState()) || "DISABLED".equals(version.getState())) {
+            throw GcpException.failedPrecondition(
+                    "Secret Version [" + version.getName() + "] is in " + version.getState() + " state.");
+        }
+        return version;
     }
 
     public StoredSecretVersion disableSecretVersion(String versionedName) {

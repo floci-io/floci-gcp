@@ -165,6 +165,12 @@ class IamServiceAccountAuthorizationServiceTest {
             assertFalse(roles.grants(role, "iam.serviceAccounts.signJwt"));
             assertFalse(roles.grants(role, "iam.serviceAccounts.getOpenIdToken"));
         }
+        for (String role : List.of("roles/owner", "roles/editor", "roles/iam.serviceAccountUser")) {
+            assertTrue(roles.grants(role, "iam.serviceAccounts.actAs"));
+        }
+        for (String role : List.of("roles/viewer", "roles/iam.serviceAccountAdmin", "roles/iam.serviceAccountTokenCreator")) {
+            assertFalse(roles.grants(role, "iam.serviceAccounts.actAs"));
+        }
         assertTrue(roles.grants("roles/owner", "iam.serviceAccounts.setIamPolicy"));
         assertFalse(roles.grants("roles/editor", "iam.serviceAccounts.setIamPolicy"));
         assertFalse(roles.grants("roles/viewer", "iam.serviceAccounts.create"));

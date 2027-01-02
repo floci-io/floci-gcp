@@ -37,7 +37,7 @@ With `floci-gcp.services.iam.authorization-mode=enforce`, Cloud Run v2 service a
 
 The supported roles are `roles/run.viewer` for service and revision reads, `roles/run.developer` for service and revision management without policy writes, and `roles/run.admin` for those operations plus service policy writes. The corresponding Cloud Run permissions from basic `roles/viewer`, `roles/editor`, and `roles/owner` are also supported. Conditions use the emulator's restricted CEL profile, including `resource.name`, `resource.type`, `resource.service`, and `request.time`; see [IAM enforcement](../iam-enforcement.md). For create, `resource.name` is the location parent (`projects/{project}/locations/{location}`), because the service does not yet exist. Grant create on the parent, then scope existing-resource operations by service name.
 
-This enforcement does not cover Cloud Run jobs, worker pools, instances, invocation, operations, or gRPC service management. Service policy methods are also available through the shared IAM gRPC API. The emulator does not additionally check `run.operations.get`, `iam.serviceAccounts.actAs`, or Artifact Registry download permission during deployment, although [Cloud Run's deployment guide](https://docs.cloud.google.com/run/docs/reference/iam/roles) lists them for real GCP. External or anonymous credentials retain the emulator's permissive behavior.
+This enforcement does not cover Cloud Run jobs, worker pools, instances, invocation, operations, or gRPC service management. Service policy methods are also available through the shared IAM gRPC API. The emulator does not additionally check `run.operations.get` or Artifact Registry download permission during deployment, although [Cloud Run's deployment guide](https://docs.cloud.google.com/run/docs/reference/iam/roles) lists them for real GCP. Only Docker-backed service deployments with secret environment variables require `iam.serviceAccounts.actAs` and reject anonymous or external callers in enforce mode.
 
 As on GCP, list services rejects the `-` location wildcard with `INVALID_ARGUMENT`. List revisions accepts `-` as the service (`.../services/-/revisions`) to list revisions across all services in the location.
 
@@ -77,6 +77,83 @@ Deleting a service revision that is the service's `latestReadyRevision` or is na
 
 Service revision containers outlive the emulator process only when the runtime records do too. With persistent storage (`persistent`, `hybrid` or `wal`), a stopped emulator leaves them running and the next start serves requests from a container that is still up. With `memory` storage, floci-gcp removes the service containers it started when it stops. At startup it also removes service containers of this emulator (same `floci_emulator`, `floci_namespace` and `io.floci.owner` labels) that no runtime record references, which covers a process that did not stop cleanly.
 
+### Secret environment variables
+
+Docker-backed v2 services can read [Secret Manager](secret-manager.md) versions through
+[`valueSource.secretKeyRef`](https://docs.cloud.google.com/run/docs/reference/rest/v2/Container#SecretKeySelector).
+For example, create a local secret named `api-token` with an enabled version `1` in project
+`demo-project`. Send this body to
+`POST /v2/projects/demo-project/locations/us-central1/services?serviceId=worker`.
+The worker serves `ok` only if the variable is present.
+
+```json
+{
+  "template": {
+    "serviceAccount": "worker@demo-project.iam.gserviceaccount.com",
+    "containers": [{
+      "image": "busybox:1.37.0",
+      "command": ["sh", "-c"],
+      "args": ["mkdir /site && test -n \"$TOKEN\" && echo ok >/site/index.html && exec httpd -f -p \"$PORT\" -h /site"],
+      "env": [{
+        "name": "TOKEN",
+        "valueSource": {"secretKeyRef": {"secret": "api-token", "version": "1"}}
+      }]
+    }]
+  }
+}
+```
+
+A short name uses the service project. For another project use
+`projects/other-project/secrets/api-token` or the registered project's number in place of its ID.
+With IAM enforcement enabled, grant `roles/secretmanager.secretAccessor` on that secret or its
+project to the [runtime service account](https://docs.cloud.google.com/run/docs/securing/service-identity).
+If omitted, the account is `PROJECT_NUMBER-compute@developer.gserviceaccount.com` in the service project.
+The emulator checks `secretmanager.versions.access` before storing a deployment and again at startup,
+independently of the deployer's permissions.
+
+In enforce mode, use a Floci-issued deployer credential. For creation, template updates and
+validation, grant the deployer `roles/iam.serviceAccountUser` on the runtime account or its owning
+project. Floci checks `iam.serviceAccounts.actAs` before checking the account's secret access.
+A named account must exist in IAM and be enabled. For the implicit Compute Engine account,
+grant the role on the service project because Floci does not create an IAM record for it.
+Use only trusted local clients and synthetic data.
+
+As in [Cloud Run](https://docs.cloud.google.com/run/docs/configuring/services/secrets), each new instance
+resolves its environment at startup. Rotation leaves running containers unchanged. Use `updateMask=template`
+to deploy a new revision. A pinned version stays fixed and `latest` selects the newest version, even if
+it is disabled or destroyed. Failed reads prevent startup and leave the previous ready revision serving.
+Cloud Run stores only references. **Docker daemon operators can inspect resolved environment variables**
+and the application can read or log them. Secret Manager's own store contains the payload.
+
+Use a unique name for each secret environment variable, including across literal and secret entries.
+In a container using secrets, all variable names must be free of `=` and NUL. Floci rejects collisions
+before reading a secret. Secret variable names must be at most 32,768 characters and cannot
+use the [reserved names](https://docs.cloud.google.com/run/docs/configuring/services/environment-variables)
+`PORT`, `K_SERVICE`, `K_REVISION` or `K_CONFIGURATION`, or start with `X_GOOGLE_`.
+
+Local limits apply. Specify a positive decimal version or `latest` explicitly. The REST reference does
+not specify an omission default and the emulator does not implement custom aliases. Values must be
+UTF-8 without NUL. Startup operations report secret lookup and decoding errors, readiness timeouts
+and shutdown interruptions with their status codes. For example, a missing version returns
+`NOT_FOUND` and a disabled or destroyed version returns `FAILED_PRECONDITION`. Docker failures
+with secret references use a generic `INTERNAL` error to keep environment values out of operations
+and logs. Mock mode retains references without checking access or reading payloads.
+Secret volumes, jobs, worker pools and standalone instances do not support secret injection.
+
+Run the Docker check from the repository root with Java 25 and a running Docker daemon.
+Confirm that no tests are skipped, since Docker checks skip when the daemon is unavailable.
+
+```bash
+(
+  set -e
+  network="run-secrets-$$"
+  docker network create "$network"
+  trap 'docker network rm "$network"' EXIT
+  FLOCI_GCP_DOCKER_NETWORK="$network" FLOCI_GCP_DOCKER_RESOURCE_NAMESPACE="$network" \
+    QUARKUS_HTTP_TEST_PORT=0 ./mvnw test -Dtest=CloudRunSecretExecutionIntegrationTest
+)
+```
+
 ### Images from Artifact Registry
 
 An image that was [pushed to floci-gcp](artifact-registry.md#push-and-pull-images) is named as on Google Cloud, without the `localhost:4588/` that `docker push` needs:
@@ -105,7 +182,7 @@ FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_SECURITY_OPTS=seccomp=unconfined
 
 Hosts that enforce AppArmor may also need `apparmor=unconfined`, for example `seccomp=unconfined,apparmor=unconfined`. Leaving the variable unset keeps Docker's default profile, because running arbitrary images unconfined on the host's Docker daemon is a poor default.
 
-floci-gcp strips whitespace around each entry and drops empty entries, so `seccomp=unconfined, apparmor=unconfined` works. It does not validate the values. Docker checks them only when it creates a workload container. An invalid option such as `foo=bar` does not stop floci-gcp from starting, but every job run and service create then fails with code 13 (`INTERNAL`) and Docker's error message.
+floci-gcp strips whitespace around each entry and drops empty entries, so `seccomp=unconfined, apparmor=unconfined` works. It does not validate the values. Docker checks them only when it creates a workload container. An invalid option such as `foo=bar` does not stop floci-gcp from starting, but every job run and service create then fails with code 13 (`INTERNAL`). Services with secret references suppress Docker's error message.
 
 For seccomp, `seccomp=unconfined` is the supported value. A custom profile file does not work. `docker run --security-opt seccomp=profile.json` reads the file in the Docker CLI and sends its contents, but floci-gcp passes the value to the Docker API unchanged, and the API expects the profile JSON itself.
 
@@ -125,7 +202,7 @@ ServicesSettings settings = ServicesSettings.newHttpJsonBuilder()
 - Source builds and buildpacks
 - Traffic splitting
 - Autoscaling and scale-to-zero
-- Sidecars, non-GCS volumes, secrets, startup probes
+- Sidecars, non-GCS volumes, startup probes
 - Cloud Functions execution
 - IAM invocation enforcement
 
@@ -183,7 +260,7 @@ Cancelling a running execution stops its containers and never starts its pending
 
 In mock mode (`FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true`) `jobs:run` creates the execution and its tasks already succeeded, with exit code 0 and timestamps set, and the operation is done with the Execution.
 
-In execution mode each task attempt runs as a fresh Docker container. At most `parallelism` containers run at once and tasks start in index order. Non-zero exits and timeouts are retried up to `maxRetries` with `CLOUD_RUN_TASK_ATTEMPT` incremented. The per-attempt timeout sends SIGTERM and kills the container after `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`. Container stdout and stderr are written to the emulator log at debug level (category `io.floci.gcp.services.cloudrun.CloudRunJobsRuntime`), and the container is removed once its exit code is captured. GCS volumes are materialized per attempt as for services, and writable volumes are written back before the attempt's outcome is recorded. Unlike services, the write-back merges instead of mirroring, so parallel tasks writing the same bucket keep each other's outputs: a file is uploaded only when it is new or its content changed since the attempt's snapshot, and an object is deleted only when the attempt removed it and its generation is unchanged since the snapshot. When two attempts change the same object, the last write-back wins. If the write-back of an attempt that exited 0 fails, the attempt is a failed attempt and is retried, then fails with code 13 and `The task's GCS volume could not be written back: {detail}.`; the materialized volumes are removed either way. Execution mode applies the same template constraints as services, with the same messages: one container, GCS volumes only, at most one port, an image, no env `valueSource`, valid `resources.limits`.
+In execution mode each task attempt runs as a fresh Docker container. At most `parallelism` containers run at once and tasks start in index order. Non-zero exits and timeouts are retried up to `maxRetries` with `CLOUD_RUN_TASK_ATTEMPT` incremented. The per-attempt timeout sends SIGTERM and kills the container after `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`. Container stdout and stderr are written to the emulator log at debug level (category `io.floci.gcp.services.cloudrun.CloudRunJobsRuntime`), and the container is removed once its exit code is captured. GCS volumes are materialized per attempt as for services, and writable volumes are written back before the attempt's outcome is recorded. Unlike services, the write-back merges instead of mirroring, so parallel tasks writing the same bucket keep each other's outputs: a file is uploaded only when it is new or its content changed since the attempt's snapshot, and an object is deleted only when the attempt removed it and its generation is unchanged since the snapshot. When two attempts change the same object, the last write-back wins. If the write-back of an attempt that exited 0 fails, the attempt is a failed attempt and is retried, then fails with code 13 and `The task's GCS volume could not be written back: {detail}.`; the materialized volumes are removed either way. Job execution requires one container, GCS volumes only, at most one port, an image, no env `valueSource`, valid `resources.limits`.
 
 Each task container receives:
 
@@ -262,7 +339,7 @@ With execution enabled (`FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=false`, the default) f
 - Create, update and delete return pending operations. While the containers converge, the pool has `reconciling: true`, `observedGeneration` stays at the previous generation (unset after create), and `terminalCondition` is `CONDITION_RECONCILING` with `Deploying Revision.` (new revision) or `Provisioning revision instances to process workloads.` (scaling, splits or other fields). The operation completes, and `observedGeneration` catches up with `generation`, once the containers match the latest committed state. If a container cannot be started the operation fails with code 13, the pool's `terminalCondition` becomes `CONDITION_FAILED` with the Docker error, and the previously running containers are left in place. Operations fail with `DEADLINE_EXCEEDED` after `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_OPERATION_TIMEOUT`.
 - When the serving revision changes, the new revision's replicas are started before the old revision's replicas are stopped.
 - Replicas are stopped with SIGTERM and killed after `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT` (kept below `FLOCI_GCP_DOCKER_API_TIMEOUT`). Deleting a pool stops all of its replicas before the delete operation completes.
-- The template must satisfy the same execution-mode constraints as services: exactly one container, GCS volumes only (no `mountOptions`), at most one container port, an image, no env `valueSource`, and valid `resources.limits`. Each replica gets its own snapshot of a GCS volume; writable volumes are written back to the bucket when that replica stops, so with several replicas the last one stopped wins.
+- Worker pool execution requires exactly one container, GCS volumes only (no `mountOptions`), at most one container port, an image, no env `valueSource`, and valid `resources.limits`. Each replica gets its own snapshot of a GCS volume; writable volumes are written back to the bucket when that replica stops, so with several replicas the last one stopped wins.
 - A replica container that exits is replaced on the next update of the pool, not automatically. Replica containers are removed when the emulator shuts down.
 - At startup, floci-gcp fails worker pool operations left pending by the previous process with code 10 (`ABORTED`) and `The emulator restarted before the operation completed.`, removes worker pool containers the previous process left behind (matched by the `io.floci.service=cloudrun` label, an `io.floci.cloudrun.resource-name` under `/workerPools/`, and this emulator's `floci_emulator` and `floci_namespace` labels; containers from earlier versions are matched by the legacy `floci_service` and `floci_resource` labels instead), and reconciles every stored pool, so with persistent storage a restored pool starts its replicas again and leaves `reconciling`. In mock mode, pools still marked reconciling are marked ready. A pending delete operation is found only when its location still has a pool or a leftover container.
 
@@ -341,7 +418,7 @@ The instance state is reported by `terminalCondition`, whose `type` is always `R
 
 In mock mode (`FLOCI_GCP_SERVICES_CLOUDRUN_MOCK=true`) instances are metadata only: create and start complete immediately in the running phase with a URL, stop and start only flip the terminal condition, and `containerStatuses[].imageDigest` is empty.
 
-With execution enabled, an instance runs one Docker container. Create, start and container-changing updates return pending operations that complete once the container port accepts connections (bounded by `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_STARTUP_TIMEOUT`). Stop sends SIGTERM, waits up to `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`, then removes the container; start creates a new one; delete removes it. An update restarts the container only when `containers` or `volumes` change and the instance is running or starting; a stopped instance picks up the change on its next start. `containerStatuses[].imageDigest` is the first repository digest reported by Docker for the image, or the one that a local Artifact Registry repository has for it. The Docker-mode constraints are the same as for Services: exactly one container, at most one port, an image, GCS volumes only (no `mountOptions`), no env `valueSource`, valid `resources.limits`, with the same error messages. GCS volumes are materialized and written back with the same code as Services, when the container is stopped or replaced.
+With execution enabled, an instance runs one Docker container. Create, start and container-changing updates return pending operations that complete once the container port accepts connections (bounded by `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_STARTUP_TIMEOUT`). Stop sends SIGTERM, waits up to `FLOCI_GCP_SERVICES_CLOUDRUN_EXECUTION_CLEANUP_TIMEOUT`, then removes the container; start creates a new one; delete removes it. An update restarts the container only when `containers` or `volumes` change and the instance is running or starting; a stopped instance picks up the change on its next start. `containerStatuses[].imageDigest` is the first repository digest reported by Docker for the image, or the one that a local Artifact Registry repository has for it. Instance execution requires exactly one container, at most one port, an image, GCS volumes only (no `mountOptions`), no env `valueSource`, valid `resources.limits`. GCS volumes are materialized and written back with the same code as Services, when the container is stopped or replaced.
 
 The container receives only `PORT` from the emulator, in addition to the environment variables declared on the container.
 

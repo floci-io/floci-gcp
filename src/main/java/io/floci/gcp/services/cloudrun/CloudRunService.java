@@ -1,6 +1,7 @@
 package io.floci.gcp.services.cloudrun;
 
 import com.google.cloud.run.v2.Condition;
+import com.google.cloud.run.v2.EnvVar;
 import com.google.cloud.run.v2.ListRevisionsResponse;
 import com.google.cloud.run.v2.ListServicesResponse;
 import com.google.cloud.run.v2.Revision;
@@ -206,7 +207,7 @@ public class CloudRunService {
         boolean execute = executionEnabled();
 
         if (execute) {
-            CloudRunRuntimeService.validateSupported(revision);
+            validateDeployment(project, revision);
         }
 
         if (!validateOnly && execute) {
@@ -310,7 +311,7 @@ public class CloudRunService {
         if (templateChanged) {
             revision = populateRevision(updated, name, revisionName, now);
             if (executionEnabled()) {
-                CloudRunRuntimeService.validateSupported(revision);
+                validateDeployment(nameProject(name), revision);
                 updated = runtimeUpdating(updated, existing.getLatestReadyRevision(), now);
                 revision = runtimeStarting(revision, now);
             } else {
@@ -516,6 +517,15 @@ public class CloudRunService {
         return builder.build();
     }
 
+    private void validateDeployment(String project, Revision revision) {
+        CloudRunRuntimeService.validateSupported(revision);
+        for (EnvVar env : revision.getContainers(0).getEnvList()) {
+            if (env.hasValueSource()) {
+                runtimeService.checkSecretAccess(project, revision, env);
+            }
+        }
+    }
+
     private void startRuntime(String project, String location, CloudRunOperationGuard guard,
                               com.google.cloud.run.v2.Service service, Revision revision) {
         try {
@@ -554,7 +564,9 @@ public class CloudRunService {
             }
             String message = e.getMessage() == null ? e.toString() : e.getMessage();
             LOG.warnf(e, "Cloud Run runtime start failed service=%s revision=%s", service.getName(), revision.getName());
-            failRuntimeStart(guard, service, revision, message, Code.INTERNAL_VALUE);
+            int code = e instanceof CloudRunRuntimeService.StartupFailure failure
+                    ? failure.getGrpcCode().value() : Code.INTERNAL_VALUE;
+            failRuntimeStart(guard, service, revision, message, code);
         }
     }
 

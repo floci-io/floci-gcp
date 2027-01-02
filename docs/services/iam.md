@@ -48,6 +48,8 @@ request reaches the emulator; use a fixed authorization header with the SDK's
 no-credentials provider, or use the emulator's TLS transport.
 Anonymous requests and external credentials bypass Resource Manager, Cloud Run,
 Cloud Logging sinks and entry listing, Secret Manager, Pub/Sub, Firebase Auth, Cloud Bigtable, and IAM service-account evaluation.
+Docker-backed Cloud Run services with secret environment variables require an authenticated
+deployer with `iam.serviceAccounts.actAs` even during validation. See [Cloud Run](cloud-run.md).
 GCS evaluation treats those callers as anonymous so `allUsers` policies
 work. In enforce mode, an unknown or expired Floci-issued token receives
 `UNAUTHENTICATED`; an evaluated caller without a matching grant receives
@@ -210,11 +212,11 @@ defines these finite role slices for the implemented permissions:
 |---|---|
 | `roles/iam.serviceAccountAdmin` | Service-account create, get, list, update, delete, disable, enable, getIamPolicy, setIamPolicy |
 | `roles/iam.serviceAccountKeyAdmin` | Key create, get, list, delete; service-account get, list |
-| `roles/iam.serviceAccountUser` | Service-account get, list; `actAs` is not an implemented operation |
+| `roles/iam.serviceAccountUser` | Service-account get, list and `actAs` for Cloud Run secret environment variables |
 | `roles/iam.serviceAccountTokenCreator` | Service-account get, list, getAccessToken, getOpenIdToken, signBlob, signJwt |
 | `roles/iam.workloadIdentityUser` | Service-account get, list, getAccessToken, getOpenIdToken |
 | `roles/viewer` | Service-account get, list, getIamPolicy; key get, list |
-| `roles/editor` | Viewer slice plus service-account create, update, delete, disable, enable and key create, delete |
+| `roles/editor` | Viewer slice plus service-account `actAs`, create, update, delete, disable, enable and key create, delete |
 | `roles/owner` | Editor slice plus service-account setIamPolicy |
 
 Each listed predefined IAM role also contributes `resourcemanager.projects.get`

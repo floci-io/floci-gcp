@@ -14,7 +14,11 @@ operations are integrated. Bindings to stored custom roles grant their `included
 through every adapter except in GCS bucket policies; see [Custom roles](services/iam.md#custom-roles). IAM policy methods also
 use REST and the shared IAM gRPC mixin; the [IAM inventory](services/iam.md#service-account-enforcement)
 lists exact methods, permission targets, role slices, and local condition limits. Cloud Run
-service-policy methods use REST and the shared IAM gRPC API. Secret Manager secret
+service-policy methods use REST and the shared IAM gRPC API. For Docker-backed revisions
+with secret environment variables, Cloud Run requires an authenticated deployer with
+`iam.serviceAccounts.actAs` on the runtime account before checking Secret Manager access.
+Startup checks the revision identity again without using the deployer's credentials.
+Secret Manager secret
 policy methods work over REST and gRPC. GCS invokes the shared evaluator from its
 service-level authorization path so JSON filtering does not bypass its
 lock-sensitive lifecycle coordination. Cloud Logging GCS export uses the same GCS service path

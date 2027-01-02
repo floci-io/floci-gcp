@@ -264,7 +264,7 @@ class CloudRunExecutionRestIntegrationTest {
         return "/v2/projects/" + project + "/locations/" + location + "/services/" + serviceId;
     }
 
-    private static void deleteServiceIfPresent(String project, String location, String serviceId) {
+    static void deleteServiceIfPresent(String project, String location, String serviceId) {
         Response delete = given()
                 .when().delete(servicePath(project, location, serviceId));
         if (delete.statusCode() == 200) {
@@ -324,7 +324,7 @@ class CloudRunExecutionRestIntegrationTest {
                 .statusCode(200);
     }
 
-    private static Response waitOperation(String operationName) {
+    static Response waitOperation(String operationName) {
         return given()
                 .urlEncodingEnabled(false)
                 .contentType("application/json")
@@ -358,7 +358,7 @@ class CloudRunExecutionRestIntegrationTest {
                 + (last == null ? "" : last.asString()));
     }
 
-    private static void assertHttpEventuallyContains(String path, Map<String, String> headers, String expected) {
+    static void assertHttpEventuallyContains(String path, Map<String, String> headers, String expected) {
         Response last = null;
         for (int i = 0; i < 30; i++) {
             last = given()

@@ -1,0 +1,2848 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Free, open-source local GCP emulator">
+      
+      
+      
+        <link rel="canonical" href="https://floci.io/floci-gcp/services/bigtable/">
+      
+      
+        <link rel="prev" href="../datastore/">
+      
+      
+        <link rel="next" href="../secret-manager/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/floci.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Cloud Bigtable - floci-gcp</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  
+  <script defer src="https://cloud.umami.is/script.js" data-website-id="b2ab8ccd-4619-4b94-bfa6-e8870961d6eb"></script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#cloud-bigtable" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="floci-gcp" class="md-header__button md-logo" aria-label="floci-gcp" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            floci-gcp
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Cloud Bigtable
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/floci-io/floci-gcp" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-gcp
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/quick-start/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../configuration/shared-core/" class="md-tabs__link">
+          
+  
+  
+  Configuration
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+  Services
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../contributing/" class="md-tabs__link">
+          
+  
+  
+  Contributing
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="floci-gcp" class="md-nav__button md-logo" aria-label="floci-gcp" data-md-component="logo">
+      
+  <img src="../../assets/floci-header.svg" alt="logo">
+
+    </a>
+    floci-gcp
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/floci-io/floci-gcp" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    floci-io/floci-gcp
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/gcp-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GCP CLI & SDK Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/shared-core/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Shared Core Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/environment-variables/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Environment Variables
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/docker-compose/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker Compose
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/startup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Startup Resources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/multi-project/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-Project Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage Modes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/control-plane/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control Plane Endpoints
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_8" id="__nav_3_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Advanced
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/application-yml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    application.yml Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/advanced/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS / HTTPS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Services
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Services
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Compute Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../locations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Locations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gcs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Storage (GCS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pubsub/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pub/Sub
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firestore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Firestore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../datastore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Datastore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Bigtable
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Bigtable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#storage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-variable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator Variable
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick Start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Supported Operations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#data-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#table-admin-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Table Admin API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#authorized-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authorized Views
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregate-column-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregate Column Families
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#garbage-collection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Garbage Collection
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-enforcement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM Enforcement
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-supported" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not Supported
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secret-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secret Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../logging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Logging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kms/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud KMS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../resource-manager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Resource Manager
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../iam-credentials/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Credentials
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security Token Service (STS)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../managed-kafka/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Managed Kafka
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gke/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GKE (Kubernetes Engine)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-sql-postgres/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud SQL (PostgreSQL, MySQL)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-run/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-functions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Functions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-tasks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Tasks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../scheduler/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Scheduler
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eventarc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Eventarc
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-usage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Usage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-billing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Billing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../billing-budgets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Billing Budgets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../service-networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Service Networking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cloud-ftp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud FTP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../artifact-registry/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifact Registry
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../firebase-auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Firebase Auth
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bigquery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BigQuery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contributing
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../iam-enforcement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IAM Enforcement Adapters
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#storage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#emulator-variable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Emulator Variable
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quick-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quick Start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Operations
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Supported Operations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#data-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Data API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#table-admin-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Table Admin API
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#authorized-views" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Authorized Views
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#aggregate-column-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aggregate Column Families
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#garbage-collection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Garbage Collection
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#iam-enforcement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IAM Enforcement
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#not-supported" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not Supported
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="cloud-bigtable">Cloud Bigtable</h1>
+<p>floci-gcp emulates Cloud Bigtable over gRPC: the data API (<code>google.bigtable.v2.Bigtable</code>) and table administration (<code>google.bigtable.admin.v2.BigtableTableAdmin</code>), on the shared port <code>4588</code>. Unlike the gcloud Bigtable emulator, it can keep tables and rows across restarts.</p>
+<h2 id="configuration">Configuration</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FLOCI_GCP_SERVICES_BIGTABLE_ENABLED</code></td>
+<td><code>true</code></td>
+<td>Enable/disable Cloud Bigtable</td>
+</tr>
+<tr>
+<td><code>FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS</code></td>
+<td><code>60</code></td>
+<td>How often column-family GC rules are applied to rows nobody writes; <code>0</code> disables the sweep</td>
+</tr>
+<tr>
+<td><code>FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE</code></td>
+<td>unset (follows <code>FLOCI_GCP_STORAGE_MODE</code>)</td>
+<td>Storage mode of Bigtable's tables and rows</td>
+</tr>
+<tr>
+<td><code>FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_FLUSH_INTERVAL</code></td>
+<td>unset (follows <code>FLOCI_GCP_STORAGE_HYBRID_FLUSH_INTERVAL</code>, 5 seconds)</td>
+<td>How often Bigtable's hybrid stores write their files, as a duration (<code>PT5S</code>, <code>5s</code>, <code>500ms</code>)</td>
+</tr>
+<tr>
+<td><code>FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE</code></td>
+<td><code>10485760</code></td>
+<td>Largest gRPC request message, in bytes, for every service (see <a href="#limits">Limits</a>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="storage">Storage</h3>
+<p>Bigtable can use its own storage mode, independent of the other services (see <a href="../../configuration/storage/#per-service-overrides">Per-service Overrides</a>):</p>
+<ul>
+<li><code>memory</code>: nothing survives a restart. The fastest choice for CI.</li>
+<li><code>hybrid</code>: rows live in memory and are written to disk every flush interval. Writes since the last flush are lost if the emulator is killed.</li>
+<li><code>wal</code>: every write is appended to a log before it returns, so nothing acknowledged is lost. Use it when a test or a local application depends on data surviving a crash.</li>
+<li><code>persistent</code> works but rewrites the whole store file on every write, which gets slow as tables grow. Prefer <code>hybrid</code> or <code>wal</code>.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">FLOCI_GCP_STORAGE_SERVICES_BIGTABLE_MODE</span><span class="o">=</span>wal
+</code></pre></div>
+<p>Rows are held in memory in every mode, one serialized row per row key, so the heap must fit the data set.</p>
+<p>All tables share one rows file. In <code>hybrid</code> mode, each flush after a write rewrites the file with the rows of every table. <code>DropRowRange</code>, dropping a column family and deleting a table change their rows one at a time; like Bigtable's <code>DropRowRange</code>, they are not atomic, so a concurrent read can see some rows already gone. A crash part way through leaves the rest for a repeat of the call (<code>DropRowRange</code>, a family drop) or for the cleanup at the next start (a deleted table). <code>persistent</code> mode makes each of them one batch instead.</p>
+<h3 id="limits">Limits</h3>
+<p>floci-gcp accepts gRPC requests of up to 10 MiB by default. Bigtable clients send larger ones: the Java client batches bulk writes up to 20 MB, and Bigtable accepts cells of up to 100 MB. Raise the limit when a test writes large cells or large batches; a request over it fails with <code>RESOURCE_EXHAUSTED</code> before it reaches Bigtable:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">FLOCI_GCP_MAX_GRPC_MESSAGE_SIZE</span><span class="o">=</span><span class="m">268435456</span>
+</code></pre></div>
+<p>256 MiB covers one mutation of Bigtable's largest size, 200 MB, and is the limit Google's Bigtable emulator (<code>gcloud beta emulators bigtable</code>) sets for requests and responses.</p>
+<p>floci-gcp applies Bigtable's limits on cells and rows, with Bigtable's status codes and messages:</p>
+<ul>
+<li>A <code>SetCell</code> value over 100 MiB fails the request with <code>INVALID_ARGUMENT</code>. A <code>ReadModifyWriteRow</code> append that would grow a cell past 100 MiB fails with <code>FAILED_PRECONDITION</code>.</li>
+<li>Writes do not limit the size of a row. A read fails with <code>FAILED_PRECONDITION</code> when the cells it returns for one row pass 256 MiB, with or without a filter, so a filter that strips values or picks fewer columns or versions can still read such a row. floci-gcp counts a family, qualifier and value plus 64 bytes per cell, and its message gives that count rounded to the nearest MiB, as Bigtable's message rounds its own count. The error ends the read: the client gets the rows of the responses sent before it, not the rows of the response being filled. Like Bigtable, floci-gcp sends a response once its chunks take 64 KiB, so a response ends with the row that passes that size.</li>
+</ul>
+<h2 id="emulator-variable">Emulator Variable</h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">BIGTABLE_EMULATOR_HOST</span><span class="o">=</span>localhost:4588
+</code></pre></div>
+<p>Bigtable clients and <code>cbt</code> use this variable to connect to floci-gcp without TLS or credentials. Instances are implicit: any <code>projects/{project}/instances/{instance}</code> works without creating it first.</p>
+<h2 id="quick-start">Quick Start</h2>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Java</label><label for="__tabbed_1_2">Python</label><label for="__tabbed_1_3">cbt</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">BigtableTableAdminClient</span><span class="w"> </span><span class="n">admin</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">BigtableTableAdminClient</span><span class="p">.</span><span class="na">create</span><span class="p">(</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="n">BigtableTableAdminSettings</span><span class="p">.</span><span class="na">newBuilderForEmulator</span><span class="p">(</span><span class="s">"localhost"</span><span class="p">,</span><span class="w"> </span><span class="mi">4588</span><span class="p">)</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">        </span><span class="p">.</span><span class="na">setProjectId</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">).</span><span class="na">setInstanceId</span><span class="p">(</span><span class="s">"local-instance"</span><span class="p">).</span><span class="na">build</span><span class="p">());</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">BigtableDataClient</span><span class="w"> </span><span class="n">data</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">BigtableDataClient</span><span class="p">.</span><span class="na">create</span><span class="p">(</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="n">BigtableDataSettings</span><span class="p">.</span><span class="na">newBuilderForEmulator</span><span class="p">(</span><span class="s">"localhost"</span><span class="p">,</span><span class="w"> </span><span class="mi">4588</span><span class="p">)</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">        </span><span class="p">.</span><span class="na">setProjectId</span><span class="p">(</span><span class="s">"floci-local"</span><span class="p">).</span><span class="na">setInstanceId</span><span class="p">(</span><span class="s">"local-instance"</span><span class="p">).</span><span class="na">build</span><span class="p">());</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="n">admin</span><span class="p">.</span><span class="na">createTable</span><span class="p">(</span><span class="n">CreateTableRequest</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"events"</span><span class="p">)</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">    </span><span class="p">.</span><span class="na">addFamily</span><span class="p">(</span><span class="s">"cf"</span><span class="p">,</span><span class="w"> </span><span class="n">GCRules</span><span class="p">.</span><span class="na">GCRULES</span><span class="p">.</span><span class="na">maxVersions</span><span class="p">(</span><span class="mi">1</span><span class="p">)));</span>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="n">data</span><span class="p">.</span><span class="na">mutateRow</span><span class="p">(</span><span class="n">RowMutation</span><span class="p">.</span><span class="na">create</span><span class="p">(</span><span class="n">TableId</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"events"</span><span class="p">),</span><span class="w"> </span><span class="s">"user#1"</span><span class="p">)</span>
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">    </span><span class="p">.</span><span class="na">setCell</span><span class="p">(</span><span class="s">"cf"</span><span class="p">,</span><span class="w"> </span><span class="s">"name"</span><span class="p">,</span><span class="w"> </span><span class="s">"Ada"</span><span class="p">));</span>
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="n">Row</span><span class="w"> </span><span class="n">row</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">data</span><span class="p">.</span><span class="na">readRow</span><span class="p">(</span><span class="n">TableId</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"events"</span><span class="p">),</span><span class="w"> </span><span class="s">"user#1"</span><span class="p">);</span>
+<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="n">System</span><span class="p">.</span><span class="na">out</span><span class="p">.</span><span class="na">println</span><span class="p">(</span><span class="n">row</span><span class="p">.</span><span class="na">getCells</span><span class="p">(</span><span class="s">"cf"</span><span class="p">,</span><span class="w"> </span><span class="s">"name"</span><span class="p">).</span><span class="na">get</span><span class="p">(</span><span class="mi">0</span><span class="p">).</span><span class="na">getValue</span><span class="p">().</span><span class="na">toStringUtf8</span><span class="p">());</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">google.cloud</span><span class="w"> </span><span class="kn">import</span> <span class="n">bigtable</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">google.cloud.bigtable</span><span class="w"> </span><span class="kn">import</span> <span class="n">column_family</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"BIGTABLE_EMULATOR_HOST"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"localhost:4588"</span>
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="n">client</span> <span class="o">=</span> <span class="n">bigtable</span><span class="o">.</span><span class="n">Client</span><span class="p">(</span><span class="n">project</span><span class="o">=</span><span class="s2">"floci-local"</span><span class="p">,</span> <span class="n">admin</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="n">table</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">instance</span><span class="p">(</span><span class="s2">"local-instance"</span><span class="p">)</span><span class="o">.</span><span class="n">table</span><span class="p">(</span><span class="s2">"events"</span><span class="p">)</span>
+<a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="n">table</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">column_families</span><span class="o">=</span><span class="p">{</span><span class="s2">"cf"</span><span class="p">:</span> <span class="n">column_family</span><span class="o">.</span><span class="n">MaxVersionsGCRule</span><span class="p">(</span><span class="mi">1</span><span class="p">)})</span>
+<a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>
+<a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="n">row</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">direct_row</span><span class="p">(</span><span class="sa">b</span><span class="s2">"user#1"</span><span class="p">)</span>
+<a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="n">row</span><span class="o">.</span><span class="n">set_cell</span><span class="p">(</span><span class="s2">"cf"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"name"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"Ada"</span><span class="p">)</span>
+<a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="n">row</span><span class="o">.</span><span class="n">commit</span><span class="p">()</span>
+<a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>
+<a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="nb">print</span><span class="p">(</span><span class="n">table</span><span class="o">.</span><span class="n">read_row</span><span class="p">(</span><span class="sa">b</span><span class="s2">"user#1"</span><span class="p">)</span><span class="o">.</span><span class="n">cells</span><span class="p">[</span><span class="s2">"cf"</span><span class="p">][</span><span class="sa">b</span><span class="s2">"name"</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
+</code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">BIGTABLE_EMULATOR_HOST</span><span class="o">=</span>localhost:4588
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>cbt<span class="w"> </span>-project<span class="w"> </span>floci-local<span class="w"> </span>-instance<span class="w"> </span>local-instance<span class="w"> </span>createtable<span class="w"> </span>events
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>cbt<span class="w"> </span>-project<span class="w"> </span>floci-local<span class="w"> </span>-instance<span class="w"> </span>local-instance<span class="w"> </span>createfamily<span class="w"> </span>events<span class="w"> </span>cf
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>cbt<span class="w"> </span>-project<span class="w"> </span>floci-local<span class="w"> </span>-instance<span class="w"> </span>local-instance<span class="w"> </span><span class="nb">set</span><span class="w"> </span>events<span class="w"> </span>user#1<span class="w"> </span>cf:name<span class="o">=</span>Ada
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>cbt<span class="w"> </span>-project<span class="w"> </span>floci-local<span class="w"> </span>-instance<span class="w"> </span>local-instance<span class="w"> </span><span class="nb">read</span><span class="w"> </span>events
+</code></pre></div>
+</div>
+</div>
+</div>
+<h2 id="supported-operations">Supported Operations</h2>
+<h3 id="data-api">Data API</h3>
+<table>
+<thead>
+<tr>
+<th>RPC</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MutateRow</code>, <code>MutateRows</code></td>
+<td>Each row's mutations apply atomically, including <code>AddToCell</code> and <code>MergeToCell</code> on <a href="#aggregate-column-families">aggregate families</a>; <code>MutateRows</code> reports a status per entry. As on Bigtable, a malformed entry (no mutations, a bad row key or timestamp, a cell value over 100 MiB) fails the whole request, and a family the table lacks fails every entry. Timestamps the client library generates are truncated to the table's granularity; explicit ones must match it</td>
+</tr>
+<tr>
+<td><code>ReadRows</code></td>
+<td>Row keys and ranges, row limits, reverse scans, request stats, <code>last_scanned_row_key</code>, values over 1 MiB split across chunks, flow control. Requests are limited to 512 KiB, like Bigtable's, and a row whose cells pass 256 MiB fails the read (see <a href="#limits">Limits</a>)</td>
+</tr>
+<tr>
+<td><code>CheckAndMutateRow</code></td>
+<td>Predicate filter and mutations run atomically on the row. The mutations of both branches are checked before the predicate runs, so a <code>SetCell</code> value over 100 MiB fails the request even in the branch not taken, as on Bigtable</td>
+</tr>
+<tr>
+<td><code>ReadModifyWriteRow</code></td>
+<td>Append and 64-bit big-endian increment rules; an empty value increments from 0. An append that would grow a cell past 100 MiB fails with <code>FAILED_PRECONDITION</code>, as on Bigtable. Aggregate families are refused</td>
+</tr>
+<tr>
+<td><code>SampleRowKeys</code></td>
+<td>Initial split keys plus a key about every 64 MiB</td>
+</tr>
+<tr>
+<td><code>PingAndWarm</code></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>All row filter types are supported, including chains, interleaves, conditions, sinks, labels and the value bitmask filter. Regular expressions use RE2 syntax and match bytes, like Bigtable. The 256 MiB row read limit (see <a href="#limits">Limits</a>) applies to the cells the filter returns. Interleaves and sinks copy cells, so a filter that holds more than 4194304 cells of one row while it runs fails with <code>FAILED_PRECONDITION</code> too; that bound is floci-gcp's own.</p>
+<p>Clients that set the <code>last_scanned_row_responses</code> feature flag get a <code>last_scanned_row_key</code> after rows the filter drops: every 1000 such rows, and when they end the stream. The proto makes this response optional, and a live instance did not send one when this was checked.</p>
+<p>Every data RPC except <code>PingAndWarm</code> also accepts an <code>authorized_view_name</code> instead of a <code>table_name</code>. See <a href="#authorized-views">Authorized Views</a>.</p>
+<h3 id="table-admin-api">Table Admin API</h3>
+<table>
+<thead>
+<tr>
+<th>RPC</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CreateTable</code>, <code>GetTable</code>, <code>ListTables</code>, <code>DeleteTable</code></td>
+<td>Column families, aggregate value types, GC rules, initial splits, timestamp granularity, deletion protection. A table with a change stream config cannot be deleted</td>
+</tr>
+<tr>
+<td><code>UpdateTable</code></td>
+<td>Deletion protection, change stream config, row key schema, automated backup policy; returns a completed operation. As <code>table.proto</code> documents, a backup policy needs a retention period, cannot keep backups hot for longer than that or on a table with tiered storage, cannot be disabled, and names its locations as zones, <code>projects/{project}/locations/{zone}</code>. A row key schema can be added or removed but not changed; its fields need a name that is not a column family, <code>_key</code> or <code>_timestamp</code>, and a bytes, string, int64 or timestamp type</td>
+</tr>
+<tr>
+<td><code>ModifyColumnFamilies</code></td>
+<td>Create, update and drop families, all or none; dropping a family deletes its cells</td>
+</tr>
+<tr>
+<td><code>DropRowRange</code></td>
+<td>By row key prefix or the whole table</td>
+</tr>
+<tr>
+<td><code>GenerateConsistencyToken</code>, <code>CheckConsistency</code></td>
+<td>Always consistent: floci runs a single cluster per instance</td>
+</tr>
+<tr>
+<td><code>CreateAuthorizedView</code>, <code>GetAuthorizedView</code>, <code>ListAuthorizedViews</code>, <code>UpdateAuthorizedView</code>, <code>DeleteAuthorizedView</code></td>
+<td>Subset views; create and update return completed operations. Etags, update masks and deletion protection</td>
+</tr>
+<tr>
+<td><code>GetIamPolicy</code>, <code>SetIamPolicy</code>, <code>TestIamPermissions</code></td>
+<td>Table and authorized view policies. <code>allUsers</code> and <code>allAuthenticatedUsers</code> cannot be granted. <code>TestIamPermissions</code> accepts the permissions that Bigtable accepts on the resource and, like Bigtable, does not check that it exists. On a table these are its own permissions, except <code>bigtable.tables.create</code>, <code>list</code> and <code>undelete</code>, and those of its authorized views; on a view, its own except <code>bigtable.authorizedViews.create</code> and <code>list</code>. It rejects the schema bundle permissions that Bigtable also accepts on a table</td>
+</tr>
+</tbody>
+</table>
+<h3 id="authorized-views">Authorized Views</h3>
+<p>A subset view lets through the rows starting with one of its row prefixes and, in those rows, the columns of its family subsets' qualifiers and qualifier prefixes. Through a view:</p>
+<ul>
+<li>Reads return only rows inside the row prefixes, without the cells of columns outside the view. A row with no cell in the view is not returned, counted in request stats or reported as <code>last_scanned_row_key</code>. Row filters and <code>CheckAndMutateRow</code> predicates see only the view's cells.</li>
+<li><code>MutateRow</code>, <code>CheckAndMutateRow</code> and <code>ReadModifyWriteRow</code> fail with <code>PERMISSION_DENIED</code>, changing nothing, when the row or a column is outside the view. <code>CheckAndMutateRow</code> checks the mutations of both branches, whichever the predicate picks. <code>MutateRows</code> reports such an entry with its own <code>PERMISSION_DENIED</code> status.</li>
+<li><code>DeleteFromRow</code> is always denied, and <code>DeleteFromFamily</code> needs the whole family in the view, through the empty qualifier prefix.</li>
+<li><code>SampleRowKeys</code> answers, for each row prefix range, the split keys inside it and the range's end, so a view without row prefixes answers no samples. Adjacent ranges, like those of the prefixes <code>user1</code> and <code>user2</code>, count as one; what Bigtable answers for them has not been checked. It ignores <code>row_range</code>, like Bigtable. Offsets and sample keys count only the cells in the view.</li>
+<li><code>DropRowRange</code> is not available: it takes a table name only.</li>
+</ul>
+<p>Bigtable's limits on views apply: at most 10 qualifiers and qualifier prefixes in all, no row prefix that starts with another (floci-gcp's error lists at most 100 such pairs), every family a view names must exist (<code>INVALID_ARGUMENT</code> "Column family doesn't exist", also with <code>ignore_warnings</code>), an update that may narrow the view needs <code>ignore_warnings</code>, and a family a view names cannot be dropped.</p>
+<p><code>GetAuthorizedView</code> without a <code>view</code> returns the full view; <code>ListAuthorizedViews</code> returns names only unless asked for more. A protected view cannot be deleted, and neither can its table. Deleting a table deletes its views.</p>
+<h3 id="aggregate-column-families">Aggregate Column Families</h3>
+<p>A column family created with an Int64 <code>Sum</code>, <code>Min</code> or <code>Max</code> <code>value_type</code> holds aggregate cells. The input type must be Int64 with big-endian bytes encoding, as the Java and Go clients send it, and <code>GetTable</code> reports it as the <code>state_type</code> too. HyperLogLog++ unique counts (<code>HllppUniqueCount</code>) of Int64 inputs answer <code>UNIMPLEMENTED</code>, and so do non-aggregate value types. No family's <code>value_type</code> can change, and a family cannot gain one (<code>INVALID_ARGUMENT</code>, "Immutable fields 'value_type.aggregate_type,sql_type' cannot be updated.").</p>
+<ul>
+<li><code>AddToCell</code> takes an <code>int_value</code>, and <code>MergeToCell</code> an 8-byte big-endian state as <code>bytes_value</code>. Bigtable refuses a state as <code>raw_value</code>, which the Java client's <code>mergeToCell</code> sends before <code>google-cloud-bigtable</code> 2.91.0. An <code>AddToCell</code> without a value adds 0; a <code>MergeToCell</code> without one, or with an empty <code>bytes_value</code>, changes nothing. An input may declare its <code>type</code> only as Int64 for <code>AddToCell</code> and as Bytes for <code>MergeToCell</code>.</li>
+<li>Both name the column by a <code>raw_value</code> and the cell by an explicit <code>raw_timestamp_micros</code>, neither with a <code>type</code>. The timestamp must match the table's granularity.</li>
+<li>An input combines with the cell at the same timestamp, or creates it. Cells at different timestamps stay separate: reads return each one, as 8 big-endian bytes, and GC rules apply to them like to any other cell.</li>
+<li><code>SetCell</code> on an aggregate family, <code>AddToCell</code> or <code>MergeToCell</code> on any other family, and a <code>ReadModifyWriteRow</code> rule on an aggregate family fail with <code>INVALID_ARGUMENT</code> "Column family type mismatch".</li>
+</ul>
+<p>The status codes and messages were compared with a live instance. floci-gcp leaves out the outer part of some of Bigtable's nested messages, such as "Error in field 'Mutation list' : Error in element #0 : ".</p>
+<h3 id="garbage-collection">Garbage Collection</h3>
+<p>Column-family GC rules (<code>max_num_versions</code>, <code>max_age</code>, unions and intersections) are applied to a row on every write, and by a background sweep at startup and every <code>FLOCI_GCP_SERVICES_BIGTABLE_GC_SWEEP_INTERVAL_SECONDS</code>. The sweep only visits a table when its rules changed since the last sweep or when one of its cells can have passed <code>max_age</code>, so a sweep with nothing due costs next to nothing.</p>
+<p>Like on Bigtable, a read may still return a cell that a rule selects until a write or the sweep collects it. Reads never apply GC rules; to hide such cells, use a timestamp range filter for <code>max_age</code> and a cells per column limit filter for <code>max_num_versions</code>.</p>
+<p>Unlike Bigtable, whose GC runs some time later, a write applies the rules of the row's families at once: cells written already past <code>max_age</code>, or beyond <code>max_num_versions</code>, are never readable.</p>
+<h2 id="iam-enforcement">IAM Enforcement</h2>
+<p>With <code>floci-gcp.services.iam.authorization-mode=enforce</code>, gRPC calls made with an emulator-issued service-account credential are checked against the policies of the authorized view, the table and the project. Calls without a credential, or with an external one, are not checked, as on the other enforcing services. See <a href="../iam/#opt-in-enforcement">IAM enforcement</a>. The permissions are those Google's audit logging pages give each method (<a href="https://docs.cloud.google.com/bigtable/docs/audit-logging-bigtableadmin">admin</a>, <a href="https://docs.cloud.google.com/bigtable/docs/audit-logging">data</a>).</p>
+<table>
+<thead>
+<tr>
+<th>RPC</th>
+<th>Permission</th>
+<th>Checked on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CreateTable</code></td>
+<td><code>bigtable.tables.create</code></td>
+<td>Instance</td>
+</tr>
+<tr>
+<td><code>ListTables</code></td>
+<td><code>bigtable.tables.list</code></td>
+<td>Instance</td>
+</tr>
+<tr>
+<td><code>GetTable</code></td>
+<td><code>bigtable.tables.get</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>UpdateTable</code>, <code>ModifyColumnFamilies</code></td>
+<td><code>bigtable.tables.update</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>DeleteTable</code></td>
+<td><code>bigtable.tables.delete</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>DropRowRange</code>, <code>MutateRow</code>, <code>MutateRows</code></td>
+<td><code>bigtable.tables.mutateRows</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>ReadRows</code></td>
+<td><code>bigtable.tables.readRows</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>SampleRowKeys</code></td>
+<td><code>bigtable.tables.sampleRowKeys</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>CheckAndMutateRow</code>, <code>ReadModifyWriteRow</code></td>
+<td><code>bigtable.tables.readRows</code> and <code>bigtable.tables.mutateRows</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>GenerateConsistencyToken</code></td>
+<td><code>bigtable.tables.generateConsistencyToken</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>CheckConsistency</code></td>
+<td><code>bigtable.tables.checkConsistency</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>GetIamPolicy</code></td>
+<td><code>bigtable.tables.getIamPolicy</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>SetIamPolicy</code></td>
+<td><code>bigtable.tables.setIamPolicy</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>PingAndWarm</code></td>
+<td><code>bigtable.instances.ping</code></td>
+<td>Instance</td>
+</tr>
+<tr>
+<td><code>TestIamPermissions</code></td>
+<td>none</td>
+<td>Table or authorized view</td>
+</tr>
+<tr>
+<td><code>CreateAuthorizedView</code></td>
+<td><code>bigtable.authorizedViews.create</code>, <code>bigtable.tables.readRows</code> and <code>bigtable.tables.mutateRows</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>ListAuthorizedViews</code></td>
+<td><code>bigtable.authorizedViews.list</code></td>
+<td>Table</td>
+</tr>
+<tr>
+<td><code>GetAuthorizedView</code></td>
+<td><code>bigtable.authorizedViews.get</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>UpdateAuthorizedView</code></td>
+<td><code>bigtable.authorizedViews.update</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>DeleteAuthorizedView</code></td>
+<td><code>bigtable.authorizedViews.delete</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>MutateRow</code>, <code>MutateRows</code> through a view</td>
+<td><code>bigtable.authorizedViews.mutateRows</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>ReadRows</code> through a view</td>
+<td><code>bigtable.authorizedViews.readRows</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>SampleRowKeys</code> through a view</td>
+<td><code>bigtable.authorizedViews.sampleRowKeys</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>CheckAndMutateRow</code>, <code>ReadModifyWriteRow</code> through a view</td>
+<td><code>bigtable.authorizedViews.readRows</code> and <code>bigtable.authorizedViews.mutateRows</code></td>
+<td>Authorized view</td>
+</tr>
+<tr>
+<td><code>GetIamPolicy</code>, <code>SetIamPolicy</code> on a view</td>
+<td><code>bigtable.authorizedViews.getIamPolicy</code>, <code>bigtable.authorizedViews.setIamPolicy</code></td>
+<td>Authorized view</td>
+</tr>
+</tbody>
+</table>
+<p><code>roles/bigtable.admin</code>, <code>editor</code>, <code>user</code>, <code>reader</code> and <code>viewer</code>, and the basic roles <code>owner</code>, <code>editor</code> and <code>viewer</code>, grant the permissions above that Bigtable gives them. Unlike <code>roles/bigtable.viewer</code>, <code>roles/viewer</code> can read rows.</p>
+<p>Instances are implicit and have no policy of their own: a check on an instance, and the policy a table inherits, come from the project. An authorized view inherits its table's policy; a grant on a view reaches neither its table nor its sibling views. IAM conditions see the service <code>bigtableadmin.googleapis.com</code>, the types <code>bigtableadmin.googleapis.com/Instance</code>, <code>bigtableadmin.googleapis.com/Table</code> and <code>bigtableadmin.googleapis.com/AuthorizedView</code>, and names <code>projects/{project}/instances/{instance}</code>, <code>projects/{project}/instances/{instance}/tables/{table}</code> and <code>projects/{project}/instances/{instance}/tables/{table}/authorizedViews/{view}</code>. Deleting a table deletes its policy and its views' policies; deleting a view deletes its policy.</p>
+<h2 id="not-supported">Not Supported</h2>
+<ul>
+<li>The instance admin API (<code>BigtableInstanceAdmin</code>): instances, clusters and app profiles.</li>
+<li>The REST admin API (<code>bigtableadmin.googleapis.com/v2</code>): floci-gcp serves Bigtable over gRPC only. Terraform's <code>google_bigtable_table_iam_*</code> resources call the REST API and do not work; <code>google_bigtable_table</code> and <code>google_bigtable_authorized_view</code> use gRPC but are not covered by the compatibility suites. gcloud's Bigtable admin commands use REST too and are not expected to work.</li>
+<li>Backups, snapshots, materialized views, schema bundles and table undelete.</li>
+<li><code>OpenAuthorizedView</code> and the other session RPCs.</li>
+<li>HyperLogLog++ aggregate families, change streams and <code>ExecuteQuery</code> (SQL).</li>
+<li>Instance policies, and IAM policies on backups.</li>
+<li>The shared <code>google.iam.v1.IAMPolicy</code> gRPC mixin for Bigtable resources, which Bigtable does not have. With enforcement on, the mixin refuses table and view names. With enforcement off it accepts them like any other resource name, without the <code>allUsers</code> and <code>allAuthenticatedUsers</code> check; use the policy methods of <code>BigtableTableAdmin</code> instead.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.instant", "search.highlight", "search.suggest", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

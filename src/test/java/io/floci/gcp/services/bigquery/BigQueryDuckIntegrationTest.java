@@ -4535,6 +4535,34 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(5)
+    void anUnnestAliasWinsOverAnotherSourcesColumnOfThatNameLikeBigQuery() {
+        String[][] rows = {
+                {"SELECT s._field_3 AS v FROM (SELECT STRUCT(1 AS _field_3, 2 AS a, 3 AS a) AS s) t,"
+                        + " UNNEST(ARRAY(SELECT AS STRUCT 50 AS _field_3)) AS s", "50"},
+                {"SELECT s AS v FROM (SELECT 'col' AS s) t, UNNEST([7]) AS s", "7"},
+                {"SELECT s + 1 AS v FROM (SELECT 'col' AS s) t, UNNEST([7]) AS s", "8"},
+                {"SELECT s.x AS v FROM (SELECT STRUCT(1 AS x) AS s, [STRUCT(9 AS x)] AS arr) t,"
+                        + " UNNEST(t.arr) AS s", "9"},
+                // A qualified name still reads the column.
+                {"SELECT t.s AS v FROM (SELECT 'col' AS s) t, UNNEST([7]) AS s", "col"},
+                // Inside the FROM clause, up to the end of that UNNEST, the name is still the column.
+                {"SELECT COUNT(*) AS v FROM (SELECT ['a', 'b'] AS tags) t, UNNEST(tags) AS tags", "2"},
+                {"SELECT STRING_AGG(tags, ',' ORDER BY tags) AS v FROM (SELECT ['a', 'b'] AS tags) t,"
+                        + " UNNEST(tags) AS tags", "a,b"},
+                {"SELECT STRING_AGG(FORMAT('%s%d', tags, o), ',' ORDER BY o) AS v FROM (SELECT ['a', 'b'] AS tags) t,"
+                        + " UNNEST(tags) AS tags WITH OFFSET o", "a0,b1"},
+                {"SELECT COUNT(*) AS v FROM (SELECT ['a', 'b'] AS tags) t, UNNEST(tags) AS x, UNNEST(tags) AS tags",
+                        "4"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+    }
+
+    @Test
+    @Order(5)
     void aCastToAStructTypeMatchesFieldsByPositionLikeBigQuery() {
         query(Map.of("query", "SELECT CAST(STRUCT(1 AS a, 'x' AS b) AS STRUCT<c INT64, d STRING>) AS s,"
                 + " CAST(STRUCT(1, 'x', [2]) AS STRUCT<INT64, n STRING, ARRAY<INT64>>).n AS n,"

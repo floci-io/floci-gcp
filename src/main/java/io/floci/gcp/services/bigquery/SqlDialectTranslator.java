@@ -19046,6 +19046,8 @@ final class SqlDialectTranslator {
         int depth = parenthesisDepth(index);
         int nearestSelect = -1;
         ProjectionSource source = null;
+        List<ProjectionSource> scope = List.of();
+        int scopeFrom = -1;
         for (int i = index - 1; i >= 0; i--) {
             depth = Math.min(depth, parenthesisDepth(i));
             if (!tokens.get(i).isKeyword("SELECT") || parenthesisDepth(i) != depth) {
@@ -19059,6 +19061,8 @@ final class SqlDialectTranslator {
             source = sources.stream().filter(candidate -> candidate.alias() != null
                     && candidate.alias().equalsIgnoreCase(token.identifierText())).findFirst().orElse(null);
             if (source != null) {
+                scope = sources;
+                scopeFrom = from;
                 break;
             }
             if (sources.stream().anyMatch(candidate -> sourceExposesColumn(candidate, token.identifierText()))) {
@@ -19070,11 +19074,19 @@ final class SqlDialectTranslator {
         if (source == null || source.nextToken() - 1 == index) {
             return null;
         }
+        if (index > scopeFrom && index < source.nextToken()) {
+            // In the FROM clause up to the end of that UNNEST the alias is not defined yet: UNNEST(tags) AS tags.
+            return null;
+        }
         String value;
         if (source.offsetValueColumn() != null) {
             value = DuckTypes.quoteIdentifier(source.offsetValueColumn());
         } else if (source.structAliasCollision() && !(next >= 0 && tokens.get(next).isPunct("."))) {
             value = "struct_pack(*COLUMNS(" + DuckTypes.quoteIdentifier(source.alias()) + ".*))";
+        } else if (tokens.get(source.startToken()).isKeyword("UNNEST") && unnestAliasShadowsColumn(source, scope)) {
+            // The UNNEST alias wins over another source's column of that name, as BigQuery reads it; DuckDB sees both.
+            value = DuckTypes.quoteIdentifier("_unnest_" + source.alias()) + "."
+                    + DuckTypes.quoteIdentifier(source.alias());
         } else {
             return null;
         }
@@ -19091,6 +19103,15 @@ final class SqlDialectTranslator {
             }
         }
         return value;
+    }
+
+    private boolean unnestAliasShadowsColumn(ProjectionSource unnest, List<ProjectionSource> scope) {
+        for (ProjectionSource other : scope) {
+            if (other != unnest && sourceExposesColumn(other, unnest.alias())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isUsingColumnList(int index) {

@@ -19935,14 +19935,24 @@ final class SqlDialectTranslator {
             case "LOGICAL_OR" -> "bool_or(" + String.join(", ", a) + ")";
             case "ARRAY_LENGTH" -> "len(" + String.join(", ", a) + ")";
             case "ARRAY_REVERSE" -> "list_reverse(" + String.join(", ", a) + ")";
-            // DuckDB's array_to_string takes no null text; each NULL element is replaced by it first. The array and
-            // the null text are bound once outside the element lambda, which takes no subquery and would evaluate
-            // RAND() per element; the separator stays as written, since DuckDB needs it constant.
+            // DuckDB's array_to_string takes no null text; each NULL element is replaced by it first. The array,
+            // null text and delimiter are packed into a struct so each is evaluated once, and the array is always
+            // evaluated, so an element's error still surfaces, even when the delimiter or null text is NULL. The
+            // element lambda takes no subquery and would evaluate a volatile argument per element. A NULL delimiter
+            // or null text makes the list NULL, so array_to_string returns NULL, as in BigQuery. array_to_string
+            // stays outside the lambda, where DuckDB needs a foldable constant separator; the delimiter is repeated
+            // there because a NULL separator would otherwise join the elements instead of propagating NULL.
             case "ARRAY_TO_STRING" -> a.size() == 3
-                    ? "list_extract(list_transform([struct_pack(a := (" + at(a, 0) + "), n := (" + at(a, 2)
-                            + "))], _floci_array_to_string -> array_to_string(list_transform(_floci_array_to_string.a,"
-                            + " _floci_array_to_string_element -> COALESCE(_floci_array_to_string_element,"
-                            + " _floci_array_to_string.n)), " + at(a, 1) + ")), 1)"
+                    ? "array_to_string(list_extract(list_transform([struct_pack(a := (" + at(a, 0) + "), n := ("
+                            + at(a, 2) + "), d := (" + at(a, 1) + "))], _floci_array_to_string -> CASE WHEN"
+                            + " _floci_array_to_string.d IS NULL OR _floci_array_to_string.n IS NULL THEN NULL"
+                            + " ELSE list_transform(_floci_array_to_string.a, _floci_array_to_string_element ->"
+                            + " COALESCE(_floci_array_to_string_element, _floci_array_to_string.n)) END), 1), "
+                            + at(a, 1) + ")"
+                    : a.size() == 2
+                    ? "array_to_string(list_extract(list_transform([struct_pack(a := (" + at(a, 0) + "), d := ("
+                            + at(a, 1) + "))], _floci_array_to_string -> CASE WHEN _floci_array_to_string.d IS NULL"
+                            + " THEN NULL ELSE _floci_array_to_string.a END), 1), " + at(a, 1) + ")"
                     : "array_to_string(" + String.join(", ", a) + ")";
             case "ARRAY_SLICE" -> args(a, 3, name, "array_slice(" + at(a, 0) + ", " + sliceOffset(at(a, 1)) + ", "
                     + sliceOffset(at(a, 2)) + ")");

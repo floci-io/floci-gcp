@@ -4384,6 +4384,25 @@ class BigQueryDuckIntegrationTest {
                 "useLegacySql", false))
                 .then().statusCode(200)
                 .body("rows[0].f[0].v", nullValue());
+        // A NULL delimiter or null text makes the result NULL.
+        for (String sql : new String[] {
+                "SELECT ARRAY_TO_STRING(['a', NULL, 'c'], ',', CAST(NULL AS STRING)) AS v",
+                "SELECT ARRAY_TO_STRING(['a', NULL, 'c'], CAST(NULL AS STRING), 'N') AS v",
+                "SELECT ARRAY_TO_STRING(['a', 'c'], CAST(NULL AS STRING)) AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", nullValue());
+        }
+        // A computed separator works with the null text too.
+        query(Map.of("query", "SELECT ARRAY_TO_STRING(['a', NULL], CONCAT(',', ' '), 'N') AS v", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("a, N"));
+        // The array is evaluated even when the delimiter or null text is NULL, so an element error still surfaces.
+        for (String sql : new String[] {
+                "SELECT ARRAY_TO_STRING([CAST(CAST('x' AS INT64) AS STRING)], NULL) AS v",
+                "SELECT ARRAY_TO_STRING([CAST(CAST('x' AS INT64) AS STRING)], ',', CAST(NULL AS STRING)) AS v"}) {
+            query(Map.of("query", sql, "useLegacySql", false)).then().statusCode(400);
+        }
     }
 
     @Test

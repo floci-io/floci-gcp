@@ -2,6 +2,10 @@ package io.floci.gcp.services.pubsub;
 
 import io.floci.gcp.core.common.GcpException;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,6 +22,7 @@ final class FilenameDatetimeFormat {
     private static final String ZONE = "Z";
     private static final List<String> IN_CHECKED_ORDER = List.of(YEAR, "MM", "DD", "hh", "mm", "ss", ZONE);
     private static final String SEPARATORS = "-_:/T";
+    private static final DateTimeFormatter DEFAULT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss'+00:00'");
 
     private FilenameDatetimeFormat() {}
 
@@ -46,6 +51,28 @@ final class FilenameDatetimeFormat {
         if (!disallowed.isEmpty()) {
             throw refused(format, "Contains disallowed characters (" + String.join("", disallowed) + ").");
         }
+    }
+
+    /** The time as the valid format shows it, in UTC. An empty format gives the one that Pub/Sub uses without one. */
+    static String format(String format, Instant time) {
+        ZonedDateTime utc = time.atZone(ZoneOffset.UTC);
+        if (format.isEmpty()) {
+            return DEFAULT.format(utc);
+        }
+        return MATCHERS.matcher(format).replaceAll(part -> switch (part.group()) {
+            case "YYYY" -> String.format("%04d", utc.getYear());
+            case "YY" -> twoDigits(utc.getYear() % 100);
+            case "MM" -> twoDigits(utc.getMonthValue());
+            case "DD" -> twoDigits(utc.getDayOfMonth());
+            case "hh" -> twoDigits(utc.getHour());
+            case "mm" -> twoDigits(utc.getMinute());
+            case "ss" -> twoDigits(utc.getSecond());
+            default -> ZONE;
+        });
+    }
+
+    private static String twoDigits(int value) {
+        return String.format("%02d", value);
     }
 
     private static GcpException refused(String format, String problem) {

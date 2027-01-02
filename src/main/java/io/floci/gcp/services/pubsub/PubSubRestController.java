@@ -643,7 +643,7 @@ public class PubSubRestController {
             }
         }
         if (subscription.getCloudStorageConfig() != null) {
-            CloudStorageConfig.State state = service.cloudStorageState();
+            CloudStorageConfig.State state = service.cloudStorageState(subscription);
             Map<String, Object> cloudStorageConfig = new LinkedHashMap<>(subscription.getCloudStorageConfig());
             cloudStorageConfig.put("state", state.name());
             response.put("cloudStorageConfig", cloudStorageConfig);

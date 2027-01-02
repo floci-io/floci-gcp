@@ -13,9 +13,11 @@ import io.floci.gcp.core.common.ProjectNumbers;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 
 /**
@@ -367,6 +369,13 @@ final class CloudStorageExport {
                     + "): " + problem + " Refer to https://cloud.google.com/storage/docs/objects#naming for more"
                     + " information.");
         }
+    }
+
+    /** The object name of a file whose first message was published at the time. */
+    static String objectName(CloudStorageConfig config, Instant firstPublished) {
+        return config.getFilenamePrefix()
+                + FilenameDatetimeFormat.format(config.getFilenameDatetimeFormat(), firstPublished)
+                + String.format("_%06x", ThreadLocalRandom.current().nextInt(1 << 24)) + config.getFilenameSuffix();
     }
 
     /** The stored form of a config that has its defaults. REST serves the same with the state added. */

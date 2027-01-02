@@ -16,6 +16,10 @@ interface CloudStorageExportWriter {
         }
 
         @Override
+        public void write(String bucket, String object, byte[] data) {
+        }
+
+        @Override
         public CloudStorageConfig.State state() {
             return CloudStorageConfig.State.ACTIVE;
         }
@@ -26,6 +30,9 @@ interface CloudStorageExportWriter {
      * lock, so it may read stores and must take no Pub/Sub lock.
      */
     boolean hasBucket(String bucket);
+
+    /** Stores a new object. It can publish a notification of the bucket, so the caller holds no Pub/Sub lock. */
+    void write(String bucket, String object, byte[] data);
 
     /** The state of every Cloud Storage subscription: ACTIVE, or PERMISSION_DENIED without Cloud Storage. */
     CloudStorageConfig.State state();

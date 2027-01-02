@@ -1,10 +1,14 @@
 package io.floci.gcp.services.compute;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -99,6 +104,7 @@ class ComputeInstanceRuntimeTest {
     private DockerClient docker;
     private ComputeGuestScripts scripts;
     private DockerHostResolver dockerHost;
+    private ComputeGuestImages guestImages;
     private ComputeInstanceRuntime runtime;
 
     @BeforeEach
@@ -119,6 +125,7 @@ class ComputeInstanceRuntimeTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        when(lifecycleManager.getStreamingDockerClient()).thenReturn(docker);
         doAnswer(invocation -> invocation.<Callable<?>>getArgument(1).call())
                 .when(lifecycleManager).runDockerApi(anyString(), any());
         imageCache = mock(ImageCacheService.class);
@@ -128,9 +135,10 @@ class ComputeInstanceRuntimeTest {
         ContainerLifecycleManager.ContainerInfo started = mock(ContainerLifecycleManager.ContainerInfo.class);
         when(started.containerId()).thenReturn("new-id");
         when(lifecycleManager.createAndStart(any())).thenReturn(started);
+        guestImages = mock(ComputeGuestImages.class);
         dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("host.docker.internal");
-        runtime = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager, imageCache, scripts, dockerHost,
+        runtime = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager, imageCache, scripts, dockerHost, guestImages,
                 MoreExecutors.newDirectExecutorService(), MoreExecutors.newDirectExecutorService());
     }
 
@@ -266,7 +274,7 @@ class ComputeInstanceRuntimeTest {
 
         when(config.services().compute().launchTimeout()).thenReturn(Duration.ofMillis(-1));
         ComputeInstanceRuntime slow = new ComputeInstanceRuntime(config, mock(ContainerBuilder.class), lifecycleManager,
-                imageCache, scripts, dockerHost, mock(ExecutorService.class), mock(ExecutorService.class));
+                imageCache, scripts, dockerHost, guestImages, mock(ExecutorService.class), mock(ExecutorService.class));
         slow.submit("stuck", List.of(intent(Kind.LAUNCH)));
         assertTrue(slow.finished("stuck"));
     }
@@ -274,7 +282,7 @@ class ComputeInstanceRuntimeTest {
     @Test
     void forgetDropsTheTrackedOperation() {
         ComputeInstanceRuntime pending = new ComputeInstanceRuntime(config, mock(ContainerBuilder.class),
-                lifecycleManager, imageCache, scripts, dockerHost, mock(ExecutorService.class),
+                lifecycleManager, imageCache, scripts, dockerHost, guestImages, mock(ExecutorService.class),
                 mock(ExecutorService.class));
         pending.submit("op", List.of(intent(Kind.LAUNCH)));
         assertEquals(Phase.PROVISIONING, pending.phase("op"));
@@ -323,7 +331,7 @@ class ComputeInstanceRuntimeTest {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             ComputeInstanceRuntime concurrent = new ComputeInstanceRuntime(config, mock(ContainerBuilder.class),
-                    lifecycleManager, imageCache, scripts, dockerHost, pool, MoreExecutors.newDirectExecutorService());
+                    lifecycleManager, imageCache, scripts, dockerHost, guestImages, pool, MoreExecutors.newDirectExecutorService());
             concurrent.submit("start", List.of(intent(Kind.LAUNCH)));
             assertTrue(pulling.await(5, TimeUnit.SECONDS));
             doAnswer(invocation -> {
@@ -375,7 +383,7 @@ class ComputeInstanceRuntimeTest {
                 creating.getCount() == 0 ? List.of(created) : List.of());
         ExecutorService pool = Executors.newFixedThreadPool(1);
         ComputeInstanceRuntime concurrent = new ComputeInstanceRuntime(config, containerBuilder,
-                lifecycleManager, imageCache, scripts, dockerHost, pool, MoreExecutors.newDirectExecutorService());
+                lifecycleManager, imageCache, scripts, dockerHost, guestImages, pool, MoreExecutors.newDirectExecutorService());
         concurrent.submit("op", List.of(intent(Kind.LAUNCH)));
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
@@ -418,7 +426,7 @@ class ComputeInstanceRuntimeTest {
             @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return false; }
         };
         ComputeInstanceRuntime concurrent = new ComputeInstanceRuntime(config, containerBuilder,
-                lifecycleManager, imageCache, scripts, dockerHost, impatient, MoreExecutors.newDirectExecutorService());
+                lifecycleManager, imageCache, scripts, dockerHost, guestImages, impatient, MoreExecutors.newDirectExecutorService());
         concurrent.submit("op", List.of(intent(Kind.LAUNCH)));
         assertTrue(creating.await(5, TimeUnit.SECONDS));
 
@@ -546,6 +554,143 @@ class ComputeInstanceRuntimeTest {
     }
 
     @Test
+    void aSystemdImageBootsUnidledWithWhatSystemdAndTheMetadataAddressNeed() {
+        when(config.services().compute().metadataServer().enabled()).thenReturn(true);
+
+        runtime.spec(intent(Kind.LAUNCH), CONTAINER, "guest:1");
+
+        verify(containerBuilder).newContainer("guest:1");
+        verify(builder, never()).withEntrypoint(any(List.class));
+        verify(builder).withTty(true);
+        verify(builder).withInit(false);
+        verify(builder).withHostName("vm");
+        verify(builder).withSecurityOpts(List.of("writable-cgroups=true"));
+        verify(builder).withCgroupnsMode("private");
+        verify(builder).withCapAdd("NET_ADMIN");
+        ArgumentCaptor<Mount> mounts = ArgumentCaptor.forClass(Mount.class);
+        verify(builder, times(2)).withMount(mounts.capture());
+        assertEquals(List.of("/run", "/run/lock"), mounts.getAllValues().stream().map(Mount::getTarget).toList());
+        verify(builder).withExtraHost("metadata.google.internal", "169.254.169.254");
+        verify(builder).withEnv("FLOCI_METADATA", "host.docker.internal:4588");
+    }
+
+    @Test
+    void anImageThatCannotBootSystemdIdlesAndSaysWhyOnTheSerialPort() {
+        when(guestImages.imageFor(eq("debian:12"), any())).thenThrow(new IllegalStateException("cgroup v1"));
+
+        runtime.submit("op", List.of(intent(Kind.LAUNCH)));
+
+        verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Running without systemd: cgroup v1"));
+    }
+
+    @Test
+    void aGuestDockerRefusesToStartIdlesTheImageInstead() {
+        when(guestImages.imageFor(eq("debian:12"), any())).thenReturn("guest:1");
+        ContainerLifecycleManager.ContainerInfo started = lifecycleManager.createAndStart(mock(ContainerSpec.class));
+        when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("refused")).thenReturn(started);
+
+        runtime.submit("op", List.of(intent(Kind.LAUNCH)));
+
+        verify(containerBuilder).newContainer("guest:1");
+        verify(containerBuilder).newContainer("debian:12");
+        verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
+        assertTrue(runtime.serialOutput("p", "us-central1-a", "vm", 1, 0).contents()
+                .contains("Running without systemd: refused"));
+    }
+
+    @Test
+    void theHostNetworkGetsNoGuestWhoseNatRulesWouldReachTheHost() {
+        when(config.services().compute().dockerNetwork()).thenReturn(Optional.of("host"));
+
+        runtime.submit("op", List.of(intent(Kind.LAUNCH)));
+
+        verify(guestImages, never()).imageFor(anyString(), any());
+        verify(builder).withEntrypoint(ComputeInstanceRuntime.IDLE_ENTRYPOINT);
+    }
+
+    @Test
+    void aGuestThatStopsItselfRebootsOrPowersOffItsInstance() {
+        List<ComputeInstanceRuntime.InstanceRef> poweredOff = new ArrayList<>();
+        runtime.guestPoweroff(poweredOff::add);
+        ComputeInstanceRuntime.InstanceRef instance = new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm");
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getStartedAt()).thenReturn(null);
+        when(docker.inspectContainerCmd("c-1").exec()).thenReturn(exited);
+
+        // A stop by the API ends the boot first, so its container stopping is not the guest's doing.
+        runtime.consoleEnded(instance, "c-1", () -> false);
+        verify(scripts, never()).powerState(any(), any());
+
+        runtime.consoleEnded(instance, "c-1", () -> true);
+        assertTrue(poweredOff.isEmpty(), "a container that stopped for no recorded reason is left as it is");
+        verify(docker, never()).startContainerCmd("c-1");
+
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("poweroff");
+        runtime.consoleEnded(instance, "c-1", () -> true);
+        assertEquals(List.of(instance), poweredOff);
+        verify(docker, never()).startContainerCmd("c-1");
+
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("reboot");
+        runtime.consoleEnded(instance, "c-1", () -> true);
+        verify(docker).startContainerCmd("c-1");
+        verify(scripts).awaitBoot(eq("vm"), eq("c-1"), any());
+    }
+
+    @Test
+    void theEndOfABootsConsoleIsWhatNoticesTheGuestStoppingItself() {
+        List<ComputeInstanceRuntime.InstanceRef> poweredOff = new ArrayList<>();
+        runtime.guestPoweroff(poweredOff::add);
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getStartedAt()).thenReturn(null);
+        when(docker.inspectContainerCmd("new-id").exec()).thenReturn(exited);
+        when(scripts.powerState(eq("new-id"), any())).thenReturn("poweroff");
+
+        runtime.submit("launch", List.of(intent(Kind.LAUNCH)));
+        ArgumentCaptor<ResultCallback.Adapter<Frame>> console = ArgumentCaptor.captor();
+        verify(docker.logContainerCmd("new-id").withStdOut(true).withStdErr(true).withFollowStream(true))
+                .exec(console.capture());
+        console.getValue().onComplete();
+
+        assertEquals(List.of(new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm")), poweredOff);
+    }
+
+    @Test
+    void aBrokenConsoleStreamIsFollowedAgainOnlyOnce() {
+        InspectContainerResponse running = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(running.getState().getRunning()).thenReturn(true);
+        when(running.getState().getStartedAt()).thenReturn(null);
+        when(docker.inspectContainerCmd("new-id").exec()).thenReturn(running);
+
+        runtime.submit("launch", List.of(intent(Kind.LAUNCH)));
+        LogContainerCmd logs = docker.logContainerCmd("new-id").withStdOut(true).withStdErr(true).withFollowStream(true);
+        ArgumentCaptor<ResultCallback.Adapter<Frame>> console = ArgumentCaptor.captor();
+        verify(logs).exec(console.capture());
+        // As docker-java reports a broken stream.
+        console.getValue().onError(new IOException("connection cut"));
+        console.getValue().onComplete();
+
+        verify(logs, times(2)).exec(any());
+    }
+
+    @Test
+    void aGuestThatPoweredOffWhileTheEmulatorWasDownStopsItsInstanceInsteadOfStartingIt() {
+        List<ComputeInstanceRuntime.InstanceRef> poweredOff = new ArrayList<>();
+        runtime.guestPoweroff(poweredOff::add);
+        List<Container> containers = List.of(container("c-1", "exited", identity("vm", "4588")));
+        when(lifecycleManager.listContainersByLabels(anyString(), any())).thenReturn(containers);
+        when(scripts.powerState(eq("c-1"), any())).thenReturn("poweroff");
+
+        runtime.reconcile((project, zone, name) -> "RUNNING");
+
+        assertEquals(List.of(new ComputeInstanceRuntime.InstanceRef("p", "us-central1-a", "vm")), poweredOff);
+        verify(docker, never()).startContainerCmd("c-1");
+    }
+
+    @Test
     void everyBootRunsTheStartupScriptsInTheNewContainer() {
         runtime.submit("launch", List.of(intent(Kind.LAUNCH)));
         verify(scripts).run(eq(ComputeGuestScripts.Phase.STARTUP), eq("vm"), eq("new-id"), eq(METADATA),
@@ -600,7 +745,7 @@ class ComputeInstanceRuntimeTest {
         ExecutorService deferred = mock(ExecutorService.class);
         doAnswer(invocation -> queued.add(invocation.getArgument(0))).when(deferred).execute(any());
         ComputeInstanceRuntime runtime = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager,
-                imageCache, scripts, dockerHost, MoreExecutors.newDirectExecutorService(), deferred);
+                imageCache, scripts, dockerHost, guestImages, MoreExecutors.newDirectExecutorService(), deferred);
         when(lifecycleManager.createAndStart(any())).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("c-1", Map.of()));
         runtime.submit("insert", List.of(intent(Kind.LAUNCH)));
@@ -639,7 +784,7 @@ class ComputeInstanceRuntimeTest {
         ExecutorService pool = Executors.newCachedThreadPool();
         try {
             ComputeInstanceRuntime stopping = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager,
-                    imageCache, scripts, dockerHost, MoreExecutors.newDirectExecutorService(), pool);
+                    imageCache, scripts, dockerHost, guestImages, MoreExecutors.newDirectExecutorService(), pool);
             Container running = container("c-1", "running", Map.of());
             when(lifecycleManager.findByName(CONTAINER)).thenReturn(Optional.of(running));
 
@@ -838,7 +983,7 @@ class ComputeInstanceRuntimeTest {
         ExecutorService deferred = mock(ExecutorService.class);
         doAnswer(invocation -> queued.add(invocation.getArgument(0))).when(deferred).execute(any());
         ComputeInstanceRuntime runtime = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager,
-                imageCache, scripts, dockerHost, MoreExecutors.newDirectExecutorService(), deferred);
+                imageCache, scripts, dockerHost, guestImages, MoreExecutors.newDirectExecutorService(), deferred);
         runtime.submit("insert", List.of(declared(Kind.LAUNCH)));
         Container vm = container("new-id", "running", Map.of());
         when(lifecycleManager.findByName(CONTAINER)).thenReturn(Optional.of(vm));
@@ -914,7 +1059,7 @@ class ComputeInstanceRuntimeTest {
         ExecutorService deferred = mock(ExecutorService.class);
         doAnswer(invocation -> queued.add(invocation.getArgument(0))).when(deferred).execute(any());
         ComputeInstanceRuntime runtime = new ComputeInstanceRuntime(config, containerBuilder, lifecycleManager,
-                imageCache, scripts, dockerHost, MoreExecutors.newDirectExecutorService(), deferred);
+                imageCache, scripts, dockerHost, guestImages, MoreExecutors.newDirectExecutorService(), deferred);
         List<String> keys = new ArrayList<>(List.of("alice:ssh-ed25519 AAAAC3Nz alice"));
         runtime.sshKeys((project, zone, name) -> List.copyOf(keys));
         Container running = container("c-1", "running", Map.of());

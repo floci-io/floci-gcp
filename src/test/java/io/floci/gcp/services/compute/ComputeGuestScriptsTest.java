@@ -4,6 +4,8 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.core.docker.ContainerExec;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
 import io.floci.gcp.services.gcs.GcsService;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -11,16 +13,22 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -32,9 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -56,6 +66,37 @@ class ComputeGuestScriptsTest {
         gcs = mock(GcsService.class);
         scripts = new ComputeGuestScripts(lifecycleManager, gcs);
         port = new ComputeSerialPort();
+    }
+
+    @Test
+    void aGuestWhoseSystemdDidNotStartSaysSoOnTheSerialPort() {
+        when(lifecycleManager.execStreaming(eq("c-1"), any(), anyList(), anyList(), any(), any(), any()))
+                .thenReturn(new ContainerExec.Result(1, "", "", false));
+
+        scripts.awaitBoot("vm", "c-1", port);
+
+        assertTrue(port.read(0).contents().contains("raise fs.inotify.max_user_instances"), port.read(0).contents());
+    }
+
+    @Test
+    void aPowerRecordFromAnEarlierBootIsIgnored() throws IOException {
+        doAnswer(invocation -> invocation.<Callable<?>>getArgument(1).call())
+                .when(lifecycleManager).runDockerApi(anyString(), any());
+        byte[] content = "reboot\n".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+            TarArchiveEntry entry = new TarArchiveEntry("floci-power");
+            entry.setSize(content.length);
+            entry.setLastModifiedTime(FileTime.from(Instant.ofEpochSecond(1000)));
+            tar.putArchiveEntry(entry);
+            tar.write(content);
+            tar.closeArchiveEntry();
+        }
+        when(lifecycleManager.getDockerClient().copyArchiveFromContainerCmd("c-1", ComputeGuestScripts.POWER_STATE)
+                .exec()).thenAnswer(invocation -> new ByteArrayInputStream(bytes.toByteArray()));
+
+        assertEquals("reboot", scripts.powerState("c-1", 1000));
+        assertNull(scripts.powerState("c-1", 1001));
     }
 
     @Test

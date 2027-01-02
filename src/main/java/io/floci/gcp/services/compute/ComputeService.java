@@ -77,6 +77,7 @@ public class ComputeService {
                 .api("compute.googleapis.com", "Compute Engine API").build());
         runtime.sshKeys(this::instanceSshKeys);
         runtime.cloudInit(this::instanceCloudInit);
+        runtime.guestPoweroff(this::guestPoweroff);
         runtime.reconcile(this::instanceStatus, this::instanceGuestMetadata);
         // The shared IAM endpoint (gRPC and REST) only accepts policies for Compute resources that exist.
         for (String pattern : List.of("projects/*/zones/*/instances/*", "projects/*/zones/*/disks/*",
@@ -117,6 +118,20 @@ public class ComputeService {
     synchronized String instanceStatus(String project, String zone, String name) {
         ObjectNode instance = state(project).resources.get("zones/" + zone + "/instances/" + name);
         return instance == null ? null : JsonNodes.text(instance.path("status"));
+    }
+    /**
+     * A guest that powered itself off stops its instance, as on Compute Engine. False while the instance is still
+     * starting, when it cannot be stopped yet.
+     */
+    synchronized boolean guestPoweroff(ComputeInstanceRuntime.InstanceRef instance) {
+        String status = instanceStatus(instance.project(), instance.zone(), instance.name());
+        if ("PROVISIONING".equals(status) || "STAGING".equals(status)) { return false; }
+        if ("RUNNING".equals(status)) {
+            // Compute Engine records a shutdown from inside the guest under its own operation type, not as a stop.
+            mutate(instance.project(), "zones/" + instance.zone() + "/instances/" + instance.name() + "/stop", "POST",
+                    null, Map.of(), "compute.instances.guestTerminate");
+        }
+        return true;
     }
     /** The guest agent's ssh-keys lines for an instance now, or null with OS Login on or no such instance. */
     synchronized List<String> instanceSshKeys(String project, String zone, String name) {
@@ -370,6 +385,11 @@ public class ComputeService {
         return result;
     }
     public synchronized ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query) {
+        return mutate(project, path, verb, input, query, null);
+    }
+
+    private ObjectNode mutate(String project, String path, String verb, ObjectNode input, Map<String, String> query,
+                              String recordedType) {
         if (ComputePublicImages.isPublicProject(project)) {
             throw GcpException.permissionDenied("Required 'compute.images.create' permission for 'projects/" + project + "'");
         }
@@ -419,7 +439,8 @@ public class ComputeService {
             change.context.failure = failure.fields();
             failure.leaveTrace(change.context);
         }
-        return operation(change.context, change.resource, change.operationType, requestId, requestKey);
+        return operation(change.context, change.resource, recordedType == null ? change.operationType : recordedType,
+                requestId, requestKey);
     }
     /** What one mutation changed, known before its handler runs so that a failed operation can name it too. */
     private static final class Change {

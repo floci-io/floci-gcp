@@ -138,7 +138,7 @@ public class DatastoreHttpController {
 
         Query query;
         if (request.hasGqlQuery()) {
-            query = GqlParser.toStructuredQuery(request.getGqlQuery());
+            query = GqlParser.toStructuredQuery(request.getGqlQuery(), request.getPartitionId());
         } else {
             query = request.getQuery();
         }

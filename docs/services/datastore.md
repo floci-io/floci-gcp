@@ -157,8 +157,9 @@ QueryResults<Entity> results = datastore.run(query);
 ```
 
 Supported GQL syntax:
-- `SELECT * FROM Kind`
+- `SELECT *` and `SELECT * FROM Kind`
 - `WHERE prop = value` (and `!=`, `<`, `<=`, `>`, `>=`)
+- `WHERE __key__ HAS ANCESTOR KEY(...)` and `WHERE __key__ HAS ANCESTOR @param`
 - `WHERE cond1 AND cond2`
 - `LIMIT n` / `OFFSET n`
 - Named bindings (`@name`) and positional bindings (`@1`)

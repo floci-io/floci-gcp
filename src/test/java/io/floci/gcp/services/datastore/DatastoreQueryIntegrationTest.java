@@ -35,7 +35,9 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -158,6 +160,77 @@ class DatastoreQueryIntegrationTest {
         assertEquals(1, response.getBatch().getEntityResultsCount());
         assertEquals(ofAlice.getPathList(),
                 response.getBatch().getEntityResults(0).getEntity().getKey().getPathList());
+    }
+
+    @Test
+    void kindlessAndGqlAncestorQueriesWorkOverGrpcAndRest() throws Exception {
+        String ns = "it-ancestor-ns";
+        PartitionId partition = PartitionId.newBuilder().setProjectId(PROJECT).setNamespaceId(ns).build();
+        Key alice = Key.newBuilder().setPartitionId(partition)
+                .addPath(Key.PathElement.newBuilder().setKind("ItAuthor").setName("alice")).build();
+        Key post = alice.toBuilder()
+                .addPath(Key.PathElement.newBuilder().setKind("ItPost").setName("first")).build();
+        Key bobPost = Key.newBuilder().setPartitionId(partition)
+                .addPath(Key.PathElement.newBuilder().setKind("ItAuthor").setName("bob"))
+                .addPath(Key.PathElement.newBuilder().setKind("ItPost").setName("first")).build();
+
+        ClientCalls.blockingUnaryCall(channel, COMMIT, CallOptions.DEFAULT, CommitRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setMode(CommitRequest.Mode.NON_TRANSACTIONAL)
+                .addMutations(Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(alice)))
+                .addMutations(Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(post)))
+                .addMutations(Mutation.newBuilder().setUpsert(Entity.newBuilder().setKey(bobPost)))
+                .build());
+
+        RunQueryRequest kindlessRequest = RunQueryRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setPartitionId(partition)
+                .setQuery(Query.newBuilder()
+                        .setFilter(Filter.newBuilder().setPropertyFilter(PropertyFilter.newBuilder()
+                                .setProperty(PropertyReference.newBuilder().setName("__key__"))
+                                .setOp(PropertyFilter.Operator.HAS_ANCESTOR)
+                                .setValue(Value.newBuilder().setKeyValue(alice)))))
+                .build();
+        RunQueryResponse grpcKindless = ClientCalls.blockingUnaryCall(
+                channel, RUN_QUERY, CallOptions.DEFAULT, kindlessRequest);
+        assertEquals(Set.of(alice.getPathList(), post.getPathList()),
+                grpcKindless.getBatch().getEntityResultsList().stream()
+                        .map(r -> r.getEntity().getKey().getPathList()).collect(Collectors.toSet()));
+
+        RunQueryRequest gqlRequest = RunQueryRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setPartitionId(partition)
+                .setGqlQuery(GqlQuery.newBuilder()
+                        .setAllowLiterals(true)
+                        .setQueryString("SELECT * FROM ItPost WHERE __key__ HAS ANCESTOR KEY(ItAuthor, 'alice')"))
+                .build();
+        byte[] restBody = given().urlEncodingEnabled(false).contentType("application/x-protobuf")
+                .body(gqlRequest.toByteArray())
+                .when().post("/v1/projects/" + PROJECT + ":runQuery")
+                .then().statusCode(200)
+                .extract().asByteArray();
+        RunQueryResponse restGql = RunQueryResponse.parseFrom(restBody);
+        assertEquals(1, restGql.getBatch().getEntityResultsCount());
+        assertEquals(post.getPathList(), restGql.getBatch().getEntityResults(0).getEntity().getKey().getPathList());
+
+        RunQueryRequest wrongNamespaceRequest = RunQueryRequest.newBuilder()
+                .setProjectId(PROJECT)
+                .setPartitionId(PartitionId.newBuilder().setProjectId(PROJECT).build())
+                .setQuery(Query.newBuilder()
+                        .addKind(KindExpression.newBuilder().setName("ItPost"))
+                        .setFilter(Filter.newBuilder().setPropertyFilter(PropertyFilter.newBuilder()
+                                .setProperty(PropertyReference.newBuilder().setName("__key__"))
+                                .setOp(PropertyFilter.Operator.HAS_ANCESTOR)
+                                .setValue(Value.newBuilder().setKeyValue(alice)))))
+                .build();
+        StatusRuntimeException grpcErr = assertThrows(StatusRuntimeException.class,
+                () -> ClientCalls.blockingUnaryCall(channel, RUN_QUERY, CallOptions.DEFAULT, wrongNamespaceRequest));
+        assertEquals(Status.Code.INVALID_ARGUMENT, grpcErr.getStatus().getCode());
+
+        given().urlEncodingEnabled(false).contentType("application/x-protobuf")
+                .body(wrongNamespaceRequest.toByteArray())
+                .when().post("/v1/projects/" + PROJECT + ":runQuery")
+                .then().statusCode(400);
     }
 
     private void seedPrices(String kind, long... prices) {

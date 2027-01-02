@@ -4309,7 +4309,8 @@ public class BigQueryService {
             case "JSON" -> "CAST(" + scriptStringLiteral(coerceScriptJson(value)) + " AS JSON)";
             case "STRING" -> scriptStringLiteral(value.toString());
             case "BOOL" -> value.toString();
-            case "INT64" -> value.toString();
+            // In parentheses, since a minus before a negative value would otherwise start a "--" comment.
+            case "INT64" -> value.toString().startsWith("-") ? "(" + value + ")" : value.toString();
             // A FLOAT64 literal is a DOUBLE, so arithmetic over it stays floating point: DuckDB reads a
             // bare decimal as NUMERIC, which would make `f + 0.2` a NUMERIC of a different value.
             case "FLOAT64" -> "CAST(" + value + " AS DOUBLE)";

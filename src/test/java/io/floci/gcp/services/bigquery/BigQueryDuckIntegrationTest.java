@@ -2158,6 +2158,35 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(2)
+    void aMinusBeforeANegativeScriptVariableSubtractsIt() {
+        String declare = "DECLARE z INT64 DEFAULT -5; ";
+        // Written as 1--5, the value would start a comment that hides the rest of the line.
+        String[][] rows = {
+                {declare + "SELECT 1-z AS v", "6"},
+                {declare + "SELECT -z AS v", "5"},
+                {declare + "SELECT 10-z*2 AS v", "20"},
+                {declare + "CREATE TEMP TABLE t (a INT64); INSERT INTO t VALUES (1-z); SELECT a AS v FROM t", "6"},
+                {"DECLARE s STRUCT<a INT64> DEFAULT STRUCT(-5); SELECT 1-s.a AS v", "6"},
+                {declare + "SELECT 1 - z AS v", "6"},
+        };
+        for (String[] row : rows) {
+            query(Map.of("query", row[0], "useLegacySql", false))
+                    .then().statusCode(200)
+                    .body("rows[0].f[0].v", equalTo(row[1]));
+        }
+        // The item after the variable is still there.
+        query(Map.of("query", declare + "SELECT 1-z, 2", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("rows[0].f.v", equalTo(List.of("6", "2")));
+        // A variable that is the whole item keeps its value and its name.
+        query(Map.of("query", declare + "SELECT z", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].name", equalTo("z"))
+                .body("rows[0].f[0].v", equalTo("-5"));
+    }
+
+    @Test
+    @Order(2)
     void aScriptVariablesArithmeticIsTypedByItsOperands() {
         // The operands, not the declared type of the target, type the arithmetic: BigQuery subtracts these
         // two INT64 literals exactly and then coerces the 1 to FLOAT64, and multiplies 3 by 4 in INT64.

@@ -5,9 +5,11 @@ import com.google.cloud.run.v2.Container;
 import com.google.cloud.run.v2.ContainerPort;
 import com.google.cloud.run.v2.EmptyDirVolumeSource;
 import com.google.cloud.run.v2.EnvVar;
+import com.google.cloud.run.v2.EnvVarSource;
 import com.google.cloud.run.v2.GCSVolumeSource;
 import com.google.cloud.run.v2.ResourceRequirements;
 import com.google.cloud.run.v2.Revision;
+import com.google.cloud.run.v2.SecretKeySelector;
 import com.google.cloud.run.v2.Service;
 import com.google.cloud.run.v2.Volume;
 import com.google.cloud.run.v2.VolumeMount;
@@ -15,6 +17,7 @@ import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.gcp.config.EmulatorConfig;
 import io.floci.gcp.core.common.GcpException;
+import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.core.common.dns.EmbeddedDnsServer;
 import io.floci.gcp.core.common.docker.ContainerBuilder;
 import io.floci.gcp.core.common.docker.ContainerLifecycleManager;
@@ -25,6 +28,7 @@ import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeVolumeMount;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.gcs.GcsServiceFixtures;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
+import io.floci.gcp.services.secretmanager.SecretManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -40,6 +44,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -72,6 +77,65 @@ class CloudRunRuntimeServiceTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         runtimeService = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder,
                 lifecycleManager, config);
+    }
+
+    @Test
+    void rejectsBinaryValuesThatDockerCannotRepresent() {
+        ProjectRegistry projects = mock(ProjectRegistry.class);
+        when(projects.canonicalResourceName(anyString())).thenReturn("projects/p1/secrets/token");
+        SecretManagerService secrets = mock(SecretManagerService.class);
+        CloudRunSecretEnvironment environment = new CloudRunSecretEnvironment(projects, secrets);
+        Revision revision = secretRevision("token", "1");
+        for (byte[] bytes : List.of(new byte[]{0}, new byte[]{(byte) 0xff})) {
+            when(secrets.accessSecretPayload(anyString(), any())).thenReturn(bytes);
+            assertThrows(GcpException.class, () -> environment.resolve("p1", revision, revision.getContainers(0).getEnv(0)));
+        }
+    }
+
+    @Test
+    void secretSelectorsAreOnlySupportedOnServiceRevisions() {
+        Revision valid = secretRevision("projects/other-project/secrets/token", "latest");
+        CloudRunRuntimeService.validateSupported(valid);
+        assertThrows(GcpException.class, () -> CloudRunRuntimeService.validateSupported(
+                valid.getContainersList(), valid.getVolumesList()));
+        for (String name : List.of("", "projects//secrets/key", "bad key", "token/versions/1",
+                "projects/p/secrets/key/versions/latest", "projects/p/locations/us/secrets/key")) {
+            assertThrows(GcpException.class, () -> CloudRunRuntimeService.validateSupported(secretRevision(name, "1")));
+        }
+        for (String version : List.of("", "0", "-1", "prod", "1/2")) {
+            assertThrows(GcpException.class, () -> CloudRunRuntimeService.validateSupported(secretRevision("key", version)));
+        }
+        EnvVar unsupported = EnvVar.newBuilder().setName("TOKEN").setValueSource(EnvVarSource.getDefaultInstance()).build();
+        assertThrows(GcpException.class, () -> CloudRunSecretEnvironment.validate(unsupported));
+    }
+
+    @Test
+    void startupErrorsDiscardDockerDiagnosticsAndRemoveAllocatedContainer() {
+        CloudRunSecretEnvironment secrets = mock(CloudRunSecretEnvironment.class);
+        CloudRunRuntimeService runtime = new CloudRunRuntimeService(new InMemoryStorage<>(), containerBuilder(),
+                lifecycleManager, config, null, UnaryOperator.identity(), secrets);
+        Revision revision = secretRevision("token", "1");
+        when(secrets.resolve(anyString(), any(), any())).thenReturn("synthetic-marker");
+        ContainerLifecycleManager.ContainerInfo info = mock(ContainerLifecycleManager.ContainerInfo.class);
+        when(info.containerId()).thenReturn("allocated");
+        when(info.getEndpoint(8080)).thenThrow(new IllegalStateException("TOKEN=synthetic-marker"));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        GcpException failure = assertThrows(GcpException.class,
+                () -> runtime.start("p1", "us-central1", service(), revision));
+
+        assertFalse(failure.getMessage().contains("synthetic-marker"));
+        assertNull(failure.getCause());
+        verify(lifecycleManager).forceRemove("allocated", null);
+        assertTrue(runtime.serviceInstances(service().getName()).isEmpty());
+    }
+
+    private static Revision secretRevision(String secret, String version) {
+        Revision.Builder builder = revision().toBuilder();
+        builder.getContainersBuilder(0).addEnv(EnvVar.newBuilder().setName("TOKEN")
+                .setValueSource(EnvVarSource.newBuilder().setSecretKeyRef(SecretKeySelector.newBuilder()
+                        .setSecret(secret).setVersion(version))));
+        return builder.build();
     }
 
     @Test

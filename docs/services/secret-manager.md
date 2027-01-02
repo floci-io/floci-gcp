@@ -16,6 +16,9 @@ export SECRET_MANAGER_EMULATOR_HOST=localhost:4588
 
 The GCP Secret Manager SDK uses this variable to route requests to floci-gcp instead of `secretmanager.googleapis.com`.
 
+[Cloud Run service revisions](cloud-run.md#secret-environment-variables) can read secret versions into
+a container environment at startup. In enforcement mode, grant access to the revision's runtime account.
+
 ## IAM enforcement
 
 With `FLOCI_GCP_SERVICES_IAM_AUTHORIZATION_MODE=enforce`, Floci-issued

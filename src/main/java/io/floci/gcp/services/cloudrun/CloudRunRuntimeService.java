@@ -79,6 +79,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
     private final EmulatorConfig config;
     private final GcsService gcsService;
     private final UnaryOperator<String> pullAddress;
+    private final CloudRunSecretEnvironment secrets;
     /** Docker calls one start makes under {@code startLock}: create, start, network connect, remove on failure. */
     private static final int DOCKER_CALLS_PER_START = 4;
     /** Set when teardown begins with {@code memory} storage; no service container starts after it. */
@@ -92,10 +93,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                                   ContainerLifecycleManager lifecycleManager,
                                   EmulatorConfig config,
                                   GcsService gcsService,
-                                  ArtifactRegistryService artifactRegistry) {
+                                  ArtifactRegistryService artifactRegistry,
+                                  CloudRunSecretEnvironment secrets) {
         this(storageFactory.createGlobal("cloudrun-runtime-instances", "cloudrun-runtime-instances.json",
                         new TypeReference<Map<String, CloudRunRuntimeInstance>>() {}),
-                containerBuilder, lifecycleManager, config, gcsService, artifactRegistry::pullAddress);
+                containerBuilder, lifecycleManager, config, gcsService, artifactRegistry::pullAddress, secrets);
     }
 
     CloudRunRuntimeService(StorageBackend<String, CloudRunRuntimeInstance> runtimeStore,
@@ -119,12 +121,23 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                            EmulatorConfig config,
                            GcsService gcsService,
                            UnaryOperator<String> pullAddress) {
+        this(runtimeStore, containerBuilder, lifecycleManager, config, gcsService, pullAddress, null);
+    }
+
+    CloudRunRuntimeService(StorageBackend<String, CloudRunRuntimeInstance> runtimeStore,
+                           ContainerBuilder containerBuilder,
+                           ContainerLifecycleManager lifecycleManager,
+                           EmulatorConfig config,
+                           GcsService gcsService,
+                           UnaryOperator<String> pullAddress,
+                           CloudRunSecretEnvironment secrets) {
         this.runtimeStore = runtimeStore;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.gcsService = gcsService;
         this.pullAddress = pullAddress;
+        this.secrets = secrets;
     }
 
     /** An image of a local Artifact Registry repository as Docker can pull it now, any other image unchanged. */
@@ -136,6 +149,10 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         // Forces CDI proxy initialization on the request thread before background runtime work starts.
         containerBuilder.newContainer("scratch");
         lifecycleManager.getDockerClient().versionCmd();
+    }
+
+    void checkSecretAccess(String project, Revision revision, EnvVar env) {
+        secrets.checkAccess(project, revision, env);
     }
 
     public CloudRunRuntimeInstance start(String project, String location,
@@ -189,10 +206,17 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                     service.getName(), revision.getName(), endpoint);
             return ready;
         } catch (RuntimeException e) {
-            if (containerId != null) {
-                lifecycleManager.forceRemove(containerId, null);
+            try {
+                if (containerId != null) {
+                    lifecycleManager.forceRemove(containerId, null);
+                }
+            } finally {
+                deleteMaterializedGcsVolumes(gcsVolumeMounts);
             }
-            deleteMaterializedGcsVolumes(gcsVolumeMounts);
+            if (container.getEnvList().stream().anyMatch(EnvVar::hasValueSource)) {
+                // The caller logs and persists the exception. Docker errors can include the environment.
+                throw GcpException.internal("Cloud Run container startup with secret environment variables failed");
+            }
             throw e;
         }
     }
@@ -365,6 +389,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
                             String containerName,
                             List<CloudRunRuntimeVolumeMount> gcsVolumeMounts) {
         Map<String, String> injectedEnv = new LinkedHashMap<>();
+        for (EnvVar env : container.getEnvList()) {
+            if (env.hasValueSource()) {
+                injectedEnv.put(env.getName(), secrets.resolve(project, revision, env));
+            }
+        }
         injectedEnv.put("PORT", Integer.toString(containerPort));
         injectedEnv.put("K_SERVICE", lastSegment(service.getName()));
         injectedEnv.put("K_REVISION", lastSegment(revision.getName()));
@@ -459,7 +488,7 @@ public class CloudRunRuntimeService implements ContainerTeardown {
     }
 
     static void validateSupported(Revision revision) {
-        validateSupported(revision.getContainersList(), revision.getVolumesList());
+        validateSupported(revision.getContainersList(), revision.getVolumesList(), true);
     }
 
     /**
@@ -467,6 +496,10 @@ public class CloudRunRuntimeService implements ContainerTeardown {
      * instances): exactly one container, GCS volumes only, at most one port, parseable resources.limits.
      */
     static void validateSupported(List<Container> containers, List<Volume> volumeList) {
+        validateSupported(containers, volumeList, false);
+    }
+
+    private static void validateSupported(List<Container> containers, List<Volume> volumeList, boolean service) {
         if (containers.size() != 1) {
             throw GcpException.invalidArgument("Cloud Run execution supports exactly one container");
         }
@@ -496,7 +529,10 @@ public class CloudRunRuntimeService implements ContainerTeardown {
         CloudRunResourceLimits.of(container);
         for (EnvVar envVar : container.getEnvList()) {
             if (envVar.hasValueSource()) {
-                throw GcpException.invalidArgument("Cloud Run execution does not support env valueSource");
+                if (!service) {
+                    throw GcpException.invalidArgument("Cloud Run execution does not support env valueSource");
+                }
+                CloudRunSecretEnvironment.validate(envVar);
             }
         }
         for (VolumeMount volumeMount : container.getVolumeMountsList()) {

@@ -10,6 +10,18 @@ import static org.hamcrest.Matchers.*;
 class CloudRunRestIntegrationTest {
 
     @Test
+    void mockModeKeepsSecretReferencesWithoutRetrieval() {
+        given().contentType("application/json").queryParam("serviceId", "mock-secret")
+                .body("""
+                        {"template":{"containers":[{"image":"unused","env":[{"name":"TOKEN",
+                          "valueSource":{"secretKeyRef":{"secret":"absent","version":"1"}}}]}]}}
+                        """)
+                .post("/v2/projects/mock-secrets/locations/us-central1/services")
+                .then().statusCode(200).body("done", equalTo(true))
+                .body("response.template.containers[0].env[0].valueSource.secretKeyRef.secret", equalTo("absent"));
+    }
+
+    @Test
     void cloudRunRestPathsUseProtoJsonAndLroPolling() {
         String project = "run-it-1";
         String location = "us-central1";

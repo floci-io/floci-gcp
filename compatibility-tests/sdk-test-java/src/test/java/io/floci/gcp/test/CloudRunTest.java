@@ -5,6 +5,8 @@ import com.google.cloud.run.v2.Container;
 import com.google.cloud.run.v2.ContainerPort;
 import com.google.cloud.run.v2.CreateServiceRequest;
 import com.google.cloud.run.v2.DeleteServiceRequest;
+import com.google.cloud.run.v2.EnvVar;
+import com.google.cloud.run.v2.EnvVarSource;
 import com.google.cloud.run.v2.GetRevisionRequest;
 import com.google.cloud.run.v2.GetServiceRequest;
 import com.google.cloud.run.v2.ListRevisionsRequest;
@@ -12,14 +14,21 @@ import com.google.cloud.run.v2.ListServicesRequest;
 import com.google.cloud.run.v2.Revision;
 import com.google.cloud.run.v2.RevisionTemplate;
 import com.google.cloud.run.v2.RevisionsClient;
+import com.google.cloud.run.v2.SecretKeySelector;
 import com.google.cloud.run.v2.Service;
 import com.google.cloud.run.v2.ServicesClient;
+import com.google.cloud.secretmanager.v1.ProjectName;
+import com.google.cloud.secretmanager.v1.Replication;
+import com.google.cloud.secretmanager.v1.Secret;
+import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
+import com.google.cloud.secretmanager.v1.SecretPayload;
 import com.google.iam.v1.Binding;
 import com.google.iam.v1.GetIamPolicyRequest;
 import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.iam.v1.TestIamPermissionsResponse;
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -71,6 +80,53 @@ class CloudRunTest {
         }
         if (revisionsClient != null) {
             revisionsClient.close();
+        }
+    }
+
+    @Test
+    void injectsSecretThroughServiceTemplate() throws Exception {
+        if (!EXECUTION_ENABLED) {
+            return;
+        }
+        String id = TestFixtures.uniqueName("run-secret");
+        try (SecretManagerServiceClient secrets = TestFixtures.secretManagerClient()) {
+            Secret secret = secrets.createSecret(ProjectName.of(PROJECT_ID), id, Secret.newBuilder()
+                    .setReplication(Replication.newBuilder().setAutomatic(Replication.Automatic.getDefaultInstance()))
+                    .build());
+            try {
+                secrets.addSecretVersion(secret.getName(), SecretPayload.newBuilder()
+                        .setData(ByteString.copyFromUtf8("fixture-" + id)).build());
+                SecretKeySelector selector = SecretKeySelector.newBuilder().setSecret(id).setVersion("1").build();
+                Container worker = Container.newBuilder().setImage("busybox:1.37.0")
+                        .addEnv(EnvVar.newBuilder().setName("TOKEN")
+                                .setValueSource(EnvVarSource.newBuilder().setSecretKeyRef(selector)))
+                        .addCommand("sh").addCommand("-c").addArgs("""
+                                mkdir /site
+                                [ "$TOKEN" = "fixture-$K_SERVICE" ] && echo ok >/site/index.html
+                                exec httpd -f -p "$PORT" -h /site
+                                """).build();
+                Service created = servicesClient.createServiceAsync(CreateServiceRequest.newBuilder()
+                        .setParent(PARENT).setServiceId(id)
+                        .setService(Service.newBuilder().setTemplate(RevisionTemplate.newBuilder().addContainers(worker)))
+                        .build()).get(120, TimeUnit.SECONDS);
+                try {
+                    EnvVar env = created.getTemplate().getContainers(0).getEnv(0);
+                    assertThat(env.hasValueSource()).isTrue();
+                    assertThat(env.getValueSource().getSecretKeyRef()).isEqualTo(selector);
+                    HttpRequest request = HttpRequest.newBuilder(URI.create(TestFixtures.endpoint() + "/"))
+                            .header("Host", URI.create(created.getUri()).getAuthority()).build();
+                    try (HttpClient http = HttpClient.newHttpClient()) {
+                        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                        assertThat(response.statusCode()).isEqualTo(200);
+                        assertThat(response.body().trim()).isEqualTo("ok");
+                    }
+                } finally {
+                    servicesClient.deleteServiceAsync(DeleteServiceRequest.newBuilder().setName(created.getName()).build())
+                            .get(120, TimeUnit.SECONDS);
+                }
+            } finally {
+                secrets.deleteSecret(secret.getName());
+            }
         }
     }
 

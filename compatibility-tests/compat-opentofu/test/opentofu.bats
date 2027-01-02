@@ -836,3 +836,46 @@ setup() {
         -input=false -no-color
     assert_success
 }
+
+@test "OpenTofu: HTTPS load balancer is created and updates in place" {
+    global="${FLOCI_ENDPOINT}/compute/v1/projects/${FLOCI_PROJECT}/global"
+    result=$(gcp_curl "$global/targetHttpsProxies/floci-compat-https-tofu")
+    assert_equal "$(echo "$result" | jq -r '.sslCertificates[0] | split("/") | last')" "floci-compat-cert-tofu-0"
+    assert_equal "$(gcp_curl "$global/forwardingRules/floci-compat-rule-tofu-443" | jq -r '.portRange')" "443-443"
+    assert_equal "$(gcp_curl "$global/urlMaps/floci-compat-redirect-tofu" | jq -r '.defaultUrlRedirect.httpsRedirect')" "true"
+    id=$(echo "$result" | jq -r '.id')
+
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_global_forwarding_rule.https \
+        -target=google_compute_managed_ssl_certificate.https -target=google_compute_ssl_policy.https \
+        -target=google_compute_target_https_proxy.https -target=google_compute_target_http_proxy.redirect \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -input=false -no-color
+    assert_success
+
+    run tofu apply \
+        -target=google_compute_global_forwarding_rule.https \
+        -target=google_compute_managed_ssl_certificate.https -target=google_compute_ssl_policy.https \
+        -target=google_compute_target_https_proxy.https -target=google_compute_target_http_proxy.redirect \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="balancer_updated=true" \
+        -input=false -auto-approve -no-color
+    assert_success
+
+    result=$(gcp_curl "$global/targetHttpsProxies/floci-compat-https-tofu")
+    assert_equal "$(echo "$result" | jq -r '.id')" "$id"
+    assert_equal "$(echo "$result" | jq -r '.sslCertificates[0] | split("/") | last')" "floci-compat-cert-tofu-1"
+    assert_equal "$(echo "$result" | jq -r '.urlMap | split("/") | last')" "floci-compat-routes-tofu-1"
+    assert_equal "$(echo "$result" | jq -r '.quicOverride')" "ENABLE"
+    assert_equal "$(gcp_curl "$global/sslPolicies/floci-compat-ssl-policy-tofu" | jq -r '.enabledFeatures | length')" "6"
+    assert_equal "$(gcp_curl "$global/targetHttpProxies/floci-compat-http-tofu" | jq -r '.urlMap | split("/") | last')" "floci-compat-routes-tofu-0"
+
+    run tofu plan -detailed-exitcode \
+        -target=google_compute_global_forwarding_rule.https \
+        -target=google_compute_managed_ssl_certificate.https -target=google_compute_ssl_policy.https \
+        -target=google_compute_target_https_proxy.https -target=google_compute_target_http_proxy.redirect \
+        -var="endpoint=${FLOCI_ENDPOINT}" -var="project=${FLOCI_PROJECT}" \
+        -var="balancer_updated=true" \
+        -input=false -no-color
+    assert_success
+}

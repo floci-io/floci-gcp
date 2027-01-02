@@ -24,9 +24,9 @@ class ComputeAddressIntegrationTest extends ComputeTestSupport {
             String root = root(); frontend(root);
             done(root, post(root + "/global/addresses", Map.of("name", "reserved")));
             String address = root + "/global/addresses/reserved";
-            done(root, post(root + "/global/forwardingRules", rule(names.get(0), "global/addresses/reserved", "80-81")));
+            done(root, post(root + "/global/forwardingRules", rule(names.get(0), "global/addresses/reserved", "80")));
             String before = given().get(address).asString();
-            post(root + "/global/forwardingRules", rule(names.get(1), "global/addresses/reserved", "81-82")).then().statusCode(400);
+            post(root + "/global/forwardingRules", rule(names.get(1), "global/addresses/reserved", "80")).then().statusCode(400);
             assertEquals(before, given().get(address).asString());
             given().get(root + "/global/forwardingRules/" + names.get(1)).then().statusCode(404);
             done(root, post(root + "/global/forwardingRules", rule(names.get(1), "global/addresses/reserved", "82")));

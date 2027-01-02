@@ -35,6 +35,20 @@ final class ComputeFieldErrors {
         return "projects/" + c.project() + "/" + path;
     }
 
+    /** The link of the global resource {@code value} names, which must exist. */
+    static String linked(ComputeService.Context c, String value, String field, String collection, String malformed) {
+        String path = c.path(value);
+        if (!path.matches("global/" + collection + "/[^/]+")) {
+            boolean otherKind = path.matches("global/[^/]+/[^/]+");
+            throw invalid(field, value, otherKind
+                    ? "Unexpected resource collection '" + path.split("/")[1] + "'." : malformed);
+        }
+        if (!c.state.resources.containsKey(path)) {
+            throw notFound(c, path);
+        }
+        return c.link(path);
+    }
+
     static void name(String field, String value) {
         if (!value.matches(NAME_REGEX)) {
             throw invalid(field, value, "Must be a match of regex '" + NAME_REGEX + "'");

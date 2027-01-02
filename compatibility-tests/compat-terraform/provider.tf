@@ -4,6 +4,10 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 7.36"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.1"
+    }
   }
 }
 
@@ -48,6 +52,11 @@ variable "network_updated" {
 }
 
 variable "nat_updated" {
+  type    = bool
+  default = false
+}
+
+variable "balancer_updated" {
   type    = bool
   default = false
 }

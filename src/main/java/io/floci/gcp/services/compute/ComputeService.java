@@ -43,7 +43,15 @@ public class ComputeService {
     private static final Set<String> LABELLED = Set.of("instances", "disks", "images", "snapshots", "addresses", "forwardingRules");
     private static final Set<String> IAM_POLICY_COLLECTIONS = Set.of("instances", "disks", "images", "snapshots", "subnetworks", "resourcePolicies");
     private static final Set<String> GLOBAL_AGGREGATED_COLLECTIONS = Set.of(
-            "addresses", "backendServices", "forwardingRules", "healthChecks", "targetHttpProxies", "urlMaps");
+            "addresses", "backendServices", "forwardingRules", "healthChecks", "sslCertificates", "sslPolicies",
+            "targetHttpProxies", "targetHttpsProxies", "urlMaps");
+    /** Proxy methods Compute Engine serves without the {@code global/} scope, and only there. */
+    private static final Pattern UNSCOPED_ACTION = Pattern.compile(
+            "targetHttps?Proxies/[^/]+/(?:setUrlMap|setSslCertificates)");
+    /** Used resources for which Compute Engine's refusal to delete them is known word for word. */
+    private static final Map<String, String> IN_USE_KINDS = Map.of("sslCertificates", "ssl_certificate",
+            "sslPolicies", "ssl_policy", "urlMaps", "url_map", "targetHttpsProxies", "target_https_proxy",
+            "targetHttpProxies", "target_http_proxy");
     private final ProjectAwareStorageBackend<ComputeProject> store;
     private final EmulatorConfig config;
     private final ServiceRegistry registry;
@@ -305,6 +313,9 @@ public class ComputeService {
     }
     public synchronized ObjectNode get(String project, String path, Map<String, String> query) {
         if (ComputePublicImages.isPublicProject(project)) { return publicImage(project, path, query); }
+        if (path.equals("global/sslPolicies/listAvailableFeatures")) {
+            return ComputeSslPolicyResources.availableFeatures();
+        }
         Context c = context(project, path, state(project));
         if (c.collection().equals("operations")) {
             if (c.name() != null) { return operation(c).response.deepCopy(); }
@@ -337,6 +348,10 @@ public class ComputeService {
                         : e.getKey().startsWith(c.scope() + "/" + c.collection() + "/"))
                 .map(Map.Entry::getValue).toList();
         ObjectNode result = page(c, resources, query);
+        // A list shows the profile of a policy, and only a get its cipher suites.
+        if (c.collection().equals("sslPolicies")) {
+            result.path("items").forEach(policy -> ((ObjectNode) policy).remove("enabledFeatures"));
+        }
         if (c.scope().equals("aggregated")) {
             var grouped = object();
             for (JsonNode resource : result.path("items")) {
@@ -348,7 +363,7 @@ public class ComputeService {
                 entry.withArray(c.collection()).add(resource);
             }
             result.set("items", grouped);
-            result.put("kind", "compute#" + singular(c.collection()) + "AggregatedList");
+            result.put("kind", "compute#" + listKind(c.collection()) + "AggregatedList");
         }
         return result;
     }
@@ -373,6 +388,10 @@ public class ComputeService {
         if (ComputePublicImages.isPublicProject(project)) {
             throw GcpException.permissionDenied("Required 'compute.images.create' permission for 'projects/" + project + "'");
         }
+        if (path.startsWith("global/") && UNSCOPED_ACTION.matcher(path.substring(7)).matches()) {
+            throw GcpException.notFound("Unknown Compute resource path: " + path);
+        }
+        if (UNSCOPED_ACTION.matcher(path).matches()) { path = "global/" + path; }
         Context c = context(project, path, state(project));
         ObjectNode body = input == null ? object() : input.deepCopy();
         c.query = query;
@@ -476,7 +495,7 @@ public class ComputeService {
                 resource.put("labelFingerprint", fingerprint());
                 operationType = "setLabels";
             } else if (c.action != null && verb.equals(handler.actionVerb(c.action))) {
-                operationType = c.action;
+                operationType = handler.actionOperationType(c, c.action);
                 change.set(c, resource, operationType);
                 handler.action(c, resource, c.action, body, query);
             } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
@@ -676,7 +695,7 @@ public class ComputeService {
             } catch (RuntimeException e) { throw GcpException.invalidArgument("Invalid pageToken for this request"); }
         }
         int end = Math.min(offset + limit, rows.size());
-        ObjectNode response = object().put("kind", "compute#" + singular(c.collection) + "List");
+        ObjectNode response = object().put("kind", "compute#" + listKind(c.collection) + "List");
         var items = response.putArray("items");
         rows.subList(offset, end).forEach(r -> items.add(r.deepCopy()));
         if (end < rows.size()) { response.put("nextPageToken", Base64.getUrlEncoder().withoutPadding()
@@ -721,9 +740,13 @@ public class ComputeService {
         return result;
     }
     public static ObjectNode object() { return JSON.createObjectNode(); }
+    private static String listKind(String collection) {
+        return collection.equals("sslPolicies") ? collection : singular(collection);
+    }
     static String singular(String collection) {
         return switch (collection) {
             case "addresses" -> "address"; case "targetHttpProxies" -> "targetHttpProxy";
+            case "targetHttpsProxies" -> "targetHttpsProxy"; case "sslPolicies" -> "sslPolicy";
             case "urlMaps" -> "urlMap"; case "resourcePolicies" -> "resourcePolicy"; default -> collection.substring(0, collection.length() - 1);
         };
     }
@@ -879,6 +902,13 @@ public class ComputeService {
         public void noReferences(String target, String except) {
             for (var e : state.resources.entrySet()) {
                 if (!e.getKey().equals(except) && references(e.getValue(), target)) {
+                    String kind = IN_USE_KINDS.get(collection);
+                    if (kind != null) {
+                        throw GcpException.failedPrecondition("The " + kind + " resource '"
+                                + ComputeFieldErrors.relative(this, except) + "' is already being used by '"
+                                + ComputeFieldErrors.relative(this, e.getKey()) + "'")
+                                .withReason("resourceInUseByAnotherResource");
+                    }
                     throw GcpException.failedPrecondition("Resource is in use by " + e.getKey());
                 }
             }

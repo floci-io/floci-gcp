@@ -86,7 +86,8 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             }
             List<Column> columns = columns(described);
             rejectStructOrderBy(translation, columns, emptySetup, flociEndpoint);
-            return new Result(schemaOf(columns), List.of(), "SELECT", staging.bytesProcessed(),
+            return new Result(applyBigNumeric(schemaOf(columns), translation.bigNumericColumns()), List.of(),
+                    "SELECT", staging.bytesProcessed(),
                     duplicateNames(translation, described));
         }
 
@@ -102,7 +103,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             List<Map<String, Object>> described = describeRows(sql, emptySetup, flociEndpoint);
             List<Column> columns = columns(described);
             rejectStructOrderBy(translation, columns, emptySetup, flociEndpoint);
-            return new Result(schemaOf(columns),
+            return new Result(applyBigNumeric(schemaOf(columns), translation.bigNumericColumns()),
                     rejectNullArrayElements(columns, fetch(sql, setup, flociEndpoint, columns)), "SELECT",
                     staging.bytesProcessed(), duplicateNames(translation, described));
         }
@@ -110,7 +111,8 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                 .map(c -> Map.<String, Object>of("column_name", c.name(), "column_type", c.type()))
                 .toList());
         rejectStructOrderBy(translation, columns, emptySetup, flociEndpoint);
-        return new Result(schemaOf(columns), rejectNullArrayElements(columns, decodeRows(result.rows(), columns)),
+        return new Result(applyBigNumeric(schemaOf(columns), translation.bigNumericColumns()),
+                rejectNullArrayElements(columns, decodeRows(result.rows(), columns)),
                 "SELECT", staging.bytesProcessed(), translation.duplicateOutputNames());
     }
 
@@ -1218,6 +1220,35 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
 
     private static TableSchema schemaOf(List<Column> columns) {
         return new TableSchema(columns.stream().map(Column::field).toList());
+    }
+
+    /**
+     * Reports the result columns the translator recorded as declared {@code BIGNUMERIC}, by their path of field names,
+     * where DuckDB returned {@code NUMERIC}: both are {@code DECIMAL(38,9)} in the engine, so the declared name is the
+     * only thing that tells them apart.
+     */
+    private static TableSchema applyBigNumeric(TableSchema schema, List<List<String>> paths) {
+        for (List<String> path : paths) {
+            List<TableFieldSchema> fields = schema.getFields();
+            TableFieldSchema node = null;
+            for (String segment : path) {
+                node = null;
+                if (fields == null) {
+                    break;
+                }
+                for (TableFieldSchema field : fields) {
+                    if (field.getName() != null && field.getName().equalsIgnoreCase(segment)) {
+                        node = field;
+                        break;
+                    }
+                }
+                fields = node == null ? null : node.getFields();
+            }
+            if (node != null && "NUMERIC".equalsIgnoreCase(node.getType())) {
+                node.setType("BIGNUMERIC");
+            }
+        }
+        return schema;
     }
 
     /**

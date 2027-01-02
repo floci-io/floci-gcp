@@ -170,6 +170,49 @@ class BigQueryDuckIntegrationTest {
 
     @Test
     @Order(2)
+    void declaredBigNumericColumnsKeepTheirTypeInTheResultSchema() {
+        // Live BigQuery reports BIGNUMERIC for a CAST, a typed literal and a typed STRUCT constructor (2026-12-30).
+        query(Map.of("query", "SELECT CAST(1.5 AS BIGNUMERIC) AS v", "useLegacySql", false))
+                .then().statusCode(200).body("schema.fields[0].type", equalTo("BIGNUMERIC"))
+                .body("rows[0].f[0].v", equalTo("1.5"));
+        query(Map.of("query", "SELECT BIGNUMERIC '1.5' AS v", "useLegacySql", false))
+                .then().statusCode(200).body("schema.fields[0].type", equalTo("BIGNUMERIC"));
+        query(Map.of("query", "SELECT STRUCT<a BIGNUMERIC, b INT64>(1.5, 2) AS s", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].type", equalTo("RECORD"))
+                .body("schema.fields[0].fields[0].type", equalTo("BIGNUMERIC"))
+                .body("schema.fields[0].fields[1].type", equalTo("INTEGER"));
+        // An expression over a BIGNUMERIC is not followed, so it stays NUMERIC, a documented deviation.
+        query(Map.of("query", "SELECT CAST(1.5 AS BIGNUMERIC) + 1 AS v", "useLegacySql", false))
+                .then().statusCode(200).body("schema.fields[0].type", equalTo("NUMERIC"));
+
+        given().contentType("application/json").body("""
+                {"tableReference": {"tableId": "money"}, "schema": {"fields": [
+                  {"name": "b", "type": "BIGNUMERIC"},
+                  {"name": "s", "type": "RECORD", "fields": [{"name": "a", "type": "BIGNUMERIC"}]},
+                  {"name": "arr", "type": "BIGNUMERIC", "mode": "REPEATED"},
+                  {"name": "n", "type": "NUMERIC"}
+                ]}}
+                """).when().post(BASE + "/datasets/shop/tables").then().statusCode(200);
+        given().contentType("application/json").body("""
+                {"rows": [{"json": {"b": "1.5", "s": {"a": "2.5"}, "arr": ["3.5"], "n": "4.5"}}]}
+                """).when().post(BASE + "/datasets/shop/tables/money/insertAll")
+                .then().statusCode(200).body("insertErrors", nullValue());
+        // A table column the outermost select passes on keeps its declared BIGNUMERIC, scalar, nested and repeated.
+        query(Map.of("query", "SELECT b, s, arr, n FROM shop.money", "useLegacySql", false))
+                .then().statusCode(200)
+                .body("schema.fields[0].type", equalTo("BIGNUMERIC"))
+                .body("schema.fields[1].fields[0].type", equalTo("BIGNUMERIC"))
+                .body("schema.fields[2].type", equalTo("BIGNUMERIC"))
+                .body("schema.fields[2].mode", equalTo("REPEATED"))
+                .body("schema.fields[3].type", equalTo("NUMERIC"));
+        // Through an alias, the output name carries the type.
+        query(Map.of("query", "SELECT m.b AS c FROM shop.money m", "useLegacySql", false))
+                .then().statusCode(200).body("schema.fields[0].type", equalTo("BIGNUMERIC"));
+    }
+
+    @Test
+    @Order(2)
     void aggregateStructStarResolvesTheCompleteNestedOperandPath() {
         List<String> queries = List.of(
                 "SELECT ANY_VALUE(t.s.nested).* EXCEPT(a), COUNT(*) AS n"

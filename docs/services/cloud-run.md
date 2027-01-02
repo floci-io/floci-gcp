@@ -125,6 +125,12 @@ it is disabled or destroyed. Failed reads prevent startup and leave the previous
 Cloud Run stores only references. **Docker daemon operators can inspect resolved environment variables**
 and the application can read or log them. Secret Manager's own store contains the payload.
 
+Use a unique name for each secret environment variable, including across literal and secret entries.
+In a container using secrets, all variable names must be free of `=` and NUL. Floci rejects collisions
+before reading a secret. Secret variable names must be at most 32,768 characters and cannot
+use the [reserved names](https://docs.cloud.google.com/run/docs/configuring/services/environment-variables)
+`PORT`, `K_SERVICE`, `K_REVISION` or `K_CONFIGURATION`, or start with `X_GOOGLE_`.
+
 Local limits apply. Specify a positive decimal version or `latest` explicitly. The REST reference does
 not specify an omission default and the emulator does not implement custom aliases. Values must be
 UTF-8 without NUL. Startup failures with secret references use a generic error to keep Docker diagnostics

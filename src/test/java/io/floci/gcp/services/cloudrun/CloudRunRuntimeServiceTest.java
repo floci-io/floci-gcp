@@ -109,7 +109,7 @@ class CloudRunRuntimeServiceTest {
             assertThrows(GcpException.class, () -> CloudRunRuntimeService.validateSupported(secretRevision("key", version)));
         }
         EnvVar unsupported = EnvVar.newBuilder().setName("TOKEN").setValueSource(EnvVarSource.getDefaultInstance()).build();
-        assertThrows(GcpException.class, () -> CloudRunSecretEnvironment.validate(unsupported));
+        assertThrows(GcpException.class, () -> CloudRunSecretEnvironment.validateVariables(List.of(unsupported)));
     }
 
     @Test

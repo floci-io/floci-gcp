@@ -527,13 +527,11 @@ public class CloudRunRuntimeService implements ContainerTeardown {
             throw GcpException.invalidArgument("Cloud Run execution supports at most one container port");
         }
         CloudRunResourceLimits.of(container);
-        for (EnvVar envVar : container.getEnvList()) {
-            if (envVar.hasValueSource()) {
-                if (!service) {
-                    throw GcpException.invalidArgument("Cloud Run execution does not support env valueSource");
-                }
-                CloudRunSecretEnvironment.validate(envVar);
+        if (container.getEnvList().stream().anyMatch(EnvVar::hasValueSource)) {
+            if (!service) {
+                throw GcpException.invalidArgument("Cloud Run execution does not support env valueSource");
             }
+            CloudRunSecretEnvironment.validateVariables(container.getEnvList());
         }
         for (VolumeMount volumeMount : container.getVolumeMountsList()) {
             if (volumeMount.getName().isBlank()) {

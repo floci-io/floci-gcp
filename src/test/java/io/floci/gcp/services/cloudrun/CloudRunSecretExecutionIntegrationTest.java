@@ -238,6 +238,32 @@ class CloudRunSecretExecutionIntegrationTest {
         validateAttachment(template, 403);
     }
 
+    @Test
+    void rejectsReservedOrAmbiguousSecretNamesBeforeDeployment() {
+        String fixture = createSecret(SECRETS, "names",
+                ProjectNumbers.of("run-secrets") + "-compute@developer.gserviceaccount.com");
+        Map<String, Object> reference = Map.of("secretKeyRef", Map.of("secret", "names", "version", "1"));
+        for (String name : List.of("PORT", "K_SERVICE", "K_REVISION", "K_CONFIGURATION", "X_GOOGLE_TEST",
+                "A".repeat(32769))) {
+            validateAttachment(templateWithEnv(List.of(Map.of("name", name, "valueSource", reference))), 400);
+        }
+        validateAttachment(templateWithEnv(List.of(Map.of("name", "A".repeat(32768), "valueSource", reference))), 200);
+        Map<String, Object> secret = Map.of("name", "TOKEN", "valueSource", reference);
+        Map<String, Object> literal = Map.of("name", "TOKEN", "value", "ordinary");
+        Map<String, Object> malformed = Map.of("name", "TOKEN=ordinary", "value", "x");
+        validateAttachment(templateWithEnv(List.of(malformed, secret)), 400);
+        validateAttachment(templateWithEnv(List.of(secret, malformed)), 400);
+        validateAttachment(templateWithEnv(List.of(secret, literal)), 400);
+        validateAttachment(templateWithEnv(List.of(literal, secret)), 400);
+        validateAttachment(templateWithEnv(List.of(secret, secret)), 400);
+        validateAttachment(templateWithEnv(List.of(literal, literal)), 200);
+        validateAttachment(worker("", "names", "1", fixture), 200);
+    }
+
+    private static Map<String, Object> templateWithEnv(List<Map<String, Object>> env) {
+        return Map.of("template", Map.of("containers", List.of(Map.of("image", "busybox:1.37.0", "env", env))));
+    }
+
     private void validateAttachment(Map<String, Object> template, int expectedStatus) {
         given().header("Authorization", defaultDeployer).contentType("application/json")
                 .queryParam("serviceId", "foreign").queryParam("validateOnly", true)

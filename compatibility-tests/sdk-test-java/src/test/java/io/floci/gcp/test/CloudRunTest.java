@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CloudRunTest {
@@ -85,9 +86,7 @@ class CloudRunTest {
 
     @Test
     void injectsSecretThroughServiceTemplate() throws Exception {
-        if (!EXECUTION_ENABLED) {
-            return;
-        }
+        assumeTrue(EXECUTION_ENABLED, "Set FLOCI_GCP_CLOUDRUN_EXECUTION_ENABLED=true to exercise secret injection");
         String id = TestFixtures.uniqueName("run-secret");
         try (SecretManagerServiceClient secrets = TestFixtures.secretManagerClient()) {
             Secret secret = secrets.createSecret(ProjectName.of(PROJECT_ID), id, Secret.newBuilder()

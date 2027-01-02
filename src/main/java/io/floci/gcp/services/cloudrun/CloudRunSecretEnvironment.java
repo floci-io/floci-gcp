@@ -18,11 +18,16 @@ import jakarta.inject.Inject;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
 class CloudRunSecretEnvironment {
 
+    private static final Set<String> PLATFORM_NAMES = Set.of("PORT", "K_SERVICE", "K_REVISION", "K_CONFIGURATION");
     private static final Pattern SECRET = Pattern.compile(
             "(projects/(?:[0-9]+|[a-z][a-z0-9.:-]*)/secrets/)?[a-zA-Z0-9_-]{1,255}");
     private final ProjectRegistry projects;
@@ -39,8 +44,28 @@ class CloudRunSecretEnvironment {
         this.authorization = authorization;
     }
 
+    static void validateVariables(List<EnvVar> variables) {
+        Map<String, EnvVar> seen = new HashMap<>();
+        for (EnvVar variable : variables) {
+            String name = variable.getName();
+            // Docker splits NAME=value at the first '=' even for literal neighbors of a secret.
+            if (name.contains("=") || name.indexOf(0) >= 0) {
+                throw GcpException.invalidArgument("Invalid Cloud Run environment variable name");
+            }
+            EnvVar previous = seen.put(name, variable);
+            if (previous != null && (previous.hasValueSource() || variable.hasValueSource())) {
+                throw GcpException.invalidArgument("Cloud Run secret environment variable names must be unique");
+            }
+            if (variable.hasValueSource()) {
+                validate(variable);
+            }
+        }
+    }
+
     static void validate(EnvVar env) {
-        if (env.getName().isBlank() || env.getName().contains("=") || env.getName().indexOf(0) >= 0) {
+        String name = env.getName();
+        if (name.isBlank() || name.codePointCount(0, name.length()) > 32768
+                || name.startsWith("X_GOOGLE_") || PLATFORM_NAMES.contains(name)) {
             throw GcpException.invalidArgument("Invalid Cloud Run secret environment variable name");
         }
         if (!env.getValueSource().hasSecretKeyRef()) {

@@ -39,7 +39,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "iam.serviceAccountKeys.get", "iam.serviceAccountKeys.list",
             "iam.serviceAccounts.get", "iam.serviceAccounts.list");
     private static final Set<String> SERVICE_ACCOUNT_USER = Set.of(
-            "iam.serviceAccounts.get", "iam.serviceAccounts.list");
+            "iam.serviceAccounts.actAs", "iam.serviceAccounts.get", "iam.serviceAccounts.list");
     private static final Set<String> SERVICE_ACCOUNT_TOKEN_CREATOR = Set.of(
             "iam.serviceAccounts.getAccessToken", "iam.serviceAccounts.getOpenIdToken",
             "iam.serviceAccounts.signBlob", "iam.serviceAccounts.signJwt",
@@ -451,7 +451,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 withAliases(WORKLOAD_IDENTITY_VIEWER).stream())
                 .collect(Collectors.toUnmodifiableSet());
         Set<String> editor = Stream.concat(viewer.stream(), Stream.concat(
-                Stream.of("iam.serviceAccounts.create", "iam.serviceAccounts.update", "iam.serviceAccounts.delete",
+                Stream.of("iam.serviceAccounts.actAs", "iam.serviceAccounts.create", "iam.serviceAccounts.update",
+                        "iam.serviceAccounts.delete",
                         "iam.serviceAccounts.disable", "iam.serviceAccounts.enable",
                         "iam.serviceAccountKeys.create", "iam.serviceAccountKeys.delete"),
                 withAliases(WORKLOAD_IDENTITY_ADMIN).stream()

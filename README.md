@@ -702,6 +702,8 @@ Resource Manager, Cloud Run, Secret Manager,
 Pub/Sub, Cloud Scheduler, Cloud Logging sinks, Firebase Auth, and IAM bypass anonymous/external
 credentials, including the `Bearer owner` that Firebase Admin SDKs send;
 GCS evaluates them as anonymous so `allUsers` bindings work.
+In enforce mode, [Cloud Run](docs/services/cloud-run.md) deployments with Docker-backed secret
+environment variables require an authenticated deployer with `iam.serviceAccounts.actAs`.
 Cloud Run jobs, worker pools, instances,
 invocation and operations, GCS ACLs, GCS gRPC, and all other services remain
 unenforced. Read the

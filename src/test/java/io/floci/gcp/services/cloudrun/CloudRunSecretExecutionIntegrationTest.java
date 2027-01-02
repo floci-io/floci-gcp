@@ -12,6 +12,7 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -49,6 +50,22 @@ class CloudRunSecretExecutionIntegrationTest {
         CloudRunExecutionRestIntegrationTest.requireDocker();
     }
 
+    private String deployer;
+    private String observer;
+    private String defaultDeployer;
+
+    @BeforeEach
+    void configureDeploymentPermissions() {
+        deployer = token("deployer");
+        observer = token("observer");
+        defaultDeployer = token("default-user");
+        policy("/v1/projects/run-secrets", List.of(binding("roles/run.admin", "deployer" + DOMAIN),
+                binding("roles/run.viewer", "observer" + DOMAIN),
+                binding("roles/run.admin", "default-user" + DOMAIN),
+                binding("roles/iam.serviceAccountUser", "default-user" + DOMAIN),
+                binding("roles/secretmanager.admin", "deployer" + DOMAIN)));
+    }
+
     @AfterEach
     void cleanUpService() {
         for (String id : List.of("worker", "first", "second", "denied")) {
@@ -64,7 +81,10 @@ class CloudRunSecretExecutionIntegrationTest {
                 {"serviceAccount":"%s","containers":[{"image":"busybox:1.37.0","env":[{"name":"TOKEN",
                   "valueSource":{"secretKeyRef":{"secret":"revoked","version":"1"}}}]}]}
                 """.formatted(account), Revision.newBuilder()).build();
-        runtime.checkSecretAccess("run-secrets", revision, revision.getContainers(0).getEnv(0));
+        grantAttachment("revoked");
+        given().header("Authorization", deployer).contentType("application/json")
+                .queryParam("validateOnly", true).queryParam("serviceId", "revoked")
+                .body(worker(account, "revoked", "1", "unused")).post(SERVICES).then().statusCode(200);
         policy(SECRETS + "/revoked", List.of());
         GcpException failure = assertThrows(GcpException.class, () -> runtime.buildSpec("run-secrets", "us-central1",
                 Service.getDefaultInstance(), revision, revision.getContainers(0), 8080, "unused"));
@@ -76,7 +96,11 @@ class CloudRunSecretExecutionIntegrationTest {
         String account = ProjectNumbers.of("run-secrets") + "-compute@developer.gserviceaccount.com";
         String first = createSecret(SECRETS, "token", account);
         String second = UUID.randomUUID().toString();
-        Response created = given().contentType("application/json").queryParam("serviceId", "worker")
+        given().header("Authorization", deployer).contentType("application/json")
+                .queryParam("serviceId", "worker").body(worker("", "token", "latest", first))
+                .post(SERVICES).then().statusCode(403);
+        Response created = given().header("Authorization", defaultDeployer)
+                .contentType("application/json").queryParam("serviceId", "worker")
                 .body(worker("", "token", "latest", first)).post(SERVICES);
         String revision = ready(created, first);
         assertWorker("worker");
@@ -102,7 +126,7 @@ class CloudRunSecretExecutionIntegrationTest {
         given().get(SERVICES + "/worker").then().body("latestReadyRevision", equalTo(latest));
     }
 
-    private static void assertFailedReplacement(String secret, String version, String fixture) {
+    private void assertFailedReplacement(String secret, String version, String fixture) {
         Response operation = replaceWorker(secret, version, fixture);
         assertEquals(200, operation.statusCode());
         Response result = waitOperation(operation.path("name"));
@@ -111,8 +135,9 @@ class CloudRunSecretExecutionIntegrationTest {
         assertWorker("worker");
     }
 
-    private static Response replaceWorker(String secret, String version, String fixture) {
-        return given().contentType("application/json").queryParam("updateMask", "template")
+    private Response replaceWorker(String secret, String version, String fixture) {
+        return given().header("Authorization", defaultDeployer).contentType("application/json")
+                .queryParam("updateMask", "template")
                 .body(worker("", secret, version, fixture)).patch(SERVICES + "/worker");
     }
 
@@ -131,11 +156,8 @@ class CloudRunSecretExecutionIntegrationTest {
 
     @Test
     void checksRuntimeIdentityBeforePublishing() {
-        String deployer = token("deployer");
-        String reader = token("observer");
-        policy("/v1/projects/run-secrets", List.of(binding("roles/run.admin", "deployer" + DOMAIN),
-                binding("roles/run.viewer", "observer" + DOMAIN),
-                binding("roles/secretmanager.admin", "deployer" + DOMAIN)));
+        grantAttachment("first");
+        grantAttachment("second");
         String first = createSecret(SECRETS, "alpha", "first" + DOMAIN);
         String second = createSecret("/v1/projects/run-vault/secrets", "beta", "second" + DOMAIN);
         String cross = "projects/" + ProjectNumbers.of("run-vault") + "/secrets/beta";
@@ -152,8 +174,8 @@ class CloudRunSecretExecutionIntegrationTest {
             Response denied = given().header("Authorization", deployer).contentType("application/json")
                     .queryParam("updateMask", "template").body(sibling).patch(service);
             assertEquals(403, denied.statusCode());
-            Response read = given().header("Authorization", reader).get(service);
-            Response stored = given().header("Authorization", reader).get("/v2/" + revision);
+            Response read = given().header("Authorization", observer).get(service);
+            Response stored = given().header("Authorization", observer).get("/v2/" + revision);
             for (Response response : List.of(read, stored)) {
                 assertFalse(response.asString().contains(first));
                 assertFalse(response.asString().contains(second));
@@ -168,12 +190,76 @@ class CloudRunSecretExecutionIntegrationTest {
                 .queryParam("serviceId", "denied").body(worker("second" + DOMAIN, "alpha", "1", first))
                 .post(SERVICES);
         assertEquals(403, denied.statusCode());
-        given().header("Authorization", reader).get(SERVICES + "/denied").then().statusCode(404);
+        given().header("Authorization", observer).get(SERVICES + "/denied").then().statusCode(404);
+    }
+
+    @Test
+    void deploymentNeedsPermissionToAttachTheAccountEvenWhenItCanReadTheSecret() {
+        String account = "restricted" + DOMAIN;
+        createAccount("restricted");
+        String fixture = createSecret(SECRETS, "restricted", account);
+        Map<String, Object> template = worker(account, "restricted", "1", fixture);
+        for (String caller : List.of(deployer, "Bearer external")) {
+            Response denied = given().header("Authorization", caller).contentType("application/json")
+                    .queryParam("serviceId", "denied").body(template).post(SERVICES);
+            assertEquals(403, denied.statusCode());
+        }
+        given().contentType("application/json").queryParam("serviceId", "denied").body(template)
+                .post(SERVICES).then().statusCode(403);
+        given().header("Authorization", observer).get(SERVICES + "/denied").then().statusCode(404);
+
+        String path = "/v1/projects/run-secrets/serviceAccounts/" + account;
+        policy(path, List.of(binding("roles/iam.serviceAccountUser", "deployer" + DOMAIN)));
+        Response created = given().header("Authorization", deployer).contentType("application/json")
+                .queryParam("serviceId", "worker").body(template).post(SERVICES);
+        String revision = ready(created, fixture);
+        policy(path, List.of());
+        given().header("Authorization", deployer).contentType("application/json").queryParam("updateMask", "template")
+                .body(template).patch(SERVICES + "/worker").then().statusCode(403);
+        given().header("Authorization", observer).get(SERVICES + "/worker").then()
+                .statusCode(200).body("latestCreatedRevision", equalTo(revision));
+        assertWorker("worker");
+    }
+
+    @Test
+    void checksAttachmentInTheRuntimeAccountsProject() {
+        String account = "foreign@run-foreign.iam.gserviceaccount.com";
+        String parent = "/v1/projects/run-foreign/serviceAccounts";
+        String fixture = createSecret(SECRETS, "foreign", account);
+        Map<String, Object> template = worker(account, "foreign", "1", fixture);
+        validateAttachment(template, 403);
+        given().contentType("application/json").body(Map.of("accountId", "foreign"))
+                .post(parent).then().statusCode(200);
+        validateAttachment(template, 403);
+        policy(parent + "/" + account, List.of(binding("roles/iam.serviceAccountUser", "default-user" + DOMAIN)));
+        validateAttachment(template, 200);
+        given().urlEncodingEnabled(false).contentType("application/json").body(Map.of())
+                .post(parent + "/" + account + ":disable").then().statusCode(200);
+        validateAttachment(template, 403);
+    }
+
+    private void validateAttachment(Map<String, Object> template, int expectedStatus) {
+        given().header("Authorization", defaultDeployer).contentType("application/json")
+                .queryParam("serviceId", "foreign").queryParam("validateOnly", true)
+                .body(template).post(SERVICES).then().statusCode(expectedStatus);
+    }
+
+    private static void grantAttachment(String id) {
+        createAccount(id);
+        policy("/v1/projects/run-secrets/serviceAccounts/" + id + DOMAIN,
+                List.of(binding("roles/iam.serviceAccountUser", "deployer" + DOMAIN)));
+    }
+
+    private static void createAccount(String id) {
+        Response created = given().contentType("application/json").body(Map.of("accountId", id))
+                .post("/v1/projects/run-secrets/serviceAccounts");
+        if (created.statusCode() != 409) {
+            assertEquals(200, created.statusCode());
+        }
     }
 
     private static String token(String id) {
-        given().contentType("application/json").body(Map.of("accountId", id))
-                .post("/v1/projects/run-secrets/serviceAccounts").then().statusCode(200);
+        createAccount(id);
         String token = given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("scope", List.of("https://www.googleapis.com/auth/cloud-platform")))
                 .post("/v1/projects/-/serviceAccounts/" + id + DOMAIN + ":generateAccessToken")

@@ -111,6 +111,18 @@ public class IamAuthorizationService {
         authorize(authorization, adapter, List.of(check));
     }
 
+    /** Attaching an identity delegates its permissions. The usual external caller bypass cannot authorize it. */
+    public void requireActAs(IamResource account) {
+        if (!enabled()) {
+            return;
+        }
+        IamPrincipalResolver.Resolution caller = principals.resolve(currentAuthorization());
+        if (caller.downscoped() || !caller.principal().isAuthenticated()
+                || !allowed(caller.principal(), "iam.serviceAccounts.actAs", account)) {
+            throw GcpException.permissionDenied("Permission iam.serviceAccounts.actAs denied on " + account.name());
+        }
+    }
+
     /** For trusted in-process service agents, never identities supplied by an HTTP or gRPC caller. */
     public void authorizeServicePrincipal(IamPrincipal principal, IamPermissionCheck check) {
         if (!principal.isAuthenticated() || !principal.member().startsWith("serviceAccount:")) {

@@ -7,6 +7,10 @@ import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.iam.IamPrincipal;
+import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.model.StoredServiceAccount;
 import io.floci.gcp.services.secretmanager.SecretManagerService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,11 +27,16 @@ class CloudRunSecretEnvironment {
             "(projects/(?:[0-9]+|[a-z][a-z0-9.:-]*)/secrets/)?[a-zA-Z0-9_-]{1,255}");
     private final ProjectRegistry projects;
     private final SecretManagerService secrets;
+    private final IamService accounts;
+    private final IamAuthorizationService authorization;
 
     @Inject
-    CloudRunSecretEnvironment(ProjectRegistry projects, SecretManagerService secrets) {
+    CloudRunSecretEnvironment(ProjectRegistry projects, SecretManagerService secrets,
+                              IamService accounts, IamAuthorizationService authorization) {
         this.projects = projects;
         this.secrets = secrets;
+        this.accounts = accounts;
+        this.authorization = authorization;
     }
 
     static void validate(EnvVar env) {
@@ -47,11 +56,13 @@ class CloudRunSecretEnvironment {
     }
 
     void checkAccess(String project, Revision revision, EnvVar env) {
-        secrets.checkVersionAccess(versionName(project, env), identity(project, revision));
+        RuntimeAccount account = runtimeAccount(project, revision);
+        authorization.requireActAs(account.resource());
+        secrets.checkVersionAccess(versionName(project, env), account.principal());
     }
 
     String resolve(String project, Revision revision, EnvVar env) {
-        byte[] bytes = secrets.accessSecretPayload(versionName(project, env), identity(project, revision));
+        byte[] bytes = secrets.accessSecretPayload(versionName(project, env), runtimeAccount(project, revision).principal());
         try {
             String value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             if (value.indexOf(0) < 0) {
@@ -72,15 +83,34 @@ class CloudRunSecretEnvironment {
         return projects.canonicalResourceName(secret) + "/versions/" + selector.getVersion();
     }
 
-    private static IamPrincipal identity(String project, Revision revision) {
+    private RuntimeAccount runtimeAccount(String project, Revision revision) {
+        String number = ProjectRegistry.isNumber(project) ? project : ProjectNumbers.of(project);
+        String defaultEmail = number + "-compute@developer.gserviceaccount.com";
         String email = revision.getServiceAccount();
-        if (email.isEmpty()) {
-            String number = ProjectRegistry.isNumber(project) ? project : ProjectNumbers.of(project);
-            email = number + "-compute@developer.gserviceaccount.com";
+        if (email.isEmpty() || email.equals(defaultEmail)) {
+            // The emulator does not provision the implicit Compute Engine account in IAM.
+            return new RuntimeAccount(project, defaultEmail);
         }
         if (email.isBlank()) {
             throw GcpException.invalidArgument("Invalid Cloud Run service account");
         }
-        return IamPrincipal.serviceAccount(email);
+        if (!authorization.enabled()) {
+            return new RuntimeAccount(project, email);
+        }
+        StoredServiceAccount account = accounts.findServiceAccount(email)
+                .filter(stored -> email.equals(stored.getEmail()) && !stored.isDisabled())
+                .orElseThrow(() -> GcpException.permissionDenied("Cloud Run service account is unavailable"));
+        return new RuntimeAccount(account.getProjectId(), account.getEmail());
+    }
+
+    private record RuntimeAccount(String project, String email) {
+        IamResource resource() {
+            String name = "projects/" + project + "/serviceAccounts/" + email;
+            return IamResource.projectChild("iam.googleapis.com", "ServiceAccount", name, name);
+        }
+
+        IamPrincipal principal() {
+            return IamPrincipal.serviceAccount(email);
+        }
     }
 }

@@ -37,7 +37,7 @@ With `floci-gcp.services.iam.authorization-mode=enforce`, Cloud Run v2 service a
 
 The supported roles are `roles/run.viewer` for service and revision reads, `roles/run.developer` for service and revision management without policy writes, and `roles/run.admin` for those operations plus service policy writes. The corresponding Cloud Run permissions from basic `roles/viewer`, `roles/editor`, and `roles/owner` are also supported. Conditions use the emulator's restricted CEL profile, including `resource.name`, `resource.type`, `resource.service`, and `request.time`; see [IAM enforcement](../iam-enforcement.md). For create, `resource.name` is the location parent (`projects/{project}/locations/{location}`), because the service does not yet exist. Grant create on the parent, then scope existing-resource operations by service name.
 
-This enforcement does not cover Cloud Run jobs, worker pools, instances, invocation, operations, or gRPC service management. Service policy methods are also available through the shared IAM gRPC API. The emulator does not additionally check `run.operations.get`, `iam.serviceAccounts.actAs`, or Artifact Registry download permission during deployment, although [Cloud Run's deployment guide](https://docs.cloud.google.com/run/docs/reference/iam/roles) lists them for real GCP. External or anonymous credentials retain the emulator's permissive behavior.
+This enforcement does not cover Cloud Run jobs, worker pools, instances, invocation, operations, or gRPC service management. Service policy methods are also available through the shared IAM gRPC API. The emulator does not additionally check `run.operations.get` or Artifact Registry download permission during deployment, although [Cloud Run's deployment guide](https://docs.cloud.google.com/run/docs/reference/iam/roles) lists them for real GCP. Only Docker-backed service deployments with secret environment variables require `iam.serviceAccounts.actAs` and reject anonymous or external callers in enforce mode.
 
 As on GCP, list services rejects the `-` location wildcard with `INVALID_ARGUMENT`. List revisions accepts `-` as the service (`.../services/-/revisions`) to list revisions across all services in the location.
 
@@ -109,8 +109,14 @@ With IAM enforcement enabled, grant `roles/secretmanager.secretAccessor` on that
 project to the [runtime service account](https://docs.cloud.google.com/run/docs/securing/service-identity).
 If omitted, the account is `PROJECT_NUMBER-compute@developer.gserviceaccount.com` in the service project.
 The emulator checks `secretmanager.versions.access` before storing a deployment and again at startup,
-independently of the deployer's permissions. The existing lack of an `iam.serviceAccounts.actAs` check
-means deployers can select a privileged identity. Use only trusted local clients and synthetic data.
+independently of the deployer's permissions.
+
+In enforce mode, use a Floci-issued deployer credential. For creation, template updates and
+validation, grant the deployer `roles/iam.serviceAccountUser` on the runtime account or its owning
+project. Floci checks `iam.serviceAccounts.actAs` before checking the account's secret access.
+A named account must exist in IAM and be enabled. For the implicit Compute Engine account,
+grant the role on the service project because Floci does not create an IAM record for it.
+Use only trusted local clients and synthetic data.
 
 As in [Cloud Run](https://docs.cloud.google.com/run/docs/configuring/services/secrets), each new instance
 resolves its environment at startup. Rotation leaves running containers unchanged. Use `updateMask=template`
@@ -126,7 +132,7 @@ out of operations and logs. Mock mode retains references without checking access
 Secret volumes, jobs, worker pools and standalone instances do not support secret injection.
 
 Run the Docker check from the repository root with Java 25 and a running Docker daemon.
-Confirm that all three tests run, since Docker checks skip when the daemon is unavailable.
+Confirm that no tests are skipped, since Docker checks skip when the daemon is unavailable.
 
 ```bash
 (

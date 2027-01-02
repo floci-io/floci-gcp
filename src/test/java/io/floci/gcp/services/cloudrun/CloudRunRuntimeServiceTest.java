@@ -28,6 +28,8 @@ import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeVolumeMount;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.gcs.GcsServiceFixtures;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
+import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import io.floci.gcp.services.secretmanager.SecretManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,7 +86,8 @@ class CloudRunRuntimeServiceTest {
         ProjectRegistry projects = mock(ProjectRegistry.class);
         when(projects.canonicalResourceName(anyString())).thenReturn("projects/p1/secrets/token");
         SecretManagerService secrets = mock(SecretManagerService.class);
-        CloudRunSecretEnvironment environment = new CloudRunSecretEnvironment(projects, secrets);
+        CloudRunSecretEnvironment environment = new CloudRunSecretEnvironment(projects, secrets,
+                mock(IamService.class), mock(IamAuthorizationService.class));
         Revision revision = secretRevision("token", "1");
         for (byte[] bytes : List.of(new byte[]{0}, new byte[]{(byte) 0xff})) {
             when(secrets.accessSecretPayload(anyString(), any())).thenReturn(bytes);

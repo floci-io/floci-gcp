@@ -212,7 +212,7 @@ floci-gcp emulates GCP services across storage, messaging, identity, and managed
 | Messaging and events | Pub/Sub, Managed Kafka, Eventarc |
 | Security and identity | Secret Manager, Cloud KMS, IAM, IAM Service Account Credentials, Security Token Service (STS), Firebase Auth (Identity Platform) |
 | Container orchestration | GKE (Kubernetes Engine) |
-| Virtual machine control plane | Compute Engine, VPC networking, private services access, global external application load-balancer configuration |
+| Virtual machine control plane | Compute Engine, VPC networking, private services access, global external HTTP and HTTPS load-balancer configuration |
 | Serverless control planes | Cloud Run, Cloud Functions |
 | Task scheduling | Cloud Tasks, Cloud Scheduler |
 | Databases | Cloud SQL for PostgreSQL and MySQL, Cloud Bigtable |

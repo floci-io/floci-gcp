@@ -263,16 +263,35 @@ or older images, licenses or guest OS features.
 ## Global external application load balancer
 
 Zonal GCE_VM_IP_PORT endpoint groups support endpoint attach/detach/list. Global
-HTTP health checks, EXTERNAL_MANAGED backend services, URL maps, HTTP target proxies
-and TCP forwarding rules support configuration and ordered cleanup. Backend and
-URL-map updates require current fingerprints. Path matchers, host rules, pathRules
-and session-affinity configuration are validated; actual request routing, health
-checks, TLS certificates, regional load balancing and advanced routeRules are not
-implemented. Endpoint membership is stored separately from the public NEG resource.
+HTTP health checks, EXTERNAL_MANAGED backend services, URL maps, HTTP and HTTPS target
+proxies, SSL certificates, SSL policies and TCP forwarding rules support configuration and
+ordered cleanup. Backend, URL map and target proxy updates require current fingerprints.
+Path matchers, host rules, pathRules and session-affinity configuration are validated;
+actual request routing, TLS termination, health checks, regional load balancing and
+advanced routeRules are not implemented. Endpoint membership is stored separately from
+the public NEG resource.
+
+A URL map, a path matcher and a path rule can send requests to a redirect
+(`defaultUrlRedirect`, `urlRedirect`) instead of a backend service, which is how an HTTP
+load balancer forwards to HTTPS.
+
+### HTTPS
+
+| Resource | Behavior |
+|---|---|
+| Self-managed `sslCertificates` | The certificate and its private key are parsed and must match. RSA keys of 2048, 3072 and 4096 bits and ECDSA keys on P-256 and P-384 are accepted. `subjectAlternativeNames` and `expireTime` come from the certificate. The private key is not stored and never returned |
+| Google-managed `sslCertificates` | Domains are checked. `managed.status` stays `PROVISIONING`, as it does on Compute Engine until the domain's DNS records point at the load balancer |
+| `sslPolicies` | The profiles `COMPATIBLE`, `MODERN`, `RESTRICTED`, `FIPS_202205` and `CUSTOM` with their `enabledFeatures`, patch and `listAvailableFeatures` |
+| `targetHttpsProxies` | Patch, `setSslCertificates`, `setUrlMap`, `setSslPolicy` and `setQuicOverride` |
+| `forwardingRules` | `IPProtocol` defaults to `TCP`. A rule takes exactly one port. `setTarget` keeps the kind of the proxy |
+
+Not implemented: Certificate Manager, so a `certificateMap` fails the operation with
+`EXTERNAL_RESOURCE_NOT_FOUND`; `serverTlsPolicy` and `authorizationPolicy` (501); the limit
+of 100 domains on a managed certificate; regional certificates, policies and proxies.
 
 ### Address ownership and release
 
-Global external HTTP forwarding rules can share a PREMIUM IPv4 address when
+Global external forwarding rules can share a PREMIUM IPv4 address when
 their TCP ports do not overlap. Ownership uses complete resource links, and
 deleting one rule preserves every other owner. A forwarding rule's IP address
 is immutable; changing it requires replacing the rule.

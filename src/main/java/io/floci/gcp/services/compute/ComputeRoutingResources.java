@@ -10,12 +10,17 @@ import static io.floci.gcp.services.compute.ComputeService.*;
 
 @ApplicationScoped
 public class ComputeRoutingResources implements ComputeResourceHandler {
+    private static final Set<String> FINGERPRINTED = Set.of("backendServices", "urlMaps", "targetHttpProxies",
+            "forwardingRules");
+    private static final Set<String> PROTOCOLS = Set.of("AH", "ESP", "ICMP", "L3_DEFAULT", "SCTP", "TCP", "UDP");
+    private static final Set<String> REDIRECT_CODES = Set.of("MOVED_PERMANENTLY_DEFAULT", "FOUND", "SEE_OTHER",
+            "TEMPORARY_REDIRECT", "PERMANENT_REDIRECT");
     public boolean handles(String kind) {
         return Set.of("networkEndpointGroups", "healthChecks", "backendServices", "urlMaps", "targetHttpProxies", "forwardingRules").contains(kind);
     }
     public void create(ComputeService.Context c, ObjectNode r) {
         validate(c, r, true);
-        if (Set.of("backendServices", "urlMaps", "forwardingRules").contains(c.collection())) { r.put("fingerprint", fingerprint()); }
+        if (FINGERPRINTED.contains(c.collection())) { r.put("fingerprint", fingerprint()); }
         if (c.collection().equals("networkEndpointGroups")) { r.put("size", 0); c.state.endpoints.put(c.key(), new ArrayList<>()); }
     }
     private void validate(ComputeService.Context c, ObjectNode r, boolean creating) {
@@ -61,14 +66,26 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
                 if (!Set.of("NONE", "CLIENT_IP", "GENERATED_COOKIE", "HTTP_COOKIE").contains(JsonNodes.text(r.path("sessionAffinity"), "NONE"))) { throw GcpException.unimplemented("Unsupported sessionAffinity"); }
             }
             case "urlMaps" -> {
-                c.reference(r, "defaultService", "backendServices");
+                defaults(c, r, "resource.", "url map", ".");
                 Set<String> matchers = new HashSet<>();
+                int index = 0;
                 for (ObjectNode matcher : objectArray(r, "pathMatchers")) {
+                    String field = "resource.pathMatchers[" + index++ + "].";
                     name(required(matcher, "name"));
                     if (!matchers.add(JsonNodes.text(matcher.path("name")))) { throw GcpException.invalidArgument("Duplicate path matcher"); }
-                    c.reference(matcher, "defaultService", "backendServices");
+                    defaults(c, matcher, field, "path matcher", " for path matcher");
+                    int number = 0;
                     for (ObjectNode rule : objectArray(matcher, "pathRules")) {
-                        c.reference(rule, "service", "backendServices");
+                        String ruleField = field + "pathRules[" + number++ + "].";
+                        if (!redirect(rule, "urlRedirect", "service", ruleField + "urlRedirect",
+                                "A redirect can only be specified for a path rule if it neither specifies a backend "
+                                        + "service nor a route action")) {
+                            if (!rule.hasNonNull("service")) {
+                                throw ComputeFieldErrors.invalid(ruleField + "service", "",
+                                        "No default backend service specified for path rule in path matcher");
+                            }
+                            c.reference(rule, "service", "backendServices");
+                        }
                         if (rule.path("paths").isEmpty()) { throw GcpException.invalidArgument("Path rules require paths"); }
                         for (JsonNode path : rule.path("paths")) {
                             if (!JsonNodes.text(path).startsWith("/") || JsonNodes.text(path).contains("?")) { throw GcpException.invalidArgument("Invalid path rule"); }
@@ -80,11 +97,15 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
                     if (!matchers.contains(JsonNodes.text(host.path("pathMatcher")))) { throw GcpException.invalidArgument("Host rule references a missing path matcher"); }
                 }
             }
-            case "targetHttpProxies" -> c.reference(r, "urlMap", "urlMaps");
+            case "targetHttpProxies" -> proxyUrlMap(c, r, "resource.urlMap", "resource.urlMap",
+                    "target http proxy creation.");
             case "forwardingRules" -> {
+                ComputeFieldErrors.choice(r, "IPProtocol", PROTOCOLS);
+                if (!r.hasNonNull("IPProtocol")) { r.put("IPProtocol", "TCP"); }
                 if (!JsonNodes.text(r.path("loadBalancingScheme")).equals("EXTERNAL_MANAGED") || !JsonNodes.text(r.path("IPProtocol")).equals("TCP")) { throw GcpException.unimplemented("Only EXTERNAL_MANAGED TCP forwarding rules are supported"); }
-                c.reference(r, "target", "targetHttpProxies");
-                int[] ports = portRange(r);
+                target(c, r, "resource.target");
+                int[] ports = onePort(r);
+                r.put("portRange", ports[0] + "-" + ports[1]);
                 if (!JsonNodes.text(r.path("networkTier"), "PREMIUM").equals("PREMIUM")) {
                     throw GcpException.invalidArgument("Global external forwarding rules require PREMIUM network tier");
                 }
@@ -117,6 +138,9 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
     }
     public void update(ComputeService.Context c, ObjectNode r, ObjectNode body, String verb) {
         if (c.collection().equals("networkEndpointGroups")) { ComputeResourceHandler.super.update(c, r, body, verb); return; }
+        if (c.collection().equals("targetHttpProxies") && !body.hasNonNull("fingerprint")) {
+            throw ComputeFieldErrors.missing("resource.fingerprint");
+        }
         if (r.has("fingerprint")) { checkFingerprint(r, body, "fingerprint"); }
         if (c.collection().equals("forwardingRules") && body.has("IPAddress")) {
             String requested = required(body, "IPAddress"), current = JsonNodes.text(r.path("IPAddress"));
@@ -125,18 +149,36 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
             body = body.deepCopy();
             body.put("IPAddress", current);
         }
+        if (c.collection().equals("urlMaps") && verb.equals("PUT")) {
+            r.remove(List.of("defaultService", "defaultUrlRedirect", "defaultRouteAction", "hostRules", "pathMatchers",
+                    "tests", "headerAction"));
+        }
         for (var e : body.properties()) {
             if (!Set.of("id", "kind", "selfLink", "creationTimestamp", "name").contains(e.getKey())) { r.set(e.getKey(), e.getValue()); }
         }
+        if (c.collection().equals("urlMaps")) { ComputeFieldErrors.dropEmpty(r); }
         validate(c, r, false);
         if (r.has("fingerprint")) { r.put("fingerprint", fingerprint()); }
     }
     public void action(ComputeService.Context c, ObjectNode r, String action, ObjectNode body, Map<String,String> query) {
         if (c.collection().equals("targetHttpProxies") && action.equals("setUrlMap")) {
-            c.reference(body, "urlMap", "urlMaps"); r.set("urlMap", body.get("urlMap")); return;
+            proxyUrlMap(c, body, "urlMap.urlMap", "resource", "setting urlmap in target http proxy.");
+            if (!body.get("urlMap").equals(r.path("urlMap"))) {
+                r.set("urlMap", body.get("urlMap"));
+                r.put("fingerprint", fingerprint());
+            }
+            return;
         }
         if (c.collection().equals("forwardingRules") && action.equals("setTarget")) {
-            c.reference(body, "target", "targetHttpProxies"); r.set("target", body.get("target")); return;
+            String request = ComputeFieldErrors.render(body);
+            target(c, body, "target");
+            if (!collection(body).equals(collection(r))) {
+                throw ComputeFieldErrors.invalid("resource", request,
+                        "New target should be of same type as old target.");
+            }
+            r.set("target", body.get("target"));
+            onePort(r);
+            return;
         }
         if (!c.collection().equals("networkEndpointGroups") || !Set.of("attachNetworkEndpoints", "detachNetworkEndpoints").contains(action)) {
             ComputeResourceHandler.super.action(c, r, action, body, query); return;
@@ -158,6 +200,64 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
             } else if (!endpoints.remove(endpoint)) { throw GcpException.notFound("Network endpoint not found"); }
         }
         r.put("size", endpoints.size());
+    }
+    @Override
+    public String updateOperationType(ComputeService.Context c, ObjectNode body, String verb) {
+        return switch (c.collection()) {
+            case "targetHttpProxies" -> "compute.targetHttpProxies.patch";
+            case "urlMaps" -> verb.equals("PATCH") ? "patch" : "update";
+            default -> "update";
+        };
+    }
+    @Override
+    public String actionOperationType(ComputeService.Context c, String action) {
+        return switch (action) {
+            case "setTarget" -> "SetTarget";
+            case "setUrlMap" -> "SetUrlMap";
+            default -> action;
+        };
+    }
+    /** A URL map and each of its path matchers sends what no rule matches to a service or to a redirect. */
+    private static void defaults(ComputeService.Context c, ObjectNode r, String field, String owner, String absent) {
+        if (redirect(r, "defaultUrlRedirect", "defaultService", field + "defaultUrlRedirect",
+                "A default redirect can only be specified for a " + owner + " if it neither specifies a default "
+                        + "service nor a default route action")) { return; }
+        if (!r.hasNonNull("defaultService")) {
+            throw ComputeFieldErrors.invalid(field + "defaultService", "",
+                    "No default backend service specified" + absent);
+        }
+        c.reference(r, "defaultService", "backendServices");
+    }
+    private static boolean redirect(ObjectNode parent, String name, String service, String field, String conflict) {
+        if (!parent.hasNonNull(name)) { return false; }
+        ObjectNode redirect = objectField(parent, name);
+        String request = ComputeFieldErrors.render(redirect);
+        ComputeFieldErrors.choice(redirect, "redirectResponseCode", REDIRECT_CODES);
+        if (redirect.isEmpty()) { throw ComputeFieldErrors.invalid(field, "", "No fields set for UrlRedirect"); }
+        if (parent.hasNonNull(service)) {
+            throw ComputeFieldErrors.invalid(field, request, conflict);
+        }
+        if (redirect.hasNonNull("pathRedirect") && redirect.hasNonNull("prefixRedirect")) {
+            throw ComputeFieldErrors.invalid(field, request, "Only one of pathRedirect or prefixRedirect must be set");
+        }
+        return true;
+    }
+    private static void proxyUrlMap(ComputeService.Context c, ObjectNode body, String field, String absentField,
+                                    String purpose) {
+        if (!body.hasNonNull("urlMap")) {
+            throw ComputeFieldErrors.invalid(absentField, "", "A Url Map must be specified for " + purpose);
+        }
+        body.put("urlMap", ComputeFieldErrors.linked(c, JsonNodes.text(body.path("urlMap")), field, "urlMaps",
+                "The URL is malformed."));
+    }
+    private static void target(ComputeService.Context c, ObjectNode body, String field) {
+        String collection = collection(body).equals("targetHttpsProxies") ? "targetHttpsProxies" : "targetHttpProxies";
+        body.put("target", ComputeFieldErrors.linked(c, required(body, "target"), field, collection,
+                "The URL is malformed."));
+    }
+    private static String collection(ObjectNode rule) {
+        String[] parts = JsonNodes.text(rule.path("target")).split("/");
+        return parts.length < 2 ? "" : parts[parts.length - 2];
     }
     public void delete(ComputeService.Context c, ObjectNode r) {
         if (c.collection().equals("networkEndpointGroups")) { c.state.endpoints.remove(c.key()); }
@@ -181,12 +281,25 @@ public class ComputeRoutingResources implements ComputeResourceHandler {
         }
         return address;
     }
+    /** A target proxy takes one port. A rule saved before this was checked keeps its range until it changes. */
+    private static int[] onePort(ObjectNode r) {
+        if (!r.hasNonNull("portRange")) { throw unfitPorts(r, " with no port specified"); }
+        int[] ports = portRange(r);
+        if (ports[0] != ports[1]) { throw unfitPorts(r, " and PortRange " + ports[0] + "-" + ports[1]); }
+        return ports;
+    }
     private static int[] portRange(ObjectNode r) {
         String[] values = required(r, "portRange").split("-", -1);
         int first = integer(values[0], 1, 65535, "portRange");
         if (values.length > 2) { throw GcpException.invalidArgument("Invalid portRange"); }
         int last = values.length == 2 ? integer(values[1], first, 65535, "portRange") : first;
         return new int[]{first, last};
+    }
+    private static GcpException unfitPorts(ObjectNode rule, String ports) {
+        String target = JsonNodes.text(rule.path("target"));
+        String type = collection(rule).equals("targetHttpsProxies") ? "TARGET_HTTPS_PROXY" : "TARGET_HTTP_PROXY";
+        return ComputeFieldErrors.invalid("resource.target", target.substring(target.indexOf("projects/")),
+                "Invalid target type " + type + " for forwarding rule with IPProtocol TCP" + ports);
     }
     private static void port(JsonNode value) { integer(JsonNodes.text(value), 1, 65535, "port"); }
 }

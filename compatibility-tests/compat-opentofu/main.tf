@@ -778,3 +778,103 @@ resource "google_compute_network_peering" "vpc_to_nat" {
   network      = google_compute_network.vpc.self_link
   peer_network = google_compute_network.nat.self_link
 }
+
+# ── HTTPS load balancer ───────────────────────────────────────────────────────
+resource "tls_private_key" "https" {
+  count       = 2
+  algorithm   = "ECDSA"
+  ecdsa_curve = "P256"
+}
+
+resource "tls_self_signed_cert" "https" {
+  count                 = 2
+  private_key_pem       = tls_private_key.https[count.index].private_key_pem
+  validity_period_hours = 24
+  dns_names             = ["floci.example"]
+  allowed_uses          = ["server_auth"]
+
+  subject {
+    common_name = "floci.example"
+  }
+}
+
+resource "google_compute_ssl_certificate" "https" {
+  count       = 2
+  name        = "floci-compat-cert-tofu-${count.index}"
+  certificate = tls_self_signed_cert.https[count.index].cert_pem
+  private_key = tls_private_key.https[count.index].private_key_pem
+}
+
+resource "google_compute_managed_ssl_certificate" "https" {
+  name = "floci-compat-managed-cert-tofu"
+
+  managed {
+    domains = ["floci.example.com."]
+  }
+}
+
+resource "google_compute_ssl_policy" "https" {
+  name            = "floci-compat-ssl-policy-tofu"
+  profile         = var.balancer_updated ? "RESTRICTED" : "MODERN"
+  min_tls_version = "TLS_1_2"
+}
+
+resource "google_compute_health_check" "https" {
+  name = "floci-compat-health-tofu"
+
+  http_health_check {
+    port = 8080
+  }
+}
+
+resource "google_compute_backend_service" "https" {
+  name                  = "floci-compat-backend-tofu"
+  protocol              = "HTTP"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+  health_checks         = [google_compute_health_check.https.id]
+}
+
+resource "google_compute_url_map" "https" {
+  count           = 2
+  name            = "floci-compat-routes-tofu-${count.index}"
+  default_service = google_compute_backend_service.https.id
+}
+
+resource "google_compute_url_map" "redirect" {
+  name = "floci-compat-redirect-tofu"
+
+  default_url_redirect {
+    https_redirect         = true
+    redirect_response_code = "MOVED_PERMANENTLY_DEFAULT"
+    strip_query            = false
+  }
+}
+
+resource "google_compute_target_https_proxy" "https" {
+  name             = "floci-compat-https-tofu"
+  url_map          = google_compute_url_map.https[var.balancer_updated ? 1 : 0].id
+  ssl_certificates = [google_compute_ssl_certificate.https[var.balancer_updated ? 1 : 0].id]
+  ssl_policy       = google_compute_ssl_policy.https.id
+  quic_override    = var.balancer_updated ? "ENABLE" : "NONE"
+}
+
+resource "google_compute_target_http_proxy" "redirect" {
+  name    = "floci-compat-http-tofu"
+  url_map = var.balancer_updated ? google_compute_url_map.https[0].id : google_compute_url_map.redirect.id
+}
+
+resource "google_compute_global_address" "https" {
+  name = "floci-compat-frontend-tofu"
+}
+
+resource "google_compute_global_forwarding_rule" "https" {
+  for_each = {
+    "443" = google_compute_target_https_proxy.https.id
+    "80"  = google_compute_target_http_proxy.redirect.id
+  }
+  name                  = "floci-compat-rule-tofu-${each.key}"
+  target                = each.value
+  port_range            = each.key
+  ip_address            = google_compute_global_address.https.address
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+}

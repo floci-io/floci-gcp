@@ -81,4 +81,60 @@ class ComputeRoutingContractTest {
             }
         }
     }
+
+    @Test
+    void sslPolicyAndHttpsRedirect() throws Exception {
+        String project = TestFixtures.uniqueName("java-https"), endpoint = TestFixtures.endpoint() + "/";
+        NoCredentialsProvider auth = NoCredentialsProvider.create();
+        try (SslPoliciesClient policies = SslPoliciesClient.create(SslPoliciesSettings.newBuilder()
+                     .setEndpoint(endpoint).setCredentialsProvider(auth).build());
+             SslCertificatesClient certificates = SslCertificatesClient.create(SslCertificatesSettings.newBuilder()
+                     .setEndpoint(endpoint).setCredentialsProvider(auth).build());
+             UrlMapsClient maps = UrlMapsClient.create(UrlMapsSettings.newBuilder()
+                     .setEndpoint(endpoint).setCredentialsProvider(auth).build());
+             TargetHttpsProxiesClient proxies = TargetHttpsProxiesClient.create(TargetHttpsProxiesSettings.newBuilder()
+                     .setEndpoint(endpoint).setCredentialsProvider(auth).build());
+             GlobalForwardingRulesClient forwarding = GlobalForwardingRulesClient.create(GlobalForwardingRulesSettings.newBuilder()
+                     .setEndpoint(endpoint).setCredentialsProvider(auth).build())) {
+            policies.insertAsync(project, SslPolicy.newBuilder().setName("policy").setProfile("MODERN").setMinTlsVersion("TLS_1_2").build())
+                    .get(20, TimeUnit.SECONDS);
+            assertThat(policies.get(project, "policy").getEnabledFeaturesList()).hasSize(10);
+            assertThat(policies.listAvailableFeatures(project).getFeaturesList()).hasSize(15);
+            for (String name : new String[]{"one", "two"}) {
+                certificates.insertAsync(project, SslCertificate.newBuilder().setName(name).setType("MANAGED")
+                        .setManaged(SslCertificateManagedSslCertificate.newBuilder().addDomains(name + ".example.com")).build())
+                        .get(20, TimeUnit.SECONDS);
+            }
+            for (String name : new String[]{"routes", "other"}) {
+                maps.insertAsync(project, UrlMap.newBuilder().setName(name)
+                        .setDefaultUrlRedirect(HttpRedirectAction.newBuilder().setHttpsRedirect(true).setStripQuery(false)).build())
+                        .get(20, TimeUnit.SECONDS);
+            }
+            proxies.insertAsync(project, TargetHttpsProxy.newBuilder().setName("proxy").setUrlMap("global/urlMaps/routes")
+                    .addSslCertificates("global/sslCertificates/one").build()).get(20, TimeUnit.SECONDS);
+            forwarding.insertAsync(project, ForwardingRule.newBuilder().setName("rule").setIPProtocol("TCP").setPortRange("443")
+                    .setTarget("global/targetHttpsProxies/proxy").setLoadBalancingScheme("EXTERNAL_MANAGED").build()).get(20, TimeUnit.SECONDS);
+            proxies.setSslCertificatesAsync(project, "proxy", TargetHttpsProxiesSetSslCertificatesRequest.newBuilder()
+                    .addSslCertificates("global/sslCertificates/two").build()).get(20, TimeUnit.SECONDS);
+            proxies.setUrlMapAsync(project, "proxy", UrlMapReference.newBuilder().setUrlMap("global/urlMaps/other").build())
+                    .get(20, TimeUnit.SECONDS);
+            proxies.setSslPolicyAsync(project, "proxy", SslPolicyReference.newBuilder().setSslPolicy("global/sslPolicies/policy").build())
+                    .get(20, TimeUnit.SECONDS);
+            TargetHttpsProxy proxy = proxies.get(project, "proxy");
+            assertThat(proxy.getSslCertificates(0)).endsWith("/sslCertificates/two");
+            assertThat(proxy.getUrlMap()).endsWith("/urlMaps/other");
+            assertThat(proxy.getSslPolicy()).endsWith("/sslPolicies/policy");
+            assertThatThrownBy(() -> certificates.deleteAsync(project, "two").get(20, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(InvalidArgumentException.class);
+            forwarding.deleteAsync(project, "rule").get(20, TimeUnit.SECONDS);
+            proxies.deleteAsync(project, "proxy").get(20, TimeUnit.SECONDS);
+            for (String name : new String[]{"one", "two"}) {
+                certificates.deleteAsync(project, name).get(20, TimeUnit.SECONDS);
+            }
+            for (String name : new String[]{"routes", "other"}) {
+                maps.deleteAsync(project, name).get(20, TimeUnit.SECONDS);
+            }
+            policies.deleteAsync(project, "policy").get(20, TimeUnit.SECONDS);
+        }
+    }
 }
